@@ -61,7 +61,7 @@ class CockpitReadoutScheduleTest {
         fun stopReadout() = schedule.stop()
     }
 
-    @Test fun measuredDelaysKeepPausedCopyStableWhileTheButtonFollowsTheProofDeadline() {
+    @Test fun measuredDelaysFitTheExtendedDeadlineWithoutChangingPausedCopy() {
         // Original input to feedback arrival in µs, from the three visible dips.
         for ((oldArrival, nextSent, nextArrival) in listOf(
             Triple(14_575L, 34_376L, 106_947L),
@@ -74,32 +74,48 @@ class CockpitReadoutScheduleTest {
             r.paint()
             assertEquals(CockpitAction.RESUME, r.action)
             val readyText = r.text
-            r.advance(start + 100_000)
-            assertEquals(CockpitAction.RESUME, r.action)
-            r.advance(start + 101_000) // Android's Handler schedules at millisecond resolution.
-            assertEquals(CockpitAction.WAIT, r.action)
-            assertEquals(readyText, r.text)
-            assertEquals(ResumeBlock.NEUTRAL_PROOF_EXPIRED, r.state.cockpitConnection(r.now).resumeBlock())
             r.advance(start + nextArrival)
-            assertTrue(r.state.view.neutralConfirmed) // The expiry was only sampled by the UI.
-            assertEquals(1, r.notifications)
+            assertEquals(CockpitAction.RESUME, r.action)
+            assertEquals(ResumeBlock.NONE, r.state.cockpitConnection(r.now).resumeBlock())
             r.echo(2, start + nextSent)
-            assertEquals(2, r.notifications) // Publication wakes the UI immediately on renewal.
+            assertEquals(1, r.notifications) // Eligibility stayed true during the gap.
             r.paint()
             assertEquals(CockpitAction.RESUME, r.action)
+            assertEquals(readyText, r.text)
             assertEquals("Paused · Keep controls neutral", r.text)
             assertEquals(LinkCommand(), r.state.command())
             r.stopReadout()
         }
     }
 
+    @Test fun buttonStillDisablesAtTheExtendedDeadlineAndFreshProofWakesTheReadout() {
+        val r = Rig()
+        val start = r.original
+        r.advance(start + 12_000)
+        r.echo(1, start)
+        r.paint()
+        val readyText = r.text
+        r.advance(start + 150_000)
+        assertEquals(CockpitAction.RESUME, r.action)
+        r.advance(start + 151_000) // Android's Handler schedules at millisecond resolution.
+        assertEquals(CockpitAction.WAIT, r.action)
+        assertEquals(readyText, r.text)
+        assertEquals(ResumeBlock.NEUTRAL_PROOF_EXPIRED, r.state.cockpitConnection(r.now).resumeBlock())
+        assertEquals(1, r.notifications)
+        r.echo(2, start + 141_000)
+        assertEquals(2, r.notifications)
+        r.paint()
+        assertEquals(CockpitAction.RESUME, r.action)
+        assertEquals(LinkCommand(), r.state.command())
+    }
+
     @Test fun staleUiClockCannotAuthorizeResumeAfterWaitingForTheCoordinator() {
         val r = Rig()
         r.echo(1, r.original)
         r.paint()
-        val tapSample = r.original + 100_000
+        val tapSample = r.original + 150_000
         r.advance(tapSample + 1)
-        assertEquals(ResumeBlock.NEUTRAL_PROOF_EXPIRED, r.state.cockpitConnection(r.now).resumeBlock())
+        assertEquals(ResumeBlock.FEEDBACK_EXPIRED, r.state.cockpitConnection(r.now).resumeBlock())
         assertFalse(r.state.arm(false, tapSample, 1))
         assertEquals(LinkCommand(), r.state.command())
     }

@@ -3,7 +3,7 @@ val flightRecorder = providers.gradleProperty("drivebenchFlightRecorder").map {
     require(it == "true" || it == "false") { "drivebenchFlightRecorder must be true or false" }
     it.toBoolean()
 }.orElse(false).get()
-val candidateLabel = if (flightRecorder) "Stable Paused HUD · Full Recorder On" else "Stable Paused HUD"
+val candidateLabel = if (flightRecorder) "150 ms Neutral Proof · Full Recorder On" else "150 ms Neutral Proof"
 
 android {
     namespace = "com.drivebench.controller"
@@ -12,8 +12,8 @@ android {
         applicationId = "com.drivebench.controller"
         minSdk = 26
         targetSdk = 35
-        versionCode = 49
-        versionName = "0.3.46"
+        versionCode = 50
+        versionName = "0.3.47"
         manifestPlaceholders["flightRecorderEnabled"] = flightRecorder.toString()
         buildConfigField("boolean", "FLIGHT_RECORDER", flightRecorder.toString())
         buildConfigField("boolean", "HUD_RECORDER", "false")

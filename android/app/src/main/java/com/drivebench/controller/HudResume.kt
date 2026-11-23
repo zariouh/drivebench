@@ -1,6 +1,6 @@
 package com.drivebench.controller
 
-internal const val NEUTRAL_PROOF_MAX_AGE_US = 100_000L
+internal const val NEUTRAL_PROOF_MAX_AGE_US = 150_000L
 internal const val FEEDBACK_MAX_AGE_US = 150_000L
 
 internal enum class ResumeBlock {

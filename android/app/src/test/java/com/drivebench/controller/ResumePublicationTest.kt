@@ -62,12 +62,12 @@ class ResumePublicationTest {
         state.echoNeutral(2, startUs + 35_000, startUs + 45_000)
         state.ack(readyAck, startUs + 34_000) // This callback sampled time before the new proof.
         assertTrue(state.view.neutralConfirmed)
-        assertTrue(ui(state, startUs + 135_000).enabled)
-        assertFalse(ui(state, startUs + 135_001).enabled)
-        state.plan(pausedInput, startUs + 135_001, state.lastFeedbackUs)
-        state.ack(readyAck, startUs + 135_000)
+        assertTrue(ui(state, startUs + 185_000).enabled)
+        assertFalse(ui(state, startUs + 185_001).enabled)
+        state.plan(pausedInput, startUs + 185_001, state.lastFeedbackUs)
+        state.ack(readyAck, startUs + 185_000)
         assertFalse(state.view.neutralConfirmed)
-        assertFalse(state.arm(false, startUs + 135_000))
+        assertFalse(state.arm(false, startUs + 185_000))
     }
 
     @Test fun feedbackGapOf198MsExpiresProofAndNeverQueuesResume() {
@@ -79,9 +79,9 @@ class ResumePublicationTest {
             return hud.select(status.view, presentation, true, null,
                 false, true, true, false, at / 1000)!!.state
         }
-        assertEquals(HudState.TAP_RESUME, notice(startUs + 100_000))
-        assertEquals(HudState.WAITING_NEUTRAL, notice(startUs + 100_001))
-        assertFalse(state.arm(false, startUs + 100_001))
+        assertEquals(HudState.TAP_RESUME, notice(startUs + 150_000))
+        assertEquals(HudState.WAITING_NEUTRAL, notice(startUs + 150_001))
+        assertFalse(state.arm(false, startUs + 150_001))
         assertEquals(HudState.WAITING_PC, notice(startUs + 175_000))
         state.ack(readyAck, startUs + 200_000)
         state.feedback(1, 0, startUs + 210_000) // Exactly 198 ms since receipt; duplicate echo.

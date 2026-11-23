@@ -33,15 +33,15 @@ class SessionCoordinatorTest {
         assertEquals("RESUME", readyUi.action)
         assertTrue(readyUi.enabled)
         val epoch = state.view.epoch
-        assertFalse(state.canArm(true, 1_100_001))
+        assertFalse(state.canArm(true, 1_150_001))
         val waitingUi = ConnectionPolicy.present(state.view, true, true)
         assertEquals("WAITING…", waitingUi.action)
         assertFalse(waitingUi.enabled)
-        assertFalse(state.arm(false, true, 1_100_001))
+        assertFalse(state.arm(false, true, 1_150_001))
         assertEquals(LinkCommand(), state.command())
         assertEquals(DrivePhase.PAUSED, state.view.phase)
-        neutral(state, 1_110_000)
-        assertTrue(state.canArm(true, 1_110_001))
+        neutral(state, 1_160_000)
+        assertTrue(state.canArm(true, 1_160_001))
         assertEquals(epoch, state.view.epoch)
         assertEquals(DrivePhase.PAUSED, state.view.phase)
         assertEquals(LinkCommand(), state.command())
@@ -149,20 +149,20 @@ class SessionCoordinatorTest {
         assertNull(s.plan(snapshot(s),3_004_000,3_004_000))
     }
     @Test fun neutralProofMustMatchCurrentEpochAndRemainFresh() {
-        val (s,_)=ready();assertTrue(s.canArm(true,1_099_999));assertFalse(s.canArm(true,1_100_001))
-        neutral(s,1_101_000);assertTrue(s.canArm(true,1_101_001))
-        assertTrue(s.arm(false,true,1_101_002));s.ack(ControlAck(true,true,true,2,1,"Driving",true),1_101_003)
-        s.stop(PauseCause.STOP_BUTTON,1_102_000);s.ack(ControlAck(false,true,true,3,2,"Stopped",true),1_103_000)
-        s.feedback(1,0,1_103_001);assertFalse(s.canArm(true,1_103_001))
-        neutral(s,1_103_002);assertTrue(s.canArm(true,1_103_002))
+        val (s,_)=ready();assertTrue(s.canArm(true,1_149_999));assertFalse(s.canArm(true,1_150_001))
+        neutral(s,1_151_000);assertTrue(s.canArm(true,1_151_001))
+        assertTrue(s.arm(false,true,1_151_002));s.ack(ControlAck(true,true,true,2,1,"Driving",true),1_151_003)
+        s.stop(PauseCause.STOP_BUTTON,1_152_000);s.ack(ControlAck(false,true,true,3,2,"Stopped",true),1_153_000)
+        s.feedback(2,0,1_153_001);assertFalse(s.canArm(true,1_153_001))
+        neutral(s,1_153_002);assertTrue(s.canArm(true,1_153_002))
     }
     @Test fun delayedOrRepeatedNeutralFeedbackCannotRenewProof() {
         val (s,_)=ready()
         s.sending(2,SendPlan(1,false,false),1_000_000)
-        s.feedback(2,0,1_150_000);assertFalse(s.canArm(true,1_150_000))
+        s.feedback(2,0,1_150_001);assertFalse(s.canArm(true,1_150_001))
         s.sending(3,SendPlan(1,false,false),1_151_000)
         s.feedback(3,0,1_152_000);assertTrue(s.canArm(true,1_152_000))
-        s.feedback(3,0,1_252_000);assertFalse(s.canArm(true,1_252_000))
+        s.feedback(3,0,1_301_001);assertFalse(s.canArm(true,1_301_001))
     }
     @Test fun staleEpochAndUnissuedCommandAreRejected() {
         val (s,_)=ready();drive(s)

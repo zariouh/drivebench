@@ -35,29 +35,62 @@ class PausedHudReproductionTest {
             rig.send(1); rig.feedback(1)
             rig.assertShown(HudState.TAP_RESUME, true)
             rig.now = start + ms * 1000
-            when {
-                ms <= 100 -> rig.assertShown(HudState.TAP_RESUME, true)
-                ms <= 150 -> rig.assertShown(HudState.WAITING_NEUTRAL)
-                else -> rig.assertShown(HudState.WAITING_PC)
+            if (ms <= 150) rig.assertShown(HudState.TAP_RESUME, true)
+            else {
+                rig.assertShown(HudState.WAITING_PC)
+                assertFalse(rig.link.arm(false, rig.now, 1))
             }
-            if (ms > 100) assertFalse(rig.link.arm(false, rig.now, 1))
             rig.send(3)
             rig.feedback(3)
             rig.assertShown(HudState.TAP_RESUME, true)
         }
     }
 
-    @Test fun nineMillisecondsOfTransportAgeMakesNinetyFiveMillisecondGapCrossDeadline() {
-        val rig = Rig()
-        rig.send(1, start - 9_000); rig.feedback(1)
-        rig.now += 91_000
-        rig.assertShown(HudState.TAP_RESUME, true)
-        rig.now++
-        rig.assertShown(HudState.WAITING_NEUTRAL)
-        assertFalse(rig.link.arm(false, rig.now))
-        rig.now = start + 95_000
-        rig.send(4, rig.now - 9_000); rig.feedback(4)
-        rig.assertShown(HudState.TAP_RESUME, true)
+    @Test fun proofBoundaryUsesTheOriginalSendEvenWhenFeedbackIsFresh() {
+        for (age in listOf(149_999L, 150_000L, 150_001L)) {
+            val rig = Rig()
+            rig.send(1, start - 9_000); rig.feedback(1)
+            rig.now = start - 9_000 + age
+            assertTrue(rig.link.cockpitConnection(rig.now).feedbackFresh)
+            val allowed = age <= 150_000
+            rig.assertShown(if (allowed) HudState.TAP_RESUME else HudState.WAITING_NEUTRAL, allowed)
+            assertEquals(allowed, rig.link.arm(false, rig.now, 1))
+            if (!allowed) {
+                assertEquals(LinkCommand(), rig.link.command())
+                rig.now = start + 145_000
+                rig.send(4, rig.now - 9_000); rig.feedback(4)
+                rig.assertShown(HudState.TAP_RESUME, true)
+            }
+        }
+    }
+
+    @Test fun freshFeedbackCannotAuthorizeAnEchoThatFirstArrivesPastTheProofDeadline() {
+        for (age in listOf(149_999L, 150_000L, 150_001L)) {
+            val rig = Rig()
+            rig.send(1)
+            rig.now = start + age
+            rig.feedback(1)
+            val status = rig.link.cockpitConnection(rig.now)
+            assertTrue(status.feedbackFresh)
+            val allowed = age <= 150_000
+            assertEquals(if (allowed) FlightReason.ACCEPTED else FlightReason.EXPIRED, status.evidence.echoResult)
+            assertEquals(allowed, rig.link.arm(false, rig.now, 1))
+            if (!allowed) assertEquals(LinkCommand(), rig.link.command())
+        }
+    }
+
+    @Test fun bothLimitsAreInclusiveWhenTheSendAndReceiptTimesCoincide() {
+        for (age in listOf(149_999L, 150_000L, 150_001L)) {
+            val rig = Rig()
+            rig.send(1); rig.feedback(1)
+            rig.now = start + age
+            val allowed = age <= 150_000
+            val status = rig.link.cockpitConnection(rig.now)
+            assertEquals(allowed, status.feedbackFresh)
+            assertEquals(if (allowed) ResumeBlock.NONE else ResumeBlock.FEEDBACK_EXPIRED, status.resumeBlock())
+            assertEquals(start + 150_001, status.evidence.resumeCutoffUs())
+            assertEquals(allowed, rig.link.arm(false, rig.now, 1))
+        }
     }
 
     @Test fun feedbackLivenessRecoversBeforeNeutralProofAndCannotGrantImplicitResume() {
@@ -66,14 +99,14 @@ class PausedHudReproductionTest {
         rig.send(2)
         rig.feedback(2)
         rig.now += 150_000
-        rig.assertShown(HudState.WAITING_NEUTRAL)
+        rig.assertShown(HudState.TAP_RESUME, true)
         rig.now++
         rig.assertShown(HudState.WAITING_PC)
         rig.feedback(2) // New authenticated feedback packet, same input echo.
         rig.assertShown(HudState.WAITING_NEUTRAL)
         rig.feedback(1) // New authenticated feedback packet, older echo.
         rig.assertShown(HudState.WAITING_NEUTRAL)
-        rig.send(3, start + 1)
+        rig.send(3, start)
         rig.feedback(3) // Authenticated but original input is stale.
         rig.assertShown(HudState.WAITING_NEUTRAL)
         rig.send(4)
@@ -89,15 +122,16 @@ class PausedHudReproductionTest {
 
     @Test fun controlAckDoesNotRenewProofAndEpochChangeCannotReuseIt() {
         val rig = Rig()
-        rig.send(1); rig.feedback(1)
+        rig.send(1, start - 1_000); rig.feedback(1)
         rig.assertShown(HudState.TAP_RESUME, true)
-        repeat(100) {
+        repeat(149) {
             rig.now += 1000
             rig.ack()
             rig.assertShown(HudState.TAP_RESUME, true)
         }
         rig.now++
         rig.ack()
+        assertTrue(rig.link.cockpitConnection(rig.now).feedbackFresh)
         rig.assertShown(HudState.WAITING_NEUTRAL)
         rig.ack(epoch = 2)
         rig.feedback(1)
