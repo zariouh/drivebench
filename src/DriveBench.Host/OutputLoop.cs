@@ -1,0 +1,273 @@
+using System.Diagnostics;
+using DriveBench.Core;
+
+namespace DriveBench.Host;
+
+/// <summary>One device writer, a latest-movement mailbox, and a pending neutral barrier.</summary>
+internal sealed class OutputLoop : IDisposable
+{
+    private static readonly long MovementInterval = Stopwatch.Frequency * 8 / 1000;
+    private static readonly long ProbeInterval = Stopwatch.Frequency * 40 / 1000;
+    private readonly object _gate = new();
+    private readonly InputLease _lease = new(Stopwatch.Frequency);
+    private readonly AutoResetEvent _changed = new(false);
+    private readonly MovementWakeTimer? _movementTimer;
+    private Submission? _neutral;
+    private bool _selectedNeutral = true;
+    private HostStatus _status;
+
+    private readonly record struct Submission(PadReport Report, ulong Sequence, uint Epoch, LeaseState State, long DeadlineTicks = 0);
+
+    public OutputLoop(bool preciseMovementWait = false)
+    {
+        if (preciseMovementWait) _movementTimer = MovementWakeTimer.TryCreate();
+    }
+
+    public bool PreciseMovementWait => _movementTimer != null;
+
+    public HostStatus Status { get { lock (_gate) return _status; } }
+
+    public bool Accept(InputFrame frame)
+    {
+        lock (_gate)
+        {
+            var previousState = _lease.State;
+            uint previousEpoch = _lease.Epoch;
+            bool accepted = _lease.Accept(frame, Stopwatch.GetTimestamp());
+            bool transition = previousState != _lease.State || previousEpoch != _lease.Epoch;
+            if (transition && _lease.State is LeaseState.Idle or LeaseState.Expired)
+                _neutral = new(default, 0, _lease.Epoch, _lease.State);
+            else if (accepted && frame.Armed && frame.Report.IsNeutral && !_selectedNeutral)
+                _neutral ??= new(default, frame.Sequence, _lease.Epoch, LeaseState.Armed);
+
+            // One pending signal covers every overwritten movement.
+            if (transition || (accepted && frame.Armed)) _changed.Set();
+            return accepted;
+        }
+    }
+
+    public void Disconnect()
+    {
+        lock (_gate)
+        {
+            _lease.Disconnect();
+            _changed.Set();
+        }
+    }
+
+    public Task RunAsync(Action<PadReport> submit, Func<PadReport, bool> readback,
+        bool real, LatencyTrace trace, string pipeName, CancellationToken token, HostProgressTrace? progress = null,
+        HostStatusMailbox? completedStatus = null, HostWorkerCheckpoint? checkpoint = null,
+        Action<string>? logWorkerStartup = null)
+        // The idle probe and source deadline must not depend on ThreadPool timer work.
+        => Task.Factory.StartNew(() =>
+        {
+            if (OperatingSystem.IsWindows()) OutputWorkerPriority.Apply(logWorkerStartup);
+            checkpoint?.Start();
+            try { Run(submit, readback, real, trace, pipeName, token, progress, completedStatus, checkpoint); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                checkpoint?.Mark(HostWorkerPhase.WorkerStopped);
+                throw;
+            }
+            catch
+            {
+                checkpoint?.Mark(HostWorkerPhase.WorkerFaulted);
+                throw;
+            }
+            checkpoint?.Mark(HostWorkerPhase.WorkerStopped);
+        },
+            token, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
+
+    private void Run(Action<PadReport> submit, Func<PadReport, bool> readback,
+        bool real, LatencyTrace trace, string pipeName, CancellationToken token, HostProgressTrace? progress,
+        HostStatusMailbox? completedStatus, HostWorkerCheckpoint? checkpoint)
+    {
+        WaitHandle[] signals = [token.WaitHandle, _changed];
+        WaitHandle[]? preciseSignals = _movementTimer is { } movementTimer
+            ? [token.WaitHandle, _changed, movementTimer.Handle] : null;
+        progress?.MarkOutputThread();
+        progress?.RecordOutput(FlightKind.HOST_STATE, Stopwatch.GetTimestamp(), flags: PreciseMovementWait ? 1 : 0);
+        long movementAt = 0, probeAt = 0, timerWakeSignals = 0, lastIteration = 0;
+        ulong lastTracedSequence = 0;
+        while (!token.IsCancellationRequested)
+        {
+            if (progress != null)
+            {
+                long iteration = Stopwatch.GetTimestamp();
+                progress.MarkIteration(iteration, lastIteration);
+                progress.RecordOutput(FlightKind.HOST_ITERATION, iteration, a: lastIteration == 0 ? 0 : ToUs(iteration - lastIteration));
+                lastIteration = iteration;
+            }
+            Submission? next;
+            long selectedAt, due, pacedDue = 0, movementEligibleAt = 0;
+            HostProgressTrace.WaitReason waitReason;
+            checkpoint?.Mark(HostWorkerPhase.SelectionGateEnter);
+            lock (_gate)
+            {
+                checkpoint?.Mark(HostWorkerPhase.SelectionGateAcquired);
+                _changed.WaitOne(0);
+                long now = Stopwatch.GetTimestamp();
+                selectedAt = now;
+                progress?.Mark(HostProgressTrace.Point.IterationGateAcquired, now);
+                bool wasArmed = _lease.State == LeaseState.Armed;
+                PadReport report = _lease.Sample(now);
+                var state = _lease.State;
+                if (state == LeaseState.Disconnected) return;
+                bool armed = state == LeaseState.Armed;
+                ulong sequence = armed ? _lease.CurrentSequence : 0;
+                if (wasArmed && !armed)
+                    _neutral = new(default, 0, _lease.Epoch, state);
+
+                bool fresh = armed && sequence != _lease.LastAppliedSequence;
+                next = _neutral;
+                _neutral = null;
+                if (next == null && now >= movementAt && (fresh || now >= probeAt))
+                {
+                    next = new(report, sequence, _lease.Epoch, state, _lease.DeadlineTicks);
+                    movementEligibleAt = movementAt;
+                }
+
+                if (next is { } selected) _selectedNeutral = selected.Report.IsNeutral;
+                due = fresh ? Math.Min(movementAt, probeAt) : probeAt;
+                waitReason = fresh ? HostProgressTrace.WaitReason.MovementSpacing :
+                    armed ? HostProgressTrace.WaitReason.ArmedProbe : HostProgressTrace.WaitReason.IdleProbe;
+                if (armed && _lease.DeadlineTicks <= due)
+                {
+                    due = _lease.DeadlineTicks;
+                    waitReason = HostProgressTrace.WaitReason.SourceDeadline;
+                }
+                if (next == null && fresh && now < movementAt) pacedDue = due;
+            }
+
+            if (next is not { } output)
+            {
+                long now = Stopwatch.GetTimestamp();
+                if (now >= due)
+                {
+                    checkpoint?.Mark(HostWorkerPhase.WaitSkipped);
+                    continue;
+                }
+                bool precise = pacedDue != 0 && _movementTimer?.Arm(pacedDue, now) == true;
+                // Recheck the absolute deadline after timer setup or a preemption after selection.
+                long waitStarted = precise ? Stopwatch.GetTimestamp() : now;
+                if (waitStarted >= due)
+                {
+                    checkpoint?.Mark(HostWorkerPhase.WaitSkipped);
+                    continue;
+                }
+                int waitMs = (int)Math.Clamp(Math.Ceiling((due - waitStarted) * (1000d / Stopwatch.Frequency)), 1, 40);
+                progress?.MarkWaitStart(waitStarted, waitReason, waitMs, precise);
+                progress?.RecordOutput(FlightKind.HOST_WAIT_START, waitStarted,
+                    a: (long)waitReason, b: waitMs * 1000L, c: ToUs(due), flags: precise ? 1 : 0);
+                checkpoint?.Mark(HostWorkerPhase.WaitEnter);
+                int wake = WaitHandle.WaitAny(precise ? preciseSignals! : signals, waitMs);
+                checkpoint?.Mark(HostWorkerPhase.WaitReturn);
+                if (wake == 2) timerWakeSignals++;
+                if (progress != null)
+                {
+                    long returned = Stopwatch.GetTimestamp();
+                    progress.MarkWaitReturn(returned, wake switch
+                    {
+                        0 => HostProgressTrace.WakeReason.Cancelled,
+                        1 => HostProgressTrace.WakeReason.InputChanged,
+                        2 => HostProgressTrace.WakeReason.PreciseTimer,
+                        _ => HostProgressTrace.WakeReason.Timeout
+                    });
+                    progress.RecordOutput(FlightKind.HOST_WAIT_RETURN, returned, a: wake,
+                        b: ToUs(returned - waitStarted), c: Math.Max(0, ToUs(returned - due)));
+                    progress.Mark(HostProgressTrace.Point.IterationCompleted, returned);
+                }
+                if (wake == 0) return;
+                continue;
+            }
+
+            token.ThrowIfCancellationRequested();
+            bool traced = output.Sequence != 0 && output.Sequence != lastTracedSequence && trace.HasRoom;
+            // Sample the original freshness guard after the diagnostic marker.
+            checkpoint?.Mark(HostWorkerPhase.BackendSubmitEnter);
+            long started = Stopwatch.GetTimestamp();
+            if (!output.Report.IsNeutral && started >= output.DeadlineTicks)
+            {
+                checkpoint?.Mark(HostWorkerPhase.OutputSkippedExpired);
+                continue;
+            }
+            progress?.Mark(HostProgressTrace.Point.SubmitStarted, started);
+            progress?.RecordOutput(FlightKind.HOST_SUBMIT_START, started, output.Epoch, output.Sequence,
+                a: ToUs(selectedAt), b: ToUs(output.DeadlineTicks), flags: (int)output.State);
+            submit(output.Report);
+            checkpoint?.Mark(HostWorkerPhase.BackendSubmitReturn);
+            if (progress != null)
+            {
+                long returned = Stopwatch.GetTimestamp();
+                progress.Mark(HostProgressTrace.Point.SubmitReturned, returned);
+                progress.RecordOutput(FlightKind.HOST_SUBMIT_END, returned, output.Epoch, output.Sequence,
+                    a: ToUs(returned - started));
+            }
+            long submittedUs = traced ? LatencyTrace.NowUs : 0;
+            long reading = 0;
+            if (progress != null)
+            {
+                reading = Stopwatch.GetTimestamp();
+                progress.Mark(HostProgressTrace.Point.ReadbackStarted, reading);
+                progress.RecordOutput(FlightKind.HOST_READBACK_START, reading, output.Epoch, output.Sequence);
+            }
+            checkpoint?.Mark(HostWorkerPhase.ReadbackEnter);
+            bool matched = readback(output.Report);
+            long completed = Stopwatch.GetTimestamp();
+            checkpoint?.Mark(HostWorkerPhase.ReadbackReturn);
+            progress?.Mark(HostProgressTrace.Point.ReadbackCompleted, completed);
+            progress?.RecordOutput(FlightKind.HOST_READBACK_END, completed, output.Epoch, output.Sequence,
+                a: ToUs(completed - reading), flags: matched ? 1 : 0);
+            long previousCompletion = probeAt == 0 ? 0 : probeAt - ProbeInterval;
+            // Keep movement bursts at the previous nominal maximum. Safety neutral bypasses this.
+            movementAt = started + MovementInterval;
+            probeAt = completed + ProbeInterval;
+            HostStatus status;
+            checkpoint?.Mark(HostWorkerPhase.StatusGateEnter);
+            lock (_gate)
+            {
+                checkpoint?.Mark(HostWorkerPhase.StatusGateAcquired);
+                _lease.Submitted(output.Sequence);
+                _status = status = new(completed, _lease.LastAppliedSequence, output.Epoch, output.Report,
+                    output.State, real, matched);
+            }
+            if (completedStatus != null)
+            {
+                checkpoint?.Mark(HostWorkerPhase.CompletionPublishEnter);
+                completedStatus.Publish(status);
+                checkpoint?.Mark(HostWorkerPhase.CompletionPublishReturn, completed);
+            }
+            else checkpoint?.Mark(HostWorkerPhase.PipeStatusPrepared);
+            if (progress != null)
+            {
+                long committed = Stopwatch.GetTimestamp();
+                if (completedStatus != null) progress.Mark(HostProgressTrace.Point.CompletedReportPublished, committed);
+                progress.Mark(HostProgressTrace.Point.IterationCompleted, committed);
+                progress.RecordOutput(FlightKind.HOST_COMPLETED, committed, output.Epoch, output.Sequence,
+                    a: ToUs(completed), b: previousCompletion == 0 ? 0 : ToUs(completed - previousCompletion),
+                    flags: (int)output.State);
+            }
+            if (traced)
+            {
+                lastTracedSequence = output.Sequence;
+                trace.Add(new(LatencyTrace.Stage.HostSubmit, 0, output.Sequence, pipeName,
+                    ToUs(started), submittedUs, ToUs(completed), ToUs(selectedAt),
+                    ToUs(movementEligibleAt), ToUs(previousCompletion), timerWakeSignals,
+                    Flags: (real ? 1 : 0) | (PreciseMovementWait ? 2 : 0)));
+            }
+        }
+    }
+
+    private static long ToUs(long ticks) => (long)(ticks * (1_000_000d / Stopwatch.Frequency));
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _lease.Disconnect();
+            _changed.Dispose();
+        }
+        _movementTimer?.Dispose();
+    }
+}

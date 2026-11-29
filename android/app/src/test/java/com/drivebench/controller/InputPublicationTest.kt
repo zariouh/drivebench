@@ -28,6 +28,29 @@ class InputPublicationTest {
         assertNull(InputEventTime.elapsedUs(940,1000,920_000))
         assertNull(InputEventTime.elapsedUs(1001,1000,920_000))
     }
+    @Test fun recentEventReplacesAnOtherwiseRedundantFallback() {
+        val cadence = InputPublicationCadence()
+        assertEquals(0L, cadence.fallbackDelayMs(100))
+        cadence.published(100)
+        cadence.published(112)
+        assertEquals(12L, cadence.fallbackDelayMs(116))
+        assertEquals(0L, cadence.fallbackDelayMs(128))
+    }
+
+    @Test fun heldInputStillGetsPeriodicPublicationAfterEventsStop() {
+        val cadence = InputPublicationCadence()
+        val progress = InputDispatchProgress()
+        assertTrue(progress.position(100, 104, 1_000_000))
+        cadence.published(104)
+        assertEquals(995_000L, progress.sourceForPublication(1_000_000))
+        assertEquals(0L, cadence.fallbackDelayMs(120))
+        assertEquals(1_016_000L, progress.sourceForPublication(1_016_000))
+        cadence.published(120)
+        assertEquals(16L, cadence.fallbackDelayMs(120))
+        cadence.reset()
+        assertEquals(0L, cadence.fallbackDelayMs(121))
+    }
+
     @Test fun actualInputOwnerStallRemainsStaleEvenWhileRendererAndNetworkRun() {
         val p=PhoneSnapshot(Controls(throttle=1f),1_000_000,1_000_000,1_000_000,false,true)
         assertEquals(PauseCause.UI_DELAY,SenderHealth.interruption(p,1_055_000,1_055_000))

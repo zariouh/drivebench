@@ -10,18 +10,18 @@ class ControlsTest {
         assertTrue(e.down(9,Role.STEER,100f,100f))
         assertFalse(e.down(10,Role.STEER,150f,100f))
         assertTrue(e.down(22,Role.PEDALS,400f,100f))
-        e.move(9,176f,100f);e.move(22,400f,24f)
+        e.move(9,176f,100f);e.move(22,400f,-20f)
         assertEquals(1f,e.output().steering,0f);assertEquals(1f,e.output().throttle,0f)
         e.up(9);assertEquals(0f,e.output().steering,0f);assertEquals(1f,e.output().throttle,0f)
         e.up(22);assertEquals(Controls(),e.output())
     }
-    @Test fun brakeRequiresNeutralBeforeThrottleCanReturn() {
+    @Test fun adaptivePedalsReturnToThrottleWithoutLiftingOrRecentering() {
         val e=ControlEngine();e.down(1,Role.PEDALS,400f,200f)
-        e.move(1,400f,124f);assertEquals(1f,e.output().throttle,0f)
-        e.move(1,324f,200f);assertEquals(1f,e.output().brake,0f)
-        e.move(1,400f,124f);assertEquals(0f,e.output().throttle,0f)
-        e.move(1,400f,200f);assertEquals(Controls(),e.output())
-        e.move(1,400f,124f);assertEquals(1f,e.output().throttle,0f)
+        e.move(1,400f,80f);assertEquals(1f,e.output().throttle,0f)
+        e.move(1,280f,80f);assertEquals(1f,e.output().brake,0f)
+        e.move(1,365f,80f);assertEquals(Controls(),e.output())
+        e.move(1,400f,80f);assertEquals(1f,e.output().throttle,0f)
+        assertEquals(1,e.contacts.single().id);assertFalse(e.throttleNeedsNeutral())
     }
     @Test fun stoppingChangingModeAndCancellingClearHeldState() {
         val e=ControlEngine();e.down(1,Role.PEDALS,400f,200f);e.move(1,400f,100f)

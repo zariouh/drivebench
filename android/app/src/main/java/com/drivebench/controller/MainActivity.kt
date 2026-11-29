@@ -4,293 +4,1166 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.RippleDrawable
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.*
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.*
 import android.widget.*
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import androidx.core.content.edit
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import com.drivebench.controller.ConnectionPolicy.Badge
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 import kotlin.math.roundToInt
 
-class MainActivity : Activity(), SensorEventListener {
+private const val UDP_RATE_PREFERENCE = "udp_rate_hz"
+private const val DEFAULT_TRAVEL_DP = 76
+private const val DEFAULT_GYRO_ANGLE = 30
+private const val DEFAULT_GYRO_INVERTED = false
+
+class MainActivity : Activity() {
     private val engine = ControlEngine()
     private val gyro = GyroSteering()
     private lateinit var manager: SensorManager
     private var sensor: Sensor? = null
     private var sensorThread: HandlerThread? = null
-    @Volatile private var rotation: RotationSample? = null
+    private var motionInput: MotionInput? = null
+    private var lastGyroSample: RotationSample? = null
+    private var lastGyroEvaluationNs = 0L
     private lateinit var pad: ControllerView
-    private lateinit var touchButton: Button
-    private lateinit var gyroButton: Button
-    private lateinit var centerButton: Button
-    private lateinit var stopButton: Button
-    private lateinit var readout: TextView
-    private lateinit var hint: TextView
+    private lateinit var centerButton: ImageButton
+    private lateinit var stopButton: ImageButton
+    private lateinit var steeringReadout: TextView
+    private lateinit var throttleReadout: TextView
+    private lateinit var brakeReadout: TextView
     private lateinit var connectionButton: Button
-    private lateinit var connectionLabel: TextView
+    private lateinit var connectionStatus: LinearLayout
+    private lateinit var headerActions: LinearLayout
+    private lateinit var practiceLabel: TextView
+    private lateinit var hudMessage: TextView
+    private val cockpitHud = CockpitHud()
+    private val latency = AndroidLatencyTrace()
+    private var stoppedLatency: AndroidLatencyTrace.Run? = null
     private lateinit var link: PhoneLink
-    private val buttonStyles=mutableMapOf<Button,Int>()
-    private var lastReadout=""
-    private var armGeneration = 0L
+    private var controlCenter: ControlCenterPanel? = null
+    private lateinit var cockpitRoot: LinearLayout
+    private lateinit var cockpitHost: FrameLayout
+    private var settingsBackCallback: OnBackInvokedCallback? = null
+    private var cancelingSettingsTouches = false
+    private var refreshPanelConnection: ((LinkView, Badge) -> Unit)? = null
     private var resumed = false
     private val inputHandler=Handler(Looper.getMainLooper())
+    private val inputCadence = InputPublicationCadence()
+    private var nextPublicationId = 0L
+    private var fallbackDueUptimeMs = 0L
+    private enum class PublicationSource { FALLBACK, TOUCH, GYRO, SETTINGS }
+    private fun inputTimeUs() = SystemClock.elapsedRealtimeNanos() / 1000
     private val prefs by lazy { getSharedPreferences("controls", Context.MODE_PRIVATE) }
-    // Runs on the actual input-dispatch owner, independently of VSYNC and successful rendering.
-    // Stopping this looper stops publication: neither the renderer nor sender can renew its timestamp.
+    private val hapticPreferences by lazy { NeutralHapticPreferences(prefs) }
+    private val throttleDirectionPreferences by lazy { ThrottleDirectionPreferences(prefs) }
+    // Touch, motion delivery, and the fallback publish from the input looper.
+    // A stalled looper cannot renew its snapshot from the renderer or UDP worker.
     private val inputPulse=object : Runnable {
         override fun run() {
-            if(!resumed) return
-            Trace.beginSection("DriveBench.input")
-            try {
-                val now=SystemClock.elapsedRealtimeNanos()
-                val sample=rotation
-                // A sensor transport gap suspends output without discarding the user's calibration.
-                if(engine.mode==DrivingMode.GYRO && sample!=null && now-sample.timestamp in 0..50_000_000L)
-                    engine.gyroSteering=gyro.sample(sample,now)
-                engine.gyroReady=gyro.calibrated
-                val connection=link.view
-                if(!connection.phase.hasIntent && !engine.paused)
-                    engine.setPaused(true)
-                if(connection.armGeneration!=armGeneration) engine.releaseAll()
-                armGeneration=connection.armGeneration
-                val sensorUs=(sample?.timestamp ?: 0L)/1000
-                val disabled=when {
-                    !window.decorView.hasWindowFocus() -> DisabledReason.WINDOW_FOCUS
-                    engine.paused -> DisabledReason.ENGINE_PAUSED
-                    engine.mode==DrivingMode.GYRO && !gyro.calibrated -> DisabledReason.GYRO_UNCALIBRATED
-                    else -> DisabledReason.NONE
-                }
-                link.publish(PhoneSnapshot(engine.output(),now/1000,
-                    if(engine.mode==DrivingMode.GYRO) sensorUs else pad.touchSourceUs(now/1000),sensorUs,
-                    engine.mode==DrivingMode.GYRO,disabled==DisabledReason.NONE,
-                    armGeneration,gyro.calibrated,disabled,connection.epoch))
-                pad.publishRenderState()
-            } finally { Trace.endSection() }
-            inputHandler.postDelayed(this,16)
+            if (!resumed) return
+            val entered = inputTimeUs()
+            val uptime = SystemClock.uptimeMillis()
+            val remaining = inputCadence.fallbackDelayMs(uptime)
+            link.freshness.main.mark(FreshnessMark.FALLBACK_ENTER, entered, fallbackDueUptimeMs, uptime, remaining)
+            if (remaining == 0L) publishInput(PublicationSource.FALLBACK)
+            val delay = if (remaining == 0L) InputPublicationCadence.FALLBACK_MS else remaining
+            val requested = inputTimeUs()
+            fallbackDueUptimeMs = SystemClock.uptimeMillis() + delay
+            inputHandler.postDelayed(this, delay)
+            recordFallbackRequest(requested)
         }
     }
-    private val readoutPulse=object : Runnable {
-        override fun run() {
-            if(!resumed) return
-            refreshReadout()
-            inputHandler.postDelayed(this,100)
+    private fun recordFallbackRequest(requested: Long) {
+        link.freshness.main.mark(FreshnessMark.FALLBACK_QUEUED, requested, fallbackDueUptimeMs)
+    }
+
+    private fun publishInput(source: PublicationSource, neutralControls: Boolean = controlCenter != null || connectionHub != null,
+                             render: Boolean = true): Controls? {
+        val publicationId = ++nextPublicationId
+        val history = link.freshness.main
+        history.mark(FreshnessMark.PUBLISH_START, inputTimeUs(), publicationId, source.ordinal.toLong(), engine.mode.ordinal.toLong())
+        var published = false
+        Trace.beginSection("DriveBench.input")
+        return try {
+            val sample = motionInput?.latest
+            val now = SystemClock.elapsedRealtimeNanos()
+            // Use the new sensor sample once. Re-evaluate a held sample at the existing
+            // interval so touch bursts cannot repeatedly advance the gyro filter.
+            if (engine.mode == DrivingMode.GYRO && sample != null &&
+                now - sample.timestamp in 0..50_000_000L &&
+                (sample !== lastGyroSample || now - lastGyroEvaluationNs >= InputPublicationCadence.FALLBACK_MS * 1_000_000)
+            ) {
+                engine.gyroSteering = gyro.sample(sample, now)
+                lastGyroSample = sample
+                lastGyroEvaluationNs = now
+            }
+            engine.gyroReady=gyro.calibrated
+            val connection = link.view
+            val nowUs = now / 1000
+            val sensorUs = (sample?.timestamp ?: 0L) / 1000
+            val touchUs = if (engine.mode == DrivingMode.TOUCH) pad.touchSourceUs(nowUs) else 0L
+            val snapshot = engine.inputForSession(
+                connection, nowUs, touchUs, sensorUs,
+                window.decorView.hasWindowFocus(), publicationId
+            )
+            if (latency.active != null && (snapshot?.enabled != true || neutralControls)) latency.clearTouch()
+            if (snapshot != null) {
+                link.publish(if (neutralControls) snapshot.copy(controls = Controls()) else snapshot)
+                history.mark(FreshnessMark.PUBLISH_VISIBLE, inputTimeUs(), publicationId, snapshot.producedUs,
+                    snapshot.armGeneration, snapshot.recoveryEpoch, snapshot.disabledReason.ordinal.toLong())
+                published = true
+            }
+            inputCadence.published(SystemClock.uptimeMillis())
+            if (render) pad.publishRenderState(snapshot?.controls ?: engine.output())
+            snapshot?.controls
+        } finally {
+            Trace.endSection()
+            history.mark(FreshnessMark.PUBLISH_END, inputTimeUs(), publicationId, if (published) 1 else 0)
         }
+    }
+    private val readoutSchedule = CockpitReadoutSchedule(::inputTimeUs, { task, delay -> inputHandler.postDelayed(task, delay) },
+        { inputHandler.removeCallbacks(it) }) { if (resumed) refreshReadout() }
+    private val resumeRefreshPending = java.util.concurrent.atomic.AtomicBoolean()
+    private val resumeRefresh = Runnable {
+        resumeRefreshPending.set(false)
+        if (resumed) refreshReadout()
+    }
+    private fun requestResumeRefresh() {
+        if (resumeRefreshPending.compareAndSet(false, true)) inputHandler.post(resumeRefresh)
     }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        link = PhoneLink(this)
-        engine.setPaused(true)
+        if (BuildConfig.FLIGHT_RECORDER) AndroidFlight.start(applicationContext)
+        link = PhoneLink(this, latency).apply {
+            udpRate = UdpRate.fromHz(prefs.getInt(UDP_RATE_PREFERENCE, UdpRate.BASELINE.hz))
+            resumeAvailabilityChanged = ::requestResumeRefresh
+        }
+        engine.bindConnection(link.view)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         manager = getSystemService(SENSOR_SERVICE) as SensorManager
         sensor = manager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: manager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        engine.travel = prefs.getFloat("travel", 76f)
-        gyro.fullTurnDegrees = prefs.getFloat("angle", 30f).toDouble()
-        gyro.inverted = prefs.getBoolean("invert", false)
+        engine.travel = prefs.getFloat("travel", DEFAULT_TRAVEL_DP.toFloat())
+        engine.pedalSettings = AdaptivePedalSettings.from(
+            prefs.getFloat("adaptive_pedal_travel_dp",120f),
+            prefs.getFloat("adaptive_pedal_crossover_dp",35f),
+            prefs.getFloat("adaptive_pedal_curve",1f))
+        engine.throttleDirection=throttleDirectionPreferences.load()
+        gyro.fullTurnDegrees = prefs.getFloat("angle", DEFAULT_GYRO_ANGLE.toFloat()).toDouble()
+        gyro.inverted = prefs.getBoolean("invert", DEFAULT_GYRO_INVERTED)
         buildInterface()
     }
 
     private fun buildInterface() {
+        val sideGutter = dp(6)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.rgb(16,25,34))
-            setPadding(dp(18), dp(4), dp(18), dp(6))
+            setPadding(sideGutter, 0, sideGutter, 0)
         }
-        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(label("DRIVEBENCH ${BuildConfig.VERSION_NAME}", 18f, Color.WHITE).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }, LinearLayout.LayoutParams(0, dp(42), 1f))
-        connectionLabel = label("LOCAL CONTROLS", 11f, Color.rgb(154,174,190))
-        header.addView(connectionLabel, LinearLayout.LayoutParams(0, dp(42), 1f))
-        connectionButton = button("Connect") { showConnection() }
-        header.addView(connectionButton, LinearLayout.LayoutParams(dp(100),dp(42)))
-        header.addView(button("Settings") { showSettings() }, LinearLayout.LayoutParams(dp(100), dp(42)))
-        root.addView(header)
-        val toolbar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        touchButton = button("Touch steering") { changeMode(DrivingMode.TOUCH) }
-        gyroButton = button("Gyro steering") { changeMode(DrivingMode.GYRO) }
-        centerButton = button("Center") {
-            link.stop(PauseCause.CENTER_CHANGED); if (link.view.connected) engine.setPaused(true)
-            engine.releaseAll()
-            val success = gyro.center(rotation, SystemClock.elapsedRealtimeNanos())
-            engine.gyroReady = success
-            if (success) centerButton.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            else Toast.makeText(this, "Hold still for a moment, then tap Center.", Toast.LENGTH_SHORT).show()
-            refreshReadout()
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
         }
-        stopButton = button("STOP") {
-            if (link.view.connected) {
-                if (!engine.paused) { link.stop(); engine.setPaused(true) }
-                else if (engine.mode == DrivingMode.GYRO && !gyro.calibrated) {
-                    Toast.makeText(this,"Tap Center at your comfortable grip first.",Toast.LENGTH_SHORT).show()
-                } else {
-                    engine.releaseAll()
-                    if (link.arm(engine.mode == DrivingMode.GYRO)) engine.setPaused(false)
-                    else Toast.makeText(this,"Waiting for the PC and Wi-Fi to be ready.",Toast.LENGTH_SHORT).show()
-                }
-            } else {
-                engine.setPaused(true)
-                Toast.makeText(this,link.view.reason,Toast.LENGTH_LONG).show()
-            }
-            pad.publishRenderState(); updateButtons(); refreshReadout()
+        connectionStatus = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        practiceLabel = label("", 12f, Color.rgb(181,198,212)).apply {
+            maxWidth = dp(112)
+            setPadding(0, 0, 0, dp(8))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
         }
-        for (view in listOf(touchButton, gyroButton, centerButton, stopButton)) {
-            toolbar.addView(view, LinearLayout.LayoutParams(0, dp(46), if (view == touchButton || view == gyroButton) 1.5f else 1f).apply {
-                marginEnd = dp(6)
+        connectionStatus.addView(practiceLabel)
+        header.addView(connectionStatus, LinearLayout.LayoutParams(-2, -1))
+        hudMessage = label("", 13f, Color.rgb(239,246,252)).apply {
+            typeface = if (Build.VERSION.SDK_INT >= 28) Typeface.create(Typeface.DEFAULT, 600, false)
+                else Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, dp(4), dp(8))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setAutoSizeTextTypeUniformWithConfiguration(11, 13, 1, TypedValue.COMPLEX_UNIT_SP)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
+        val messageRegion = FrameLayout(this).apply {
+            addView(hudMessage, FrameLayout.LayoutParams(-1, -1))
+        }
+        header.addView(messageRegion, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(4) })
+        headerActions = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(headerActions, LinearLayout.LayoutParams(-2, -1))
+        fun addAction(action: View, width: Int = dp(48)) {
+            headerActions.addView(action, LinearLayout.LayoutParams(width, dp(48)).apply {
+                marginStart = dp(4)
             })
         }
-        root.addView(toolbar)
-        pad = ControllerView(this, engine, { gyro.calibrated },
-            { cause -> link.stop(cause); engine.setPaused(true) },
-            { link.suspend(PauseCause.UI_DELAY) }).apply {
-            contentDescription = "Driving controls. Touch mode: left thumb drags to steer, right thumb slides up to accelerate or left to brake. Gyro mode: tilt to steer and slide each pedal upward."
+        connectionButton = button(getString(R.string.cockpit_connect)) { showConnection() }.apply {
+            minWidth = dp(48)
+            maxWidth = dp(112)
+            setSingleLine()
+            ellipsize = TextUtils.TruncateAt.END
+            compoundDrawablePadding = dp(5)
         }
-        root.addView(pad, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
-        readout = label("", 16f, Color.WHITE).apply { typeface = Typeface.MONOSPACE; gravity = Gravity.CENTER }
-        root.addView(readout, LinearLayout.LayoutParams(-1, dp(28)))
-        hint = label("", 12f, Color.rgb(170,190,200)).apply { gravity = Gravity.CENTER }
-        root.addView(hint, LinearLayout.LayoutParams(-1, dp(36)))
-        root.setOnApplyWindowInsetsListener { view, insets ->
-            if (Build.VERSION.SDK_INT >= 30) {
-                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.mandatorySystemGestures())
-                view.setPadding(dp(18)+safe.left, dp(4)+safe.top, dp(18)+safe.right, dp(6)+safe.bottom)
-            } else {
-                @Suppress("DEPRECATION")
-                view.setPadding(dp(18)+insets.systemWindowInsetLeft, dp(4)+insets.systemWindowInsetTop, dp(18)+insets.systemWindowInsetRight, dp(6)+insets.systemWindowInsetBottom)
-            }
+        addAction(connectionButton, ViewGroup.LayoutParams.WRAP_CONTENT)
+        centerButton = headerIconButton { centerGyro() }.apply {
+            setImageResource(R.drawable.ic_cockpit_center)
+            setHeaderActionLabel(R.string.cockpit_recenter)
+        }
+        stopButton = headerIconButton {
+            renderedDriveAction.dispatch(
+                stop = { link.stop(); engine.setPaused(true) },
+                resume = { session, epoch ->
+                    if (engine.mode != DrivingMode.GYRO || gyro.calibrated) {
+                        engine.releaseAll()
+                        if (link.arm(engine.mode == DrivingMode.GYRO, session, epoch)) engine.setPaused(false)
+                    }
+                })
+            pad.publishRenderState(); refreshReadout()
+        }
+        addAction(centerButton)
+        addAction(stopButton)
+        addAction(headerIconButton { showControlCenter() }.apply {
+            setImageResource(R.drawable.ic_cockpit_settings)
+            setHeaderActionLabel(R.string.control_center)
+        })
+        root.addView(header, LinearLayout.LayoutParams(-1, dp(48)))
+        pad = ControllerView(this, engine, { gyro.calibrated },
+            { cause ->
+                if (!cancelingSettingsTouches || cause != PauseCause.TOUCH_CANCELLED) {
+                    link.stop(cause)
+                    if (!link.view.offlinePractice) engine.setPaused(true)
+                }
+            },
+            link::suspendStaleTouch, latency,
+            freshness = link.freshness.touch,
+            onInputChanged = {
+                if (resumed && link.view.connected) publishInput(PublicationSource.TOUCH, render = false) else null
+            }).apply {
+            neutralHapticSettings=hapticPreferences.load()
+            setThrottleDirection(this@MainActivity.engine.throttleDirection)
+        }
+        root.addView(pad, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(2) })
+        val feedback = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.rgb(20,30,40))
+        }
+        fun percentage(): TextView = label("", 14f, Color.WHITE).apply {
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setSingleLine()
+            minHeight = dp(22)
+            feedback.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        steeringReadout = percentage()
+        throttleReadout = percentage()
+        brakeReadout = percentage()
+        root.addView(feedback, LinearLayout.LayoutParams(-1, -2))
+        cockpitRoot = root
+        cockpitHost = FrameLayout(this).apply { addView(root, FrameLayout.LayoutParams(-1, -1)) }
+        ViewCompat.setOnApplyWindowInsetsListener(cockpitHost) { _, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
+                WindowInsetsCompat.Type.systemGestures() or WindowInsetsCompat.Type.mandatorySystemGestures())
+            root.setPadding(safe.left + sideGutter, safe.top, safe.right + sideGutter, safe.bottom)
+            controlCenter?.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            connectionHub?.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             insets
         }
-        setContentView(root)
-        updateButtons(); refreshReadout()
+        setContentView(cockpitHost)
+        refreshReadout()
     }
 
     private fun changeMode(mode: DrivingMode) {
         link.stop(PauseCause.MODE_CHANGED); if (link.view.connected) engine.setPaused(true)
-        engine.setMode(mode); gyro.reset(); updateSensorSubscription(); updateButtons(); refreshReadout(); pad.publishRenderState()
+        engine.setMode(mode); gyro.reset(); updateSensorSubscription(); refreshReadout(); pad.publishRenderState()
     }
-    private fun updateButtons() {
-        fun style(button: Button, selected: Boolean, danger: Boolean = false) {
-            val key=(if(selected) 1 else 0) or (if(danger) 2 else 0)
-            if(buttonStyles[button]==key) return
-            buttonStyles[button]=key
-            val fill = if (danger) Color.rgb(129,49,57) else if (selected) Color.rgb(37,91,89) else Color.rgb(28,43,55)
-            button.background = GradientDrawable().apply { setColor(fill); cornerRadius = dp(12).toFloat() }
-            button.setTextColor(if (selected) Color.rgb(152,245,217) else Color.WHITE)
+    private fun centerGyro() {
+        pad.cancelNeutralHaptics()
+        link.stop(PauseCause.CENTER_CHANGED); if (link.view.connected) engine.setPaused(true)
+        engine.releaseAll()
+        lastGyroSample = null
+        val success = gyro.center(motionInput?.latest, SystemClock.elapsedRealtimeNanos())
+        engine.gyroReady = success
+        if (success) {
+            cockpitHud.centered(SystemClock.uptimeMillis())
+            centerButton.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         }
-        style(touchButton, engine.mode == DrivingMode.TOUCH)
-        style(gyroButton, engine.mode == DrivingMode.GYRO)
-        style(centerButton, false)
-        style(stopButton, false, !engine.paused)
-        val presentation=ConnectionPolicy.present(link.view,engine.paused,link.feedbackFresh)
-        setIfChanged(stopButton,presentation.action)
-        stopButton.isEnabled = presentation.enabled
-        stopButton.alpha = if(presentation.enabled) 1f else .45f
-        centerButton.isEnabled = engine.mode == DrivingMode.GYRO && sensor != null
-        centerButton.alpha = if (centerButton.isEnabled) 1f else .35f
+        else cockpitHud.centerFailed(SystemClock.uptimeMillis())
+        refreshReadout()
+    }
+    private fun headerSurface(fill: Int, border: Int, sideInset: Int = 0): Drawable {
+        val face = GradientDrawable().apply {
+            cornerRadius = dp(9).toFloat()
+            setColor(fill)
+            setStroke(dp(1), border)
+        }
+        // A 36 dp face sits near the safe top edge inside a full 48 dp target.
+        return InsetDrawable(RippleDrawable(ColorStateList.valueOf(0x24FFFFFF), face, null),
+            sideInset, dp(2), sideInset, dp(10))
+    }
+
+    private fun headerIconButton(click: () -> Unit) = ImageButton(this).apply {
+        background = headerSurface(0xFF192128.toInt(), 0xFF33434F.toInt(), dp(6))
+        setPadding(0, 0, 0, dp(8))
+        scaleType = ImageView.ScaleType.CENTER
+        setOnClickListener { click() }
+    }
+
+    private fun ImageButton.setHeaderActionLabel(label: Int) {
+        contentDescription = getString(label)
+        tooltipText = contentDescription
+    }
+
+    private var driveActionLabel = 0
+    private var renderedDriveAction = RenderedCockpitAction(CockpitAction.HIDDEN, 0, 0)
+    private fun showDriveAction(action: CockpitAction, presentation: ConnectionPolicy.Presentation,
+                                status: CockpitConnection, gyroReady: Boolean): Boolean {
+        val connected = action != CockpitAction.HIDDEN
+        val stopping = action == CockpitAction.STOP
+        val enabled = stopping || action == CockpitAction.RESUME
+        val label = when {
+            stopping -> R.string.cockpit_stop_driving
+            enabled -> R.string.cockpit_resume_driving
+            else -> R.string.cockpit_waiting_to_resume
+        }
+        val nextVisibility = if (connected) View.VISIBLE else View.GONE
+        val changed = stopButton.isEnabled != enabled || driveActionLabel != label || stopButton.visibility != nextVisibility
+        val before = renderedDriveAction
+        if (before.action != action || before.session != status.session || before.epoch != status.view.epoch)
+            renderedDriveAction = RenderedCockpitAction(action, status.session, status.view.epoch)
+        stopButton.apply {
+            if (BuildConfig.FLIGHT_RECORDER && changed) {
+                AndroidFlight.recorder.add(FlightKind.RESUME_UI, AndroidFlight.now(), status.session,
+                    status.view.epoch, a=when { stopping -> 1L; enabled -> 2L; else -> 3L },
+                    b=presentation.badge.ordinal.toLong(), c=status.view.phase.ordinal.toLong(), d=status.view.armGeneration,
+                    flags=(if(enabled) 1 else 0) or (if(connected) 2 else 0) or
+                        (if(status.feedbackFresh) 4 else 0) or (if(status.view.neutralConfirmed) 8 else 0) or
+                        (if(status.view.releaseConfirmed) 16 else 0),
+                    reason=if(!stopping && !gyroReady) FlightReason.GYRO else FlightReason.NONE)
+            }
+            if (tag != stopping) {
+                tag = stopping
+                setImageResource(if (stopping) R.drawable.ic_cockpit_pause else R.drawable.ic_cockpit_resume)
+                imageTintList = ColorStateList.valueOf(if (stopping) 0xFFF4A2AA.toInt() else 0xFF9DDBBE.toInt())
+            }
+            if (driveActionLabel != label) {
+                driveActionLabel = label
+                setHeaderActionLabel(label)
+            }
+            val nextAlpha = if (enabled) 1f else .45f
+            if (visibility != nextVisibility) visibility = nextVisibility
+            if (isEnabled != enabled) isEnabled = enabled
+            if (alpha != nextAlpha) alpha = nextAlpha
+        }
+        return changed
+    }
+
+    private fun style(button: Button, selected: Boolean) {
+        val key = if (selected) 1 else 0
+        if (button.tag == key) return
+        button.tag = key
+        val fill = if (selected) Color.rgb(37,91,89) else Color.rgb(28,43,55)
+        button.background = GradientDrawable().apply { setColor(fill); cornerRadius = dp(12).toFloat() }
+        button.setTextColor(if (selected) Color.rgb(152,245,217) else Color.WHITE)
+    }
+    private fun connectionBadgeLabel(badge: Badge) = getString(when (badge) {
+            Badge.OFFLINE, Badge.LINK_ISSUE -> R.string.cockpit_connect
+            Badge.CONNECTING -> R.string.cockpit_connecting
+            Badge.VERIFYING -> R.string.cockpit_verifying
+            Badge.AWAITING_PC -> R.string.cockpit_awaiting_pc
+            Badge.SYNCING -> R.string.cockpit_syncing
+            Badge.CONNECTED -> R.string.cockpit_connected
+            Badge.DRY_RUN -> R.string.cockpit_dry_run
+            Badge.RECOVERING -> R.string.cockpit_recovering
+            Badge.FEEDBACK_DELAYED -> R.string.cockpit_feedback_lag
+    })
+    private fun showConnectionBadge(badge: Badge) {
+        if (connectionButton.tag == badge) return
+        connectionButton.tag = badge
+        val label = connectionBadgeLabel(badge)
+        val primary = badge == Badge.OFFLINE || badge == Badge.LINK_ISSUE
+        val destination = if (primary) headerActions else connectionStatus
+        if (connectionButton.parent != destination) {
+            (connectionButton.parent as LinearLayout).removeView(connectionButton)
+            destination.addView(connectionButton, 0, LinearLayout.LayoutParams(-2, dp(48)).apply {
+                if (primary) marginStart = dp(4)
+            })
+        }
+        val healthy = badge == Badge.CONNECTED
+        val warning = badge == Badge.RECOVERING || badge == Badge.FEEDBACK_DELAYED
+        val (ink, fill, border) = when {
+            primary -> Triple(Color.rgb(162, 230, 211), Color.rgb(28, 53, 53), Color.rgb(65, 105, 102))
+            healthy -> Triple(Color.rgb(157, 218, 190), Color.rgb(23, 41, 39), Color.rgb(54, 80, 73))
+            warning -> Triple(Color.rgb(243, 196, 128), Color.rgb(45, 39, 32), Color.rgb(98, 81, 60))
+            else -> Triple(Color.rgb(189, 204, 215), Color.rgb(25, 38, 47), Color.rgb(57, 73, 86))
+        }
+        val icon = if (primary) {
+            requireNotNull(getDrawable(R.drawable.ic_cockpit_wifi)).mutate().apply {
+                setTint(ink)
+                setBounds(0, 0, intrinsicWidth, intrinsicHeight)
+            }
+        } else GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(ink)
+            setBounds(0, 0, dp(7), dp(7))
+        }
+        connectionButton.apply {
+            text = label
+            setTextColor(ink)
+            setCompoundDrawablesRelative(icon, null, null, null)
+            background = headerSurface(fill, border)
+            setPadding(dp(8), 0, dp(8), dp(8))
+            contentDescription = if (primary) null else getString(R.string.cockpit_connection_options, label)
+        }
+        val issue = badge == Badge.LINK_ISSUE
+        practiceLabel.text = getString(if (issue) R.string.cockpit_offline_link_issue else R.string.cockpit_offline_practice)
+        practiceLabel.setTextColor(if (issue) Color.rgb(243, 196, 128) else Color.rgb(181,198,212))
+        practiceLabel.visibility = if (primary) View.VISIBLE else View.GONE
     }
     private fun refreshReadout() {
-        val connection=link.view
-        val presentation=ConnectionPolicy.present(connection,engine.paused,link.feedbackFresh)
-        setIfChanged(connectionLabel,presentation.heading)
-        setIfChanged(connectionButton,if (connection.connected) "Connection" else if(link.canReconnect) "Reconnect" else "Connect")
-        updateButtons()
+        val status=link.cockpitConnection()
+        val connection=status.view
+        val paused = engine.paused || status.pausedForDisplay
+        val presentation=ConnectionPolicy.present(connection,paused,status.feedbackFresh,status.disconnecting)
+        connectionHub?.update(connection)
+        val badgeChanged = connectionButton.tag != presentation.badge
+        showConnectionBadge(presentation.badge)
+        refreshPanelConnection?.invoke(connection, presentation.badge)
+        val gyroMode = engine.mode == DrivingMode.GYRO
+        val sensorAvailable = sensor != null
+        val centerVisibility = if (gyroMode && sensorAvailable) View.VISIBLE else View.GONE
+        if (centerButton.visibility != centerVisibility) centerButton.visibility = centerVisibility
+        val gyroReady = !gyroMode || gyro.calibrated
+        val action = CockpitAction.select(status, presentation, gyroReady)
+        val actionChanged = showDriveAction(action, presentation, status, gyroReady)
         val output = engine.output()
-        val steer=(output.steering*100).roundToInt()
-        val value="STEER ${if(steer>=0) "+" else ""}$steer%     BRAKE ${(output.brake*100).roundToInt()}%     THROTTLE ${(output.throttle*100).roundToInt()}%"
-        if(value!=lastReadout) { readout.text=value;lastReadout=value }
-        val message = when {
-            !connection.connected -> presentation.message
-            connection.phase==DrivePhase.RECOVERING -> presentation.message
-            engine.paused && link.pauseReason!=null -> ConnectionPolicy.pauseMessage(link.pauseReason!!,presentation)
-            connection.connected && !connection.sync -> connection.reason
-            engine.mode == DrivingMode.GYRO && sensor == null -> "Motion sensor unavailable · Touch steering is ready."
-            engine.mode == DrivingMode.GYRO && !gyro.calibrated -> "Hold the phone comfortably and tap CENTER."
-            engine.paused -> presentation.message
-            engine.throttleNeedsNeutral() -> "Return the throttle thumb to its starting dot before accelerating again."
-            connection.connected -> if(connection.armed) "Driving over Wi-Fi · STOP clears all input" else connection.reason
-            else -> connection.reason
-        }
-        setIfChanged(hint,message)
+        val steer = (output.steering * 100).roundToInt()
+        setIfChanged(steeringReadout, "STEER ${if (steer >= 0) "+" else ""}$steer%")
+        setIfChanged(throttleReadout, "THROTTLE ${(output.throttle * 100).roundToInt()}%")
+        setIfChanged(brakeReadout, "BRAKE ${(output.brake * 100).roundToInt()}%")
+        val visible = controlCenter == null && connectionHub == null
+        val notice = cockpitHud.select(connection, presentation, paused, status.pauseReason,
+            gyroMode, sensorAvailable, gyro.calibrated, engine.throttleNeedsNeutral(),
+            SystemClock.uptimeMillis(), cockpitVisible = visible)
+        val text = notice?.text.orEmpty()
+        val textChanged = hudMessage.text != text
+        if (textChanged) hudMessage.text = text
+        val ink = if (notice?.warning == true) Color.rgb(243,196,128) else Color.rgb(239,246,252)
+        val inkChanged = hudMessage.currentTextColor != ink
+        if (inkChanged) hudMessage.setTextColor(ink)
+        val visibility = if (notice == null) View.GONE else View.VISIBLE
+        val visibilityChanged = hudMessage.visibility != visibility
+        if (visibilityChanged) hudMessage.visibility = visibility
+        if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.rendered(status, notice?.state ?: HudState.HIDDEN, action,
+            gyroReady, resumed, visible, badgeChanged || actionChanged || textChanged || inkChanged || visibilityChanged,
+            textChanged = textChanged)
+        if (resumed) readoutSchedule.schedule(if (action == CockpitAction.RESUME) status.evidence.resumeCutoffUs() else Long.MAX_VALUE)
     }
     private fun setIfChanged(view: TextView,value: String) { if(view.text!=value) view.text=value }
+    private var connectionHub: ConnectionHub? = null
+    private var hubBack: OnBackInvokedCallback? = null
     private fun showConnection() {
-        link.stop(PauseCause.CONNECTION_MENU); engine.setPaused(true)
-        val choices=if(link.canReconnect) arrayOf("Reconnect to this PC","Scan the PC pairing QR","Paste pairing text","Connection details","Disconnect")
-            else arrayOf("Scan the PC pairing QR","Paste pairing text","Connection details")
-        AlertDialog.Builder(this).setTitle("Connect to your PC").setItems(choices) { _,index ->
-            when(choices[index]) {
-                "Reconnect to this PC" -> link.reconnect()
-                "Scan the PC pairing QR" -> {
-                    @Suppress("DEPRECATION")
-                    startActivityForResult(Intent(this,PairScannerActivity::class.java),71)
-                }
-                "Paste pairing text" -> {
-                    val field=EditText(this).apply { hint="drivebench://pair?…"; setSingleLine(false) }
-                    AlertDialog.Builder(this).setTitle("Paste from your PC pairing window").setView(field)
-                        .setPositiveButton("Connect") { _,_ -> pair(field.text.toString()) }.setNegativeButton("Cancel",null).show()
-                }
-                "Disconnect" -> link.disconnect()
-                "Connection details" -> {
-                    val report=link.connectionReport()
-                    AlertDialog.Builder(this).setTitle("Connection details").setMessage(report)
-                        .setPositiveButton("Copy") { _,_ ->
-                            val clipboard=getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("DriveBench connection",report))
-                        }.setNegativeButton("Close",null).show()
-                }
+        if (connectionHub != null) return
+        controlCenter?.dismiss()
+        releaseTouchesForSettings()
+        val previous = cockpitRoot.importantForAccessibility
+        val focusability = cockpitRoot.descendantFocusability
+        val previousFocus = currentFocus
+        val hub = ConnectionHub(this, link, { pc -> beginConnection { link.reconnectDiscovered(pc) } }, { action ->
+            if (action == ConnectionMenuAction.SCAN || action == ConnectionMenuAction.PASTE) connectionHub?.dismiss()
+            runConnectionAction(action)
+        }, { value -> pair(value) })
+        connectionHub = hub
+        cockpitRoot.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        cockpitRoot.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        fun updatePadBounds() {
+            val x = cockpitRoot.left + pad.left
+            val y = cockpitRoot.top + pad.top
+            hub.setPadBounds(if (pad.width > 0 && pad.height > 0)
+                ConnectionSheetGeometry.Pads(x, y, x + pad.width) else null)
+        }
+        val padLayout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updatePadBounds() }
+        pad.addOnLayoutChangeListener(padLayout)
+        updatePadBounds()
+        hub.onDismiss = {
+            pad.removeOnLayoutChangeListener(padLayout)
+            cockpitHost.removeView(hub); connectionHub = null
+            cockpitRoot.importantForAccessibility = previous
+            cockpitRoot.descendantFocusability = focusability
+            previousFocus?.requestFocus()
+            if (Build.VERSION.SDK_INT >= 33) hubBack?.let(onBackInvokedDispatcher::unregisterOnBackInvokedCallback)
+            hubBack = null
+            refreshReadout()
+        }
+        val safe = ViewCompat.getRootWindowInsets(cockpitHost)?.getInsets(
+            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
+                WindowInsetsCompat.Type.systemGestures() or WindowInsetsCompat.Type.mandatorySystemGestures()
+        )
+        if (safe != null) hub.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+        cockpitHost.addView(hub, FrameLayout.LayoutParams(-1, -1))
+        if (Build.VERSION.SDK_INT >= 33) {
+            hubBack = OnBackInvokedCallback { hub.goBack() }.also {
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it)
             }
-        }.setNegativeButton("Cancel",null).show()
+        }
+        hub.update(link.view)
+    }
+    private fun runConnectionAction(action: ConnectionMenuAction) {
+        val connection = link.view
+        when (action) {
+            ConnectionMenuAction.RECONNECT -> beginConnection { link.reconnect() }
+            ConnectionMenuAction.ADDRESS -> {
+                if (!connection.offlinePractice || !link.canReconnect) return
+                val field = EditText(this).apply {
+                    setText(link.rememberedAddress)
+                    inputType = android.text.InputType.TYPE_CLASS_PHONE
+                    hint = "PC Wi-Fi IPv4 address"
+                }
+                val dialog = AlertDialog.Builder(this).setTitle(getString(R.string.connection_address)).setView(field)
+                    .setPositiveButton("Reconnect", null).setNegativeButton("Cancel", null).create()
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        try {
+                            beginConnection { link.reconnectAt(field.text.toString()) }
+                            dialog.dismiss()
+                        }
+                        catch (_: IllegalArgumentException) {
+                            field.error = "Enter the PC's local IPv4 address"
+                            refreshReadout()
+                        }
+                    }
+                }
+                dialog.show()
+            }
+            ConnectionMenuAction.FORGET -> {
+                if (!connection.offlinePractice) return
+                try { link.forgetPc() }
+                catch (_: Exception) {
+                    AlertDialog.Builder(this).setMessage("Could not remove saved PC securely. Please retry.")
+                        .setPositiveButton("OK", null).show()
+                }
+                refreshReadout()
+            }
+            ConnectionMenuAction.SCAN -> {
+                if (!connection.offlinePractice) return
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(this,PairScannerActivity::class.java),71)
+            }
+            ConnectionMenuAction.PASTE -> {
+                if (!connection.offlinePractice) return
+                val field=EditText(this).apply { hint="drivebench://pair?…"; setSingleLine(false) }
+                AlertDialog.Builder(this).setTitle("Paste from your PC pairing window").setView(field)
+                    .setPositiveButton("Connect") { _,_ -> pair(field.text.toString()) }.setNegativeButton("Cancel",null).show()
+            }
+            ConnectionMenuAction.DISCONNECT, ConnectionMenuAction.CANCEL -> {
+                link.disconnectAfterRelease()
+                refreshReadout()
+            }
+            ConnectionMenuAction.DETAILS -> showConnectionReport(R.string.connection_details)
+        }
+    }
+    private fun showConnectionReport(title: Int) {
+        val report=link.connectionReport(engine.contactResets)
+        fun copyReport() {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("DriveBench connection", report))
+        }
+        val panel = controlCenter
+        if (panel == null) {
+            val dialog = AlertDialog.Builder(this).setTitle(title).setMessage(report)
+                .setPositiveButton(R.string.control_center_copy) { _, _ -> copyReport() }
+            if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER)
+                dialog.setNeutralButton("Export Diagnostics") { _, _ -> AndroidFlight.share(this) }
+            dialog.setNegativeButton("Close", null).show()
+        } else {
+            val export: (() -> Unit)? = if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER) ({ AndroidFlight.share(this) }) else null
+            panel.showReport(getString(title), report, ::copyReport, export)
+        }
     }
     private fun pair(text: String) {
-        try { engine.setPaused(true); link.connect(PairInfo.parse(text)) }
-        catch (_: Exception) { Toast.makeText(this,"That is not a valid DriveBench pairing QR/text.",Toast.LENGTH_LONG).show() }
+        try {
+            val info = PairInfo.parse(text)
+            beginConnection { link.connect(info) }
+        }
+        catch (_: Exception) {
+            cockpitHud.pairingRejected(SystemClock.uptimeMillis())
+            refreshReadout()
+        }
+    }
+    private fun beginConnection(connect: () -> Unit) {
+        if (!link.view.offlinePractice) return
+        pad.cancelNeutralHaptics()
+        engine.setPaused(true)
+        engine.gyroSteering = 0f
+        engine.gyroReady = false
+        gyro.reset()
+        motionInput?.latest = null
+        connect()
+        pad.publishRenderState()
+        refreshReadout()
     }
     @Deprecated("Activity result bridge for the isolated scanner")
     override fun onActivityResult(requestCode: Int,resultCode: Int,data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode==71 && resultCode==RESULT_OK) data?.getStringExtra("pairing")?.let { pair(it) }
+        if (requestCode == 72 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val run = stoppedLatency ?: return
+            Thread({
+                val saved = runCatching {
+                    checkNotNull(contentResolver.openOutputStream(uri)).bufferedWriter().use(run::write)
+                }.isSuccess
+                runOnUiThread {
+                    Toast.makeText(this, if (saved) R.string.latency_saved else R.string.latency_save_failed,
+                        Toast.LENGTH_SHORT).show()
+                }
+            }, "DriveBenchLatencyExport").start()
+        }
     }
-    private fun showSettings() {
-        link.stop(PauseCause.SETTINGS); if (link.view.connected) engine.setPaused(true)
-        engine.releaseAll()
-        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22),dp(8),dp(22),dp(8)) }
-        fun slider(title: String, minimum: Int, maximum: Int, current: Int, unit: String, update: (Int) -> Unit) {
-            val titleView = label("$title: $current$unit", 16f, Color.WHITE)
-            panel.addView(titleView)
-            panel.addView(SeekBar(this).apply {
-                max = maximum-minimum; progress = current-minimum
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(seek: SeekBar?, progress: Int, fromUser: Boolean) {
-                        val value = progress+minimum; titleView.text = "$title: $value$unit"; update(value)
+    @Suppress("DEPRECATION") // Native document picker through the existing Activity result bridge.
+    private fun exportLatency() {
+        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/csv"
+            putExtra(Intent.EXTRA_TITLE, "drivebench-latency-android.csv")
+        }, 72)
+    }
+    private fun showControlCenter() {
+        if (controlCenter != null) return
+        releaseTouchesForSettings()
+
+        var afterClose: (() -> Unit)? = null
+        fun closeThen(action: () -> Unit) {
+            afterClose = action
+            controlCenter?.dismiss()
+        }
+
+        var closeHapticSettings: (() -> Unit)? = null
+        var showPedalMode: (() -> Unit)? = null
+        var steeringTravel: LinearLayout? = null
+        var gyroPedalTravel: LinearLayout? = null
+        val travel = lazy(LazyThreadSafetyMode.NONE) {
+            settingSlider(getString(R.string.control_center_travel_distance),40,120,engine.travel.toInt()," dp", DEFAULT_TRAVEL_DP) {
+                engine.travel=it.toFloat()
+            }
+        }
+        fun placeTravel() {
+            steeringTravel?.visibility = if (engine.mode == DrivingMode.TOUCH) View.VISIBLE else View.GONE
+            val target = if (engine.mode == DrivingMode.TOUCH) steeringTravel else gyroPedalTravel
+            if (target == null && !travel.isInitialized()) return
+            val slider = travel.value
+            if (slider.parent != target) {
+                (slider.parent as? LinearLayout)?.removeView(slider)
+                target?.addView(slider)
+            }
+        }
+
+        val context = this@MainActivity
+        fun buildControls(controls: LinearLayout) = sequence<Unit> {
+            val modes = settingsOptions(
+                getString(R.string.control_center_touch_steering),
+                getString(R.string.control_center_gyro_steering)
+            )
+            var calibration: LinearLayout? = null
+            var styleGyro: (() -> Unit)? = null
+            val modeValues = listOf(DrivingMode.TOUCH, DrivingMode.GYRO)
+            modes.check(modes.getChildAt(modeValues.indexOf(engine.mode)).id)
+            modeValues.forEachIndexed { index, mode ->
+                modes.getChildAt(index).setOnClickListener {
+                    changeMode(mode)
+                    calibration?.visibility = if (engine.mode == DrivingMode.TOUCH) View.GONE else View.VISIBLE
+                    styleGyro?.invoke()
+                    showPedalMode?.invoke()
+                    placeTravel()
+                }
+            }
+            val steeringMode = settingsGroup(controls, R.string.control_center_steering_mode)
+            steeringMode.addView(modes)
+            yield(Unit)
+
+            steeringTravel = settingsGroup(controls, R.string.control_center_steering_travel).apply {
+                addReset { travel.value.reset() }
+            }
+            placeTravel()
+            val gyroTuning = settingsGroup(controls, R.string.control_center_gyro_tuning)
+            val fullTurn = settingSlider("Gyro full turn", 15, 60, gyro.fullTurnDegrees.toInt(), "°", DEFAULT_GYRO_ANGLE) {
+                gyro.fullTurnDegrees = it.toDouble()
+            }
+            gyroTuning.addView(fullTurn)
+            styleGyro = {
+                val touch = engine.mode == DrivingMode.TOUCH
+                gyroTuning.deemphasize(touch)
+                fullTurn.deemphasize(touch)
+            }
+            styleGyro?.invoke()
+            yield(Unit)
+
+            val invertGyro = Switch(context).apply {
+                text = "Invert gyro steering"
+                isChecked = gyro.inverted
+                ControlCenterStyle.toggle(this)
+                setOnCheckedChangeListener { _, checked -> gyro.inverted=checked }
+            }
+            gyroTuning.addView(invertGyro)
+            gyroTuning.addReset {
+                fullTurn.reset()
+                invertGyro.isChecked = DEFAULT_GYRO_INVERTED
+            }
+            calibration = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = if (engine.mode == DrivingMode.TOUCH) View.GONE else View.VISIBLE
+                addView(settingsNote(if (sensor == null) R.string.control_center_center_unavailable
+                    else R.string.control_center_center_hint))
+                addView(ControlCenterStyle.button(context, getString(R.string.control_center_center)) {
+                    closeThen { centerGyro() }
+                }.apply { isEnabled = sensor != null }, settingsActionLayout())
+            }.also { gyroTuning.addView(it) }
+            steeringMode.addView(settingsNote(R.string.control_center_steering_help))
+        }
+
+        fun buildPedals(pedals: LinearLayout) = sequence<Unit> {
+            val gyroPedals = settingsGroup(pedals, R.string.control_center_gyro_pedal_travel)
+            gyroPedals.addView(settingsNote(R.string.control_center_gyro_pedals))
+            gyroPedals.addReset { travel.value.reset() }
+            gyroPedalTravel = gyroPedals
+            val adaptive = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            pedals.addView(adaptive)
+            showPedalMode = {
+                val touch = engine.mode == DrivingMode.TOUCH
+                adaptive.visibility = if (touch) View.VISIBLE else View.GONE
+                gyroPedals.visibility = if (touch) View.GONE else View.VISIBLE
+            }
+            showPedalMode?.invoke()
+            placeTravel()
+            var diagram: PedalGestureDiagram? = null
+            var directionHint: TextView? = null
+            val acceleration = settingsGroup(adaptive, R.string.throttle_direction_title)
+            addThrottleDirectionSetting(acceleration) { direction ->
+                diagram?.direction = direction
+                directionHint?.setText(pedalDirectionHint(direction))
+            }
+            yield(Unit)
+
+            val pedalCalibration = settingsGroup(adaptive, R.string.control_center_pedal_calibration)
+            val defaults = AdaptivePedalSettings()
+            val pedalTravel = settingSlider("Pedal travel",70,170,engine.pedalSettings.travelDp.toInt()," dp", defaults.travelDp.toInt()) {
+                engine.pedalSettings=engine.pedalSettings.copy(travelDp=it.toFloat())
+            }
+            pedalCalibration.addView(pedalTravel)
+            pedalCalibration.addView(ControlCenterStyle.divider(context), LinearLayout.LayoutParams(-1, dp(1)))
+            val brakeCrossover = settingSlider("Brake crossover",15,65,engine.pedalSettings.crossoverDp.toInt()," dp", defaults.crossoverDp.toInt()) {
+                engine.pedalSettings=engine.pedalSettings.copy(crossoverDp=it.toFloat())
+            }
+            pedalCalibration.addView(brakeCrossover)
+            yield(Unit)
+
+            pedalCalibration.addView(ControlCenterStyle.divider(context), LinearLayout.LayoutParams(-1, dp(1)))
+            val pedalResponse = settingSlider("Pedal response",10,20,(engine.pedalSettings.exponent*10).roundToInt(),"",
+                (defaults.exponent * 10).roundToInt(), format={ "%.1f×".format(it/10f) }) {
+                engine.pedalSettings=engine.pedalSettings.copy(exponent=it/10f)
+            }
+            pedalCalibration.addView(pedalResponse)
+            pedalCalibration.addReset {
+                pedalTravel.reset()
+                brakeCrossover.reset()
+                pedalResponse.reset()
+            }
+            yield(Unit)
+
+            val gesture = settingsGroup(adaptive, R.string.control_center_pedal_gesture)
+            val gestureDiagram = PedalGestureDiagram(context).apply { direction = engine.throttleDirection }
+            diagram = gestureDiagram
+            val instructions = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                directionHint = settingsNote(pedalDirectionHint(engine.throttleDirection)).also { addView(it) }
+                addView(settingsNote(R.string.control_center_pedal_crossover_help))
+            }
+            gesture.addView(ControlCenterPair(context, gestureDiagram, instructions, firstWidthDp = 110))
+            yield(Unit)
+
+            val vibration = ControlCenterGroup(context, getString(R.string.control_center_pedal_haptics))
+            closeHapticSettings = addNeutralHapticSettings(vibration)
+            pedals.addView(vibration, settingsGroupLayout())
+        }
+
+        fun buildConnection(connection: LinearLayout) = sequence<Unit> {
+            val linkPanel = settingsGroup(connection, R.string.control_center_connection_status)
+            val connectionStatus = ControlCenterStyle.label(context, "")
+            val connectionReason = ControlCenterStyle.note(context, "")
+            linkPanel.addView(connectionStatus)
+            linkPanel.addView(connectionReason)
+            val nearbyPanel = settingsGroup(connection, R.string.discovery_title)
+            val nearby = PcDiscoveryView(context, link) { pc ->
+                if (link.view.offlinePractice) closeThen { beginConnection { link.reconnectDiscovered(pc) } }
+            }.apply { available = link.view.offlinePractice }
+            nearbyPanel.addView(nearby)
+            yield(Unit)
+            val pairingPanel = settingsGroup(connection, R.string.control_center_pair_pc)
+            val actionButtons = mutableMapOf<ConnectionMenuAction, Button>()
+            val refresh: (LinkView, Badge) -> Unit = { view, badge ->
+                val status = when (badge) {
+                    Badge.OFFLINE -> getString(R.string.cockpit_offline_practice)
+                    Badge.LINK_ISSUE -> getString(R.string.cockpit_offline_link_issue)
+                    else -> connectionBadgeLabel(badge)
+                }
+                setIfChanged(connectionStatus, status)
+                setIfChanged(connectionReason, view.reason)
+                nearby.available = view.offlinePractice
+                nearbyPanel.visibility = if (view.offlinePractice) View.VISIBLE else View.GONE
+                val available = ConnectionMenuAction.available(view, link.canReconnect)
+                pairingPanel.visibility = if (ConnectionMenuAction.SCAN in available) View.VISIBLE else View.GONE
+                actionButtons.forEach { (action, button) ->
+                    button.visibility = if (action in available) View.VISIBLE else View.GONE
+                }
+            }
+            fun refreshConnection() {
+                val status = link.cockpitConnection()
+                refresh(status.view, ConnectionPolicy.present(
+                    status.view, engine.paused, status.feedbackFresh, status.disconnecting
+                ).badge)
+            }
+            refreshPanelConnection = refresh
+            refreshConnection()
+            yield(Unit)
+
+            for (actions in ConnectionMenuAction.entries.chunked(2)) {
+                for (action in actions) {
+                    val button = ControlCenterStyle.button(context, getString(action.label),
+                        primary = action == ConnectionMenuAction.SCAN) {
+                        if (action in ConnectionMenuAction.available(link.view, link.canReconnect)) {
+                            when (action) {
+                                ConnectionMenuAction.RECONNECT, ConnectionMenuAction.SCAN, ConnectionMenuAction.PASTE,
+                                ConnectionMenuAction.ADDRESS, ConnectionMenuAction.FORGET ->
+                                    closeThen { runConnectionAction(action) }
+                                else -> runConnectionAction(action)
+                            }
+                        }
                     }
-                    override fun onStartTrackingTouch(seek: SeekBar?) {}
-                    override fun onStopTrackingTouch(seek: SeekBar?) {}
-                })
+                    actionButtons[action] = button
+                    when (action) {
+                        ConnectionMenuAction.RECONNECT, ConnectionMenuAction.ADDRESS, ConnectionMenuAction.FORGET ->
+                            pairingPanel.addView(button, settingsActionLayout())
+                        ConnectionMenuAction.SCAN -> Unit // Scan and Paste attach together as one adaptive row.
+                        ConnectionMenuAction.PASTE -> pairingPanel.addView(ControlCenterPair(context,
+                            actionButtons.getValue(ConnectionMenuAction.SCAN), button))
+                        else -> linkPanel.addView(button, settingsActionLayout())
+                    }
+                }
+                refreshConnection()
+                yield(Unit)
+            }
+        }
+
+        fun buildAdvanced(advanced: LinearLayout) = sequence<Unit> {
+            val diagnostics = settingsGroup(advanced, R.string.control_center_diagnostics)
+            diagnostics.addView(settingsNote(R.string.control_center_diagnostics_description))
+            diagnostics.addView(ControlCenterStyle.button(context, getString(R.string.control_center_report)) {
+                showConnectionReport(R.string.control_center_report)
+            }, settingsActionLayout())
+            yield(Unit)
+
+            lateinit var captureButton: Button
+            val exportButton = ControlCenterStyle.button(context, getString(R.string.latency_export)) { exportLatency() }
+            fun refreshLatencyButtons() {
+                captureButton.setText(if (latency.active == null) R.string.latency_start else R.string.latency_stop)
+                exportButton.isEnabled = stoppedLatency != null && latency.active == null
+            }
+            captureButton = ControlCenterStyle.button(context, getString(R.string.latency_start), primary = true) {
+                if (latency.active == null) latency.start() else stoppedLatency = latency.stop()
+                refreshLatencyButtons()
+            }
+            refreshLatencyButtons()
+            val capturePanel = settingsGroup(advanced, R.string.control_center_latency)
+            capturePanel.addView(ControlCenterPair(context, captureButton, exportButton))
+            yield(Unit)
+
+            addUdpRateSettings(settingsGroup(advanced, R.string.udp_rate_title, experimental = true))
+            yield(Unit)
+
+            val about = settingsGroup(advanced, R.string.control_center_about)
+            about.deemphasize(true)
+            about.addView(ControlCenterStyle.label(context, getString(R.string.control_center_version, BuildConfig.VERSION_NAME)))
+            about.addView(settingsNote(R.string.control_center_about_description))
+        }
+
+        val panel = ControlCenterPanel(this, listOf(
+            ControlCenterPanel.Section(R.string.control_center_controls, R.string.control_center_controls,
+                R.drawable.ic_settings_controls, ::buildControls),
+            ControlCenterPanel.Section(R.string.control_center_pedals, R.string.control_center_pedals,
+                R.drawable.ic_settings_pedals, ::buildPedals),
+            ControlCenterPanel.Section(R.string.control_center_connection, R.string.control_center_connection,
+                R.drawable.ic_settings_connection, ::buildConnection),
+            ControlCenterPanel.Section(R.string.control_center_advanced, R.string.control_center_advanced_short,
+                R.drawable.ic_settings_diagnostics, ::buildAdvanced)
+        ))
+        val previousFocus = currentFocus
+        val previousAccessibility = cockpitRoot.importantForAccessibility
+        val previousFocusability = cockpitRoot.descendantFocusability
+        controlCenter = panel
+        cockpitRoot.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        cockpitRoot.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        previousFocus?.clearFocus()
+        panel.onDismiss = {
+            if (Build.VERSION.SDK_INT >= 33) {
+                settingsBackCallback?.let(onBackInvokedDispatcher::unregisterOnBackInvokedCallback)
+                settingsBackCallback = null
+            }
+            cockpitHost.removeView(panel)
+            cockpitRoot.importantForAccessibility = previousAccessibility
+            cockpitRoot.descendantFocusability = previousFocusability
+            previousFocus?.requestFocus()
+            closeHapticSettings?.invoke() ?: pad.cancelNeutralHaptics()
+            prefs.edit().putFloat("travel",engine.travel).putFloat("angle",gyro.fullTurnDegrees.toFloat()).putBoolean("invert",gyro.inverted)
+                .putFloat("adaptive_pedal_travel_dp",engine.pedalSettings.travelDp)
+                .putFloat("adaptive_pedal_crossover_dp",engine.pedalSettings.crossoverDp)
+                .putFloat("adaptive_pedal_curve",engine.pedalSettings.exponent).apply()
+            refreshPanelConnection = null
+            controlCenter = null
+            refreshReadout()
+            pad.publishRenderState()
+            if (resumed && !isFinishing && !isDestroyed) afterClose?.invoke()
+        }
+        val gutter = dp(6)
+        panel.setPadding((cockpitRoot.paddingLeft - gutter).coerceAtLeast(0), cockpitRoot.paddingTop,
+            (cockpitRoot.paddingRight - gutter).coerceAtLeast(0), cockpitRoot.paddingBottom)
+        cockpitHost.addView(panel, FrameLayout.LayoutParams(-1, -1))
+        if (Build.VERSION.SDK_INT >= 33) {
+            val back = OnBackInvokedCallback { panel.goBack() }
+            settingsBackCallback = back
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
+        }
+        refreshReadout()
+        panel.enter()
+    }
+
+    private fun releaseTouchesForSettings() {
+        pad.cancelNeutralHaptics()
+        engine.releaseAll("Control Center opened")
+        // Clear Android's existing touch targets before the modal takes over.
+        val now = SystemClock.uptimeMillis()
+        val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+        cancelingSettingsTouches = true
+        try {
+            super.dispatchTouchEvent(cancel)
+        } finally {
+            cancel.recycle()
+            cancelingSettingsTouches = false
+        }
+        if (resumed) publishInput(PublicationSource.SETTINGS, neutralControls = true) else pad.publishRenderState()
+    }
+
+    private fun stopForFocusLoss() {
+        if (!resumed) return
+        link.stop(PauseCause.FOCUS_LOST)
+        if (link.view.connected) engine.setPaused(true)
+        engine.releaseAll()
+        engine.gyroSteering = 0f
+        engine.gyroReady = false
+        gyro.reset()
+    }
+
+    private fun settingsGroupLayout() = LinearLayout.LayoutParams(-1, -2).apply {
+        bottomMargin = dp(ControlCenterStyle.GROUP_GAP)
+    }
+
+    private fun settingsGroup(parent: LinearLayout, title: Int, experimental: Boolean = false) =
+        ControlCenterGroup(this, getString(title), experimental).also { parent.addView(it, settingsGroupLayout()) }
+
+    private fun settingsNote(title: Int) = ControlCenterStyle.note(this, getString(title))
+
+    private fun settingsActionLayout() = LinearLayout.LayoutParams(-2, -2)
+
+    private fun settingsOptions(vararg titles: String) = ControlCenterOptions(this, titles)
+
+    private fun settingSlider(title: String, minimum: Int, maximum: Int, current: Int, unit: String,
+                              default: Int, format: ((Int) -> String)? = null, update: (Int) -> Unit): ControlCenterSliderRow {
+        fun display(value: Int) = format?.invoke(value) ?: "$value$unit"
+        val readout = ControlCenterStyle.value(this, display(current)).apply {
+            background = ControlCenterStyle.shape(this@MainActivity, ControlCenterStyle.inset,
+                ControlCenterStyle.CONTROL_RADIUS, ControlCenterStyle.line)
+            setPaddingRelative(dp(7), dp(3), dp(7), dp(3))
+            minimumWidth = maxOf(dp(76), kotlin.math.ceil(maxOf(paint.measureText(display(minimum)),
+                paint.measureText(display(maximum)))).toInt() + paddingStart + paddingEnd)
+        }
+        fun applyValue(value: Int) {
+            readout.text = display(value)
+            update(value)
+        }
+        val track = SeekBar(this).apply {
+            contentDescription = title
+            ControlCenterStyle.slider(this)
+            max = maximum-minimum; progress = current-minimum
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seek: SeekBar?, progress: Int, fromUser: Boolean) {
+                    applyValue(progress + minimum)
+                }
+                override fun onStartTrackingTouch(seek: SeekBar?) {}
+                override fun onStopTrackingTouch(seek: SeekBar?) {}
             })
         }
-        slider("Thumb travel", 40,120,engine.travel.toInt()," dp") { engine.travel=it.toFloat() }
-        slider("Gyro full turn",15,60,gyro.fullTurnDegrees.toInt(),"°") { gyro.fullTurnDegrees=it.toDouble() }
-        panel.addView(Switch(this).apply {
-            text="Invert gyro steering"; isChecked=gyro.inverted
-            setOnCheckedChangeListener { _, checked -> gyro.inverted=checked }
+        return ControlCenterSliderRow(this, ControlCenterStyle.label(this, title), readout, track) {
+            val position = default - minimum
+            // A saved fractional value can round to the default thumb position.
+            if (track.progress == position) applyValue(default) else track.progress = position
+        }
+    }
+
+    private fun pedalDirectionHint(direction: ThrottleDirection) =
+        if (direction == ThrottleDirection.UP) R.string.control_center_pedal_up_help
+        else R.string.control_center_pedal_down_help
+
+    private fun addThrottleDirectionSetting(panel: LinearLayout, onChange: (ThrottleDirection) -> Unit) {
+        val directions = listOf(ThrottleDirection.UP, ThrottleDirection.DOWN)
+        val group = settingsOptions(getString(R.string.throttle_direction_up), getString(R.string.throttle_direction_down))
+        group.check(group.getChildAt(directions.indexOf(engine.throttleDirection)).id)
+        // Select the stored value before installing the listener.
+        group.setOnCheckedChangeListener { choices, id ->
+            val direction = directions.getOrNull(choices.indexOfChild(choices.findViewById(id)))
+            if (direction != null && engine.throttleDirection != direction) {
+                pad.setThrottleDirection(direction)
+                throttleDirectionPreferences.save(direction)
+                onChange(direction)
+            }
+        }
+        panel.addView(group)
+        panel.addView(settingsNote(R.string.throttle_direction_hint))
+    }
+
+    private fun addUdpRateSettings(panel: LinearLayout) {
+        panel.addView(settingsNote(R.string.udp_rate_hint))
+        val rates = UdpRate.entries
+        val choices = settingsOptions(*rates.map { rate ->
+            if (rate == UdpRate.BASELINE) getString(R.string.udp_rate_default, rate.hz)
+            else getString(R.string.udp_rate_option, rate.hz)
+        }.toTypedArray())
+        choices.check(choices.getChildAt(rates.indexOf(link.udpRate)).id)
+        rates.forEachIndexed { index, rate ->
+            choices.getChildAt(index).setOnClickListener {
+                link.udpRate = rate
+                prefs.edit { putInt(UDP_RATE_PREFERENCE,rate.hz) }
+            }
+        }
+        panel.addView(choices)
+    }
+
+    /** All changes save immediately. Build haptic controls in small groups before attaching them. */
+    private suspend fun SequenceScope<Unit>.addNeutralHapticSettings(panel: ControlCenterGroup): () -> Unit {
+        var open=true
+        val context = this@MainActivity
+        val capabilities = settingsNote(R.string.haptic_checking)
+        val intensityTitle = ControlCenterStyle.heading(context, getString(R.string.haptic_intensity))
+        val intensityGroup = settingsOptions(getString(R.string.haptic_light), getString(R.string.haptic_medium),
+            getString(R.string.haptic_strong))
+        val choices = listOf(HapticIntensity.LIGHT, HapticIntensity.MEDIUM, HapticIntensity.STRONG).mapIndexed { index, value ->
+            intensityGroup.getChildAt(index) to value
+        }
+        intensityGroup.check(choices.first { it.second==pad.neutralHapticSettings.intensity }.first.id)
+        yield(Unit)
+        val durationTitle = ControlCenterStyle.label(context, "")
+        fun updateDurationTitle() {
+            durationTitle.text=getString(R.string.haptic_duration,pad.neutralHapticSettings.durationMs)
+        }
+        updateDurationTitle()
+        val duration=SeekBar(context).apply {
+            ControlCenterStyle.slider(this)
+            max=(NeutralHapticSettings.MAX_DURATION_MS-NeutralHapticSettings.MIN_DURATION_MS)/NeutralHapticSettings.STEP_MS
+            progress=(pad.neutralHapticSettings.durationMs-NeutralHapticSettings.MIN_DURATION_MS)/NeutralHapticSettings.STEP_MS
+            contentDescription=getString(R.string.haptic_duration_accessibility)
+        }
+        val vibrationStatus = ControlCenterStyle.note(context, pad.neutralVibrationStatus).apply { setTextIsSelectable(true) }
+        fun completed() { if(open) vibrationStatus.text=pad.neutralVibrationStatus }
+        val testVibration=ControlCenterStyle.button(context, getString(R.string.test_pedal_vibration)) {
+            vibrationStatus.text=getString(R.string.vibration_test_pending,pad.neutralVibrationStatus)
+            pad.testNeutralVibration { completed() }
+        }
+        yield(Unit)
+        fun updateAvailability() {
+            val hardware=pad.neutralVibrationCapabilities
+            val enabled=pad.neutralHapticSettings.enabled && hardware.available
+            capabilities.text=getString(when {
+                !hardware.ready -> R.string.haptic_checking
+                !hardware.available -> R.string.haptic_unavailable
+                !hardware.amplitudeControl -> R.string.haptic_default_intensity
+                else -> R.string.haptic_amplitude_supported
+            })
+            val intensityVisible=hardware.ready && hardware.available && hardware.amplitudeControl
+            intensityTitle.visibility=if(intensityVisible) View.VISIBLE else View.GONE
+            intensityGroup.visibility=intensityTitle.visibility
+            choices.forEach { it.first.isEnabled=enabled && hardware.amplitudeControl }
+            duration.isEnabled=enabled;durationTitle.isEnabled=enabled;testVibration.isEnabled=enabled
+        }
+        fun changed(value: NeutralHapticSettings) {
+            if(!open || value==pad.neutralHapticSettings) return
+            pad.neutralHapticSettings=value
+            hapticPreferences.save(value)
+            updateAvailability();updateDurationTitle();completed()
+            if(value.enabled) pad.previewNeutralVibration { completed() }
+        }
+        val vibration = Switch(context).apply {
+            ControlCenterStyle.toggle(this)
+            text=getString(R.string.pedal_vibration_label);isChecked=pad.neutralHapticSettings.enabled
+            setOnCheckedChangeListener { _,enabled -> changed(pad.neutralHapticSettings.copy(enabled=enabled)) }
+        }
+        panel.addView(vibration)
+        panel.addView(settingsNote(R.string.pedal_vibration_description))
+        panel.addView(capabilities);panel.addView(intensityTitle);panel.addView(intensityGroup)
+        panel.addView(durationTitle);panel.addView(duration)
+        panel.addView(settingsNote(R.string.haptic_duration_hint))
+        panel.addView(testVibration, settingsActionLayout());panel.addView(vibrationStatus)
+        intensityGroup.setOnCheckedChangeListener { _,id ->
+            choices.firstOrNull { it.first.id==id }?.let { changed(pad.neutralHapticSettings.copy(intensity=it.second)) }
+        }
+        duration.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seek: SeekBar?,progress: Int,fromUser: Boolean) {
+                if(fromUser) changed(pad.neutralHapticSettings.copy(durationMs=NeutralHapticSettings.MIN_DURATION_MS+progress*NeutralHapticSettings.STEP_MS))
+            }
+            override fun onStartTrackingTouch(seek: SeekBar?) {}
+            override fun onStopTrackingTouch(seek: SeekBar?) {}
         })
-        panel.addView(label("Touch: drag the left pad sideways. On the right, slide UP for throttle or INWARD for brake.\n\nGyro: tap Center at your natural grip angle, then turn the phone like a wheel. Slide the left pad UP to brake, the right pad UP to accelerate.\n\nBraking cancels held throttle. Return the throttle thumb to its starting dot to re-enable it.",14f,Color.LTGRAY))
-        AlertDialog.Builder(this).setTitle("Your controls").setView(ScrollView(this).apply { addView(panel) })
-            .setPositiveButton("Done") { _,_ ->
-                prefs.edit().putFloat("travel",engine.travel).putFloat("angle",gyro.fullTurnDegrees.toFloat()).putBoolean("invert",gyro.inverted).apply()
-                engine.releaseAll(); gyro.reset(); refreshReadout()
-            }.show()
+        panel.addReset {
+            val defaults = NeutralHapticSettings()
+            changed(defaults)
+            vibration.isChecked = defaults.enabled
+            intensityGroup.check(choices.first { it.second == defaults.intensity }.first.id)
+            duration.progress = (defaults.durationMs - NeutralHapticSettings.MIN_DURATION_MS) / NeutralHapticSettings.STEP_MS
+        }
+        updateAvailability()
+        pad.refreshNeutralVibration { if(open) { updateAvailability();completed() } }
+        return { open=false;pad.cancelNeutralHaptics() }
     }
 
     override fun onResume() {
         super.onResume(); resumed=true; link.foreground(true)
+        if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.lifecycle(HudEvent.FOREGROUND, link.cockpitConnection())
+        if (BuildConfig.FLIGHT_RECORDER)
+            AndroidFlight.recorder.add(FlightKind.LIFECYCLE, AndroidFlight.now(), link.diagnosticSession,
+                link.view.epoch, reason=FlightReason.FOREGROUND)
+        engine.bindConnection(link.view)
         sensorThread = HandlerThread("DriveBenchMotion").also { it.start() }
         updateSensorSubscription()
-        inputHandler.post(inputPulse);inputHandler.post(readoutPulse)
+        inputCadence.reset()
+        val requested = inputTimeUs()
+        fallbackDueUptimeMs = SystemClock.uptimeMillis()
+        inputHandler.post(inputPulse);requestResumeRefresh()
+        recordFallbackRequest(requested)
         if (Build.VERSION.SDK_INT >= 30) {
             window.insetsController?.hide(WindowInsets.Type.systemBars())
             window.insetsController?.systemBarsBehavior=WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -300,35 +1173,95 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
     private fun updateSensorSubscription() {
-        manager.unregisterListener(this); rotation=null
+        val previous = motionInput
+        motionInput = null
+        link.freshness.gyro = null
+        previous?.let { manager.unregisterListener(it) }
+        lastGyroSample = null
         if (resumed && engine.mode == DrivingMode.GYRO) {
-            sensor?.let { manager.registerListener(this,it,16_667,0,Handler(sensorThread!!.looper)) }
+            sensor?.let {
+                val listener = MotionInput()
+                if (manager.registerListener(listener, it, 16_667, 0, Handler(sensorThread!!.looper))) {
+                    motionInput = listener
+                    link.freshness.gyro = listener.history
+                }
+            }
         }
     }
+
+    private inner class MotionInput : SensorEventListener {
+        @Volatile var latest: RotationSample? = null
+        val history = FreshnessLane(8)
+        private val queued = AtomicBoolean()
+        @Volatile private var requestUs = 0L
+        private val deliver = Runnable {
+            val entered = inputTimeUs()
+            val request = requestUs
+            // Clear before reading the mailbox, so a concurrent arrival can queue another pass.
+            queued.set(false)
+            val sample = latest
+            val eligible = motionInput === this && resumed && gyro.calibrated && sample != null && sample !== lastGyroSample
+            if (motionInput === this) link.freshness.main.mark(FreshnessMark.GYRO_DELIVERY, entered,
+                (sample?.timestamp ?: 0L) / 1000, if (eligible) 1 else 0, request)
+            if (eligible) publishInput(PublicationSource.GYRO)
+        }
+
+        override fun onSensorChanged(event: SensorEvent) {
+            history.mark(FreshnessMark.GYRO_CALLBACK, inputTimeUs(), event.timestamp / 1000)
+            if (event.values.size < 3 || event.timestamp <= (latest?.timestamp ?: 0L)) return
+            val x=event.values[0].toDouble(); val y=event.values[1].toDouble(); val z=event.values[2].toDouble()
+            val w=if (event.values.size>=4) event.values[3].toDouble() else sqrt((1-x*x-y*y-z*z).coerceAtLeast(0.0))
+            val quaternion = Quaternion(x,y,z,w).normalized() ?: return
+            latest = RotationSample(quaternion, event.timestamp)
+            if (BuildConfig.FLIGHT_RECORDER) {
+                val at = AndroidFlight.now()
+                AndroidFlight.recorder.add(FlightKind.INPUT_CAPTURE, at, link.diagnosticSession,
+                    a=at-event.timestamp/1000, reason=FlightReason.GYRO)
+            }
+            if (gyro.calibrated && queued.compareAndSet(false, true)) {
+                requestUs = inputTimeUs()
+                inputHandler.post(deliver)
+                history.mark(FreshnessMark.GYRO_QUEUED, requestUs, event.timestamp / 1000)
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+    @Suppress("DEPRECATION")
+    @Deprecated("Back callback fallback for older Android versions")
+    override fun onBackPressed() {
+        val panel = controlCenter
+        if (connectionHub != null) connectionHub?.goBack() else if (panel != null) panel.goBack() else super.onBackPressed()
+    }
     override fun onPause() {
+        connectionHub?.dismiss()
+        if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.lifecycle(HudEvent.BACKGROUND, link.cockpitConnection())
+        if (BuildConfig.FLIGHT_RECORDER)
+            AndroidFlight.recorder.add(FlightKind.LIFECYCLE, AndroidFlight.now(), link.diagnosticSession,
+                link.view.epoch, reason=FlightReason.BACKGROUND)
+        resumed = false
+        controlCenter?.dismiss()
+        pad.cancelNeutralHaptics()
         val previous=link.view
         link.stop(PauseCause.APP_BACKGROUND); link.disconnect(if(previous.stage==LinkStage.FAILED) previous.reason else
             if(link.canReconnect) "Paused · tap Reconnect to your PC" else "Tap Connect to pair with your PC",
             if(previous.stage==LinkStage.FAILED) LinkStage.FAILED else LinkStage.DISCONNECTED)
         link.foreground(false)
         engine.setPaused(true)
-        resumed=false; inputHandler.removeCallbacks(inputPulse);inputHandler.removeCallbacks(readoutPulse)
-        manager.unregisterListener(this); sensorThread?.quitSafely(); sensorThread=null
-        engine.releaseAll(); engine.gyroSteering=0f; engine.gyroReady=false; gyro.reset(); rotation=null
+        inputHandler.removeCallbacks(inputPulse);readoutSchedule.stop()
+        updateSensorSubscription()
+        sensorThread?.quitSafely(); sensorThread=null
+        engine.releaseAll(); engine.gyroSteering=0f; engine.gyroReady=false; gyro.reset()
+        if (BuildConfig.FLIGHT_RECORDER) AndroidFlight.persistOnPause()
         super.onPause()
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) { link.stop(PauseCause.FOCUS_LOST); if (link.view.connected) engine.setPaused(true); engine.releaseAll(); engine.gyroSteering=0f; engine.gyroReady=false; gyro.reset() }
+        if (BuildConfig.FLIGHT_RECORDER && ::link.isInitialized) AndroidFlight.recorder.add(FlightKind.LIFECYCLE, AndroidFlight.now(),
+            link.diagnosticSession, link.view.epoch, flags=if(hasFocus) 1 else 0, reason=FlightReason.FOCUS)
+        if (!hasFocus) stopForFocusLoss()
     }
     override fun onDestroy() { link.destroy(); super.onDestroy() }
-    override fun onSensorChanged(event: SensorEvent) {
-        if (event.values.size < 3) return
-        val x=event.values[0].toDouble(); val y=event.values[1].toDouble(); val z=event.values[2].toDouble()
-        val w=if (event.values.size>=4) event.values[3].toDouble() else sqrt((1-x*x-y*y-z*z).coerceAtLeast(0.0))
-        Quaternion(x,y,z,w).normalized()?.let { rotation=RotationSample(it,event.timestamp) }
-    }
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     private fun dp(value: Int)=(value*resources.displayMetrics.density).toInt()
     private fun label(value: String, size: Float, color: Int)=TextView(this).apply { text=value; textSize=size; setTextColor(color); gravity=Gravity.CENTER_VERTICAL }
     private fun button(value: String, click: () -> Unit)=Button(this).apply {

@@ -28,6 +28,13 @@ class ConnectionTrace {
         events.addLast("FAILED ${step.name}")
         failure
     }
+    fun guidance(step: ConnectionStep): String = when (step) {
+        ConnectionStep.PC_APPROVAL -> "PC connection was not accepted. Retry; if this phone was revoked, pair again using a new QR."
+        ConnectionStep.WIFI_SELECTION, ConnectionStep.WIFI_BIND -> "Wi-Fi connection unavailable. Check both devices are on the same local network, then retry."
+        ConnectionStep.TCP_CONNECT -> "PC could not be reached. Start Receiver, check the saved address, then retry or use QR pairing."
+        ConnectionStep.TLS_HANDSHAKE -> "Secure PC verification failed. Check the Receiver identity; a changed identity requires a new QR."
+        else -> "Connection interrupted. Retry from Connect. See Connection details for the recorded failure."
+    }
     fun report(version: String): String = synchronized(gate) {
         buildString {
             append("DriveBench Android ").append(scrub(version)).append('\n')

@@ -1,0 +1,106 @@
+package com.drivebench.controller
+
+import java.io.Writer
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicIntegerArray
+
+/** UI owns touch/publication state. UDP senders only append completed submissions. */
+class AndroidLatencyTrace {
+    companion object { const val CAPACITY = 8192 }
+
+    data class Stamp(val run: Run, val publishedUs: Long, val touchPublicationUs: Long)
+
+    @Volatile var active: Run? = null
+        private set
+    private var pendingTouchUs = 0L
+    private var pendingTouches = 0
+    private var touchPublicationUs = 0L
+
+    fun start() {
+        clearTouch()
+        active = Run()
+    }
+
+    fun stop(): Run? = active.also { active = null; clearTouch() }
+
+    fun touch(atUs: Long) {
+        if (active == null) return
+        pendingTouchUs = atUs
+        pendingTouches++
+    }
+
+    fun clearTouch() {
+        pendingTouchUs = 0
+        pendingTouches = 0
+        touchPublicationUs = 0
+    }
+
+    fun publish(run: Run, atUs: Long): Stamp {
+        if (pendingTouches > 0) {
+            run.publication(atUs, pendingTouchUs, pendingTouches)
+            touchPublicationUs = atUs
+            pendingTouchUs = 0
+            pendingTouches = 0
+        }
+        return Stamp(run, atUs, touchPublicationUs)
+    }
+
+    class Run {
+        // A capture never overwrites earlier data. The UDP buffer can have writers from
+        // an ending session and its replacement, so each slot has a commit marker.
+        private val publications = LongArray(CAPACITY * 3)
+        private var publicationCount = 0
+        private val sends = LongArray(CAPACITY * 13)
+        private val sendCount = AtomicInteger()
+        private val committed = AtomicIntegerArray(CAPACITY)
+        val hasRoom get() = sendCount.get() < CAPACITY
+
+        fun publication(atUs: Long, touchUs: Long, touchCount: Int) {
+            val i = publicationCount++
+            if (i >= CAPACITY) return
+            val row = i * 3
+            publications[row] = atUs
+            publications[row + 1] = touchUs
+            publications[row + 2] = touchCount.toLong()
+        }
+
+        fun sent(session: Long, sequence: Long, stamp: Stamp?, wakeUs: Long, wakeGapUs: Long,
+                 encodeUs: Long, encodedUs: Long, sendUs: Long, submittedUs: Long, producedUs: Long, sourceUs: Long, armed: Boolean) {
+            val i = sendCount.getAndIncrement()
+            if (i >= CAPACITY) return
+            val row = i * 13
+            sends[row] = session
+            sends[row + 1] = sequence
+            sends[row + 2] = stamp?.publishedUs ?: 0
+            sends[row + 3] = if (armed) stamp?.touchPublicationUs ?: 0 else 0
+            sends[row + 4] = wakeUs
+            sends[row + 5] = wakeGapUs
+            sends[row + 6] = encodeUs
+            sends[row + 7] = encodedUs
+            sends[row + 8] = sendUs
+            sends[row + 9] = submittedUs
+            sends[row + 10] = producedUs
+            sends[row + 11] = sourceUs
+            sends[row + 12] = if (armed) 1 else 0
+            committed.set(i, 1)
+        }
+
+        /** Export the stopped run on a worker. A send still in progress at export is omitted. */
+        fun write(out: Writer) {
+            out.appendLine("drivebench-latency-v1,android")
+            for (i in 0 until minOf(publicationCount, CAPACITY)) {
+                val row = i * 3
+                out.appendLine("publication,${publications[row]},${publications[row + 1]},${publications[row + 2]}")
+            }
+            val claimed = sendCount.get()
+            var incomplete = 0
+            for (i in 0 until minOf(claimed, CAPACITY)) {
+                if (committed.get(i) == 0) { incomplete++; continue }
+                out.append("send")
+                for (j in 0 until 13) out.append(',').append(sends[i * 13 + j].toString())
+                out.append('\n')
+            }
+            out.appendLine("coverage,${publicationCount},$claimed,$incomplete,$CAPACITY")
+        }
+    }
+}

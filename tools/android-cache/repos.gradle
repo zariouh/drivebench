@@ -1,0 +1,8 @@
+settingsEvaluated { s ->
+    def configureRepos = { repositories ->
+        repositories.clear()
+        repositories.maven { url = uri('http://127.0.0.1:18768/'); allowInsecureProtocol = true }
+    }
+    configureRepos(s.pluginManagement.repositories)
+    configureRepos(s.dependencyResolutionManagement.repositories)
+}

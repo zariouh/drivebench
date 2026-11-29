@@ -1,0 +1,82 @@
+using System.IO.MemoryMappedFiles;
+using System.Runtime.Versioning;
+
+namespace DriveBench.Core;
+
+/// <summary>One output writer commits completed reports. Each reader owns its view and scratch buffer.</summary>
+public sealed class HostStatusMailbox : IDisposable
+{
+    internal const int Size = 8 + HostStatus.Size;
+    private readonly MemoryMappedFile? _ownedMap;
+    private readonly MemoryMappedViewAccessor _view;
+    private readonly byte[] _bytes = new byte[HostStatus.Size];
+    private int _version;
+
+    internal HostStatusMailbox(MemoryMappedFile map, bool ownsMap)
+    {
+        _view = map.CreateViewAccessor(0, Size);
+        _ownedMap = ownsMap ? map : null;
+    }
+
+    public static HostStatusMailbox? TryOpen(string instance, bool supervisor)
+    {
+        if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) return null;
+        try { return OpenWindows(instance, supervisor); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        { return null; }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static HostStatusMailbox OpenWindows(string instance, bool supervisor)
+    {
+        string name = "Local\\" + instance + "-completed-status-v1";
+        var map = supervisor ? MemoryMappedFile.CreateNew(name, Size)
+            : MemoryMappedFile.OpenExisting(name, MemoryMappedFileRights.ReadWrite);
+        try { return new(map, ownsMap: true); }
+        catch { map.Dispose(); throw; }
+    }
+
+    public void Publish(HostStatus status)
+    {
+        status.Encode(_bytes);
+        int next = unchecked(_version + 2);
+        if (next == 0) next = 2;
+        // An odd revision marks an incomplete copy. Only an even stable revision is readable.
+        _view.Write(0, next - 1);
+        Thread.MemoryBarrier();
+        _view.WriteArray(8, _bytes, 0, _bytes.Length);
+        Thread.MemoryBarrier();
+        _view.Write(0, next);
+        _version = next;
+    }
+
+    public enum ReadOutcome { Unavailable, Stable, Busy, Invalid }
+
+    public bool TryRead(out HostStatus status) => TryRead(out status, out _);
+
+    public bool TryRead(out HostStatus status, out ReadOutcome outcome)
+    {
+        status = default;
+        outcome = ReadOutcome.Unavailable;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            int before = _view.ReadInt32(0);
+            if (before == 0) continue;
+            outcome = ReadOutcome.Busy;
+            if ((before & 1) != 0) continue;
+            Thread.MemoryBarrier();
+            _view.ReadArray(8, _bytes, 0, _bytes.Length);
+            Thread.MemoryBarrier();
+            if (_view.ReadInt32(0) != before) continue;
+            outcome = ReadOutcome.Invalid;
+            try { status = HostStatus.Decode(_bytes); }
+            catch (InvalidDataException) { return false; }
+            if (status.CompletedTicks <= 0 || status.Report.Steering == short.MinValue) return false;
+            outcome = ReadOutcome.Stable;
+            return true;
+        }
+        return false;
+    }
+
+    public void Dispose() { _view.Dispose(); _ownedMap?.Dispose(); }
+}

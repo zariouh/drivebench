@@ -1,77 +1,35 @@
 package com.drivebench.controller
 
-import kotlin.math.max
-
+/** Bounded summaries only: no per-frame log, sockets, addresses, credentials or clock-domain mixing. */
 class LinkTiming {
-    private val gate = Any()
-    private var wakeCount = 0L
-    private var wakeUsSum = 0L
-    private var maxWakeUs = 0L
-    private var sendCount = 0L
-    private var sendUsSum = 0L
-    private var maxSendUs = 0L
-    private var echoCount = 0L
-    private var echoUsSum = 0L
-    private var maxEchoUs = 0L
-    private var pcCount = 0L
-    private var pcUsSum = 0L
-    private var maxPcUs = 0L
-    private val pauses = ArrayDeque<String>()
-    private var arms = 0
-
-    fun beginArm() = synchronized(gate) {
-        arms++
+    private val gate=Any()
+    private var lastWake=0L;private var lastFeedback=0L
+    private var wakeGap=0L;private var maxWake=0L;private var sendCost=0L;private var maxSend=0L
+    private var feedbackGap=0L;private var maxFeedback=0L;private var uiAge=0L
+    private var roundTrip=-1L;private var pcResidence=-1L;private var sent=0L;private var received=0L
+    private var disabled=DisabledReason.NONE;private var generation=0L
+    private val pauses=ArrayDeque<String>()
+    fun beginArm()=synchronized(gate) { maxWake=0;maxSend=0;maxFeedback=0 }
+    fun wake(now: Long, snapshot: PhoneSnapshot)=synchronized(gate) {
+        if(lastWake>0) { wakeGap=(now-lastWake).coerceAtLeast(0);maxWake=maxOf(maxWake,wakeGap) }
+        lastWake=now;uiAge=if(snapshot.producedUs>0) (now-snapshot.producedUs).coerceAtLeast(0) else -1
+        disabled=snapshot.disabledReason;generation=snapshot.armGeneration
     }
-
-    fun markPoll(nowUs: Long, snapshot: PhoneSnapshot) = wake(nowUs, snapshot)
-
-    fun wake(nowUs: Long, snapshot: PhoneSnapshot) = synchronized(gate) {
-        // Kept for backward compatibility or direct calls
+    fun sent(start: Long, end: Long)=synchronized(gate) {
+        sendCost=(end-start).coerceAtLeast(0);maxSend=maxOf(maxSend,sendCost);sent++
     }
-
-    fun sent(startUs: Long, endUs: Long) = synchronized(gate) {
-        val duration = max(0L, endUs - startUs)
-        sendCount++
-        sendUsSum += duration
-        maxSendUs = max(maxSendUs, duration)
+    fun feedback(now: Long, echoUs: Long, receivedUs: Long, sentUs: Long)=synchronized(gate) {
+        if(lastFeedback>0) { feedbackGap=(now-lastFeedback).coerceAtLeast(0);maxFeedback=maxOf(maxFeedback,feedbackGap) }
+        lastFeedback=now;received++
+        roundTrip=if(echoUs in 1..now) now-echoUs else -1
+        pcResidence=if(sentUs>=receivedUs) sentUs-receivedUs else -1
     }
-
-    fun feedback(nowUs: Long, echoedUs: Long, receivedUs: Long, sentUs: Long) = synchronized(gate) {
-        val echo = max(0L, nowUs - echoedUs)
-        echoCount++
-        echoUsSum += echo
-        maxEchoUs = max(maxEchoUs, echo)
-
-        val pc = max(0L, sentUs - receivedUs)
-        pcCount++
-        pcUsSum += pc
-        maxPcUs = max(maxPcUs, pc)
+    fun pause(now: Long, reason: String, phase: DrivePhase, arm: Long, request: Long)=synchronized(gate) {
+        if(pauses.size==6) pauses.removeFirst()
+        pauses.addLast("${now/1000} ms: ${ConnectionTrace.scrub(reason).take(120)}; phase=$phase arm=$arm request=$request; "+summary(now))
     }
-
-    fun pause(nowUs: Long, reason: String, phase: DrivePhase, armGeneration: Long, commandId: Long) = synchronized(gate) {
-        if (pauses.size >= 16) pauses.removeFirst()
-        pauses.addLast("${nowUs / 1000} ms: $reason (phase=$phase, gen=$armGeneration, cmd=$commandId)")
-    }
-
-    fun getElapsedTime(): Long = 0L
-
-    fun report(nowUs: Long): String = synchronized(gate) {
-        val avgWake = if (wakeCount > 0) wakeUsSum / wakeCount else 0
-        val avgSend = if (sendCount > 0) sendUsSum / sendCount else 0
-        val avgEcho = if (echoCount > 0) echoUsSum / echoCount else 0
-        val avgPc = if (pcCount > 0) pcUsSum / pcCount else 0
-        buildString {
-            append("Link Timing Report (arms=$arms):")
-            append("\n- wake avg: ${avgWake}us (max: ${maxWakeUs}us)")
-            append("\n- send avg: ${avgSend}us (max: ${maxSendUs}us)")
-            append("\n- echo elapsed avg: ${avgEcho}us (max: ${maxEchoUs}us)")
-            append("\n- PC residence avg: ${avgPc}us (max: ${maxPcUs}us)")
-            if (pauses.isNotEmpty()) {
-                append("\nPauses and Transitions:")
-                for (p in pauses) {
-                    append("\n- $p")
-                }
-            }
-        }
-    }
+    private fun summary(now: Long=0): String = "wake ${wakeGap/1000}ms max ${maxWake/1000}ms; send ${sendCost/1000}ms max ${maxSend/1000}ms; "+
+        "UI-at-wake ${if(uiAge<0) "unknown" else "${uiAge/1000}ms"} gen=$generation disabled=$disabled; feedback age ${if(now>0 && lastFeedback>0) "${(now-lastFeedback).coerceAtLeast(0)/1000}ms" else "unknown"}, gap ${feedbackGap/1000}ms max ${maxFeedback/1000}ms; "+
+        "echo elapsed ${if(roundTrip<0) "unknown" else "${roundTrip/1000}ms"}; PC residence ${if(pcResidence<0) "unknown" else "${pcResidence/1000}ms"}; sent=$sent received=$received"
+    fun report(now: Long=0): String=synchronized(gate) { "Timing (application processing, not radio-only):\n"+summary(now)+"\n"+pauses.joinToString("\n") { "- $it" }+"\n" }
 }

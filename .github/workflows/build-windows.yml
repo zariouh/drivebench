@@ -1,171 +1,39 @@
-name: Build Windows Receiver
-
+name: Build Windows Wi-Fi receiver
 on:
-  push:
-    branches: [ main, master ]
   workflow_dispatch:
-
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
 jobs:
-  build-windows:
-    runs-on: windows-latest
-    permissions:
-      contents: write
-      actions: write
-
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 20
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
-          fetch-depth: 0
-
-      - name: Clean Temporary Build Artifacts
+          global-json-file: global.json
+      - name: Core checks
+        run: dotnet run --project tests/DriveBench.Tests -c Release
+      - name: Build host
+        run: dotnet build src/DriveBench.Host -c Release
+      - name: Verify native output worker priority
+        run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --worker-priority-check
+      - name: Check neutral IPC acknowledgment and wake paths
+        run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --idle-ipc
+      - name: TCP TLS UDP and separate-host checks
+        shell: pwsh
         run: |
-          if (Test-Path "src/DriveBench.Core/obj") { Remove-Item -Recurse -Force "src/DriveBench.Core/obj" }
-          if (Test-Path "src/DriveBench.Receiver/obj") { Remove-Item -Recurse -Force "src/DriveBench.Receiver/obj" }
-          if (Test-Path "src/DriveBench.Transport/obj") { Remove-Item -Recurse -Force "src/DriveBench.Transport/obj" }
-          if (Test-Path "src/DriveBench.Core/bin") { Remove-Item -Recurse -Force "src/DriveBench.Core/bin" }
-          if (Test-Path "src/DriveBench.Receiver/bin") { Remove-Item -Recurse -Force "src/DriveBench.Receiver/bin" }
-          if (Test-Path "src/DriveBench.Transport/bin") { Remove-Item -Recurse -Force "src/DriveBench.Transport/bin" }
-
-      - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v4
+          dotnet run --project tests/DriveBench.NetworkTests -c Release -- (Get-Command dotnet).Source (Resolve-Path src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.dll).Path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Publish self-contained Windows package
+        shell: pwsh
+        run: ./scripts/package-wifi.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          dotnet-version: '8.0.x'
-
-      - name: Pin .NET SDK Version via global.json
-        run: |
-          dotnet new globaljson --sdk-version 8.0.427 --roll-forward latestFeature --force
-
-      - name: Publish Windows Receiver
-        id: build_step
-        continue-on-error: true
-        run: |
-          dotnet publish src/DriveBench.Receiver/DriveBench.Receiver.csproj -c Release -f net8.0-windows -r win-x64 --self-contained true -o ./publish/ 2>&1 | Tee-Object -FilePath build_error.log
-
-      - name: Compress Release ZIP
-        if: steps.build_step.outcome == 'success'
-        run: |
-          Compress-Archive -Path ./publish/* -DestinationPath ./drivebench-wifi-windows-x64.zip
-
-      - name: Upload Windows Artifact
-        if: steps.build_step.outcome == 'success'
-        uses: actions/upload-artifact@v4
-        with:
-          name: drivebench-windows-x64
-          path: ./drivebench-wifi-windows-x64.zip
-
-      - name: Set up Python with Cache
-        if: steps.build_step.outcome == 'failure'
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: 'pip'
-
-      - name: Install Gemini SDK
-        if: steps.build_step.outcome == 'failure'
-        run: pip install -r requirements.txt
-
-      - name: Auto-Fix Windows Build Error with Gemini
-        if: steps.build_step.outcome == 'failure'
-        shell: bash
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          cat << 'EOF' > fix_build.py
-          import os, glob, json, re, time
-          from google import genai
-          from google.genai import types
-
-          client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
-
-          error_log = ""
-          if os.path.exists("build_error.log"):
-              with open("build_error.log", "r", encoding="utf-8", errors="ignore") as f:
-                  error_log = f.read()
-
-          code_files = glob.glob('**/*.cs', recursive=True) + glob.glob('**/*.csproj', recursive=True)
-          context = ''
-          for filepath in code_files:
-              if '.github' not in filepath and 'bin' not in filepath and 'obj' not in filepath:
-                  with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
-                      context += f'\n--- FILE: {filepath} ---\n' + f.read()
-
-          full_prompt = f"""You are an automated C#/.NET build fixing agent.
-          The Windows build failed with the following error output:
-          
-          === BUILD ERROR LOG ===
-          {error_log}
-          =======================
-
-          Fix all compilation errors in the source code (missing namespaces, using directives, System, System.IO, System.Threading.Tasks, System.Threading, System.Linq).
-          Return ONLY a valid JSON object mapping updated relative file paths to their complete updated source text.
-          Format: {{"path/to/file": "file content..."}}
-
-          Existing Codebase:
-          {context}"""
-
-          models_to_try = [
-              'gemini-3.8-flash',
-              'gemini-flash-latest',
-              'gemini-3.6-flash',
-              'gemini-3.5-flash-lite',
-              'gemini-flash-lite-latest',
-              'gemini-3.1-flash-lite',
-              'gemini-3-flash-preview'
-          ]
-
-          config = types.GenerateContentConfig(
-              response_mime_type="application/json"
-          )
-
-          response = None
-          for model_name in models_to_try:
-              try:
-                  response = client.models.generate_content(
-                      model=model_name,
-                      contents=full_prompt,
-                      config=config
-                  )
-                  if response and response.text:
-                      break
-              except Exception as e:
-                  print(f"[{model_name}] Error: {e}")
-                  time.sleep(2)
-
-          if response and response.text:
-              raw = response.text.strip()
-              if raw.startswith('```'):
-                  raw = re.sub(r'^```[a-z]*\n|```$', '', raw, flags=re.MULTILINE).strip()
-              
-              try:
-                  files = json.loads(raw, strict=False)
-                  for path, content in files.items():
-                      os.makedirs(os.path.dirname(path), exist_ok=True)
-                      with open(path, 'w', encoding='utf-8') as f:
-                          f.write(content)
-                  print("Applied AI auto-fix to Windows codebase.")
-              except Exception as e:
-                  print(f"Error parsing AI response: {e}\nRaw response:\n{raw}")
-          EOF
-          python fix_build.py
-
-      - name: Sync Git Remote and Commit Auto-Fixes
-        if: steps.build_step.outcome == 'failure'
-        shell: bash
-        run: |
-          rm -f build_error.log fix_build.py global.json
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git add "src/**/*.cs" "src/**/*.csproj"
-
-          if ! git diff-index --quiet HEAD; then
-            git commit -m "Auto-Fix (Windows): Resolve build compilation error"
-            git reset --hard HEAD
-            git clean -fd
-            git pull --rebase origin main
-            git push origin main
-          else
-            echo "No C# source code modifications to commit."
-          fi
+          name: drivebench-wifi-windows-x64-receiver-0.3.20-host-0.3.20-idle-ipc
+          path: artifacts/drivebench-wifi-windows-x64
+          if-no-files-found: error
+          retention-days: 14

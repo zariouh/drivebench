@@ -9,7 +9,9 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.roundToInt
 
-data class PairInfo(val host: String, val port: Int, val pin: String, val token: String, val resume: Boolean = false) {
+data class PairInfo(val host: String, val port: Int, val pin: String, val token: String, val resume: Boolean = false,
+                    val device: String = "") {
+    override fun toString() = "PairInfo(host=$host, port=$port, resume=$resume, credentials=[protected])"
     companion object {
         fun parse(text: String): PairInfo {
             require(text.length <= 1024) { "Pairing text is too long" }
@@ -36,7 +38,10 @@ enum class DisabledReason { NONE, ENGINE_PAUSED, WINDOW_FOCUS, BACKGROUND, GYRO_
 
 data class PhoneSnapshot(val controls: Controls = Controls(), val producedUs: Long = 0,
     val steeringUs: Long = 0, val sensorUs: Long = 0, val gyro: Boolean = false,
-    val enabled: Boolean = false, val armGeneration: Long = 0, val sensorReady: Boolean = true, val disabledReason: DisabledReason = DisabledReason.NONE, val recoveryEpoch: Long = 0)
+    val enabled: Boolean = false, val armGeneration: Long = 0, val sensorReady: Boolean = true, val disabledReason: DisabledReason = DisabledReason.NONE, val recoveryEpoch: Long = 0,
+    val contactResets: List<ContactReset> = emptyList(),
+    val latencyStamp: AndroidLatencyTrace.Stamp? = null,
+    val publicationId: Long = 0)
 
 object LanWire {
     const val INPUT_SIZE = 88

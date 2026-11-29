@@ -1,0 +1,116 @@
+> Current candidate: Receiver/Host/Core0.3.10 + Android0.3.8, capability4. The approved active source hold is200ms, negotiated as sourceHoldUs=200000 and enforced by all three PC layers. The40ms packet admission/50ms producer-sensor/100ms neutral-proof limits and150ms independent Host-progress watchdog remain separate. Read HOLD_0310.md for the authoritative current behavior; historical100ms active-hold references below are superseded.
+
+# Current recovery policy — Receiver0.3.9 / Android0.3.7
+
+Negotiate `recovery=3`, `recoveryWindowUs=1000000` and `recoveryPolicy="fresh-progress-v1"`. TLS ACKs carry monotonic `recoveries`, incremented only after successful fresh authenticated post-challenge armed admission with Host neutral readiness. That counter can prove a missed intermediate recovery. A new challenge or repeated ACK alone never extends recovery. Stop and pending cancellation win over late progress.
+
+A continuous interruption has one second of eligibility while output is neutral. A successful fresh-source recovery ends that episode; the next interruption starts its own bounded episode. The old first-glitch timer and500ms healthy-reset policy are removed. Original100ms source/output,40ms packet,50ms producer/sensor, conservative clock and150ms independent Host-progress rules remain. Android's delayed return feedback is diagnostic while its actual source producer stays fresh; it does not request Suspend. Fresh acknowledged neutral feedback remains required for initial manual Resume. Lifecycle, Stop, clock and hard driver faults preserve their rules.
+
+Binary packet layouts and send rates are unchanged. No heartbeat, timestamp laundering, longer active hold, or delayed Stop is added. The session-scoped Windows request is detailed in RECOVERY_039.md. Older version-specific notes below are historical where they conflict with this section.
+
+# Historical recovery policy extension0.3.8 / Android0.3.6
+
+Negotiate recovery=2 plus recoveryWindowUs=1000000 and recoveryStableUs=500000 in welcome; mismatched peers are rejected. The88-byte input/80-byte status layouts and original active-source/age limits remain unchanged. New recovery state notifications are event driven; no heartbeat or source renewal. Earlier300ms/capability1 text below is historical.
+
+# Historical protocol extension — Receiver0.3.7 / Android0.3.5
+
+Both peers must advertise `recovery=1` at hello/welcome. The 88-byte input / 80-byte authenticated status layouts and original timing limits remain. Input flag32 means recoverable temporary neutral; flag16 remains deliberate Stop. Status flag16 means Recovering; flag32 means rejected input. A rejected-input status echoes actual handled packet timestamps, never renews source freshness, and cannot establish neutral proof. Recovering changes network epoch, requires a genuine post-challenge input-owner publication plus a NEW acknowledged neutral Host epoch, and retains original intent only within the300ms/500ms bounded policy described in WIRELESS_RECOVERY_037.md. Earlier manual-Resume-after-every-expiry rules below are historical; explicit Stop/cancellation/hard failures remain latched.
+
+# DriveBench Wi-Fi protocol 1 — implemented in 0.3.0
+
+Current candidate: Android Preview0.3.4 + PC Receiver0.3.5. This is the implemented transport contract. Earlier release-specific notes are historical; existing App/Host0.1.0 local records remain distinct.
+
+## Pairing and trust
+
+The PC user selects a private IPv4 adapter. TCP/TLS binds only to that address on 49174; UDP binds to it on 49173. The UI reports port collisions. There is no broadcast discovery, port forwarding or cloud service.
+
+A PC-opened 60-second QR window contains a private IPv4 address, TCP port, protocol version, full SHA-256 fingerprint of the receiver certificate, and a 256-bit random single-use bootstrap token. Its URI is `drivebench://pair?v=1&host=…&port=…&pin=…&token=…`. Parsing rejects duplicate/unknown fields, public addresses, malformed pins/tokens, oversized text and unsupported versions. The URI is not exported as an Android deep link; it is accepted only through the non-exported scanner or explicit paste dialog.
+
+Android uses platform TLS 1.2/1.3, trusting exactly the scanned certificate's DER fingerprint and checking its validity dates. It does not install a trusted root or accept arbitrary certificates. The bootstrap token is presented only inside this pinned TLS channel; the PC user approves the requesting phone. Authentication connections and record sizes are bounded. A second phone cannot take over an active session.
+
+The certificate is generated per receiver process. Windows Schannel requires the imported private key to use temporary per-user OS key storage; the Windows path deliberately avoids EphemeralKeySet. The app installs no certificate into the system trusted-root store. Normal certificate disposal releases the temporary key; abrupt process/OS cleanup has not been qualified. See Microsoft's SslStream ephemeral-key troubleshooting guidance: https://learn.microsoft.com/dotnet/core/extensions/sslstream-troubleshooting#handshake-failed-with-ephemeral-keys .
+
+After approval, the PC consumes the bootstrap token, supplies an in-memory reconnect credential, and generates a fresh nonzero 63-bit session ID plus independent 256-bit HMAC keys for each UDP direction. Reconnect credentials are held only in application memory, not persisted to disk. Every reconnect has fresh traffic keys/session state and starts unarmed. New pairing revokes the old credential. Persistent remembered devices and OS-protected long-term credentials are deferred.
+
+## Reliable control records
+
+Each TLS record has a **two-byte unsigned big-endian byte length**, then UTF-8 JSON. Allowed lengths are 2–4096 bytes. The PC limits JSON depth to 8. Readers require complete records; there is one control reader/writer per connection.
+
+1. Phone hello: version, bootstrap/reconnect token, reconnect flag and model name.
+2. PC welcome: protocol version, optional receiverVersion (0.3.5 in this receiver), session ID, UDP port, two 32-byte keys encoded as Base64, reconnect credential, input/status sizes 88/80, input rate 60, UI/sensor health thresholds 50,000 microseconds.
+3. PC sends a `tick` with its PC send time. Phone replies with receive/send times and its latest command/request ID/mode. PC returns an `ack` with authoritative epoch, armed/sync/output-ready flags, driver type, processed request ID and reason.
+4. The first eight clock exchanges use a nominal 5 ms spacing; later exchanges use 100 ms. Each ongoing request has a 2-second timeout. UDP expiry remains the faster release mechanism.
+
+Commands are `none`, `stop` and `arm`, deduplicated by increasing request ID. Arming requires valid clock confidence, eight synchronization exchanges, fresh neutral authenticated UDP, output-host idle/readiness and a deliberate phone Resume. The receiver grants a new epoch. An arm acknowledgment invalidates all earlier phone contacts through a new local arm generation; Android must publish a fresh snapshot before armed transmission begins. Failed arm attempts do not repeat automatically.
+
+## Input UDP: 88 bytes
+
+All UDP multi-byte fields are **little-endian**. No native structure is copied directly. The adopted DRC1 layout matches the blueprint:
+
+| Offset | Bytes | Field |
+| --- | --- | --- |
+| 0 | 4 | ASCII DRC1 |
+| 4 | 1 | Version 1 |
+| 5 | 1 | Type 1 |
+| 6 | 2 | Flags |
+| 8 | 8 | Session ID |
+| 16 | 8 | Increasing input sequence |
+| 24 | 8 | Phone send time, elapsed-realtime microseconds |
+| 32 | 8 | Steering sample/state publication time |
+| 40 | 4 | Receiver-authorized control epoch |
+| 44 | 4 | Buttons, zero in this release |
+| 48 | 2 | Steering, signed -32767 through 32767 |
+| 50 | 6 | Other stick axes, zero |
+| 56 | 2 | Brake, unsigned 0–65535 |
+| 58 | 2 | Throttle, unsigned 0–65535 |
+| 60 | 4 | Sensor age in microseconds, zero in touch mode |
+| 64 | 4 | UI producer-health age in microseconds |
+| 68 | 4 | Reserved, zero |
+| 72 | 16 | HMAC-SHA-256 of bytes 0–71, truncated to 16 bytes |
+
+Flags: 1 Armed; 2 UI healthy; 4 Sensor healthy; 8 Gyro mode; 16 Stop requested. Unsupported bits/fields are rejected. Unarmed/Stop packets contain neutral controls. The receiver binds a UDP source endpoint only after authenticated fresh neutral proof from the TLS peer's IP. Rebinding requires reconnect. Sequence/session/epoch checks reject replay and obsolete traffic. Analog trigger values are scaled with rounding to the backend's 8-bit triggers. Button/event transmission is deferred.
+
+The sender retains one immutable UI snapshot, constructs a full-state packet at a nominal 60 Hz with fixed-delay scheduling, and never queues old snapshots or retransmits old input. UI health is a real main-loop publication timestamp; it is not synthesized by the sender thread. Gyro health additionally requires calibration and fresh sensor timestamps. Camera analysis is confined to pairing and uses CameraX's keep-latest backpressure.
+
+## Clock and source freshness
+
+Android uses elapsed-realtime microseconds. PC uses monotonic Stopwatch-derived microseconds. For a PC-initiated four-timestamp exchange P1/A2/A3/P4, offset PC-minus-phone is `((P1-A2)+(P4-A3))/2`; network/serialization round-trip duration is `(P4-P1)-(A3-A2)`.
+
+Only samples with a nonnegative adjusted RTT of at most 18 ms are candidates. Uncertainty starts at half that RTT plus a 1 ms endpoint margin, then grows by an explicit **500 ppm policy allowance**, which is not a measured device drift specification. Since Receiver0.3.5, compatible new offset intervals are intersected with the previous interval expanded by the existing drift allowance. Precise evidence is no longer discarded for a noisier sample every three seconds. Disjoint intervals invalidate confidence; out-of-order observations are ignored. Confidence requires uncertainty at most 10 ms and a sample no older than 10 seconds. This is a conservative admission policy, not an assertion of symmetric paths or a measured one-way latency.
+
+Packets must have a conservative sender-age upper bound at most 40 ms and no implausibly future source time. UI and gyro source ages must each be at most 50 ms when used. The output deadline is the earlier of receive time plus 100 ms and the earliest admitted source time mapped conservatively into PC time plus 100 ms. Thus receiver/IPC activity cannot extend the original sample's life.
+
+An expired lease is checked **before** accepting the next packet. Expiry increments the authoritative epoch and latches unarmed output. Fresh but increasing packets in the old epoch cannot revive throttle. Resume requires fresh neutral proof and an explicit new arm request.
+
+## UDP status: 80 bytes
+
+Type 2 status uses DRC1/version headers and the independent PC-to-phone key. Its little-endian fields are flags at 6, session at 8, feedback sequence at 16, echoed input sequence at 24, echoed phone send time at 32, PC receive/send times at 40/48, last backend-applied network sequence at 56, and a 16-byte HMAC over bytes 0–63 at 64. Status flags: 1 armed; 2 output ready; 4 stale/fault; 8 sync valid. Status is sent at most 20 Hz to the bound authenticated endpoint. Since Receiver 0.3.2, a separate paced worker sends status from a capacity-one latest-status channel; the input receive loop never waits for a feedback send. Status is timestamped/authenticated at send, and pending work is canceled with its session. Android checks the HMAC/session/increasing feedback sequence and requires recent feedback before Resume; since Android0.3.7 a feedback gap over150ms during driving displays a link-health warning without suspending fresh forward input. Backend-applied status is not proof that a game rendered input.
+
+## Output ownership
+
+The WPF receiver owns networking and supervises a **separate existing Host process**. HostConnection passes explicit 40-byte local InputFrame records through the existing current-user-only pipe. Local sequence-to-network-sequence mapping connects HostStatus completion to network feedback. Since Receiver 0.3.1, an accepted sample wakes the output pump immediately through a coalescing signal. The pump sends each accepted network sequence once, preserving its absolute deadline; it waits for new input or expiry while armed and does not timer-replay held input. Idle neutral epoch handshakes remain at a nominal 16 ms cadence. A 25 ms supervisor watches actual Host completion progress, with the existing nominal 150 ms failure threshold. Host's own 8 ms report loop and 100 ms absolute lease remain unchanged.
+
+Stop, TLS EOF, UDP/source expiry, phone cancellation/focus loss, lifecycle pause, Wi-Fi network loss, mode/settings changes and output faults release input. Phone backgrounding disconnects; no foreground/background networking service is used. There is no automatic reconnect or automatic re-arm. The current brake-priority control assist intentionally suppresses held throttle; independent simultaneous pedals in LFS's combined DirectInput profile remain unsupported.
+
+## Verification boundary
+
+Independent Python golden vectors are checked by Kotlin/C#. C# tests exercise real loopback TCP/TLS/UDP and an in-memory output adapter. The actual new pipe bridge is built and has optional Windows integration checks, but the Linux build host denies AF_UNIX sockets used by named pipes; those checks did not pass locally. A provided Windows CI workflow runs them when a repository is created. No remote CI run, physical Android-to-Windows session, native rendering, real-driver crash cleanup, latency distribution or battery measurement is claimed. See NETWORK_BUILD_VERIFICATION.md.
+
+UDP payloads are authenticated, not encrypted. Control/setup is encrypted by TLS. A supported production driver strategy, persistent pairing, reliable button events, IPv6/discovery and polished telemetry remain future milestones.
+
+
+## Android 0.3.1 compatibility note
+
+The wire contract, keys, arming authority and Windows Receiver 0.3.0 are unchanged. Android now selects a framework-visible Wi-Fi network independently of the default route and monitors Wi-Fi availability directly. Pairing errors/stages remain visible and disconnected local Resume is disabled. See ANDROID_031_BUILD_VERIFICATION.md for the observed defect and regression evidence.
+
+## Receiver0.3.4 output recovery (no wire change)
+
+A latched input fault has presentation precedence over temporary neutral-readiness status. Output recovery requires released network admission and1second persistent unavailability; the existing UI timer drives a single-flight policy. At most2 automatic replacements until30seconds observed healthy state reset the budget. Startup/replacement waits for fresh neutral acknowledgement; pairing persists and new explicit Resume is mandatory. Recovery timers do not change input freshness/expiry. Shutdown forbids new attempts.
+
+## Android0.3.4 local coordination (wire unchanged)
+
+A single production coordinator owns Paused/StopPending/ArmPending/Driving, command ACKs, epochs and contact generation. Resume requires acknowledged unarmed output plus a current-epoch authenticated neutral-probe echo with original phone send time within100ms. A128-entry transmitted-plan map bounds correlation; repeated/old echoes cannot renew proof. Pending ACK wait2s and matching-frame wait50ms do not renew active input or change PC lease limits. Socket I/O stays outside state locks. Wi-Fi low-latency request is scoped to foreground+connected API29+, released with lifecycle; platform effect unverified. Timing uses original echo phone time and same-domain PC residence, never a fabricated one-way latency. Receiver0.3.4 remains compatible and unchanged.
+
+## Current constraint: no new heartbeat
+
+The user explicitly excludes a periodic network heartbeat. Receiver0.3.5 preserves the original admission-driven status producer and separate bounded send worker. No fake input or repeated neutral packet renews active source freshness. Android0.3.4 already holds WIFI_MODE_FULL_LOW_LATENCY only while foreground+connected and releases it on background/disconnect/destruction. The user report confirms held, not physical activation. See WIFI_LOCK_REVIEW_2026-11-01.md.

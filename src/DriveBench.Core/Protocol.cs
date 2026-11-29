@@ -1,6 +1,4 @@
-using System;
 using System.Buffers.Binary;
-using System.IO;
 
 namespace DriveBench.Core;
 
@@ -45,12 +43,19 @@ public readonly record struct InputFrame(ulong Sequence, long SentTicks, long De
     }
 }
 
+// Approved game-controller hold policy, shared by network admission and the independent output Host.
+public static class InputTiming
+{
+    public const long SourceHoldUs = 200_000;
+    public static long SourceHoldTicks(long frequency) => frequency / 5;
+}
+
 public enum LeaseState { Idle, Armed, Expired, Disconnected }
 
 // All methods are called under one host lock; time is supplied for deterministic tests.
 public sealed class InputLease(long frequency)
 {
-    private readonly long _duration = frequency / 10; // 100 ms
+    private readonly long _duration = InputTiming.SourceHoldTicks(frequency); // 200 ms maximum; source deadlines remain absolute
     private ulong _sequence;
     private uint _epoch;
     private PadReport _report;
@@ -58,6 +63,7 @@ public sealed class InputLease(long frequency)
     public LeaseState State { get; private set; } = LeaseState.Idle;
     public uint Epoch => _epoch;
     public ulong CurrentSequence => _sequence;
+    public long DeadlineTicks => State == LeaseState.Armed ? _deadline : 0;
     public ulong LastAppliedSequence { get; private set; }
 
     public bool Accept(InputFrame frame, long now)
@@ -94,13 +100,20 @@ public readonly record struct HostStatus(long CompletedTicks, ulong AppliedSeque
     public const int Size = 40;
     public byte[] Encode()
     {
-        byte[] b = new byte[Size]; BinaryPrimitives.WriteUInt32LittleEndian(b, 0x31534244); // DBS1
-        b[4] = (byte)State; b[5] = RealDriver ? (byte)1 : (byte)0; b[6] = ReadbackMatches ? (byte)1 : (byte)0;
-        BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(8), CompletedTicks);
-        BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(16), AppliedSequence);
-        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(24), Epoch);
-        BinaryPrimitives.WriteInt16LittleEndian(b.AsSpan(28), Report.Steering); b[30] = Report.Brake; b[31] = Report.Throttle;
+        byte[] b = new byte[Size];
+        Encode(b);
         return b;
+    }
+    public void Encode(Span<byte> b)
+    {
+        if (b.Length != Size) throw new ArgumentException("Invalid host status buffer", nameof(b));
+        b.Clear();
+        BinaryPrimitives.WriteUInt32LittleEndian(b, 0x31534244); // DBS1
+        b[4] = (byte)State; b[5] = RealDriver ? (byte)1 : (byte)0; b[6] = ReadbackMatches ? (byte)1 : (byte)0;
+        BinaryPrimitives.WriteInt64LittleEndian(b[8..], CompletedTicks);
+        BinaryPrimitives.WriteUInt64LittleEndian(b[16..], AppliedSequence);
+        BinaryPrimitives.WriteUInt32LittleEndian(b[24..], Epoch);
+        BinaryPrimitives.WriteInt16LittleEndian(b[28..], Report.Steering); b[30] = Report.Brake; b[31] = Report.Throttle;
     }
     public static HostStatus Decode(ReadOnlySpan<byte> b)
     {

@@ -26,6 +26,27 @@ class SessionCoordinatorTest {
         assertTrue(state.arm(false,true,1_001_000))
         state.ack(ControlAck(true,true,true,2,1,"Driving",true),1_002_000)
     }
+    @Test fun pausedResumeCanWaitForANewNeutralProofWithoutChangingSessionIntent() {
+        val (state, history) = ready()
+        assertTrue(state.canArm(true, 1_050_000))
+        val readyUi = ConnectionPolicy.present(state.view, true, true)
+        assertEquals("RESUME", readyUi.action)
+        assertTrue(readyUi.enabled)
+        val epoch = state.view.epoch
+        assertFalse(state.canArm(true, 1_100_001))
+        val waitingUi = ConnectionPolicy.present(state.view, true, true)
+        assertEquals("WAITING…", waitingUi.action)
+        assertFalse(waitingUi.enabled)
+        assertFalse(state.arm(false, true, 1_100_001))
+        assertEquals(LinkCommand(), state.command())
+        assertEquals(DrivePhase.PAUSED, state.view.phase)
+        neutral(state, 1_110_000)
+        assertTrue(state.canArm(true, 1_110_001))
+        assertEquals(epoch, state.view.epoch)
+        assertEquals(DrivePhase.PAUSED, state.view.phase)
+        assertEquals(LinkCommand(), state.command())
+        assertNull(history.reason)
+    }
     @Test fun resumeRequiresAcknowledgedUnarmedStateAndDoesNotRepeatPendingRequest() {
         val s=SessionCoordinator(PauseHistory());s.connected()
         assertFalse(s.arm(false,true,1_000_000))
@@ -99,11 +120,12 @@ class SessionCoordinatorTest {
         assertEquals(DrivePhase.PAUSED,s.view.phase);assertEquals("PC: Waiting for neutral",h.reason)
         assertFalse(s.plan(snapshot(s),1_010_000,1_010_000)!!.armed)
     }
-    @Test fun realFeedbackAndUiLimitsNeutralizeRecoverablyAndExplicitStopStillLatches() {
+    @Test fun returnFeedbackIsDiagnosticWhileRealUiStallAndStopStillNeutralize() {
         val (s,h)=ready();drive(s)
         assertTrue(s.plan(snapshot(s,1_151_000),1_151_000,1_001_000)!!.armed)
-        assertTrue(s.plan(snapshot(s,1_151_001),1_151_001,1_001_000)!!.suspend)
-        assertNull(h.reason);assertTrue(h.report().contains("feedback age 150 ms"))
+        assertTrue(s.plan(snapshot(s,1_151_001),1_151_001,1_001_000)!!.armed)
+        assertTrue(s.view.feedbackDelayed);assertEquals(DrivePhase.DRIVING,s.view.phase)
+        assertNull(h.reason);assertEquals("arm",s.command().name)
         s.stop(PauseCause.CONNECTION_MENU,1_152_000)
         assertTrue(h.reason!!.startsWith(PauseCause.CONNECTION_MENU.message))
         val (u,uh)=ready();drive(u)
@@ -156,13 +178,13 @@ class SessionCoordinatorTest {
         assertFalse(s.plan(cached,1_012_000,1_012_000)!!.armed)
         assertFalse(s.plan(cached.copy(recoveryEpoch=3),1_012_000,1_012_000)!!.armed)
         assertTrue(s.plan(snapshot(s,1_013_000),1_014_000,1_014_000)!!.armed)
-        s.ack(ControlAck(true,true,true,3,1,"Driving",true),1_015_000)
+        s.ack(ControlAck(true,true,true,3,1,"Driving",true,recoveries=1),1_015_000)
         assertEquals(DrivePhase.DRIVING,s.view.phase);assertEquals(1L,s.view.armGeneration)
         assertNull(h.reason);assertTrue(h.report().contains("Automatic recoveries: 1"))
     }
-    @Test fun localFeedbackGapCannotSendCachedActiveUntilPcChallengeAndRealInputProgress() {
+    @Test fun localUiGapCannotSendCachedActiveUntilPcChallengeAndRealInputProgress() {
         val (s,_)=ready();drive(s)
-        val p=snapshot(s,1_200_000)
+        val p=snapshot(s,1_140_000)
         assertTrue(s.plan(p,1_200_000,1_002_000)!!.suspend)
         assertEquals("suspend",s.command().name)
         // Old armed ACK predates our request. It must not cancel suspension.
@@ -226,7 +248,7 @@ class SessionCoordinatorTest {
 
     @Test fun recorded394msFeedbackGapDoesNotConsumeRecoveryBeforeFreshChallengeInputCanReturn() {
         val (s,h)=ready();drive(s)
-        s.plan(snapshot(s,1_151_000),1_151_000,1_000_000)
+        s.plan(snapshot(s,1_090_000),1_151_000,1_000_000)
         assertEquals(DrivePhase.RECOVERING,s.view.phase)
         // Frozen log:308ms after suspension, fresh feedback is65ms old and UI input is6ms old.
         val waiting=s.plan(snapshot(s,1_453_000),1_459_000,1_394_000)!!
@@ -235,12 +257,12 @@ class SessionCoordinatorTest {
         s.ack(ControlAck(false,true,true,3,2,"Recovering",true,true),1_470_000)
         assertFalse(s.plan(snapshot(s,1_469_000),1_471_000,1_470_000)!!.armed)
         assertTrue(s.plan(snapshot(s,1_486_000),1_486_000,1_480_000)!!.armed)
-        s.ack(ControlAck(true,true,true,3,2,"Driving",true),1_500_000)
+        s.ack(ControlAck(true,true,true,3,2,"Driving",true,recoveries=1),1_500_000)
         assertEquals(DrivePhase.DRIVING,s.view.phase);assertNull(h.reason)
     }
     @Test fun returningFeedbackAndRepeatedRecoveryAcksNeverExtendTheFixedWindow() {
         val (s,h)=ready();drive(s)
-        s.plan(snapshot(s,1_151_000),1_151_000,1_000_000)
+        s.plan(snapshot(s,1_090_000),1_151_000,1_000_000)
         repeat(8) { i ->
             val at=1_200_000+i*100_000L
             s.ack(ControlAck(false,true,true,3,2,"Recovering",true,true),at)
@@ -252,4 +274,32 @@ class SessionCoordinatorTest {
         assertTrue(h.reason!!.contains(PauseCause.RECOVERY_TIMEOUT.message))
     }
 
+    @Test fun halfSecondReturnOnlyBlackoutDoesNotSuspendFreshForwardInput() {
+        val (s,h)=ready();drive(s)
+        for(at in 1_010_000L..1_510_000L step 16_667) {
+            val p=s.plan(snapshot(s,at),at,1_001_000)!!
+            assertTrue(p.armed);assertFalse(p.stop);assertFalse(p.suspend)
+        }
+        assertTrue(s.view.feedbackDelayed);assertNull(h.reason);assertEquals("arm",s.command().name)
+        assertTrue(s.plan(snapshot(s,1_520_000),1_520_000,1_519_000)!!.armed);assertFalse(s.view.feedbackDelayed)
+        s.stop(PauseCause.STOP_BUTTON,1_521_000);assertFalse(s.canArm(false,1_522_000))
+    }
+    @Test fun missedGrantRenewsEpisodeOnlyWithAuthenticatedCompletedProgress() {
+        val (s,h)=ready();drive(s)
+        s.ack(ControlAck(false,true,true,3,1,"Recovering",true,true,0),1_011_000)
+        s.ack(ControlAck(false,true,true,4,1,"Recovering",true,true,1),1_900_000)
+        assertTrue(s.plan(snapshot(s,2_050_000),2_050_000,1_002_000)!!.armed)
+        s.ack(ControlAck(true,true,true,4,1,"Driving",true,false,2),2_051_000)
+        assertEquals(DrivePhase.DRIVING,s.view.phase);assertNull(h.reason)
+    }
+    @Test fun newEpochAloneDoesNotRenewAndOldProgressIsRejected() {
+        val (s,h)=ready();drive(s)
+        s.ack(ControlAck(false,true,true,3,1,"Recovering",true,true,0),1_011_000)
+        s.ack(ControlAck(false,true,true,4,1,"Recovering",true,true,0),1_900_000)
+        assertTrue(s.plan(snapshot(s,2_011_000),2_011_000,2_011_000)!!.stop);assertNotNull(h.reason)
+        val (u,_)=ready();drive(u);u.ack(ControlAck(true,true,true,4,1,"Driving",true,false,1),1_012_000)
+        assertEquals(DrivePhase.DRIVING,u.view.phase)
+        try {u.ack(ControlAck(true,true,true,4,1,"old",true,false,0),1_013_000);fail("counter regressed")}
+        catch(_: IllegalArgumentException) {}
+    }
 }

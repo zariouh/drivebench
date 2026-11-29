@@ -1,14 +1,34 @@
 package com.drivebench.controller
 
+/** Applies session boundaries on the input owner and publishes only to an established session. */
+internal fun ControlEngine.inputForSession(connection: LinkView, nowUs: Long, touchUs: Long,
+                                            sensorUs: Long, focused: Boolean, publicationId: Long = 0): PhoneSnapshot? {
+    bindConnection(connection)
+    if (!connection.connected) return null
+
+    val gyro = mode == DrivingMode.GYRO
+    val disabled = when {
+        !focused -> DisabledReason.WINDOW_FOCUS
+        paused -> DisabledReason.ENGINE_PAUSED
+        gyro && !gyroReady -> DisabledReason.GYRO_UNCALIBRATED
+        else -> DisabledReason.NONE
+    }
+    return PhoneSnapshot(output(), nowUs, if (gyro) sensorUs else touchUs, sensorUs,
+        gyro, disabled == DisabledReason.NONE, connection.armGeneration, gyroReady,
+        disabled, connection.epoch, contactResets, publicationId = publicationId)
+}
+
 /** Immutable, detached copies: the renderer never reads or mutates the control engine. */
 data class RenderContact(val id: Int, val role: Role, val originX: Float, val originY: Float, val x: Float, val y: Float)
 data class ControlRenderState(val controls: Controls = Controls(), val mode: DrivingMode = DrivingMode.TOUCH,
     val paused: Boolean = true, val ready: Boolean = false, val needsNeutral: Boolean = false,
-    val contacts: List<RenderContact> = emptyList(), val width: Int = 0, val height: Int = 0) {
+    val contacts: List<RenderContact> = emptyList(), val width: Int = 0, val height: Int = 0,
+    val throttleDirection: ThrottleDirection = ThrottleDirection.UP) {
     companion object {
-        fun capture(engine: ControlEngine, ready: Boolean, width: Int, height: Int): ControlRenderState =
-            ControlRenderState(engine.output(),engine.mode,engine.paused,ready,engine.pedalNeedsNeutral,
-                engine.contacts.map { RenderContact(it.id,it.role,it.originX,it.originY,it.x,it.y) },width,height)
+        fun capture(engine: ControlEngine, ready: Boolean, width: Int, height: Int,
+                    controls: Controls = engine.output()): ControlRenderState =
+            ControlRenderState(controls,engine.mode,engine.paused,ready,engine.throttleNeedsNeutral(),
+                engine.contacts.map { RenderContact(it.id,it.role,it.originX,it.originY,it.x,it.y) },width,height,engine.throttleDirection)
     }
 }
 
@@ -33,4 +53,15 @@ class InputDispatchProgress {
         positionUs=0
         return source
     }
+}
+
+/** Main-looper fallback. Active input already provides real progress between timer callbacks. */
+internal class InputPublicationCadence {
+    companion object { const val FALLBACK_MS = 16L }
+
+    private var nextFallbackMs = 0L
+
+    fun published(uptimeMs: Long) { nextFallbackMs = uptimeMs + FALLBACK_MS }
+    fun fallbackDelayMs(uptimeMs: Long): Long = (nextFallbackMs - uptimeMs).coerceAtLeast(0)
+    fun reset() { nextFallbackMs = 0L }
 }

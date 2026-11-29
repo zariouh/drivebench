@@ -1,0 +1,15 @@
+# DriveBench Android0.3.7 + Receiver0.3.9
+
+Update BOTH apps together. Close the old receiver, extract the entire new Windows ZIP into a new folder and run DriveBench.Receiver.exe. Install the APK over DriveBench Preview, pair and tap Resume once. Continue driving normally over Wi-Fi. Preserve the previous matched0.3.6/0.3.8 pair as the comparison baseline.
+
+Delayed PC return feedback now displays a driving status warning while the actual input producer remains fresh. It no longer manufactures a Suspend. The PC remains responsible for neutralizing expired source output at100ms. A successful fresh authenticated post-challenge admission ends its own neutral recovery episode; the next interruption starts a new bounded episode. One second of continuous failure to regain usable input still requires Resume. Unarmed neutral probes, status/Suspend traffic, duplicate sequences and cached timestamps never renew source validity or recovery eligibility.
+
+TLS ACKs carry a monotonic count of successful fresh-source recoveries. Android can use that authenticated evidence when it misses a short intermediate driving acknowledgement. A new challenge epoch alone is not progress. Stop, focus loss/background/cancel, clock/driver faults and producer/sensor freshness retain their rules. The existing separate Android input producer and renderer remain in use.
+
+The PC requests Native Wi-Fi media streaming on a connected WLAN directly matched to the selected IP interface or uniquely demonstrated by its native lower-layer interface stack. It never guesses from the first/only radio or an adapter name. If streaming is unsupported, a separately reported connected-state background-scan request is the fallback. Windows Mobile Hotspot roles may not expose a supported connected mapping; those cases are reported without changing an unrelated adapter.
+
+Native calls run on a separate lifecycle worker, outside packet ingestion and UI work. Disconnect and receiver close release this client's votes. API errors, queried effective values, release results and up to32 passive ACM notifications are included in the existing Desktop DriveBench-receiver-timing.log. Scan-completion notifications do not measure scan start or radio airtime. Accepted requests do not prove firmware benefit. No packets are generated for the request or observation.
+
+The100ms active source/output cutoff,40ms packet bound,50ms producer/sensor limits, conservative clock model and150ms independent Host-progress watchdog remain. The existing Host/Core binaries are retained. No heartbeat, sender-restamped cached input, new input hold, Ethernet requirement or driver installation is introduced.
+
+Build-host verification passed; see RECOVERY_039_BUILD_VERIFICATION.md. Physical Windows/Android/game validation is still pending. Brief neutral dips can remain when Wi-Fi cannot deliver usable input within the original cutoff. This candidate corrects avoidable manual-latching mechanisms and requests supported native Wi-Fi treatment; it does not claim the periodic radio disturbance has disappeared.

@@ -14,7 +14,7 @@
       "drivebench.transport": {
         "type": "Project",
         "dependencies": {
-          "DriveBench.Core": "[0.1.0, )"
+          "DriveBench.Core": "[0.3.10, )"
         }
       }
     },

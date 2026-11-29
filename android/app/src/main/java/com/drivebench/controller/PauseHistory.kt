@@ -47,6 +47,8 @@ class PauseHistory {
 
 /** These are the existing freshness limits, independent of rendering or socket APIs. */
 object SenderHealth {
+    fun feedbackDelayed(nowUs: Long, feedbackUs: Long) = feedbackUs<=0 || nowUs-feedbackUs !in 0..150_000
+    @Suppress("UNUSED_PARAMETER") // Return telemetry does not decide forward source validity.
     fun interruption(snapshot: PhoneSnapshot, nowUs: Long, feedbackUs: Long): PauseCause? = when {
         !snapshot.enabled && (snapshot.disabledReason==DisabledReason.WINDOW_FOCUS || snapshot.disabledReason==DisabledReason.BACKGROUND || snapshot.disabledReason==DisabledReason.ENGINE_PAUSED) -> when(snapshot.disabledReason) {
             DisabledReason.WINDOW_FOCUS -> PauseCause.FOCUS_LOST
@@ -61,7 +63,6 @@ object SenderHealth {
             DisabledReason.GYRO_UNCALIBRATED -> PauseCause.GYRO_DELAY
             else -> PauseCause.INPUT_DISABLED
         }
-        feedbackUs>0 && nowUs-feedbackUs>150_000 -> PauseCause.FEEDBACK_DELAY
         else -> null
     }
     fun detail(cause: PauseCause, snapshot: PhoneSnapshot, nowUs: Long, feedbackUs: Long): String = when(cause) {

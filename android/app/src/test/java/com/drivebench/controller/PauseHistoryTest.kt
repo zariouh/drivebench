@@ -13,7 +13,8 @@ class PauseHistoryTest {
     @Test fun gyroAndFeedbackKeepTheirExistingLimits() {
         assertEquals(PauseCause.GYRO_DELAY,SenderHealth.interruption(sample(true).copy(producedUs=1_050_001),1_050_001,1_050_000))
         assertNull(SenderHealth.interruption(sample().copy(producedUs=1_150_000),1_150_000,1_000_000))
-        assertEquals(PauseCause.FEEDBACK_DELAY,SenderHealth.interruption(sample().copy(producedUs=1_150_001),1_150_001,1_000_000))
+        assertNull(SenderHealth.interruption(sample().copy(producedUs=1_150_001),1_150_001,1_000_000))
+        assertTrue(SenderHealth.feedbackDelayed(1_150_001,1_000_000))
     }
     @Test fun disabledAndFutureInputCannotDrive() {
         assertEquals(PauseCause.INPUT_DISABLED,SenderHealth.interruption(sample().copy(enabled=false),1_000_000,1_000_000))

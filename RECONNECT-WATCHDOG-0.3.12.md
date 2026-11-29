@@ -1,0 +1,57 @@
+# DriveBench reconnect and output-host watchdog investigation
+
+The comparison uses Android Preview 0.3.31 at 60 Hz and Windows Receiver 0.3.12 with Host 0.3.13. Managed Wait is the default. Precise Wait remains available for a separate comparison.
+
+## Field evidence and ranked findings
+
+| Finding | Evidence and confidence |
+| --- | --- |
+| The PC watchdog caused the virtual controller restarts in the recorded incident. | Confirmed by nine process-termination records between 20:48:56 and 20:49:55 UTC. The first three recorded `no active session`, `received=0`, and no socket receipt. Later terminations occurred with UDP as recent as 1.087 ms and no ingress overflow. The receiver recorded no source suspensions or completed input recoveries in that run. |
+| An advancing output completion can become invisible to the watchdog. | Confirmed by TCP fault injection that withholds status while the simulated backend keeps completing. The real supervisor also trips when output actually stalls and the peer keeps sending duplicate completion ticks. In the field, the last advancing completion was 153.1–180.6 ms old. Status was up to 54.7 ms old on receipt. Those figures leave backend execution, scheduling, and status delivery as distinct candidates. |
+| Status arriving between the watchdog check and fault commit could lose a race. | Confirmed source interleaving in baseline `HostConnection.Supervise`. It copied progress under the gate and called `Fail` later. The fault now commits under the same gate used to accept new progress. The recorded incident lacks the timing needed to attribute any of its nine trips to this race. |
+| An old output instance could affect its replacement. | Baseline `MainWindow.ReplaceController` checked a mutable host reference outside the receiver gate, then invoked stop or source-expiry logic. A callback could resume after that host had been detached. Baseline `HostConnection.DisposeAsync` could also return after requesting a kill with no confirmed exit. The new ownership check and output install share the receiver gate. Replacement waits for confirmed old PID exit. The original logs contain no process IDs to establish an overlap. |
+| Rapid reconnect can collide with the still-live prior TLS session. | Reproduced using an authorized concurrent connection. `RemoteReceiver.Serve` rejects it until the prior session retires. The receiver preserves the live session and its epoch. A new lifecycle event identifies that deferral. |
+| The hotspot could contribute to separate delivery gaps. | Plausible. The observed restart loop starts before any controller input, so a controller-to-PC packet gap is unnecessary to reproduce that watchdog symptom. The PC was still on Wi-Fi, so the capture leaves open a network-dependent Windows driver or scheduling contribution. |
+| Automatic recovery can exhaust its budget while the phone remains connected. | `RecoveryPolicy` allows two automatic attempts after a sustained released fault, then requires manual Restart unless a healthy interval replenishes the budget. The old report cannot attribute all nine failures to a specific set of automatic attempts, manual attempts, or ready intervals. The new report records the trigger and attempt count. |
+
+Source evidence [DriveBench-receiver-timing(8).log](https://chatgpt.com/library?file_id=libfile_3816dc7ed05c8191b57641ca6c23be72&account_id=personal).
+
+## Lifecycle audit
+
+- **Android lifecycle.** `MainActivity.onPause` signals Stop, closes the current `PhoneLink`, shuts down input/sensor publication, and releases gestures. Window-focus loss signals Stop and releases controls while the activity is still resumed. The immediate socket close on backgrounding can precede delivery of Stop, so TLS teardown and the receiver's input lease remain important. A reconnect selects a Wi-Fi network and establishes fresh TLS and UDP state using the remembered credential. Each connection owns its sockets, sender, feedback keys and `SessionCoordinator`. Identity checks protect active connection state from old teardown, feedback and acknowledgements. The welcome handler's shared receiver-version metadata and credential publication are outside an atomic connection-gate check, a secondary race for diagnostics or reconnect credentials. Old UDP keys and closed coordinators prevent that path from granting stale driving authority. The observed PC restarts began even without this code running.
+- **Resume.** `ConnectionPolicy.canArm` requires a connected, synchronized and released session, fresh feedback, PC readiness, and recent acknowledged neutral for the current epoch. A host replacement temporarily withdraws readiness. A new host can re-enable Resume after confirming neutral, then a second fault can withdraw it again. Briefly appearing Resume is consistent with the observed fault sequence. The phone continues to require an explicit Resume and fresh controls.
+- **Receiver lifecycle.** `RemoteReceiver` validates the pairing/reconnect credential and guards the active TLS session under its receiver gate. On EOF or control timeout it retires that exact session, disarms output and preserves the in-process reconnect credential. Admission requires the active session, its keys, epoch and source timestamps. The output host remains independent of the phone session and usually stays attached across reconnects.
+- **Output lifecycle.** `MainWindow` and `RecoveryPolicy` serialize controller replacement. `HostConnection` starts a separate process over a unique pipe, and `OutputSlot` publishes the selected output owner. `CanArm` requires the host's neutral acknowledgment for the current output epoch. The host probes the backend while idle, submits and reads back state, and sends status every 40 ms. Its independent source lease remains fail closed. The supervisor checks actual completed timestamps approximately every 25 ms. It continues to trip at 150 ms of stale observed progress. Receiver authorization, source deadlines and local host epochs remain separate.
+
+## Changes
+
+- `HostConnection.cs` checks and commits watchdog failure atomically. It applies an accepted expiry status and its disarm to the same epoch under one lock. A failed or closing host rejects late status, and disposal retains the process handle until Windows confirms exit.
+- `MainWindow.xaml.cs`, `RemoteReceiver.cs`, and `OutputSlot.cs` enforce current output ownership under the receiver gate. New attempts record their trigger, budget, process identity, and readiness. Reconnect events record the receiver session and epoch, with no credentials or controller values.
+- `HostProgressTrace.cs`, `OutputLoop.cs`, and `DriveBench.Host/Program.cs` add optional Windows progress markers. The supervisor reads the latest timestamps before killing a host, including idle probes. The markers use a small, non-file-backed shared-memory mapping for the process instance and play no part in safety decisions. Host startup logs include the PID, instance, wait mode and trace availability.
+- The protocol, 40 ms packet-age rule, 200 ms source hold, 150 ms watchdog, Stop/Suspend, manual rearm, recovery budget and Android sources are preserved. The new process-exit wait only runs on retirement. The trace requires explicit activation. Windows package layout and driver dependencies remain the same.
+
+## Next device capture
+
+1. Extract the full Windows package into a fresh folder. Keep the existing Android Preview 0.3.31 installed and use 60 Hz. Close all previous receiver windows. Launch from PowerShell in the extracted folder.
+
+   ```powershell
+   Remove-Item Env:DRIVEBENCH_PRECISE_OUTPUT_WAIT -ErrorAction SilentlyContinue
+   $env:DRIVEBENCH_WATCHDOG_TRACE = '1'
+   Start-Process .\DriveBench.Receiver.exe
+   Remove-Item Env:DRIVEBENCH_WATCHDOG_TRACE
+   ```
+
+2. Click **Start receiver** and leave the controller phone disconnected for two minutes. This tests idle host progress while the PC remains on the chosen Wi-Fi. In `%LOCALAPPDATA%\DriveBench\host.log`, verify `watchdog-trace=True` and `movement-wait=managed`.
+3. Pair, tap Resume, drive briefly, then press Home. Reopen DriveBench, tap Reconnect, and wait for Resume. Repeat about ten times, mixing immediate returns with 20–30 second pauses. Keep the receiver running. Repeat on a different phone hotspot or a regular Wi-Fi router with the same PC, controller phone, build, and sequence. After switching Wi-Fi, restart the receiver on the PC address for that network and pair again. Use Precise Wait for a separate pass if needed.
+4. If the issue recurs, note the clock time and save the Desktop `DriveBench-receiver-timing.log`, `%LOCALAPPDATA%\DriveBench\host.log`, and the Android **Connection report**. Save the logs before restarting the receiver. Include which Wi-Fi and mode were in use and whether the phone had connected. A 60 Hz latency CSV is optional for this reconnect investigation.
+
+If the host still completes reports while status ages out, inspect status-writer and receiver IPC scheduling. If submit or readback stops advancing, investigate that backend stage. If all host markers go stale together, scheduling or an earlier host-loop stall remains possible. If the only repeatable change is UDP loss on one hotspot and the output host keeps progressing, treat the wireless link as a separate fault.
+
+## Build and test evidence
+
+- Locked self-contained Windows x64 publishes passed for Receiver 0.3.12 and Host 0.3.13. The source archive was checked against the Android 0.3.31, wire, input lease and recovery policy files from the previous candidate.
+- The new authenticated loopback suite completed 120 real TLS/UDP session cycles per run, including 60 Stop-and-close cycles, abrupt closure and eight deliberately overlapping reconnect attempts. Each new session required explicit arming, and delayed callbacks from a retired output owner could not stop a current armed session. The suite also passed 300 watchdog/epoch-ordering cases, a healthy idle period, a live output with blocked status, a genuine simulated stall, and confirmed termination of a real child process.
+- All 21 Core checks, the production output-loop tests, the rate/recovery loopback, and five trace analyzer tests passed. The canonical network suite passed 114 checks before the same pre-existing Linux 120–150 ms hold assertion. A separate test-only continuation recorded that failure and passed the remaining checks, for 148 passes overall.
+- Four roughly 60 Hz Linux dry runs with tracing disabled submitted all 180 frames each. The in-memory backend measured host acceptance to submission, in ms. Baseline runs reported median/P95/P99/max of 0.016/0.072/0.508/1.849 and 0.018/0.062/1.072/1.527. Candidate runs reported 0.015/0.075/0.396/0.749 and 0.014/0.106/0.720/0.763. These runs exercise the portable managed path and exclude the Windows pipe, native timer, and ViGEm.
+- The Linux environment exercised the Windows trace and Precise Wait fallback paths. Native Windows progress markers, hardware behavior, and the original Windows restart sequence still require the device run above. Use `dotnet run --project tests/DriveBench.NetworkTests -c Release -- --reconnect-lifecycle` on a Windows development machine to exercise the native progress-map test alongside the portable scenarios.
+- The unchanged Android Preview 0.3.31 debug build and all 233 JVM unit tests passed. The existing Preview APK remains the device test build.

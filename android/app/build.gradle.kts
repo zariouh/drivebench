@@ -1,4 +1,10 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+val flightRecorder = providers.gradleProperty("drivebenchFlightRecorder").map {
+    require(it == "true" || it == "false") { "drivebenchFlightRecorder must be true or false" }
+    it.toBoolean()
+}.orElse(false).get()
+val candidateLabel = if (flightRecorder) "Stable Paused HUD · Full Recorder On" else "Stable Paused HUD"
+
 android {
     namespace = "com.drivebench.controller"
     compileSdk = 35
@@ -6,8 +12,12 @@ android {
         applicationId = "com.drivebench.controller"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.3.6"
+        versionCode = 49
+        versionName = "0.3.46"
+        manifestPlaceholders["flightRecorderEnabled"] = flightRecorder.toString()
+        buildConfigField("boolean", "FLIGHT_RECORDER", flightRecorder.toString())
+        buildConfigField("boolean", "HUD_RECORDER", "false")
+        buildConfigField("String", "CANDIDATE_LABEL", "\"$candidateLabel\"")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -21,7 +31,9 @@ android {
     buildTypes {
         getByName("debug") {
             applicationIdSuffix=".preview"
-            manifestPlaceholders["appLabel"]="DriveBench Preview"
+            buildConfigField("boolean", "HUD_RECORDER", "true")
+            manifestPlaceholders["flightRecorderEnabled"] = "true"
+            manifestPlaceholders["appLabel"]="DriveBench Preview $candidateLabel"
         }
         getByName("release") { isMinifyEnabled=false }
     }

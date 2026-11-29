@@ -1,0 +1,20 @@
+<Project>
+  <PropertyGroup>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Deterministic>true</Deterministic>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <Version>0.1.0</Version>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <DriveBenchFlightRecorder Condition="'$(DriveBenchFlightRecorder)' == ''">true</DriveBenchFlightRecorder>
+    <DefineConstants Condition="'$(DriveBenchFlightRecorder)' == 'true'">$(DefineConstants);DRIVEBENCH_FLIGHT_RECORDER</DefineConstants>
+    <DriveBenchHostFlightRecorder Condition="'$(DriveBenchHostFlightRecorder)' == ''">false</DriveBenchHostFlightRecorder>
+    <DefineConstants Condition="'$(DriveBenchHostFlightRecorder)' == 'true'">$(DefineConstants);DRIVEBENCH_HOST_FLIGHT_RECORDER</DefineConstants>
+  </PropertyGroup>
+  <Target Name="ValidateFlightRecorderOptions" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(DriveBenchFlightRecorder)' != 'true' and '$(DriveBenchFlightRecorder)' != 'false'"
+           Text="DriveBenchFlightRecorder must be true or false." />
+    <Error Condition="'$(DriveBenchHostFlightRecorder)' != 'true' and '$(DriveBenchHostFlightRecorder)' != 'false'"
+           Text="DriveBenchHostFlightRecorder must be true or false." />
+  </Target>
+</Project>

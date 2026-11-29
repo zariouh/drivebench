@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Version>0.3.5</Version></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../../src/DriveBench.Transport/DriveBench.Transport.csproj" /></ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../src/DriveBench.Host/OutputLoop.cs" Link="OutputLoop.cs"/>
+    <Compile Include="../../src/DriveBench.Host/OutputWorkerPriority.cs" Link="OutputWorkerPriority.cs"/>
+    <Compile Include="../../src/DriveBench.Host/MovementWakeTimer.cs" Link="MovementWakeTimer.cs"/>
+  </ItemGroup>
+  <ItemGroup><None Include="../../testdata/input-v1.hex" Link="input-v1.hex" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
+</Project>

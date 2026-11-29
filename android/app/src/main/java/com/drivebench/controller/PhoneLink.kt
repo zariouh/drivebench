@@ -17,19 +17,37 @@ import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.*
 
 /** Lifecycle-scoped sockets. The worker never renews a stale UI/sensor snapshot. */
-class PhoneLink(context: Context) {
+class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = AndroidLatencyTrace()) {
+    internal val freshness = InputFreshnessDiagnostics()
+    private val flight = if (BuildConfig.FLIGHT_RECORDER) AndroidFlight.recorder else null
+    internal val diagnosticSession get() = current?.id ?: 0L
+    private fun failureReason(error: Exception) = when (error) {
+        is SocketTimeoutException -> FlightReason.TIMEOUT
+        is SSLException -> FlightReason.AUTHENTICATION
+        is IOException -> FlightReason.SOCKET
+        else -> FlightReason.REJECTED
+    }
     private val connectivity = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     @Volatile private var connectionView = LinkView()
     val view get() = current?.state?.view ?: connectionView
     @Volatile var snapshot = PhoneSnapshot()
+    @Volatile internal var udpRate = UdpRate.BASELINE
+    internal var resumeAvailabilityChanged: (() -> Unit)? = null
     @Volatile private var current: Session? = null
-    @Volatile private var remembered: PairInfo? = null // process memory only; never backed up or logged
-    val canReconnect get() = remembered != null
+    private val vault = PairingVault(context.applicationContext)
+    private var savedPairingUnreadable = false
+    @Volatile private var remembered: List<PairInfo> = try { vault.load() }
+        catch (_: Exception) {
+            savedPairingUnreadable = true
+            connectionView = LinkView(reason = "Saved pairing could not be opened · scan a fresh QR", stage = LinkStage.FAILED)
+            emptyList()
+        }
+    val canReconnect get() = remembered.isNotEmpty()
+    val rememberedAddress get() = remembered.firstOrNull()?.host.orEmpty()
     val wantsDriving get() = view.phase==DrivePhase.ARM_PENDING || view.phase==DrivePhase.DRIVING || view.phase==DrivePhase.RECOVERING
     private val attempt = AtomicLong()
     private val connectionGate = Any()
@@ -40,30 +58,48 @@ class PhoneLink(context: Context) {
     @Volatile private var lastTiming=""
     @Volatile private var pcVersion="not reported by this receiver"
     fun foreground(value: Boolean) = wifi.foreground(value)
-    val pauseReason get()=pauses.reason
-    fun connectionReport(): String {
+    fun connectionReport(contactResets: List<ContactReset> = snapshot.contactResets): String {
         val history=pauses.report()
+        val contacts="Touch resets (last 8 actual contact clears): "+contactResets.joinToString { "#${it.sequence} ${it.reason} (${it.contacts} contacts)" }
         val timing="Timing scope: current traffic session; pause history can include earlier sessions\n"+(current?.timing?.report(now()) ?: lastTiming)
-        return (trace.report(BuildConfig.VERSION_NAME)+"\nPC receiver version: $pcVersion\n"+wifi.report()+"\n"+history+"\n"+timing).take(12_000)
+        val session=current?.state
+        val sessionDiagnostics=session?.let {
+            "PC fresh-input recoveries (current session): ${it.acceptedRecoveries}\n${it.neutralProofReport()}\n"
+        }.orEmpty()
+        return (trace.report(BuildConfig.VERSION_NAME + " · " + BuildConfig.CANDIDATE_LABEL)+"\nPC receiver version: $pcVersion\nSource hold: ${SessionCoordinator.SOURCE_HOLD_US/1000} ms\nUDP transmission target: ${udpRate.hz} Hz\n"+sessionDiagnostics+wifi.report()+"\n"+contacts+"\n"+history+"\n"+timing).take(12_000) + "\n\n" + freshness.report()
     }
-    private class Session(val info: PairInfo, val network: Network, val trace: ConnectionTrace, pauses: PauseHistory) {
+    private class Session(val info: PairInfo, val network: Network, val trace: ConnectionTrace, pauses: PauseHistory,
+        availabilityChanged: (() -> Unit)?) {
         @Volatile var step=ConnectionStep.TLS_CONTEXT
         @Volatile var alive = true
         @Volatile var raw: Socket? = null
         @Volatile var tls: SSLSocket? = null
         @Volatile var udp: DatagramSocket? = null
+        val senderHistory = FreshnessLane(8)
         val timing=LinkTiming()
-        val state=SessionCoordinator(pauses,timing)
-        @Volatile var lastFeedbackUs = 0L
+        val state=SessionCoordinator(pauses,timing).apply {
+            freshnessClock = { SystemClock.elapsedRealtimeNanos() / 1000 }
+            resumeAvailabilityChanged = availabilityChanged
+            if (BuildConfig.FLIGHT_RECORDER) flight=AndroidFlight.recorder
+            if (BuildConfig.HUD_RECORDER) hud=AndroidFlight.hud
+            stage(LinkStage.CONNECTING, "Preparing the Wi-Fi connection to your PC…")
+        }
+        @Volatile var disconnectRequested = false
         var inputKey = ByteArray(0); var statusKey = ByteArray(0); var id = 0L
-        val sender = Executors.newSingleThreadScheduledExecutor()
-        fun close() { alive=false; state.close(); sender.shutdownNow(); try { udp?.close() } catch (_: Exception) {}; try { raw?.close() } catch (_: Exception) {} }
+        val sender = Executors.newSingleThreadExecutor()
+        fun close() { alive=false; state.close(SystemClock.elapsedRealtimeNanos() / 1000); sender.shutdownNow(); try { udp?.close() } catch (_: Exception) {}; try { raw?.close() } catch (_: Exception) {} }
     }
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) { synchronized(wifiChanged) { wifiChanged.notifyAll() } }
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { synchronized(wifiChanged) { wifiChanged.notifyAll() } }
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) { synchronized(wifiChanged) { wifiChanged.notifyAll() } }
-        override fun onLost(network: Network) { current?.takeIf { it.network == network }?.let { end(it,"Wi-Fi changed · Reconnect, then Resume") } }
+        override fun onLost(network: Network) {
+            current?.takeIf { it.network == network }?.let {
+                flight?.add(FlightKind.WIFI, now(), it.id, it.state.view.epoch,
+                    reason=FlightReason.END, incident=true)
+                end(it,"Wi-Fi changed · Reconnect, then Resume")
+            }
+        }
     }
     init {
         connectivity.registerNetworkCallback(NetworkRequest.Builder()
@@ -72,16 +108,25 @@ class PhoneLink(context: Context) {
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),callback)
     }
-    private fun feedbackFresh(s: Session) = s.lastFeedbackUs>0 && now()-s.lastFeedbackUs in 0..150_000
-    val feedbackFresh get() = current?.let { feedbackFresh(it) } ?: false
-    val canRequestArm get() = current?.let { it.state.canArm(feedbackFresh(it),now()) } ?: false
-    fun publish(value: PhoneSnapshot) { snapshot=value }
+    internal fun cockpitConnection(): CockpitConnection {
+        val at=now()
+        val s=current ?: return CockpitConnection(connectionView,false,sampledAtUs=at)
+        val connection=s.state.cockpitConnection(at,s.disconnectRequested,s.id)
+        return if(s.alive && current===s) connection else CockpitConnection(connectionView,false,sampledAtUs=at)
+    }
+    fun publish(value: PhoneSnapshot) {
+        val run = latency.active
+        snapshot = if (run == null || !run.hasRoom || !value.enabled) value
+            else value.copy(latencyStamp = latency.publish(run, now()))
+        flight?.add(FlightKind.INPUT_PUBLISHED, now(), diagnosticSession, value.recoveryEpoch,
+            a=value.producedUs, b=value.steeringUs, c=value.sensorUs, d=value.armGeneration,
+            flags=(if(value.enabled) 1 else 0) or (value.disabledReason.ordinal shl 1))
+    }
     fun connect(info: PairInfo) {
-        disconnect("Finding the Wi-Fi connection to your PC…")
+        disconnect("Finding the Wi-Fi connection to your PC…", LinkStage.FINDING_WIFI)
         val attemptTrace=ConnectionTrace();trace=attemptTrace;pauses.resume()
         attemptTrace.event("PC ${info.host}:${info.port}; ${if(info.resume) "reconnect" else "new pairing"}")
         val generation=attempt.get()
-        connectionView=LinkView(reason="Finding the Wi-Fi connection to your PC…",stage=LinkStage.FINDING_WIFI)
         Thread({
             try {
                 val activeCapabilities=runCatching { connectivity.activeNetwork?.let { connectivity.getNetworkCapabilities(it) } }.getOrNull()
@@ -101,7 +146,8 @@ class PhoneLink(context: Context) {
                     }
                     val addresses=runCatching { connectivity.getLinkProperties(network)?.linkAddresses.orEmpty().filter { it.address is Inet4Address }.joinToString { "${it.address.hostAddress}/${it.prefixLength}" } }.getOrDefault("unavailable")
                     attemptTrace.event("Selected Wi-Fi; local IPv4=$addresses")
-                    val s=Session(info,network!!,attemptTrace,pauses);current=s;snapshot=PhoneSnapshot()
+                    snapshot = PhoneSnapshot()
+                    current = Session(info, network!!, attemptTrace, pauses, resumeAvailabilityChanged)
                 }
                 current?.takeIf { attempt.get()==generation }?.let { run(it) }
             } catch (error: Exception) {
@@ -123,31 +169,103 @@ class PhoneLink(context: Context) {
         }
         return WifiSelection.choose(candidates,pc)
     }
-    fun reconnect() { remembered?.let { connect(it) } }
-    fun arm(gyro: Boolean): Boolean {
-        val s=current ?: return false
-        return s.alive && current===s && s.state.arm(gyro,feedbackFresh(s),now())
+    fun reconnect() { remembered.firstOrNull()?.let { connect(it) } }
+    fun reconnectAt(address: String) {
+        remembered.firstOrNull()?.let { connect(SavedPairing.address(it, address)) }
+    }
+    internal fun savedPc(pin: String) = remembered.firstOrNull { it.pin.equals(pin, true) }
+    internal val connectedPcPin get() = current?.info?.pin
+    internal val trustedPins get() = remembered.map { it.pin.lowercase() }.toSet()
+    internal val savedPcEndpoints get() = remembered.map {
+        DiscoveredPc(it.pin.lowercase(), "Saved PC", it.host, it.port, true)
+    }
+    internal fun reconnectDiscovered(pc: DiscoveredPc) { connect(SavedPairing.discovered(remembered, pc)) }
+    internal fun changeSavedAddress(pin: String, address: String) {
+        synchronized(connectionGate) {
+            check(view.offlinePractice && current == null) { "Disconnect before editing a saved PC" }
+            val old = savedPc(pin) ?: throw IllegalArgumentException("PC is no longer saved")
+            val changed = SavedPairing.address(old, address)
+            val records = remembered.map { if (it === old) changed else it }
+            vault.save(records); remembered = records
+        }
+    }
+    fun forgetPc(pin: String? = remembered.firstOrNull()?.pin) {
+        synchronized(connectionGate) {
+            check(view.offlinePractice && current == null) { "Disconnect before forgetting a PC" }
+            val rest = SavedPairing.without(remembered, pin ?: return)
+            if (rest.isEmpty()) vault.forget() else vault.save(rest)
+            remembered = rest
+        }
+    }
+    internal fun arm(gyro: Boolean, renderedSession: Long, renderedEpoch: Long): Boolean = synchronized(connectionGate) {
+        val s = current
+        if (s == null || !s.alive || s.id != renderedSession || s.disconnectRequested) {
+            val status = cockpitConnection()
+            flight?.add(FlightKind.RESUME_REQUEST, status.sampledAtUs, status.session, status.view.epoch,
+                reason=if(status.disconnecting) FlightReason.DISCONNECTING else FlightReason.SESSION_CHANGED)
+            if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.publication(HudEvent.RESUME_SESSION_CHANGED, status,
+                if (status.disconnecting) ResumeBlock.DISCONNECTING else ResumeBlock.SESSION_UNAVAILABLE)
+            return@synchronized false
+        }
+        s.state.arm(gyro, now(), renderedEpoch)
     }
     fun stop(cause: PauseCause=PauseCause.STOP_BUTTON) { current?.let { stop(it,cause) } }
     private fun stop(s: Session, cause: PauseCause, detail: String="") {
         if(current===s && s.alive) s.state.stop(cause,now(),detail)
     }
-    fun suspend(cause: PauseCause) { current?.state?.suspend(cause,now()) }
+    internal fun suspendStaleTouch() {
+        val s = current ?: return
+        val decision = s.state.suspendStaleTouch(now(), snapshot) ?: return
+        freshness.preserve(s.id, decision, null, s.senderHistory)
+    }
+    fun disconnectAfterRelease() {
+        val session = current
+        val state = session?.state?.view
+        if (session == null || state == null || !state.connected || state.releaseConfirmed) {
+            disconnect()
+            return
+        }
+        session.disconnectRequested = true
+        stop(session, PauseCause.CONNECTION_MENU)
+    }
     fun disconnect(reason: String = "Disconnected · Tap Reconnect", stage: LinkStage = LinkStage.DISCONNECTED) {
-        val old=synchronized(connectionGate) { attempt.incrementAndGet();val previous=current;previous?.state?.close();current=null;connectionView=LinkView(reason=reason,stage=stage);previous }
-        synchronized(wifiChanged) { wifiChanged.notifyAll() };old?.let { lastTiming=it.timing.report(now());it.close() };wifi.connectionChanged()
+        synchronized(connectionGate) {
+            if (BuildConfig.FLIGHT_RECORDER) current?.let { flight?.add(FlightKind.SESSION, now(), it.id, it.state.view.epoch,
+                reason=FlightReason.CANCELLED) }
+            attempt.incrementAndGet()
+            current?.let {
+                it.close()
+                lastTiming = it.timing.report(now())
+            }
+            connectionView = LinkView(reason = reason, stage = stage)
+            current = null
+        }
+        synchronized(wifiChanged) { wifiChanged.notifyAll() }
+        wifi.connectionChanged()
     }
     fun destroy() { disconnect();wifi.close();connectivity.unregisterNetworkCallback(callback) }
-    private fun end(s: Session, reason: String) {
+    private fun end(s: Session, reason: String, stage: LinkStage = LinkStage.FAILED) {
+        flight?.add(FlightKind.SESSION, now(), s.id, s.state.view.epoch, a=s.step.ordinal.toLong(),
+            reason=FlightReason.END, incident=stage==LinkStage.FAILED)
         s.close()
-        synchronized(connectionGate) { if (current === s) { lastTiming=s.timing.report(now());current=null; connectionView=LinkView(reason=reason,stage=LinkStage.FAILED) } };wifi.connectionChanged()
+        synchronized(connectionGate) {
+            if (current === s) {
+                lastTiming = s.timing.report(now())
+                connectionView = LinkView(reason = reason, stage = stage)
+                current = null
+            }
+        }
+        wifi.connectionChanged()
     }
     private fun stage(s: Session, value: LinkStage, reason: String) {
         synchronized(connectionGate) { if(current===s && s.alive) s.state.stage(value,reason) }
     }
     private fun step(s: Session,value: ConnectionStep) {
         s.step=value
-        if(current===s && s.alive) s.trace.event(value.name)
+        if(current===s && s.alive) {
+            s.trace.event(value.name)
+            flight?.add(FlightKind.CONTROL, now(), s.id, s.state.view.epoch, a=value.ordinal.toLong())
+        }
     }
     private fun now()=SystemClock.elapsedRealtimeNanos()/1000
     private fun run(s: Session) {
@@ -179,29 +297,67 @@ class PhoneLink(context: Context) {
             tls.startHandshake()
             val input=DataInputStream(tls.inputStream); val output=DataOutputStream(tls.outputStream)
             step(s,ConnectionStep.PAIR_SEND)
-            write(output,JSONObject().put("v",1).put("recovery",2).put("token",s.info.token).put("resume",s.info.resume).put("name",Build.MODEL))
-            stage(s,LinkStage.APPROVAL,if(s.info.resume) "Reconnecting to your PC…" else "Waiting for approval on the PC · choose Yes in its pairing prompt")
+            val persistent = !s.info.resume || s.info.device.isNotEmpty()
+            val hello = JSONObject().put("v",1).put("recovery",4)
+                .put("token", if (persistent && s.info.resume) "" else s.info.token)
+                .put("resume",s.info.resume).put("name",Build.MODEL)
+            if (persistent) hello.put("auth", 2).put("device", s.info.device)
+            write(output, hello)
+            stage(s,LinkStage.APPROVAL,if(s.info.resume) "Reconnecting to your PC…" else "Completing pairing with your PC…")
             step(s,ConnectionStep.PC_APPROVAL)
-            val welcome=read(input)
+            var welcome=read(input)
+            if (persistent && s.info.resume) {
+                require(welcome.getString("type") == "challenge" && welcome.getInt("auth") == 2) {
+                    "Saved trust was rejected · scan a fresh QR"
+                }
+                val proof = SavedPairing.proof(s.info, welcome.getString("nonce"))
+                write(output, JSONObject().put("type", "proof").put("proof", proof))
+                welcome = read(input)
+            }
             step(s,ConnectionStep.SESSION_SETUP)
             require(welcome.getString("type")=="welcome" && welcome.getInt("v")==1 &&
-                welcome.getInt("inputBytes")==88 && welcome.getInt("statusBytes")==80 && welcome.getInt("inputHz")==60 && welcome.optInt("recovery")==2 &&
+                welcome.getInt("inputBytes")==88 && welcome.getInt("statusBytes")==80 && welcome.getInt("inputHz")==60 && welcome.optInt("recovery")==4 && welcome.getLong("sourceHoldUs")==SessionCoordinator.SOURCE_HOLD_US &&
                 welcome.getLong("recoveryWindowUs")==SessionCoordinator.RECOVERY_WINDOW_US &&
-                welcome.getLong("recoveryStableUs")==SessionCoordinator.RECOVERY_STABLE_US) { "Install the matching PC receiver with automatic recovery support" }
+                welcome.getString("recoveryPolicy")==SessionCoordinator.RECOVERY_POLICY) { "Install the matching PC receiver with automatic recovery support" }
             s.id=welcome.getLong("session"); require(s.id>0)
+            if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER) s.state.flightSession=s.id
+            flight?.add(FlightKind.SESSION, now(), s.id, s.state.view.epoch, flags=if(s.info.resume) 1 else 0,
+                reason=FlightReason.START)
             pcVersion=welcome.optString("receiverVersion").takeIf { it.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")) } ?: "not reported by this receiver"
             s.inputKey=Base64.getDecoder().decode(welcome.getString("inputKey")); s.statusKey=Base64.getDecoder().decode(welcome.getString("statusKey"))
             require(s.inputKey.size==32 && s.statusKey.size==32)
             val port=welcome.getInt("inputPort"); require(port in 1024..65535)
-            val credential=welcome.getString("credential"); require(credential.matches(Regex("[A-Za-z0-9_-]{43}")))
+            val auth2 = welcome.optInt("auth") == 2
+            require(auth2) { "This PC needs the persistent-pairing Receiver update" }
+            val credential = if (auth2 && s.info.resume) s.info.token else welcome.getString("credential")
+            require(credential.matches(Regex("[A-Za-z0-9_-]{43}")))
+            val device = if (auth2) welcome.getString("device") else ""
+            if (auth2) require(device.matches(Regex("[A-Za-z0-9_-]{43}")) &&
+                (!s.info.resume || device == s.info.device))
             if (!s.alive || current !== s) throw IOException("Cancelled")
-            remembered=s.info.copy(token=credential,resume=true)
+            synchronized(connectionGate) {
+                if (!s.alive || current !== s) throw IOException("Cancelled")
+                val saved = s.info.copy(token=credential, resume=true, device=device)
+                val records = listOf(saved) + remembered.filterNot { it.pin.equals(saved.pin, ignoreCase = true) }
+                if (records.size > 16) throw IOException("Saved PC limit reached · forget a saved PC first")
+                if (auth2) {
+                    try {
+                        // A newly scanned, verified QR explicitly replaces unreadable local trust.
+                        // Reconnect never resets a key or substitutes another PC identity.
+                        if (!s.info.resume && savedPairingUnreadable) vault.forget()
+                        vault.save(records)
+                        savedPairingUnreadable = false
+                    }
+                    catch (_: Exception) { throw IOException("Could not save trusted PC securely · pair again") }
+                }
+                remembered = records
+            }
             step(s,ConnectionStep.UDP_BIND)
             val udp=DatagramSocket(); s.udp=udp; s.network.bindSocket(udp)
             udp.connect(InetSocketAddress(s.info.host,port)); udp.soTimeout=250
             synchronized(connectionGate) {
                 if(current!==s || !s.alive) throw IOException("Cancelled")
-                s.state.connected()
+                s.state.connected(now())
             }
             wifi.connectionChanged()
             tls.soTimeout=2500
@@ -217,42 +373,157 @@ class PhoneLink(context: Context) {
                 val ack=read(input); require(ack.getString("type")=="ack")
                 if (!s.alive || current !== s) break
                 s.state.ack(ControlAck(ack.getBoolean("armed"),ack.getBoolean("ready"),ack.getBoolean("sync"),
-                    ack.getLong("epoch"),ack.getLong("command"),ack.getString("reason"),ack.getBoolean("real"),ack.getBoolean("recovering")),now())
+                    ack.getLong("epoch"),ack.getLong("command"),ack.getString("reason"),ack.getBoolean("real"),ack.getBoolean("recovering"),ack.getLong("recoveries")),now())
+                if (s.disconnectRequested && s.state.view.releaseConfirmed) {
+                    end(s, "Disconnected · Tap Reconnect", LinkStage.DISCONNECTED)
+                    break
+                }
             }
         } catch (error: Exception) {
             if (s.alive) {
-                end(s,s.trace.fail(s.step,error))
+                flight?.add(FlightKind.CONTROL, now(), s.id, s.state.view.epoch, a=s.step.ordinal.toLong(),
+                    reason=failureReason(error), incident=true)
+                s.trace.fail(s.step,error)
+                end(s,s.trace.guidance(s.step))
             }
         } finally { s.close(); s.inputKey.fill(0); s.statusKey.fill(0) }
     }
     private fun startDatagrams(s: Session) {
         var sequence=0L
-        s.sender.scheduleWithFixedDelay({
+        var previousRun: AndroidLatencyTrace.Run? = null
+        var previousWake = 0L
+        var lastDiagnosticWake = 0L
+        s.sender.execute {
+            val datagram = DatagramPacket(ByteArray(0), 0)
             try {
-                if (!s.alive || current !== s) return@scheduleWithFixedDelay
-                val p=snapshot; val time=now();s.timing.wake(time,p)
-                val plan=s.state.plan(p,time,s.lastFeedbackUs) ?: return@scheduleWithFixedDelay
-                plan.disconnect?.let { end(s,it);return@scheduleWithFixedDelay }
-                val bytes=LanWire.input(s.id,++sequence,plan.epoch,s.inputKey,p,time,plan.armed,plan.stop,plan.suspend)
-                if(!s.state.sending(sequence,plan,time)) return@scheduleWithFixedDelay
-                if(!s.alive || current!==s) return@scheduleWithFixedDelay
-                val start=now();s.udp!!.send(DatagramPacket(bytes,bytes.size));s.timing.sent(start,now())
-            } catch (error: Exception) { if (s.alive) end(s,s.trace.fail(ConnectionStep.UDP_SEND,error)) }
-        },0,16_667,TimeUnit.MICROSECONDS)
+                runPacedUdpSender({ udpRate }) send@{ startedNs, dueNs ->
+                    val wakeUs = now()
+                    if (!s.alive || current !== s) return@send false
+                    val beforeReadUs = now()
+                    val p = snapshot
+                    val time = now()
+                    val wakeLateUs = if (dueNs == 0L) -1L else (startedNs - dueNs) / 1000
+                    var submitReturnUs = 0L
+                    val nextSequence = sequence + 1
+                    var incident: FreshnessDecision? = null
+                    try {
+                        s.timing.wake(time, p)
+                        if (BuildConfig.FLIGHT_RECORDER) {
+                            val gap = if(lastDiagnosticWake == 0L) 0 else time-lastDiagnosticWake
+                            lastDiagnosticWake = time
+                            flight?.add(FlightKind.SENDER_WAKE, time, s.id, s.state.view.epoch, sequence+1,
+                                a=gap, b=p.producedUs, c=p.steeringUs, d=p.sensorUs,
+                                flags=(if(p.enabled) 1 else 0) or (p.disabledReason.ordinal shl 1),
+                                reason=if(gap>35_000) FlightReason.SENDER_LATE else FlightReason.NONE, incident=gap>35_000)
+                        }
+                        val run = latency.active?.takeIf { it.hasRoom }
+                        val wakeGap = if (run != null && run === previousRun) time - previousWake else 0L
+                        previousRun = run
+                        previousWake = time
+                        val plan = s.state.plan(p, time, s.state.lastFeedbackUs)
+                        incident = s.state.senderFreshness
+                        if (plan == null) return@send true
+                        plan.disconnect?.let { end(s, it); return@send false }
+                        val encodeStarted = if (run != null) now() else 0L
+                        val bytes = LanWire.input(s.id, ++sequence, plan.epoch, s.inputKey, p, time,
+                            plan.armed, plan.stop, plan.suspend)
+                        val encoded = if (run != null) now() else 0L
+                        if (!s.state.sending(sequence, plan, time)) return@send true
+                        if (!s.alive || current !== s) return@send false
+                        val start = now()
+                        val planFlags=if (BuildConfig.FLIGHT_RECORDER)
+                            (if(plan.armed) 1 else 0) or (if(plan.stop) 16 else 0) or (if(plan.suspend) 32 else 0) else 0
+                        flight?.add(FlightKind.INPUT_PLAN, start, s.id, plan.epoch, sequence,
+                            a=time, b=p.producedUs, c=p.armGeneration, d=p.recoveryEpoch, flags=planFlags)
+                        datagram.setData(bytes)
+                        val flightSocketAt=if (BuildConfig.FLIGHT_RECORDER) now() else 0L
+                        flight?.add(FlightKind.INPUT_SEND_START, flightSocketAt, s.id, plan.epoch, sequence,
+                            a=time, b=flightSocketAt-start, flags=planFlags)
+                        val socketCall = if (run != null) now() else 0L
+                        val suspendDecision = plan.freshness?.takeIf { it.socket == null }
+                        if (suspendDecision != null)
+                            suspendDecision.socket = FreshnessSocket(sequence, plan.epoch, now())
+                        s.udp!!.send(datagram)
+                        val submitted = now()
+                        submitReturnUs = submitted
+                        suspendDecision?.let { it.socket = it.socket?.copy(returnedUs = submitted) }
+                        s.timing.sent(start, submitted)
+                        flight?.add(FlightKind.INPUT_SEND_END, submitted, s.id, plan.epoch, sequence,
+                            a=submitted-flightSocketAt, flags=planFlags, reason=FlightReason.ACCEPTED,
+                            incident=submitted-flightSocketAt>25_000)
+                        if (run != null && latency.active === run) {
+                            val stamp = p.latencyStamp?.takeIf { it.run === run }
+                            val source = minOf(p.producedUs, p.steeringUs, if (p.gyro) p.sensorUs else p.producedUs)
+                            run.sent(s.id, sequence, stamp, time, wakeGap, encodeStarted, encoded, socketCall, submitted,
+                                p.producedUs, source, plan.armed && !plan.stop && !plan.suspend)
+                        }
+                        true
+                    } finally {
+                        incident?.let { decision ->
+                            freshness.preserve(s.id, decision, FreshnessRead(wakeUs, beforeReadUs, time, wakeLateUs, nextSequence),
+                                s.senderHistory)
+                        }
+                        s.senderHistory.mark(FreshnessMark.SENDER, wakeUs, sequence, time, wakeLateUs,
+                            p.publicationId, p.producedUs, p.armGeneration, submitReturnUs)
+                    }
+                }
+            } catch (error: Exception) {
+                if (s.alive) {
+                    flight?.add(FlightKind.INPUT_SEND_END, now(), s.id, s.state.view.epoch, sequence,
+                        reason=failureReason(error), incident=true)
+                    end(s, s.trace.fail(ConnectionStep.UDP_SEND, error))
+                }
+            }
+        }
         Thread({
             var last=0L
+            var lastReceipt=0L
             val buffer=ByteArray(256)
             while (s.alive) {
                 try {
                     val datagram=DatagramPacket(buffer,buffer.size); s.udp!!.receive(datagram)
-                    val feedback=LanWire.feedback(buffer.copyOf(datagram.length),s.id,s.statusKey) ?: continue
-                    if (feedback.sequence<=last) continue
-                    if(!s.alive || current!==s) continue
-                    last=feedback.sequence; val time=now();s.lastFeedbackUs=time
+                    val receipt=if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER) now() else 0L
+                    val feedback=LanWire.feedback(buffer.copyOf(datagram.length),s.id,s.statusKey)
+                    if(feedback==null) {
+                        flight?.add(FlightKind.FEEDBACK_VALIDATED, now(), s.id, s.state.view.epoch,
+                            a=receipt, reason=FlightReason.AUTHENTICATION)
+                        continue
+                    }
+                    val validated=if (BuildConfig.FLIGHT_RECORDER) now() else 0L
+                    val epoch=if (BuildConfig.FLIGHT_RECORDER) s.state.view.epoch else 0L
+                    if (feedback.sequence<=last || !s.alive || current!==s) {
+                        flight?.add(FlightKind.FEEDBACK_RECEIPT, receipt, s.id, epoch, feedback.echoed,
+                            feedback.sequence, a=feedback.sentUs, b=feedback.receivedUs, c=feedback.echoedUs, flags=feedback.flags)
+                        flight?.add(FlightKind.FEEDBACK_VALIDATED, validated, s.id, epoch, feedback.echoed,
+                            feedback.sequence, a=validated-receipt, flags=feedback.flags,
+                            reason=if(feedback.sequence<=last) FlightReason.DUPLICATE else FlightReason.SESSION_CHANGED)
+                        continue
+                    }
+                    val previous=if (BuildConfig.FLIGHT_RECORDER) last else 0L
+                    last=feedback.sequence; val time=now()
+                    s.state.feedback(feedback.echoed,feedback.flags,time,feedback.sequence,receipt,feedback.receivedUs,feedback.sentUs)
+                    val processed=if (BuildConfig.FLIGHT_RECORDER) now() else 0L
                     s.timing.feedback(time,feedback.echoedUs,feedback.receivedUs,feedback.sentUs)
-                    s.state.feedback(feedback.echoed,feedback.flags,time)
-                } catch (_: SocketTimeoutException) { /* sender enforces feedback freshness while armed */ }
-                catch (error: Exception) { if (s.alive) end(s,s.trace.fail(ConnectionStep.UDP_FEEDBACK,error)); break }
+                    flight?.add(FlightKind.FEEDBACK_RECEIPT, receipt, s.id, epoch, feedback.echoed,
+                        feedback.sequence, a=feedback.sentUs, b=feedback.receivedUs, c=feedback.echoedUs, flags=feedback.flags)
+                    if (BuildConfig.FLIGHT_RECORDER) {
+                        val gap=if(lastReceipt==0L) 0 else receipt-lastReceipt
+                        lastReceipt=receipt
+                        flight?.add(FlightKind.FEEDBACK_VALIDATED, processed, s.id, epoch, feedback.echoed,
+                            feedback.sequence, a=validated-receipt, b=processed-time, c=gap,
+                            d=if(previous==0L) 0 else feedback.sequence-previous-1, flags=feedback.flags,
+                            reason=if(gap>120_000) FlightReason.FEEDBACK_GAP else FlightReason.ACCEPTED,
+                            incident=gap>120_000)
+                    }
+                } catch (_: SocketTimeoutException) { /* return feedback is diagnostic; PC owns forward-source expiry */ }
+                catch (error: Exception) {
+                    if (s.alive) {
+                        flight?.add(FlightKind.FEEDBACK_VALIDATED, now(), s.id, s.state.view.epoch,
+                            reason=failureReason(error), incident=true)
+                        end(s,s.trace.fail(ConnectionStep.UDP_FEEDBACK,error))
+                    }
+                    break
+                }
             }
         },"DriveBenchFeedback").start()
     }

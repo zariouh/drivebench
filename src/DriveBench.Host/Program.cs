@@ -1,51 +1,106 @@
-using System;
-using System.Diagnostics;
-using System.IO;
 using System.IO.Pipes;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Threading;
-using System.Threading.Tasks;
 using DriveBench.Core;
 using DriveBench.Host;
 
-if (args.Length != 2 || !args[0].StartsWith("DriveBench-") || args[1] is not ("dry-run" or "vigem")) return 2;
+if (args.Length != 2 || !args[0].StartsWith("DriveBench-", StringComparison.Ordinal) ||
+    args[0].Length > 80 || args[1] is not ("dry-run" or "vigem")) return 2;
+string pipeName = args[0];
+var latency = new LatencyTrace("host");
 string logPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench", "host.log");
 Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
-void Log(string t) { try { File.AppendAllText(logPath, $"{DateTimeOffset.Now:O} {t}{Environment.NewLine}"); } catch { } }
+void Log(string text) { try { File.AppendAllText(logPath, $"{DateTimeOffset.Now:O} {text}{Environment.NewLine}"); } catch { } }
 try
 {
-    await using var pipe = new NamedPipeServerStream(args[0], PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+    await using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
+        PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
     using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(15));
     await pipe.WaitForConnectionAsync(lifetime.Token);
     lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
     using IBackend backend = args[1] == "vigem" ? new VigemBackend() : new DryRun();
-    var lease = new InputLease(Stopwatch.Frequency);
-    object gate = new();
+    bool preciseMovementWait = Environment.GetEnvironmentVariable("DRIVEBENCH_PRECISE_OUTPUT_WAIT") == "1";
+    using var output = new OutputLoop(preciseMovementWait);
+    using var progress = HostProgressTrace.TryOpen(pipeName, supervisor: false);
+    using var completedStatus = HostStatusMailbox.TryOpen(pipeName, supervisor: false);
+    using var workerCheckpoint = HostWorkerCheckpoint.TryOpen(pipeName, supervisor: false);
     var receiver = Task.Run(async () =>
     {
         byte[] bytes = new byte[InputFrame.Size];
-        try { while (!lifetime.IsCancellationRequested) { await pipe.ReadExactlyAsync(bytes, lifetime.Token); var f = InputFrame.Decode(bytes); lock (gate) lease.Accept(f, Stopwatch.GetTimestamp()); } }
-        catch { lock (gate) lease.Disconnect(); lifetime.Cancel(); }
+        try
+        {
+            while (!lifetime.IsCancellationRequested)
+            {
+                await pipe.ReadExactlyAsync(bytes, lifetime.Token);
+                long frameAt = progress == null ? 0 : Stopwatch.GetTimestamp();
+                progress?.Mark(HostProgressTrace.Point.FrameRead, frameAt);
+                long receivedUs = latency.HasRoom ? LatencyTrace.NowUs : 0;
+                var frame = InputFrame.Decode(bytes);
+                bool accepted = output.Accept(frame);
+                if (progress != null)
+                {
+                    long processedAt = Stopwatch.GetTimestamp();
+                    progress.Mark(HostProgressTrace.Point.FrameProcessed, processedAt);
+                    progress.RecordFrame(frameAt, processedAt, frame.Epoch, frame.Sequence, frame.SentTicks,
+                        (accepted ? 1 : 0) | (frame.Armed ? 2 : 0));
+                }
+                if (receivedUs != 0 && frame.Armed)
+                    latency.Add(new(LatencyTrace.Stage.HostRead, 0, frame.Sequence, pipeName, receivedUs,
+                        Flags: accepted ? 1 : 0));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException)
+        { output.Disconnect(); lifetime.Cancel(); }
     });
-    HostStatus latestStatus = default;
-    var feedback = Task.Run(async () =>
+    // Separate feedback writer: a blocked pipe write cannot block the device watchdog.
+    // Matched Windows peers read completed reports directly. Older peers retain pipe feedback.
+    var feedback = completedStatus != null ? Task.CompletedTask : Task.Run(async () =>
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(40));
-        try { while (await timer.WaitForNextTickAsync(lifetime.Token)) { HostStatus s; lock (gate) s = latestStatus; if (s.CompletedTicks != 0) await pipe.WriteAsync(s.Encode(), lifetime.Token); } }
-        catch { lifetime.Cancel(); }
+        try
+        {
+            while (await timer.WaitForNextTickAsync(lifetime.Token))
+            {
+                HostStatus status = output.Status;
+                if (status.CompletedTicks == 0) continue;
+                progress?.Mark(HostProgressTrace.Point.StatusCarriedCompletion, status.CompletedTicks);
+                progress?.Mark(HostProgressTrace.Point.StatusStarted, Stopwatch.GetTimestamp());
+                await pipe.WriteAsync(status.Encode(), lifetime.Token);
+                progress?.Mark(HostProgressTrace.Point.StatusCompleted, Stopwatch.GetTimestamp());
+            }
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException) { lifetime.Cancel(); }
     });
+    Log($"Started {args[1]} on {Environment.OSVersion}; {RuntimeInformation.OSArchitecture}; " +
+        $"movement-wait={(output.PreciseMovementWait ? "precise" : preciseMovementWait ? "managed (precise unavailable)" : "managed")}; " +
+        $"output-instance={pipeName} output-pid={Environment.ProcessId} watchdog-trace={progress != null} shared-status={completedStatus != null} worker-checkpoint={workerCheckpoint != null}");
     try
     {
-        using var outputTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(8));
-        while (await outputTimer.WaitForNextTickAsync(lifetime.Token))
+        TaskCompletionSource<string>? startup = OperatingSystem.IsWindows()
+            ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+        Action<string>? reportStartup = startup == null ? null : detail => startup.TrySetResult(detail);
+        Task worker = output.RunAsync(backend.Submit, backend.ReadbackMatches, backend.Real, latency, pipeName,
+            lifetime.Token, progress, completedStatus, workerCheckpoint,
+            logWorkerStartup: reportStartup);
+        // Write the once-per-worker diagnostic from the startup continuation, off the output thread.
+        if (startup != null)
         {
-            PadReport r; ulong seq; uint ep; LeaseState st;
-            lock (gate) { r = lease.Sample(Stopwatch.GetTimestamp()); st = lease.State; ep = lease.Epoch; seq = st == LeaseState.Armed ? lease.CurrentSequence : 0; }
-            backend.Submit(r); bool match = backend.ReadbackMatches(r); long now = Stopwatch.GetTimestamp();
-            lock (gate) { lease.Submitted(seq); latestStatus = new(now, lease.LastAppliedSequence, ep, r, st, backend.Real, match); }
+            await Task.WhenAny(startup.Task, worker);
+            if (startup.Task.IsCompletedSuccessfully)
+                Log($"Output worker startup output-instance={pipeName} output-pid={Environment.ProcessId} {await startup.Task}");
+        }
+        await worker;
+    }
+    catch (OperationCanceledException) { }
+    finally
+    {
+        try { backend.Submit(default); }
+        finally
+        {
+            lifetime.Cancel();
+            try { await Task.WhenAll(receiver, feedback).WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
         }
     }
-    catch (OperationCanceledException) { } finally { backend.Submit(default); lifetime.Cancel(); }
-    return 0;
+    Log("Neutral submitted; closing device"); return 0;
 }
-catch (Exception ex) { Log(ex.ToString()); return 1; }
+catch (Exception ex) { Log(ex.ToString()); Console.Error.WriteLine(ex.Message); return 1; }
