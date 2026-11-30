@@ -10,9 +10,9 @@ on:
   push:
     branches: [main]
     tags: ['android-v*']
-    paths: ['android/**', '.github/workflows/build-android.yml']
+    paths: ['android/**', '.github/workflows/build-android.yml', '.github/workflows/build-windows.yml']
   pull_request:
-    paths: ['android/**', '.github/workflows/build-android.yml']
+    paths: ['android/**', '.github/workflows/build-android.yml', '.github/workflows/build-windows.yml']
 
 permissions:
   contents: read
@@ -136,8 +136,14 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  windows:
+    if: startsWith(github.ref, 'refs/tags/android-v') && (github.event_name == 'push' || inputs.publish)
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      release_bundle: true
+
   publish:
-    needs: sign
+    needs: [sign, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -147,7 +153,11 @@ jobs:
         with:
           name: signed-android-release
           path: assets
-      - name: Publish verified APKs to GitHub Releases
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-release
+          path: assets/windows
+      - name: Publish verified APKs and matching Windows build
         shell: bash
         working-directory: assets
         env:
@@ -155,17 +165,25 @@ jobs:
         run: |
           test "$(cat SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           sha256sum -c SHA256SUMS.txt
+          test "$(tr -d '\r' < windows/WINDOWS_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          shopt -s nullglob
+          windows_bundles=(windows/DriveBench-Windows-Receiver-*-Host-*-x64.zip)
+          test "${#windows_bundles[@]}" -eq 1
+          windows="${windows_bundles[0]##*/}"
+          mv "${windows_bundles[0]}" .
+          sha256sum "$windows" >> SHA256SUMS.txt
           version="${GITHUB_REF_NAME#android-v}"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "DriveBench Android $version" \
-            --notes "Android Preview for commit $GITHUB_SHA. The preview APK requests Wi-Fi low latency by default. The wifi-off APK is the comparison build. Install one APK." \
-            ./*.apk SHA256SUMS.txt SOURCE_COMMIT.txt
+            --notes "Android Preview for commit $GITHUB_SHA. The preview APK requests Wi-Fi low latency by default. The wifi-off APK is the comparison build. Install one APK. Use the matching Windows Receiver and Host bundle for the cockpit Start button." \
+            ./*.apk "$windows" SHA256SUMS.txt SOURCE_COMMIT.txt
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > "$RUNNER_TEMP/drivebench-release.json"
-          jq -e --arg version "$version" '
+          jq -e --arg version "$version" --arg windows "$windows" '
             .isDraft and
             ([.assets[] | select(.size > 0) | .name] | sort) == ([
               "DriveBench-Android-\($version)-preview.apk",
               "DriveBench-Android-\($version)-preview-wifi-off.apk",
+              $windows,
               "SHA256SUMS.txt",
               "SOURCE_COMMIT.txt"
             ] | sort)

@@ -50,7 +50,7 @@ class MainActivity : Activity() {
     private var lastGyroEvaluationNs = 0L
     private lateinit var pad: ControllerView
     private lateinit var centerButton: ImageButton
-    private lateinit var stopButton: ImageButton
+    private lateinit var pauseButton: ImageButton
     private lateinit var steeringReadout: TextView
     private lateinit var throttleReadout: TextView
     private lateinit var brakeReadout: TextView
@@ -254,19 +254,12 @@ class MainActivity : Activity() {
             setImageResource(R.drawable.ic_cockpit_center)
             setHeaderActionLabel(R.string.cockpit_recenter)
         }
-        stopButton = headerIconButton {
-            renderedDriveAction.dispatch(
-                stop = { link.stop(); engine.setPaused(true) },
-                resume = { session, epoch ->
-                    if (engine.mode != DrivingMode.GYRO || gyro.calibrated) {
-                        engine.releaseAll()
-                        if (link.arm(engine.mode == DrivingMode.GYRO, session, epoch)) engine.setPaused(false)
-                    }
-                })
-            pad.publishRenderState(); refreshReadout()
+        pauseButton = headerIconButton { link.tapStart(this) }.apply {
+            setImageResource(R.drawable.ic_cockpit_pause)
+            setHeaderActionLabel(R.string.cockpit_game_start)
         }
         addAction(centerButton)
-        addAction(stopButton)
+        addAction(pauseButton)
         addAction(headerIconButton { showControlCenter() }.apply {
             setImageResource(R.drawable.ic_cockpit_settings)
             setHeaderActionLabel(R.string.control_center)
@@ -358,46 +351,25 @@ class MainActivity : Activity() {
         tooltipText = contentDescription
     }
 
-    private var driveActionLabel = 0
     private var renderedDriveAction = RenderedCockpitAction(CockpitAction.HIDDEN, 0, 0)
     private fun showDriveAction(action: CockpitAction, presentation: ConnectionPolicy.Presentation,
                                 status: CockpitConnection, gyroReady: Boolean): Boolean {
-        val connected = action != CockpitAction.HIDDEN
-        val stopping = action == CockpitAction.STOP
-        val enabled = stopping || action == CockpitAction.RESUME
-        val label = when {
-            stopping -> R.string.cockpit_stop_driving
-            enabled -> R.string.cockpit_resume_driving
-            else -> R.string.cockpit_waiting_to_resume
-        }
-        val nextVisibility = if (connected) View.VISIBLE else View.GONE
-        val changed = stopButton.isEnabled != enabled || driveActionLabel != label || stopButton.visibility != nextVisibility
-        val before = renderedDriveAction
-        if (before.action != action || before.session != status.session || before.epoch != status.view.epoch)
-            renderedDriveAction = RenderedCockpitAction(action, status.session, status.view.epoch)
-        stopButton.apply {
-            if (BuildConfig.FLIGHT_RECORDER && changed) {
-                AndroidFlight.recorder.add(FlightKind.RESUME_UI, AndroidFlight.now(), status.session,
-                    status.view.epoch, a=when { stopping -> 1L; enabled -> 2L; else -> 3L },
-                    b=presentation.badge.ordinal.toLong(), c=status.view.phase.ordinal.toLong(), d=status.view.armGeneration,
-                    flags=(if(enabled) 1 else 0) or (if(connected) 2 else 0) or
-                        (if(status.feedbackFresh) 4 else 0) or (if(status.view.neutralConfirmed) 8 else 0) or
-                        (if(status.view.releaseConfirmed) 16 else 0),
-                    reason=if(!stopping && !gyroReady) FlightReason.GYRO else FlightReason.NONE)
-            }
-            if (tag != stopping) {
-                tag = stopping
-                setImageResource(if (stopping) R.drawable.ic_cockpit_pause else R.drawable.ic_cockpit_resume)
-                imageTintList = ColorStateList.valueOf(if (stopping) 0xFFF4A2AA.toInt() else 0xFF9DDBBE.toInt())
-            }
-            if (driveActionLabel != label) {
-                driveActionLabel = label
-                setHeaderActionLabel(label)
-            }
-            val nextAlpha = if (enabled) 1f else .45f
-            if (visibility != nextVisibility) visibility = nextVisibility
-            if (isEnabled != enabled) isEnabled = enabled
-            if (alpha != nextAlpha) alpha = nextAlpha
+        val previous = renderedDriveAction
+        renderedDriveAction = RenderedCockpitAction(action, status.session, status.view.epoch)
+        val visible = status.view.connected
+        val enabled = inputAvailable && link.canSendStart()
+        pauseButton.visibility = if (visible) View.VISIBLE else View.GONE
+        pauseButton.isEnabled = enabled
+        pauseButton.alpha = if (enabled) 1f else .45f
+        val changed = previous != renderedDriveAction
+        if (BuildConfig.FLIGHT_RECORDER && changed) {
+            AndroidFlight.recorder.add(FlightKind.RESUME_UI, AndroidFlight.now(), status.session,
+                status.view.epoch, a = when (action) {
+                    CockpitAction.STOP -> 1L
+                    CockpitAction.RESUME -> 2L
+                    else -> 3L
+                }, b = presentation.badge.ordinal.toLong(), c = status.view.phase.ordinal.toLong(),
+                d = status.view.armGeneration, reason = if (!gyroReady) FlightReason.GYRO else FlightReason.NONE)
         }
         return changed
     }
@@ -603,6 +575,22 @@ class MainActivity : Activity() {
             }
             ConnectionMenuAction.DISCONNECT, ConnectionMenuAction.CANCEL -> {
                 link.disconnectAfterRelease()
+                refreshReadout()
+            }
+            ConnectionMenuAction.STOP_CONTROLS -> {
+                link.stop()
+                engine.setPaused(true)
+                pad.publishRenderState()
+                refreshReadout()
+            }
+            ConnectionMenuAction.RESUME_CONTROLS -> {
+                val status = link.cockpitConnection()
+                if (inputAvailable && (engine.mode != DrivingMode.GYRO || gyro.calibrated) &&
+                    link.arm(engine.mode == DrivingMode.GYRO, status.session, status.view.epoch)) {
+                    engine.releaseAll()
+                    engine.setPaused(false)
+                    pad.publishRenderState()
+                }
                 refreshReadout()
             }
             ConnectionMenuAction.DETAILS -> showConnectionReport(R.string.connection_details)

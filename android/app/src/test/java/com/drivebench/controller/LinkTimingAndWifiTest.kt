@@ -124,14 +124,22 @@ class LinkTimingAndWifiTest {
         assertEquals(1, lock.acquisitions)
         assertEquals(0, lock.releases)
 
-        // MainActivity currently closes its PhoneLink on pause or destruction.
+        // Task removal closes local resources without waiting for a Receiver acknowledgement.
         state.close(1_001_000)
-        connection.end("disconnected")
-        lease.close()
+        connection.end("task removed")
+        lease.retryCleanup()
         assertFalse(lock.isHeld)
+        assertFalse(state.view.connected)
+        assertFalse(connection.isActive)
         assertEquals(1, lock.releases)
-        lease.beginPairing()
-        assertEquals(1, lock.acquisitions)
+        repeat(4) {
+            connection.start { assertTrue(lock.isHeld) }
+            connection.end("task removed during pairing")
+            assertFalse(lock.isHeld)
+            assertFalse(connection.isActive)
+        }
+        assertEquals(5, lock.acquisitions)
+        assertEquals(5, lock.releases)
     }
 
     @Test fun unsupportedDisabledAndFailedWifiRequestsAllowPairingWorkerToStart() {

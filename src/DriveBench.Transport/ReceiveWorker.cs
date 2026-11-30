@@ -11,7 +11,8 @@ internal sealed class ReceiveWorker
     internal const int Capacity = 16;
     private sealed class Slot
     {
-        internal readonly byte[] Bytes = new byte[InputPacket.Size];
+        internal readonly byte[] Bytes = new byte[InputPacket.ButtonSize];
+        internal int Length;
         internal IPEndPoint? Endpoint;
         internal long ReceivedUs;
     }
@@ -87,7 +88,7 @@ internal sealed class ReceiveWorker
                 }
                 long at = MonoClock.Us;
                 Interlocked.Exchange(ref _lastReceiveUs, at); Interlocked.Increment(ref _received);
-                if (count != InputPacket.Size)
+                if (count is not (InputPacket.Size or InputPacket.ButtonSize))
                 {
                     trace?.Reader(FlightKind.ADMISSION_SOCKET_READ, default, -1, _head, Volatile.Read(ref _tail), at,
                         flags: count, timeUs: at);
@@ -108,7 +109,7 @@ internal sealed class ReceiveWorker
                     continue;
                 }
                 var slot = _ring[(int)(head % Capacity)];
-                buffer.AsSpan(0,count).CopyTo(slot.Bytes); slot.Endpoint = (IPEndPoint)endpoint; slot.ReceivedUs = at;
+                buffer.AsSpan(0,count).CopyTo(slot.Bytes); slot.Endpoint = (IPEndPoint)endpoint; slot.ReceivedUs = at; slot.Length = count;
                 Volatile.Write(ref _head,head+1);
                 trace?.Reader(FlightKind.ADMISSION_PUBLISHED, packet, head, head + 1, Volatile.Read(ref _tail), at);
                 trace?.Reader(FlightKind.ADMISSION_SET_ENTER, packet, head, head + 1, Volatile.Read(ref _tail), at);
@@ -130,7 +131,8 @@ internal sealed class ReceiveWorker
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void Process()
     {
-        byte[] buffer = new byte[InputPacket.Size];
+        byte[] legacy = new byte[InputPacket.Size];
+        byte[] buttons = new byte[InputPacket.ButtonSize];
         var trace = _trace;
         try
         {
@@ -149,8 +151,10 @@ internal sealed class ReceiveWorker
                     continue;
                 }
                 var slot = _ring[(int)(tail % Capacity)];
-                trace?.BeginConsume(slot.Bytes, tail, head, slot.ReceivedUs);
-                slot.Bytes.CopyTo(buffer,0); var endpoint = slot.Endpoint!; long at = slot.ReceivedUs;
+                byte[] buffer = slot.Length == InputPacket.Size ? legacy : buttons;
+                slot.Bytes.AsSpan(0, slot.Length).CopyTo(buffer);
+                trace?.BeginConsume(buffer, tail, head, slot.ReceivedUs);
+                var endpoint = slot.Endpoint!; long at = slot.ReceivedUs;
                 Volatile.Write(ref _tail,tail+1); // Copy first: producer may now reuse this slot.
                 trace?.Dequeued(Volatile.Read(ref _head), tail+1);
                 long start = MonoClock.Us; Max(ref _maxQueueUs,Math.Max(0,start-at)); Stage("processing");

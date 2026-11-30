@@ -13,10 +13,13 @@ internal sealed class OutputLoop : IDisposable
     private readonly AutoResetEvent _changed = new(false);
     private readonly MovementWakeTimer? _movementTimer;
     private Submission? _neutral;
+    private readonly StartPulse _start = new(Stopwatch.Frequency);
+    private ulong _lastStartCommand;
+    private bool _submittedStart;
     private bool _selectedNeutral = true;
     private HostStatus _status;
 
-    private readonly record struct Submission(PadReport Report, ulong Sequence, uint Epoch, LeaseState State, long DeadlineTicks = 0);
+    private readonly record struct Submission(PadReport Report, ulong Sequence, uint Epoch, LeaseState State, long DeadlineTicks = 0, long StartDeadline = 0);
 
     public OutputLoop(bool preciseMovementWait = false)
     {
@@ -31,12 +34,16 @@ internal sealed class OutputLoop : IDisposable
     {
         lock (_gate)
         {
+            if (frame.StartCommand != StartCommand.None) return AcceptStart(frame);
             var previousState = _lease.State;
             uint previousEpoch = _lease.Epoch;
             bool accepted = _lease.Accept(frame, Stopwatch.GetTimestamp());
             bool transition = previousState != _lease.State || previousEpoch != _lease.Epoch;
             if (transition && _lease.State is LeaseState.Idle or LeaseState.Expired)
+            {
+                _start.Clear();
                 _neutral = new(default, 0, _lease.Epoch, _lease.State);
+            }
             else if (accepted && frame.Armed && frame.Report.IsNeutral && !_selectedNeutral)
                 _neutral ??= new(default, frame.Sequence, _lease.Epoch, LeaseState.Armed);
 
@@ -44,6 +51,21 @@ internal sealed class OutputLoop : IDisposable
             if (transition || (accepted && frame.Armed)) _changed.Set();
             return accepted;
         }
+    }
+
+    private bool AcceptStart(InputFrame frame)
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (frame.Sequence <= _lastStartCommand || frame.Epoch != _lease.Epoch || frame.Epoch == 0 ||
+            frame.SentTicks > now || frame.SentTicks < 0 || frame.DeadlineTicks <= now ||
+            frame.DeadlineTicks - frame.SentTicks > Stopwatch.Frequency / 10) return false;
+        _lastStartCommand = frame.Sequence;
+        if (frame.StartCommand == StartCommand.Cancel) _start.Clear();
+        else if (_lease.State is not (LeaseState.Idle or LeaseState.Armed) ||
+            (_lease.State == LeaseState.Armed && now >= _lease.DeadlineTicks) ||
+            _submittedStart || !_start.Request(now, frame.DeadlineTicks)) return false;
+        _changed.Set();
+        return true;
     }
 
     public void Disconnect()
@@ -117,19 +139,31 @@ internal sealed class OutputLoop : IDisposable
                 bool armed = state == LeaseState.Armed;
                 ulong sequence = armed ? _lease.CurrentSequence : 0;
                 if (wasArmed && !armed)
+                {
+                    _start.Clear();
                     _neutral = new(default, 0, _lease.Epoch, state);
+                }
+                long startDeadline = _start.Deadline(_submittedStart);
+                bool start = now < startDeadline;
+                if (!start) _start.Clear();
 
                 bool fresh = armed && sequence != _lease.LastAppliedSequence;
                 next = _neutral;
+                bool neutralBarrier = next is { State: not LeaseState.Armed };
                 _neutral = null;
-                if (next == null && now >= movementAt && (fresh || now >= probeAt))
+                if (next == null && (start != _submittedStart || now >= movementAt && (fresh || now >= probeAt)))
                 {
                     next = new(report, sequence, _lease.Epoch, state, _lease.DeadlineTicks);
                     movementEligibleAt = movementAt;
                 }
 
-                if (next is { } selected) _selectedNeutral = selected.Report.IsNeutral;
+                if (next is { } selected)
+                {
+                    _selectedNeutral = selected.Report.IsNeutral;
+                    if (start && !neutralBarrier) next = selected with { Report = selected.Report with { Start = true }, StartDeadline = startDeadline };
+                }
                 due = fresh ? Math.Min(movementAt, probeAt) : probeAt;
+                if (start) due = Math.Min(due, startDeadline);
                 waitReason = fresh ? HostProgressTrace.WaitReason.MovementSpacing :
                     armed ? HostProgressTrace.WaitReason.ArmedProbe : HostProgressTrace.WaitReason.IdleProbe;
                 if (armed && _lease.DeadlineTicks <= due)
@@ -187,7 +221,9 @@ internal sealed class OutputLoop : IDisposable
             // Sample the original freshness guard after the diagnostic marker.
             checkpoint?.Mark(HostWorkerPhase.BackendSubmitEnter);
             long started = Stopwatch.GetTimestamp();
-            if (!output.Report.IsNeutral && started >= output.DeadlineTicks)
+            if (output.Report.Start && started >= output.StartDeadline)
+                output = output with { Report = output.Report with { Start = false } };
+            if (!(output.Report with { Start = false }).IsNeutral && started >= output.DeadlineTicks)
             {
                 checkpoint?.Mark(HostWorkerPhase.OutputSkippedExpired);
                 continue;
@@ -228,6 +264,7 @@ internal sealed class OutputLoop : IDisposable
             lock (_gate)
             {
                 checkpoint?.Mark(HostWorkerPhase.StatusGateAcquired);
+                _submittedStart = output.Report.Start;
                 _lease.Submitted(output.Sequence);
                 _status = status = new(completed, _lease.LastAppliedSequence, output.Epoch, output.Report,
                     output.State, real, matched);

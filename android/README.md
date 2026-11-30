@@ -4,7 +4,13 @@ On Android 10 (API 29) and later, DriveBench requests `WIFI_MODE_FULL_LOW_LATENC
 
 Home, app switching, screen-off, and Activity recreation leave pairing or the existing Receiver connection running in a connected-device foreground service. Use the notification to return to DriveBench or disconnect. On Android 13 and later, allow notifications to see that action in the notification drawer. Denial still permits the foreground service and the app's Disconnect action.
 
+Swiping DriveBench away from Recents ends pairing or the Receiver connection, clears controls, releases the Wi-Fi lock, and removes the service notification. If the link has already gone down, the Receiver and Host watchdogs still return the pad to neutral. Reopening starts disconnected and keeps saved PCs and settings.
+
 Losing interactive access immediately drops local touch ownership and stops publishing active input. A driving session sends the existing authenticated Stop command and remembers the intent to drive. When the cockpit returns, a clean Stop acknowledgement, current neutral proof, fresh foreground input, and normal Receiver readiness and feedback checks permit one automatic Resume. A stopped or idle session stays stopped or idle. An active recovery keeps its original deadline, and explicit Stop, invalid acknowledgements, or a Receiver fault cancel automatic restoration. Existing control-channel ticks and feedback reception continue in the service. Android can still end the process, withdraw network access, or restrict Wi-Fi low-latency operation.
+
+## Cockpit Pause icon
+
+Tap the two-bar icon to send one Xbox 360 Start (Menu) press. While connected and safely idle, you can tap it in the game's controller settings to bind the game's Pause action. The icon also works while driving. The game controls what the button does. Use the connection menu for **Stop controls** or **Resume**. Pair with Receiver 0.3.28 and Host 0.3.21 or later for the Start button. With an older compatible Receiver, the app keeps the existing driving controls and disables the icon.
 
 Use the same source and signing configuration to build both arms:
 
@@ -25,7 +31,7 @@ Download signed APKs from the release's **Assets** section. The `preview` APK en
 
 1. Complete changes and checks and push the intended commit through the normal branch workflow. Increase `versionCode` and set `versionName` before delivering a new version.
 2. When a downloadable build is requested, push a new `android-v<versionName>` tag pointing to the intended commit on `main`. The tag starts **Build and release Android APKs**. To run it manually, select that tag in **Run workflow** and enable **publish**. Branch and pull-request runs verify the project without signing or publishing.
-3. Confirm the run succeeded and the release contains both standalone APKs, `SHA256SUMS.txt`, and `SOURCE_COMMIT.txt`. Check that the source commit matches the intended tag. Share the verified release page and direct asset links.
+3. Confirm the run succeeded and the release contains both standalone APKs, the Windows Receiver and Host ZIP, `SHA256SUMS.txt`, and `SOURCE_COMMIT.txt`. Check the asset hashes and that the source commit matches the intended tag. Share the verified release page and direct asset links. Extract the Windows ZIP into a new folder and open `DriveBench.Receiver.exe` from there so it launches the bundled Host.
 
 Configure these repository Actions secrets using the existing Preview keystore and its credentials:
 

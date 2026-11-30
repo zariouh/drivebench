@@ -62,12 +62,11 @@ internal static class OutputLoopChecks
             Console.WriteLine("PASS unsupported OS fallback; native wait test requires Windows 10 version 1803 or later");
             return;
         }
-        using var fired = new AutoResetEvent(false);
-        using var timer = MovementWakeTimer.TryCreate(() => fired.Set());
+        using var timer = MovementWakeTimer.TryCreate();
         Check(timer != null, "Windows high-resolution movement timer creation failed");
         long now = Stopwatch.GetTimestamp();
         timer!.Arm(now + Stopwatch.Frequency / 200, now);
-        Check(fired.WaitOne(TimeSpan.FromSeconds(2)), "Windows timer must deliver its registered wake");
+        Check(timer.Handle.WaitOne(TimeSpan.FromSeconds(2)), "Windows timer must deliver its registered wake");
         Console.WriteLine("PASS native one-shot timer delivers a wake");
         await Run(precise: true);
     }

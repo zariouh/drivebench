@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 
 namespace DriveBench.Core;
 
-public readonly record struct PadReport(short Steering, byte Brake, byte Throttle)
+public readonly record struct PadReport(short Steering, byte Brake, byte Throttle, bool Start = false)
 {
     public static PadReport Neutral => default;
     public bool IsNeutral => this == Neutral;
@@ -16,16 +16,20 @@ public readonly record struct PadReport(short Steering, byte Brake, byte Throttl
     }
 }
 
-// Phase 1 LOCAL named-pipe protocol. This is not the future 88-byte LAN format.
+// Local pipe messages. Version 1 carries motion. Version 2 carries a transient button command.
+public enum StartCommand : byte { None, Pulse, Cancel }
 public readonly record struct InputFrame(ulong Sequence, long SentTicks, long DeadlineTicks,
-    uint Epoch, bool Armed, PadReport Report)
+    uint Epoch, bool Armed, PadReport Report, StartCommand StartCommand = StartCommand.None)
 {
     public const int Size = 40;
     public const uint Magic = 0x31494244; // DBI1
     public byte[] Encode()
     {
+        if (Report.Start) throw new InvalidDataException("Start is sent as a separate output command");
         byte[] b = new byte[Size];
-        BinaryPrimitives.WriteUInt32LittleEndian(b, Magic); b[4] = 1; b[5] = Armed ? (byte)1 : (byte)0;
+        BinaryPrimitives.WriteUInt32LittleEndian(b, Magic); b[4] = StartCommand == StartCommand.None ? (byte)1 : (byte)2;
+        b[5] = Armed ? (byte)1 : (byte)0;
+        b[6] = (byte)StartCommand;
         BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(8), Sequence);
         BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(16), SentTicks);
         BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(24), DeadlineTicks);
@@ -35,11 +39,12 @@ public readonly record struct InputFrame(ulong Sequence, long SentTicks, long De
     }
     public static InputFrame Decode(ReadOnlySpan<byte> b)
     {
-        if (b.Length != Size || BinaryPrimitives.ReadUInt32LittleEndian(b) != Magic || b[4] != 1 ||
-            b[5] > 1 || b[6] != 0 || b[7] != 0) throw new InvalidDataException("Invalid local frame");
+        if (b.Length != Size || BinaryPrimitives.ReadUInt32LittleEndian(b) != Magic || b[7] != 0 ||
+            (b[4] == 1 ? b[5] > 1 || b[6] != 0 :
+             b[4] != 2 || b[5] != 0 || b[6] is not (1 or 2) || b[32..36].IndexOfAnyExcept((byte)0) >= 0)) throw new InvalidDataException("Invalid local frame");
         return new(BinaryPrimitives.ReadUInt64LittleEndian(b[8..]), BinaryPrimitives.ReadInt64LittleEndian(b[16..]),
             BinaryPrimitives.ReadInt64LittleEndian(b[24..]), BinaryPrimitives.ReadUInt32LittleEndian(b[36..]), b[5] == 1,
-            new(BinaryPrimitives.ReadInt16LittleEndian(b[32..]), b[34], b[35]));
+            new(BinaryPrimitives.ReadInt16LittleEndian(b[32..]), b[34], b[35]), (StartCommand)b[6]);
     }
 }
 
@@ -70,7 +75,7 @@ public sealed class InputLease(long frequency)
     {
         // Expire BEFORE accepting another frame: a new heartbeat cannot mask a stale lease.
         Sample(now);
-        if (State == LeaseState.Disconnected || frame.Sequence <= _sequence || frame.Epoch == 0 ||
+        if (frame.StartCommand != StartCommand.None || frame.Report.Start || State == LeaseState.Disconnected || frame.Sequence <= _sequence || frame.Epoch == 0 ||
             frame.SentTicks < 0 || frame.SentTicks > now || frame.DeadlineTicks <= now ||
             frame.DeadlineTicks <= frame.SentTicks || frame.DeadlineTicks - frame.SentTicks > _duration ||
             frame.Report.Steering == short.MinValue) return false;
@@ -108,7 +113,8 @@ public readonly record struct HostStatus(long CompletedTicks, ulong AppliedSeque
     {
         if (b.Length != Size) throw new ArgumentException("Invalid host status buffer", nameof(b));
         b.Clear();
-        BinaryPrimitives.WriteUInt32LittleEndian(b, 0x31534244); // DBS1
+        BinaryPrimitives.WriteUInt32LittleEndian(b, Report.Start ? 0x32534244u : 0x31534244u); // DBS2 carries Start.
+        b[32] = Report.Start ? (byte)1 : (byte)0;
         b[4] = (byte)State; b[5] = RealDriver ? (byte)1 : (byte)0; b[6] = ReadbackMatches ? (byte)1 : (byte)0;
         BinaryPrimitives.WriteInt64LittleEndian(b[8..], CompletedTicks);
         BinaryPrimitives.WriteUInt64LittleEndian(b[16..], AppliedSequence);
@@ -117,11 +123,13 @@ public readonly record struct HostStatus(long CompletedTicks, ulong AppliedSeque
     }
     public static HostStatus Decode(ReadOnlySpan<byte> b)
     {
-        if (b.Length != Size || BinaryPrimitives.ReadUInt32LittleEndian(b) != 0x31534244 ||
-            b[4] > 3 || b[5] > 1 || b[6] > 1 || b[7] != 0 || b[32..].IndexOfAnyExcept((byte)0) >= 0)
+        if (b.Length != Size) throw new InvalidDataException("Invalid host status");
+        uint magic = BinaryPrimitives.ReadUInt32LittleEndian(b);
+        if (magic is not (0x31534244 or 0x32534244) || b[32] != (magic == 0x32534244 ? 1 : 0) ||
+            b[4] > 3 || b[5] > 1 || b[6] > 1 || b[7] != 0 || b[33..].IndexOfAnyExcept((byte)0) >= 0)
             throw new InvalidDataException("Invalid host status");
         return new(BinaryPrimitives.ReadInt64LittleEndian(b[8..]), BinaryPrimitives.ReadUInt64LittleEndian(b[16..]),
-            BinaryPrimitives.ReadUInt32LittleEndian(b[24..]), new(BinaryPrimitives.ReadInt16LittleEndian(b[28..]), b[30], b[31]),
+            BinaryPrimitives.ReadUInt32LittleEndian(b[24..]), new(BinaryPrimitives.ReadInt16LittleEndian(b[28..]), b[30], b[31], b[32] == 1),
             (LeaseState)b[4], b[5] != 0, b[6] != 0);
     }
 }

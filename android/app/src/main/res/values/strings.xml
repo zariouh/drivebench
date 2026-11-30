@@ -110,4 +110,5 @@
     <string name="connection_notification_pairing">Connecting to Receiver…</string>
     <string name="connection_notification_connected">Receiver connected</string>
     <string name="connection_notification_disconnect">Disconnect</string>
+    <string name="cockpit_game_start">Xbox Start button</string>
 </resources>

@@ -16,6 +16,8 @@ public interface IOutputOwner
     void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence);
     void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession)
         => Publish(report, absoluteDeadlineUs, networkSequence);
+    void PulseStart(long untilUs) { }
+    void CancelStart() { }
     void Disarm();
 }
 
@@ -77,6 +79,8 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     public string? WatchdogTiming { get; private set; }
     public string Identity => $"output-instance={_pipeName ?? "unassigned"} output-pid={_processId?.ToString() ?? "none"} completion-source={(_sharedStatusObserved ? "shared-report" : "pipe")}";
     private PadReport _report;
+    private StartCommand _startCommand;
+    private long _startUntilUs;
     private HostStatus _status;
     private readonly Dictionary<ulong, ulong> _mapping = new();
     public event Action<string>? Interrupted;
@@ -84,12 +88,12 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     public OutputAvailability Availability
     {
         get { lock (_gate) return new(_ready && !_fault,
-            _ready && !_fault && _status.Epoch == _epoch && _status.State == LeaseState.Idle,
+            _ready && !_fault && _status.Epoch == _epoch && _status.State == LeaseState.Idle && _status.Report.IsNeutral,
             _fault ? _failureReason + " · Click Restart controller on PC" :
             !_ready ? "Starting the PC controller…" : "Waiting for the PC controller to confirm neutral"); }
     }
     public bool Ready { get { lock (_gate) return _ready && !_fault; } }
-    public bool CanArm { get { lock (_gate) return _ready && !_fault && _status.Epoch == _epoch && _status.State == LeaseState.Idle; } }
+    public bool CanArm { get { lock (_gate) return _ready && !_fault && _status.Epoch == _epoch && _status.State == LeaseState.Idle && _status.Report.IsNeutral; } }
     public HostStatus Status { get { lock (_gate) return _status; } }
     public ulong AppliedNetworkSequence { get { lock (_gate) return _applied; } }
     public async Task StartAsync(string executable, bool real, CancellationToken token, string? managedAssembly = null)
@@ -104,6 +108,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         EnableHostFlight(start);
         if (managedAssembly != null) start.ArgumentList.Add(managedAssembly);
         start.ArgumentList.Add(name); start.ArgumentList.Add(real ? "vigem" : "dry-run");
+        start.ArgumentList.Add("start-v1"); // Older Hosts reject the new launch contract before opening output.
         _host = Process.Start(start) ?? throw new IOException("Could not start output host");
         _processId = _host.Id;
         FlightRecording.Record(FlightKind.HOST_STATE, FlightRecorder.NowUs, a: _host.Id, reason: FlightReason.START);
@@ -146,6 +151,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     {
         if (_epoch == uint.MaxValue) { _fault = true; return; }
         _epoch++; _report = default; _deadlineUs = 0; _netSequence = _applied = 0; _mapping.Clear();
+        _startCommand = StartCommand.None;
     }
     public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence)
         => Publish(report, absoluteDeadlineUs, networkSequence, 0);
@@ -155,6 +161,26 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         {
             if (!_ready || _fault || absoluteDeadlineUs <= MonoClock.Us || _status.Epoch!=_epoch || _status.State is not (LeaseState.Idle or LeaseState.Armed)) return;
             _report = report; _deadlineUs = absoluteDeadlineUs; _netSequence = networkSequence; _diagnosticSession = diagnosticSession;
+        }
+        Wake();
+    }
+    public void PulseStart(long untilUs)
+    {
+        lock (_gate)
+        {
+            if (!_ready || _fault || _closing || untilUs <= MonoClock.Us || _status.Epoch != _epoch ||
+                _status.State is not (LeaseState.Idle or LeaseState.Armed)) return;
+            _startUntilUs = untilUs;
+            _startCommand = StartCommand.Pulse;
+        }
+        Wake();
+    }
+    public void CancelStart()
+    {
+        lock (_gate)
+        {
+            if (!_ready || _fault || _closing) return;
+            _startCommand = StartCommand.Cancel;
         }
         Wake();
     }
@@ -182,7 +208,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     if (_deadlineUs != 0 && nowUs >= _deadlineUs)
                     {
                         expiredDeadline = _deadlineUs;
-                        _epoch++; _deadlineUs = 0; _netSequence = 0; _report = default; _applied = 0; _mapping.Clear();
+                        DisarmLocked();
                     }
                     bool armed = _ready && !_fault && _deadlineUs != 0;
                     // Only a completed neutral report for this Host's current epoch can stop retries.
@@ -206,6 +232,14 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                                 if (entry.Key < oldest) oldest = entry.Key;
                             _mapping.Remove(oldest);
                         }
+                    }
+                    if (frame == null && _startCommand != StartCommand.None)
+                    {
+                        var command = _startCommand;
+                        _startCommand = StartCommand.None;
+                        long deadline = command == StartCommand.Pulse
+                            ? MonoClock.Ticks(_startUntilUs) : now + Stopwatch.Frequency / 25;
+                        if (deadline > now) frame = new(++_sequence, now, deadline, _epoch, false, default, command);
                     }
                     // While armed, only NEW input can renew the source deadline. No timer resends.
                     waitUs = neutralAcknowledged ? Timeout.Infinite :

@@ -12,9 +12,11 @@ public static class MonoClock
 }
 
 public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Sequence, long SentUs,
-    long SampleUs, uint Epoch, short Steering, ushort Brake, ushort Throttle, uint SensorAgeUs, uint UiAgeUs)
+    long SampleUs, uint Epoch, short Steering, ushort Brake, ushort Throttle, uint SensorAgeUs, uint UiAgeUs, bool ButtonProtocol = false, long StartTapUs = 0)
 {
     public const int Size = 88;
+    public const int ButtonSize = 96;
+    public bool Interactive => ButtonProtocol && (Flags & 64) != 0;
     public bool Armed => (Flags & 1) != 0;
     public bool Gyro => (Flags & 8) != 0;
     public bool Stop => (Flags & 16) != 0;
@@ -23,7 +25,7 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
     public PadReport Report => new(Steering, (byte)((Brake + 128) / 257), (byte)((Throttle + 128) / 257));
     public byte[] Encode(byte[] key)
     {
-        byte[] b = new byte[Size]; "DRC1"u8.CopyTo(b); b[4] = 1; b[5] = 1;
+        byte[] b = new byte[ButtonProtocol ? ButtonSize : Size]; "DRC1"u8.CopyTo(b); b[4] = ButtonProtocol ? (byte)2 : (byte)1; b[5] = 1;
         BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(6), Flags);
         BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(8), Session);
         BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(16), Sequence);
@@ -35,23 +37,28 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
         BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(58), Throttle);
         BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(60), SensorAgeUs);
         BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(64), UiAgeUs);
-        Wire.Sign(b, key, 72); return b;
+        if (ButtonProtocol) BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(72), StartTapUs);
+        Wire.Sign(b, key, b.Length - 16); return b;
     }
     public static bool TryDecode(ReadOnlySpan<byte> b, byte[] key, out InputPacket p)
     {
         p = default;
-        if (b.Length != Size || !b[..4].SequenceEqual("DRC1"u8) || b[4] != 1 || b[5] != 1 ||
-            !Wire.Authentic(b, key, 72)) return false;
+        if (b.Length is not (Size or ButtonSize)) return false;
+        bool buttons = b.Length == ButtonSize;
+        if (!b[..4].SequenceEqual("DRC1"u8) || b[4] != (buttons ? 2 : 1) || b[5] != 1 ||
+            !Wire.Authentic(b, key, b.Length - 16)) return false;
         ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(b[6..]);
-        if ((flags & ~63) != 0 || b[44..48].IndexOfAnyExcept((byte)0) >= 0 ||
+        if ((flags & ~(buttons ? 127 : 63)) != 0 || b[44..48].IndexOfAnyExcept((byte)0) >= 0 ||
             b[50..56].IndexOfAnyExcept((byte)0) >= 0 || b[68..72].IndexOfAnyExcept((byte)0) >= 0) return false;
         p = new(flags, BinaryPrimitives.ReadUInt64LittleEndian(b[8..]), BinaryPrimitives.ReadUInt64LittleEndian(b[16..]),
             BinaryPrimitives.ReadInt64LittleEndian(b[24..]), BinaryPrimitives.ReadInt64LittleEndian(b[32..]),
             BinaryPrimitives.ReadUInt32LittleEndian(b[40..]), BinaryPrimitives.ReadInt16LittleEndian(b[48..]),
             BinaryPrimitives.ReadUInt16LittleEndian(b[56..]), BinaryPrimitives.ReadUInt16LittleEndian(b[58..]),
-            BinaryPrimitives.ReadUInt32LittleEndian(b[60..]), BinaryPrimitives.ReadUInt32LittleEndian(b[64..]));
+            BinaryPrimitives.ReadUInt32LittleEndian(b[60..]), BinaryPrimitives.ReadUInt32LittleEndian(b[64..]),
+            buttons, buttons ? BinaryPrimitives.ReadInt64LittleEndian(b[72..]) : 0);
         return p.Sequence > 0 && p.Sequence <= long.MaxValue && p.SentUs > 0 && p.SampleUs > 0 &&
-            p.SampleUs <= p.SentUs && p.Steering != short.MinValue;
+            p.SampleUs <= p.SentUs && p.Steering != short.MinValue && p.StartTapUs >= 0 &&
+            (p.StartTapUs == 0 || p.Interactive && !p.Stop && !p.Suspend && p.StartTapUs <= p.SentUs);
     }
 }
 
@@ -124,6 +131,12 @@ public sealed class ClockModel
         long source = Math.Min(p.SampleUs,p.SentUs-p.UiAgeUs);
         if(p.Gyro) source=Math.Min(source,p.SentUs-p.SensorAgeUs);
         return Valid(now) && source + _offset - Uncertainty(now) > pcUs;
+    }
+    internal long FreshUntil(long sentUs, long now)
+    {
+        if (!Valid(now) || sentUs <= 0) return 0;
+        double earliest = sentUs + _offset - Uncertainty(now);
+        return earliest > now || now - earliest >= 40_000 ? 0 : (long)(earliest + 40_000);
     }
     public bool Deadline(InputPacket p, long now, out long deadline) => Deadline(p, now, out deadline, out _);
     public bool Deadline(InputPacket p, long now, out long deadline, out string rejection)

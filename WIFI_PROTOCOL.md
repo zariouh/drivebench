@@ -1,3 +1,9 @@
+# Xbox Start — Android 0.3.50 / Receiver 0.3.28 / Host 0.3.21
+
+Peers opt in with `startButton=1` in the authenticated TLS hello and welcome. A missing or unsupported capability uses the existing 88-byte version 1 input. Opt-in uses 96-byte `DRC1` input version 2. It adds flag 64 for foreground interaction and an eight-byte little-endian monotonic tap timestamp at offset 72. Zero means no tap. The HMAC covers bytes 0–79 and occupies bytes 80–95. Existing reserved fields, feedback frames, send rates, and motion freshness limits are unchanged.
+
+The same tap may appear in consecutive input packets with its original timestamp. The Receiver checks the session, endpoint, sequence, epoch, foreground flag, output readiness, and original 40 ms input deadline before admitting one pulse. The Host's explicitly negotiated local pipe command carries its own deadline and leaves the motion lease intact. The Host writes a 72 ms Start pulse over the current axes, with early release on cancellation, neutral barriers, faults, or teardown. An idle pulse leaves the controller unarmed.
+
 > Current candidate: Receiver/Host/Core0.3.10 + Android0.3.8, capability4. The approved active source hold is200ms, negotiated as sourceHoldUs=200000 and enforced by all three PC layers. The40ms packet admission/50ms producer-sensor/100ms neutral-proof limits and150ms independent Host-progress watchdog remain separate. Read HOLD_0310.md for the authoritative current behavior; historical100ms active-hold references below are superseded.
 
 # Current recovery policy — Receiver0.3.9 / Android0.3.7

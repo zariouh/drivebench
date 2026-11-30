@@ -8,7 +8,7 @@ data class ControlAck(val armed: Boolean, val ready: Boolean, val sync: Boolean,
     val command: Long, val reason: String, val real: Boolean, val recovering: Boolean = false, val recoveries: Long = 0)
 data class SendPlan(val epoch: Long, val armed: Boolean, val stop: Boolean,
     val disconnect: String? = null, val suspend: Boolean = false, val phase: DrivePhase? = null,
-    val withoutInput: Boolean = false) {
+    val withoutInput: Boolean = false, val buttonInteractive: Boolean = false, val startTapUs: Long = 0) {
     internal var freshness: FreshnessDecision? = null
 }
 
@@ -30,6 +30,14 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private var lastRecoveries=0L
     private var closed=false
     private var interactive = true
+    private val startTap = StartTap()
+    private fun startEligible() = interactive && view.connected && view.ready && view.sync &&
+        (view.phase == DrivePhase.DRIVING && view.armed || view.phase == DrivePhase.PAUSED && view.releaseConfirmed)
+
+    internal fun tapStart(now: Long): Boolean = synchronized(gate) {
+        !closed && startEligible() && startTap.tap(now, view.epoch)
+    }
+    internal fun canTapStart() = synchronized(gate) { !closed && startEligible() }
     private var interactiveSince = 0L
     private var lifecycleStop = false
     private var cleanStopEpoch: Long? = null
@@ -191,7 +199,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                 " (last at ${lastProofExpiryUs/1000} ms, proof age ${lastExpiredProofAgeUs/1000} ms)"
     }
     fun sending(sequence: Long, plan: SendPlan, sentUs: Long)=synchronized(gate) {
-        if(!closed && (interactive || !plan.armed) && plan.epoch==view.epoch && (plan.phase==null || plan.phase==view.phase)) {
+        if(!closed && (interactive || !plan.armed && !plan.buttonInteractive) && plan.epoch==view.epoch && (plan.phase==null || plan.phase==view.phase)) {
             sentPlans[sequence]=SentInput(plan,sentUs)
             if(sentPlans.size>128) sentPlans.remove(sentPlans.keys.first())
             true
@@ -268,6 +276,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     internal fun setInteractive(available: Boolean, now: Long) = synchronized(gate) {
         if (closed || interactive == available) return@synchronized
         interactive = available
+        if (!available) startTap.cancel()
         if (available) interactiveSince = now
         else if (view.phase == DrivePhase.DRIVING) pauseForLifecycle(now)
     }
@@ -295,6 +304,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
 
     fun stop(cause: PauseCause, now: Long, detail: String="")=synchronized(gate) {
         if(closed) return@synchronized
+        startTap.cancel()
         val cancellingRestoration = lifecycleStop || restoreEpoch != null
         restoreEpoch = null
         cleanStopEpoch = null
@@ -317,6 +327,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private fun suspendLocked(cause: PauseCause, now: Long, detail: String, reason: FreshnessReason,
                               snapshot: PhoneSnapshot): FreshnessDecision? {
         if(closed || view.phase!=DrivePhase.DRIVING) return null
+        startTap.cancel()
         val detectedAt = freshnessClock?.invoke() ?: 0
         val before = view
         recoverySince=now;recoveryBaseEpoch=view.epoch;challengeObserved=0;pcRecovering=false
@@ -416,6 +427,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             DrivePhase.RECOVERING -> "Recovering · output neutral"
             else -> ack.reason
         }
+        if (ack.epoch != view.epoch || phase == DrivePhase.RECOVERING) startTap.cancel()
         val next=LinkView(true,ack.armed,ack.ready,ack.sync,ack.epoch,generation,reason,ack.real,
             if(phase==DrivePhase.DRIVING) LinkStage.DRIVING else if(ack.ready && ack.sync) LinkStage.READY else LinkStage.SYNCHRONIZING,
             phase,confirmed,neutralConfirmed(ack.armed,ack.epoch,now),view.feedbackDelayed)
@@ -477,10 +489,15 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             }
         }
         val active=view.phase==DrivePhase.DRIVING && view.armed
-        SendPlan(view.epoch,active,view.phase==DrivePhase.STOP_PENDING,phase=view.phase)
+        val buttonInteractive = interactive && (active || view.phase == DrivePhase.PAUSED && view.releaseConfirmed) &&
+            snapshot.producedUs > interactiveSince && now - snapshot.producedUs in 0..50_000
+        if (!buttonInteractive || !startEligible()) startTap.cancel()
+        SendPlan(view.epoch,active,view.phase==DrivePhase.STOP_PENDING,phase=view.phase,
+            buttonInteractive = buttonInteractive, startTapUs = startTap.current(now, view.epoch))
     }
     fun close(now: Long = 0)=synchronized(gate) {
         closed=true;sentPlans.clear();pcRecovering=false
+        startTap.cancel()
         restoreEpoch = null; cleanStopEpoch = null; lifecycleStop = false; automaticArm = false
         publish(view.copy(connected=false,armed=false,phase=DrivePhase.PAUSED,releaseConfirmed=false,neutralConfirmed=false),
             HudEvent.SESSION_CLOSE, now)

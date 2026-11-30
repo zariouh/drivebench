@@ -21,7 +21,7 @@ public sealed record ReceiverView(string Message, bool Connected, bool Armed, bo
 /// <summary>One phone, ephemeral trust, pinned TLS control, authenticated full-state UDP.</summary>
 public sealed class RemoteReceiver : IAsyncDisposable
 {
-    public const string Version = "0.3.27";
+    public const string Version = "0.3.28";
     private static int RejectionCode(string reason) => reason switch
     {
         "None" => 0, "Session" => 1, "Sequence" => 2, "Stop" => 3, "Epoch" => 4,
@@ -43,6 +43,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
         public IPEndPoint? Endpoint;
         public int Samples;
         public long LastCommand;
+        public bool ButtonProtocol;
+        public readonly RemoteStart Start = new();
         public FeedbackCadence FeedbackCadence;
         public ulong StatusSequence;
     }
@@ -309,6 +311,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 await ControlFraming.WriteAsync(tls,new { type="error",reason=incompatible },auth.Token);
                 return;
             }
+            bool buttons = hello.TryGetProperty("startButton", out var buttonVersion) &&
+                buttonVersion.ValueKind == JsonValueKind.Number && buttonVersion.TryGetInt32(out int version) && version == 1;
             string presented = hello.GetProperty("token").GetString() ?? "";
             bool resume = hello.GetProperty("resume").GetBoolean();
             string? phoneName = hello.GetProperty("name").GetString();
@@ -352,7 +356,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 // A valid invitation grants one session. Check and consume it before releasing the gate.
                 _bootstrap = null; _pairUntil = 0;
                 if (!persistent) _credential = credential;
-                session = new Session(_stop.Token) { Address = address }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
+                session = new Session(_stop.Token) { Address = address, ButtonProtocol = buttons }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
                 _active = session; _output.Disarm();
                 FreezeReceive(resume ? "Phone reconnected" : "Phone paired");
                 FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch,
@@ -362,7 +366,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             await ControlFraming.WriteAsync(tls, new { type = "welcome", v = 1, session = session.Id, inputPort = InputPort,
                 inputKey = Convert.ToBase64String(session.InKey), statusKey = Convert.ToBase64String(session.OutKey), credential,
                 auth = persistent ? 2 : 1, device = deviceId,
-                receiverVersion = Version, recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = 88, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
+                receiverVersion = Version, recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, startButton = buttons ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
             while (!session.Stop.IsCancellationRequested)
             {
                 using var step = CancellationTokenSource.CreateLinkedTokenSource(session.Stop.Token); step.CancelAfter(TimeSpan.FromSeconds(2));
@@ -452,13 +456,13 @@ public sealed class RemoteReceiver : IAsyncDisposable
             var s = _active;
             _ingress.Stage("auth");
             if (s != null && endpoint.Address.Equals(s.Address) &&
-                (s.Endpoint == null || s.Endpoint.Equals(endpoint)) && InputPacket.TryDecode(buffer, s.InKey, out var packet))
+                (s.Endpoint == null || s.Endpoint.Equals(endpoint)) && InputPacket.TryDecode(buffer, s.InKey, out var packet) && packet.ButtonProtocol == s.ButtonProtocol)
             {
                 decoded = MonoClock.Us;
                 _ingress.Stage("admission");
                 // Original source timestamps govern freshness. Ingress time is diagnostic only.
                 long now = MonoClock.Us;
-                uint before = s.Input.Epoch; bool wasArmed = s.Input.Armed;
+                uint before = s.Input.Epoch; bool wasArmed = s.Input.Armed, wasRecovering = s.Input.Recovering;
                 bool accepted = s.Input.Accept(packet, s.Id, now, out long deadline, _output.CanArm);
                 admitted = MonoClock.Us;
                 FlightRecording.Record(FlightKind.INPUT_ARRIVAL, receivedUs, s.Id, packet.Epoch, packet.Sequence,
@@ -494,6 +498,25 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         _output.Publish(packet.Report, deadline, packet.Sequence, s.Id);
                     }
                     published = MonoClock.Us;
+                }
+                if (s.ButtonProtocol && packet.Session == s.Id && packet.Epoch == s.Input.Epoch)
+                {
+                    // A fresh foreground tap while idle never needs a gyro sample or a driving lease.
+                    bool idleProof = !s.Input.Armed && !packet.Armed && packet.Neutral &&
+                        (packet.Flags & 2) != 0 && packet.UiAgeUs <= 50_000 &&
+                        now >= receivedUs && now - receivedUs < 40_000;
+                    bool ready = packet.StartTapUs > 0 && s.Samples >= 8 && before == s.Input.Epoch && !wasRecovering && !s.Input.Recovering &&
+                        !s.Input.Faulted && (s.Input.Armed ? accepted && _output.Ready : idleProof && _output.CanArm);
+                    switch (s.Start.Observe(packet, s.Input.Clock, now, ready, out long startDeadline))
+                    {
+                        case StartCommand.Pulse:
+                            s.Endpoint ??= endpoint;
+                            _output.PulseStart(startDeadline);
+                            break;
+                        case StartCommand.Cancel:
+                            _output.CancelStart();
+                            break;
+                    }
                 }
                 if (tracePacket)
                 {

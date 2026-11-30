@@ -11,6 +11,7 @@ using DriveBench.Transport;
 if (args is ["--bridge-sequence-map"]) { await BridgeSequenceMapChecks.Run(); return; }
 if (args is ["--bridge-dry-run", var hostDll]) { await BridgeSequenceMapChecks.RealHost(hostDll); return; }
 if (args is ["--bridge-output-loop"]) { await BridgeSequenceMapChecks.RealHost(); return; }
+if (args is ["--start-button"]) { await StartButtonChecks.Run(); return; }
 if (args is ["--pairing"]) { await AutomaticPairingChecks.Run(); return; }
 if (args is ["--discovery"]) { await DiscoveryChecks.Run(); return; }
 if (args is ["--persistent-trust"]) { await PersistentTrustChecks.Run(); return; }
@@ -406,12 +407,14 @@ Check(!clock.Deadline(Packet(sent:800_000),1_010_000,out _,out var timingReason)
     uint oldHostEpoch=leaseHost.Bridge.Status.Epoch;
     bool bridgeHeld=true;
     foreach(int gap in new[]{120,140,150}) {
-        ulong applied=leaseHost.Bridge.AppliedNetworkSequence;
-        leasePhone.SendInput=false;await Task.Delay(gap);
+        leasePhone.SendInput=false;
+        await Task.Delay(gap);
         bridgeHeld &= leaseServer.View.Armed && leaseHost.Report.Throttle==255 && leaseHost.Bridge.Status.Epoch==oldHostEpoch;
+        // Begin the next gap only after a packet sent on reopening has actually reached the Host.
+        ulong sentBeforeReopening = leasePhone.SentInputSequence;
         leasePhone.SendInput=true;
-        try { await leasePhone.Wait(()=>leaseHost.Bridge.AppliedNetworkSequence>applied,"fresh input after short held gap"); }
-        catch(Exception ex) { throw new Exception($"gap={gap}; before={applied}; applied={leaseHost.Bridge.AppliedNetworkSequence}; host={leaseHost.Bridge.Availability}; report={leaseHost.Report}; {leaseServer.ReceiveTimingReport}",ex); }
+        try { await leasePhone.Wait(()=>leaseHost.Bridge.AppliedNetworkSequence>sentBeforeReopening,"fresh input after short held gap"); }
+        catch(Exception ex) { throw new Exception($"gap={gap}; before={sentBeforeReopening}; applied={leaseHost.Bridge.AppliedNetworkSequence}; host={leaseHost.Bridge.Availability}; report={leaseHost.Report}; {leaseServer.ReceiveTimingReport}",ex); }
     }
     Check(bridgeHeld,"real HostConnection pump and independent Core hold throttle across120-150ms gaps without neutral or epoch change");
     leasePhone.SendInput=false;
@@ -654,8 +657,15 @@ if (args.Length == 2)
     bridge.Publish(new PadReport(0, 255, 0), MonoClock.Us + 85_000, 45);
     await phone.Wait(() => bridge.Status.Report.Brake == 255, "new report after deliberate re-arm epoch");
     bridge.Disarm();
-    await phone.Wait(() => bridge.Status.Report.IsNeutral, "explicit bridge stop");
+    await phone.Wait(() => bridge.CanArm, "explicit bridge stop");
     Check(bridge.Status.Report.IsNeutral, "explicit stop clears separate Host output");
+    bridge.PulseStart(MonoClock.Us + 40_000);
+    await phone.Wait(() => bridge.Status.Report.Start, "separate Host Start press");
+    Check(bridge.Status.State == LeaseState.Idle && bridge.Status.Report == new PadReport(0, 0, 0, true),
+        "Start reaches the separate Host through the negotiated pipe without arming");
+    bridge.CancelStart();
+    await phone.Wait(() => bridge.CanArm && bridge.Status.Report.IsNeutral, "separate Host Start release");
+    Check(bridge.Status.Report.IsNeutral, "release restores acknowledged neutral on the separate Host");
     if (Environment.GetEnvironmentVariable(LatencyTrace.DirectoryVariable) is { Length: > 0 })
         await VerifyTracedOutput(bridge);
 }
@@ -682,6 +692,11 @@ sealed class FakeOutput : IOutputOwner
 {
     private readonly object _gate = new();
     private PadReport _report;
+    private int _startPulses, _startCancels;
+    public int StartPulses => Volatile.Read(ref _startPulses);
+    public int StartCancels => Volatile.Read(ref _startCancels);
+    public void PulseStart(long untilUs) { if (untilUs > MonoClock.Us) Interlocked.Increment(ref _startPulses); }
+    public void CancelStart() => Interlocked.Increment(ref _startCancels);
     public long DeadlineUs { get; private set; }
     public bool Ready => true;
     public volatile bool PermitArm = true;
@@ -712,6 +727,10 @@ sealed class TestPhone : IAsyncDisposable
     private byte[] _inputKey = [], _statusKey = [];
     public ulong Session { get; private set; }
     public string Credential { get; private set; } = "";
+    public bool Buttons { get; private set; }
+    public volatile bool Interactive = true;
+    private long _startTapUs, _queuedTapAgeUs = -1;
+    public void TapStart(long ageUs = 0) => Interlocked.Exchange(ref _queuedTapAgeUs, ageUs);
     public string DeviceId { get; private set; } = "";
     public string ReceiverVersion { get; private set; } = "";
     public long SourceHoldUs { get; private set; }
@@ -725,11 +744,13 @@ sealed class TestPhone : IAsyncDisposable
     public volatile int SendPeriodUs = 12_000;
     public volatile uint SourceAgeUs;
     public volatile ushort Throttle;
+    private ulong _sentInputSequence;
+    public ulong SentInputSequence => Volatile.Read(ref _sentInputSequence);
     public bool Armed { get { lock (_gate) return _armed; } }
     public void Arm() { lock (_gate) { _command++; _commandName = "arm"; } }
     public void Stop() { lock (_gate) { _command++; _commandName = "stop"; } }
     public static async Task<TestPhone> Connect(RemoteReceiver receiver, string token, bool resume, bool supportsRecovery=true,
-        bool persistent=false, string deviceId="")
+        bool persistent=false, string deviceId="", int buttonVersion=0)
     {
         var p = new TestPhone();
         try
@@ -740,8 +761,8 @@ sealed class TestPhone : IAsyncDisposable
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             object hello = persistent
                 ? new { v = 1, recovery = supportsRecovery ? 4 : 3, token = resume ? "" : token, resume,
-                    name = "Loopback test phone", auth = 2, device = deviceId }
-                : new { v = 1, recovery = supportsRecovery ? 4 : 3, token, resume, name = "Loopback test phone" };
+                    name = "Loopback test phone", auth = 2, device = deviceId, startButton = buttonVersion }
+                : new { v = 1, recovery = supportsRecovery ? 4 : 3, token, resume, name = "Loopback test phone", startButton = buttonVersion };
             await ControlFraming.WriteAsync(p._tls, hello, timeout.Token);
             var welcome = await ControlFraming.ReadAsync(p._tls, timeout.Token);
             if (persistent && resume)
@@ -752,6 +773,9 @@ sealed class TestPhone : IAsyncDisposable
                 welcome = await ControlFraming.ReadAsync(p._tls, timeout.Token);
             }
             if(welcome.GetProperty("type").GetString()=="error") throw new InvalidDataException(welcome.GetProperty("reason").GetString());
+            p.Buttons = welcome.TryGetProperty("startButton", out var buttons) && buttons.GetInt32() == 1;
+            if (welcome.GetProperty("inputBytes").GetInt32() != (p.Buttons ? InputPacket.ButtonSize : InputPacket.Size))
+                throw new InvalidDataException("Unexpected input format");
             p.Session = welcome.GetProperty("session").GetUInt64();
             p.ReceiverVersion=welcome.TryGetProperty("receiverVersion",out var version)?version.GetString()!:"";
             p.SourceHoldUs=welcome.GetProperty("sourceHoldUs").GetInt64();
@@ -798,7 +822,13 @@ sealed class TestPhone : IAsyncDisposable
                 if (!SendInput) continue;
                 bool armed; uint epoch; lock (_gate) { armed = _armed || _recovering; epoch = _epoch; }
                 long now = MonoClock.Us - 123_456;
-                var packet = new InputPacket((ushort)(armed ? 3 : 2), Session, ++sequence, now, now-SourceAgeUs, epoch, 0, 0, armed ? Throttle : (ushort)0, 0, SourceAgeUs);
+                bool foreground = Buttons && Interactive;
+                long tapAge = Interlocked.Exchange(ref _queuedTapAgeUs, -1);
+                if (tapAge >= 0) _startTapUs = now - tapAge;
+                Volatile.Write(ref _sentInputSequence, ++sequence);
+                var packet = new InputPacket((ushort)((armed ? 3 : 2) | (foreground ? 64 : 0)), Session, sequence,
+                    now, now-SourceAgeUs, epoch, 0, 0, armed ? Throttle : (ushort)0, 0, SourceAgeUs,
+                    Buttons, foreground ? _startTapUs : 0);
                 await _udp!.SendAsync(packet.Encode(_inputKey), _stop.Token);
             }
         }

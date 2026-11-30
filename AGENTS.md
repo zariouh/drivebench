@@ -2,7 +2,7 @@
 
 When the user requests a downloadable Android build, complete implementation and checks, then commit and push through the repository's normal branch workflow. Deliver through **Build and release Android APKs** in GitHub Actions. Do not publish intermediate commits. Publish the intended main commit using a matching `android-v<versionName>` tag, or dispatch the workflow on that tag with `publish` enabled. Use the established Preview signer through GitHub Actions secrets as documented in [Android README](android/README.md).
 
-Monitor the run when access permits. Check the published release, exact tag commit, expected APK filenames and SHA-256 inventory. Return the actual run URL, release page URL and direct APK download links. Workspace APKs are for development checks. If publication or verification is blocked, report the exact blocker and the minimum action needed.
+Monitor the run when access permits. Check the published release, exact tag commit, signed APKs, matching Windows Receiver and Host bundle, and SHA-256 inventory. Return the actual run URL, release page URL, and direct downloads. Workspace APKs are for development checks. If publication or verification is blocked, report the exact blocker and the minimum action needed.
 
 # Current record65 — Idle output wait scheduling
 

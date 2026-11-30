@@ -44,6 +44,13 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     private val page = FrameLayout(context)
     private val back=HubV2Style.icon(context,"back","Back"){goBack()}.apply{visibility=GONE}
     private val failureActions=LinearLayout(context).apply{visibility=GONE;gravity=Gravity.START or Gravity.CENTER_VERTICAL}
+    private val stopControls = HubV2Style.button(context, context.getString(R.string.cockpit_stop_driving)) {
+        action(ConnectionMenuAction.STOP_CONTROLS)
+    }.apply { visibility = GONE }
+    private val resumeControls = HubV2Style.button(context, context.getString(R.string.cockpit_resume_driving)) {
+        dismiss()
+        action(ConnectionMenuAction.RESUME_CONTROLS)
+    }.apply { visibility = GONE }
     private val discoveryStatus = HubV2Style.label(context,"Looking nearby…",13f).apply { minimumHeight=dp(HubV2Style.TOUCH_TARGET) }
     private val progress = HubV2Style.label(context,"",14f)
     private val empty = HubV2Style.label(context,"Your computer belongs here.\nPair once with a QR code. Next time, tap its name to connect.",15f)
@@ -90,6 +97,8 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         shell.assemble(header, close)
         shell.content.addView(mainArea,FrameLayout.LayoutParams(-1,-1))
         primary.addView(list,LinearLayout.LayoutParams(-1,-2))
+        footer.addView(stopControls)
+        footer.addView(resumeControls)
         footer.addView(pairAction,LinearLayout.LayoutParams(-1,-2))
         footer.addView(refreshAction,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(HubV2Style.RAIL_GAP)})
         footer.addView(discoveryStatus,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(HubV2Style.RAIL_GAP)})
@@ -135,6 +144,9 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     }
     fun update(next: LinkView) {
         view = next
+        stopControls.visibility = if (next.connected && next.phase.hasIntent) VISIBLE else GONE
+        resumeControls.visibility = if (next.connected && next.phase == DrivePhase.PAUSED) VISIBLE else GONE
+        resumeControls.isEnabled = link.cockpitConnection().resumeBlock() == ResumeBlock.NONE
         if (!next.offlinePractice && browsing) { discovery.value.stop(); browsing = false }
         if (selected == null && next.connected) selected = link.connectedPcPin?.lowercase()
         val message=localError?:if(next.stage==LinkStage.FAILED)next.reason else if(next.connected) "Controls stay neutral while this hub is open." else if(!next.offlinePractice)next.reason else ""

@@ -1,6 +1,11 @@
 name: Build Windows Wi-Fi receiver
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_bundle:
+        type: boolean
+        default: false
   push:
     branches: [main]
   pull_request:
@@ -19,6 +24,8 @@ jobs:
         run: dotnet run --project tests/DriveBench.Tests -c Release
       - name: Build host
         run: dotnet build src/DriveBench.Host -c Release
+      - name: Verify authenticated Start pulses and device output
+        run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --start-button
       - name: Verify native output worker priority
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --worker-priority-check
       - name: Check neutral IPC acknowledgment and wake paths
@@ -33,7 +40,33 @@ jobs:
         run: ./scripts/package-wifi.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: drivebench-wifi-windows-x64-receiver-0.3.20-host-0.3.20-idle-ipc
+          name: drivebench-wifi-windows-x64
           path: artifacts/drivebench-wifi-windows-x64
           if-no-files-found: error
           retention-days: 14
+      - name: Archive matching Receiver and Host
+        if: inputs.release_bundle
+        shell: pwsh
+        run: |
+          $bundle = 'artifacts/drivebench-wifi-windows-x64'
+          function Get-VerifiedVersion($component) {
+            $name = "DriveBench.$component"
+            [xml]$project = Get-Content "src/$name/$name.csproj"
+            $declared = ($project.Project.PropertyGroup.Version | Where-Object { $_ }) -split '-'
+            $actual = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path "$bundle/$name.dll")).Version
+            if ($actual.ToString() -ne "$($declared[0]).0" -or !(Test-Path "$bundle/$name.exe")) {
+              throw "$name package version $actual does not match $($declared[0]) or its executable is missing"
+            }
+            return $actual.ToString(3)
+          }
+          $receiverVersion = Get-VerifiedVersion Receiver
+          $hostVersion = Get-VerifiedVersion Host
+          New-Item -ItemType Directory -Path artifacts/release -Force | Out-Null
+          Compress-Archive -Path "$bundle/*" -DestinationPath "artifacts/release/DriveBench-Windows-Receiver-$receiverVersion-Host-$hostVersion-x64.zip"
+          $env:GITHUB_SHA | Set-Content artifacts/release/WINDOWS_SOURCE_COMMIT.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: inputs.release_bundle
+        with:
+          name: windows-release
+          path: artifacts/release
+          if-no-files-found: error

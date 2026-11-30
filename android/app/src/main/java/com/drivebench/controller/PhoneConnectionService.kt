@@ -102,6 +102,17 @@ class PhoneConnectionService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        handler.removeCallbacks(update)
+        PhoneConnection.takeRequest()
+        // Closing transport disarms the Receiver on EOF. The existing source
+        // lease still bounds output if the network cannot deliver the close.
+        link.dismissTask()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(update)
         link.serviceStopped()

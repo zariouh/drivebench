@@ -45,6 +45,7 @@ data class PhoneSnapshot(val controls: Controls = Controls(), val producedUs: Lo
 
 object LanWire {
     const val INPUT_SIZE = 88
+    const val BUTTON_INPUT_SIZE = 96
     fun certificateMatches(encoded: ByteArray, pin: String): Boolean {
         if (!pin.matches(Regex("[0-9a-fA-F]{64}"))) return false
         val expected=pin.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -61,7 +62,8 @@ object LanWire {
         return MessageDigest.isEqual(mac.doFinal().copyOf(16), bytes.copyOfRange(prefix,bytes.size))
     }
     fun input(session: Long, sequence: Long, epoch: Long, key: ByteArray, snapshot: PhoneSnapshot,
-              now: Long, armed: Boolean, stop: Boolean, suspend: Boolean = false): ByteArray {
+              now: Long, armed: Boolean, stop: Boolean, suspend: Boolean = false,
+              buttonProtocol: Boolean = false, interactive: Boolean = false, startTapUs: Long = 0): ByteArray {
         require(session > 0 && sequence > 0 && epoch in 1..0xffff_ffffL)
         val uiAge = (now-snapshot.producedUs).coerceAtLeast(0)
         val sensorAge = if (snapshot.gyro) (now-snapshot.sensorUs).coerceAtLeast(0) else 0
@@ -69,17 +71,19 @@ object LanWire {
         val healthySensor = snapshot.sensorReady && snapshot.sensorUs > 0 && now >= snapshot.sensorUs && sensorAge <= 50_000
         var flags = (if (armed) 1 else 0) or (if (healthyUi) 2 else 0) or
             (if (snapshot.gyro && healthySensor) 4 else 0) or (if (snapshot.gyro) 8 else 0) or (if (stop) 16 else 0) or (if (suspend) 32 else 0)
+        if (buttonProtocol && interactive) flags = flags or 64
         val output = if (armed && !stop && !suspend) snapshot.controls else Controls()
         fun axis(value: Float): Short = (value.takeIf { it.isFinite() } ?: 0f).coerceIn(-1f,1f).times(32767).roundToInt().toShort()
         fun pedal(value: Float): Short = (value.takeIf { it.isFinite() } ?: 0f).coerceIn(0f,1f).times(65535).roundToInt().toShort()
-        val b = ByteBuffer.allocate(INPUT_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-        b.put(byteArrayOf(0x44,0x52,0x43,0x31)); b.put(1); b.put(1); b.putShort(flags.toShort())
+        val b = ByteBuffer.allocate(if (buttonProtocol) BUTTON_INPUT_SIZE else INPUT_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+        b.put(byteArrayOf(0x44,0x52,0x43,0x31)); b.put(if (buttonProtocol) 2 else 1); b.put(1); b.putShort(flags.toShort())
         b.putLong(session); b.putLong(sequence); b.putLong(now)
         b.putLong(snapshot.steeringUs.takeIf { it in 1..now } ?: 1); b.putInt(epoch.toInt()); b.putInt(0)
         b.putShort(axis(output.steering)); b.putShort(0); b.putShort(0); b.putShort(0)
         b.putShort(pedal(output.brake)); b.putShort(pedal(output.throttle))
         b.putInt(sensorAge.coerceAtMost(0xffff_ffffL).toInt()); b.putInt(uiAge.coerceAtMost(0xffff_ffffL).toInt()); b.putInt(0)
-        return b.array().also { sign(it,72,key) }
+        if (buttonProtocol) b.putLong(if (interactive && !stop && !suspend) startTapUs else 0)
+        return b.array().also { sign(it,it.size-16,key) }
     }
     data class Feedback(val flags: Int, val sequence: Long, val echoed: Long, val echoedUs: Long,
                         val receivedUs: Long, val sentUs: Long, val applied: Long)

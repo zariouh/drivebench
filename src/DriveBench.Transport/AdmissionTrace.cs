@@ -36,7 +36,8 @@ public sealed class AdmissionTrace
     {
         // These are unverified correlation fields. Admission alone validates authenticity.
         internal static Header Read(ReadOnlySpan<byte> bytes) =>
-            bytes.Length == InputPacket.Size && bytes[..6].SequenceEqual("DRC1\u0001\u0001"u8)
+            (bytes.Length == InputPacket.Size && bytes[..6].SequenceEqual("DRC1\u0001\u0001"u8) ||
+             bytes.Length == InputPacket.ButtonSize && bytes[..6].SequenceEqual("DRC1\u0002\u0001"u8))
             ? new(BinaryPrimitives.ReadUInt64LittleEndian(bytes[8..]),
                 BinaryPrimitives.ReadUInt64LittleEndian(bytes[16..]), BinaryPrimitives.ReadUInt32LittleEndian(bytes[40..]))
             : default;
