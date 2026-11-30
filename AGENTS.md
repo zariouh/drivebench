@@ -1,3 +1,9 @@
+# Android APK delivery
+
+When the user requests a downloadable Android build, complete implementation and checks, then commit and push through the repository's normal branch workflow. Deliver through **Build and release Android APKs** in GitHub Actions. Do not publish intermediate commits. Publish the intended main commit using a matching `android-v<versionName>` tag, or dispatch the workflow on that tag with `publish` enabled. Use the established Preview signer through GitHub Actions secrets as documented in [Android README](android/README.md).
+
+Monitor the run when access permits. Check the published release, exact tag commit, expected APK filenames and SHA-256 inventory. Return the actual run URL, release page URL and direct APK download links. Workspace APKs are for development checks. If publication or verification is blocked, report the exact blocker and the minimum action needed.
+
 # Current record65 — Idle output wait scheduling
 
 Receiver 0.3.14 / Host 0.3.15 with Android Preview 0.3.31 at 60 Hz. Read `IDLE-OUTPUT-0.3.14.md`. Three physical 0.3.13 idle watchdog failures had stale actual completion, submission and readback ages. The 0.3.14 host reproduced the marker pattern under controlled managed worker starvation. The precise physical Windows trigger remains unproven. The writer now waits on a dedicated thread with direct cancellation, input and optional precise movement timer signaling. The existing freshness, 150 ms watchdog and Resume rules are preserved. No agents unless asked.
