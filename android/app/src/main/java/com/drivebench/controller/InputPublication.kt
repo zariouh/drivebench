@@ -48,6 +48,7 @@ class InputDispatchProgress {
         val source=InputEventTime.elapsedUs(eventUptimeMs,uptimeNowMs,elapsedNowUs) ?: return false
         positionUs=source;return true
     }
+    fun reset() { positionUs = 0 }
     fun sourceForPublication(nowUs: Long): Long {
         val source=if(positionUs>0) minOf(positionUs,nowUs) else nowUs
         positionUs=0

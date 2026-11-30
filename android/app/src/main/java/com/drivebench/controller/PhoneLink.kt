@@ -17,7 +17,6 @@ import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.*
 
 /** Lifecycle-scoped sockets. The worker never renews a stale UI/sensor snapshot. */
@@ -36,7 +35,33 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     val view get() = current?.state?.view ?: connectionView
     @Volatile var snapshot = PhoneSnapshot()
     @Volatile internal var udpRate = UdpRate.BASELINE
-    internal var resumeAvailabilityChanged: (() -> Unit)? = null
+    private class Ui(val owner: Any, val refresh: () -> Unit)
+    @Volatile private var ui: Ui? = null
+    private var interactive = false
+
+    internal fun attachUi(owner: Any, refresh: () -> Unit) = synchronized(connectionGate) {
+        ui?.takeIf { it.owner !== owner }?.let { setInteractive(it.owner, false) }
+        ui = Ui(owner, refresh)
+    }
+
+    internal fun setInteractive(owner: Any, available: Boolean) = synchronized(connectionGate) {
+        if (ui?.owner !== owner || interactive == available) return@synchronized
+        interactive = available
+        if (available) snapshot = PhoneSnapshot()
+        current?.state?.setInteractive(available, now())
+        if (!available) snapshot = PhoneSnapshot()
+    }
+
+    internal fun detachUi(owner: Any) = synchronized(connectionGate) {
+        if (ui?.owner !== owner) return@synchronized
+        setInteractive(owner, false)
+        ui = null
+    }
+
+    internal fun connectionServiceFailed(error: RuntimeException) = synchronized(connectionGate) {
+        connectionView = LinkView(stage = LinkStage.FAILED,
+            reason = trace.fail(ConnectionStep.CONNECTION_SERVICE, error))
+    }
     @Volatile private var current: Session? = null
     private val vault = PairingVault(context.applicationContext)
     private var savedPairingUnreadable = false
@@ -49,15 +74,19 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     val canReconnect get() = remembered.isNotEmpty()
     val rememberedAddress get() = remembered.firstOrNull()?.host.orEmpty()
     val wantsDriving get() = view.phase==DrivePhase.ARM_PENDING || view.phase==DrivePhase.DRIVING || view.phase==DrivePhase.RECOVERING
-    private val attempt = AtomicLong()
     private val connectionGate = Any()
     private val wifiChanged = Object()
     @Volatile private var trace = ConnectionTrace()
     private val pauses=PauseHistory()
-    private val wifi=WifiLatency(context) { current?.state?.view?.connected==true }
+    private val wifi = WifiLatency(context)
+    private val attempt = ConnectionAttempt(wifi::beginPairing) { reason ->
+        wifi.endConnection(reason)
+        unregisterWifiCallback()
+    }
+    internal val connectionActive get() = attempt.isActive
+    private var wifiCallbackRegistered = false
     @Volatile private var lastTiming=""
     @Volatile private var pcVersion="not reported by this receiver"
-    fun foreground(value: Boolean) = wifi.foreground(value)
     fun connectionReport(contactResets: List<ContactReset> = snapshot.contactResets): String {
         val history=pauses.report()
         val contacts="Touch resets (last 8 actual contact clears): "+contactResets.joinToString { "#${it.sequence} ${it.reason} (${it.contacts} contacts)" }
@@ -66,7 +95,8 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         val sessionDiagnostics=session?.let {
             "PC fresh-input recoveries (current session): ${it.acceptedRecoveries}\n${it.neutralProofReport()}\n"
         }.orEmpty()
-        return (trace.report(BuildConfig.VERSION_NAME + " · " + BuildConfig.CANDIDATE_LABEL)+"\nPC receiver version: $pcVersion\nSource hold: ${SessionCoordinator.SOURCE_HOLD_US/1000} ms\nUDP transmission target: ${udpRate.hz} Hz\n"+sessionDiagnostics+wifi.report()+"\n"+contacts+"\n"+history+"\n"+timing).take(12_000) + "\n\n" + freshness.report()
+        return (trace.report(BuildConfig.VERSION_NAME + " · " + BuildConfig.CANDIDATE_LABEL)+"\nPC receiver version: $pcVersion\nSource hold: ${SessionCoordinator.SOURCE_HOLD_US/1000} ms\nUDP transmission target: ${udpRate.hz} Hz\n"+sessionDiagnostics+contacts+"\n"+history+"\n"+timing).take(12_000) +
+            "\n\n" + wifi.report() + "\n\n" + freshness.report()
     }
     private class Session(val info: PairInfo, val network: Network, val trace: ConnectionTrace, pauses: PauseHistory,
         availabilityChanged: (() -> Unit)?) {
@@ -101,12 +131,23 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             }
         }
     }
-    init {
+    private fun registerWifiCallback() {
+        if (wifiCallbackRegistered) return
         connectivity.registerNetworkCallback(NetworkRequest.Builder()
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_TRUSTED)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),callback)
+        wifiCallbackRegistered = true
+    }
+    private fun unregisterWifiCallback() {
+        if (!wifiCallbackRegistered) return
+        try {
+            connectivity.unregisterNetworkCallback(callback)
+            wifiCallbackRegistered = false
+        } catch (error: RuntimeException) {
+            trace.event("Wi-Fi callback cleanup failed (${error.javaClass.simpleName})")
+        }
     }
     internal fun cockpitConnection(): CockpitConnection {
         val at=now()
@@ -123,38 +164,57 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             flags=(if(value.enabled) 1 else 0) or (value.disabledReason.ordinal shl 1))
     }
     fun connect(info: PairInfo) {
-        disconnect("Finding the Wi-Fi connection to your PC…", LinkStage.FINDING_WIFI)
-        val attemptTrace=ConnectionTrace();trace=attemptTrace;pauses.resume()
-        attemptTrace.event("PC ${info.host}:${info.port}; ${if(info.resume) "reconnect" else "new pairing"}")
-        val generation=attempt.get()
-        Thread({
+        synchronized(connectionGate) {
+            disconnect("Finding the Wi-Fi connection to your PC…", LinkStage.FINDING_WIFI)
+            val attemptTrace=ConnectionTrace();trace=attemptTrace;pauses.resume()
+            attemptTrace.event("PC ${info.host}:${info.port}; ${if(info.resume) "reconnect" else "new pairing"}")
             try {
-                val activeCapabilities=runCatching { connectivity.activeNetwork?.let { connectivity.getNetworkCapabilities(it) } }.getOrNull()
-                attemptTrace.event("Default route: Wi-Fi=${activeCapabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)==true}, cellular=${activeCapabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)==true}, VPN=${activeCapabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true}")
-                val until=now()+5_000_000
-                var network: Network?=null
-                while(attempt.get()==generation && now()<until) {
-                    network=selectWifi(info.host)
-                    if(network!=null) break
-                    synchronized(wifiChanged) { wifiChanged.wait(200) }
+                registerWifiCallback()
+                attempt.start { token ->
+                    Thread({ connectOnWorker(info, attemptTrace, token) }, "DriveBenchControl").start()
                 }
-                synchronized(connectionGate) {
-                    if(attempt.get()!=generation) return@Thread
-                    if(network==null) {
-                        connectionView=LinkView(reason="Android has not made a Wi-Fi connection available to this app yet. Tap Connect to retry.",stage=LinkStage.FAILED)
-                        return@Thread
-                    }
-                    val addresses=runCatching { connectivity.getLinkProperties(network)?.linkAddresses.orEmpty().filter { it.address is Inet4Address }.joinToString { "${it.address.hostAddress}/${it.prefixLength}" } }.getOrDefault("unavailable")
-                    attemptTrace.event("Selected Wi-Fi; local IPv4=$addresses")
-                    snapshot = PhoneSnapshot()
-                    current = Session(info, network!!, attemptTrace, pauses, resumeAvailabilityChanged)
-                }
-                current?.takeIf { attempt.get()==generation }?.let { run(it) }
-            } catch (error: Exception) {
-                synchronized(connectionGate) { if(attempt.get()==generation)
-                    connectionView=LinkView(reason=attemptTrace.fail(ConnectionStep.WIFI_SELECTION,error),stage=LinkStage.FAILED) }
+            } catch (error: RuntimeException) {
+                unregisterWifiCallback()
+                connectionView=LinkView(reason=attemptTrace.fail(ConnectionStep.WIFI_SELECTION,error),stage=LinkStage.FAILED)
             }
-        },"DriveBenchControl").start()
+        }
+    }
+    private fun connectOnWorker(info: PairInfo, attemptTrace: ConnectionTrace, token: ConnectionAttempt.Token) {
+        try {
+            val activeCapabilities=runCatching { connectivity.activeNetwork?.let { connectivity.getNetworkCapabilities(it) } }.getOrNull()
+            attemptTrace.event("Default route: Wi-Fi=${activeCapabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)==true}, cellular=${activeCapabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)==true}, VPN=${activeCapabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true}")
+            val until=now()+5_000_000
+            var network: Network?=null
+            while(attempt.isCurrent(token) && now()<until) {
+                network=selectWifi(info.host)
+                if(network!=null) break
+                synchronized(wifiChanged) { wifiChanged.wait(200) }
+            }
+            val session = synchronized(connectionGate) {
+                if(!attempt.isCurrent(token)) return
+                val selected = network
+                if(selected==null) {
+                    connectionView=LinkView(reason="Android has not made a Wi-Fi connection available to this app yet. Tap Connect to retry.",stage=LinkStage.FAILED)
+                    attempt.end("pairing timed out waiting for Wi-Fi", token)
+                    return
+                }
+                val addresses=runCatching { connectivity.getLinkProperties(selected)?.linkAddresses.orEmpty().filter { it.address is Inet4Address }.joinToString { "${it.address.hostAddress}/${it.prefixLength}" } }.getOrDefault("unavailable")
+                attemptTrace.event("Selected Wi-Fi; local IPv4=$addresses")
+                snapshot = PhoneSnapshot()
+                Session(info, selected, attemptTrace, pauses) { ui?.refresh?.invoke() }.also {
+                    it.state.setInteractive(interactive, now())
+                    current = it
+                }
+            }
+            if (attempt.isCurrent(token)) run(session)
+        } catch (error: Exception) {
+            synchronized(connectionGate) {
+                if (attempt.isCurrent(token)) {
+                    connectionView=LinkView(reason=attemptTrace.fail(ConnectionStep.WIFI_SELECTION,error),stage=LinkStage.FAILED)
+                    attempt.end("pairing failed", token)
+                }
+            }
+        }
     }
     @Suppress("DEPRECATION") // One snapshot per selection attempt, with callback-driven change notifications.
     private fun selectWifi(pc: String): Network? {
@@ -232,30 +292,43 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         synchronized(connectionGate) {
             if (BuildConfig.FLIGHT_RECORDER) current?.let { flight?.add(FlightKind.SESSION, now(), it.id, it.state.view.epoch,
                 reason=FlightReason.CANCELLED) }
-            attempt.incrementAndGet()
+            val requestEnd = if (current?.state?.view?.connected == true) "disconnected" else "pairing cancelled"
             current?.let {
                 it.close()
                 lastTiming = it.timing.report(now())
             }
             connectionView = LinkView(reason = reason, stage = stage)
             current = null
+            attempt.end(requestEnd)
         }
         synchronized(wifiChanged) { wifiChanged.notifyAll() }
-        wifi.connectionChanged()
     }
-    fun destroy() { disconnect();wifi.close();connectivity.unregisterNetworkCallback(callback) }
-    private fun end(s: Session, reason: String, stage: LinkStage = LinkStage.FAILED) {
+    internal fun serviceStopped() = synchronized(connectionGate) {
+        if (connectionActive) disconnect()
+        unregisterWifiCallback()
+        wifi.retryCleanup()
+    }
+    private fun end(s: Session, reason: String, stage: LinkStage = LinkStage.FAILED, timedOut: Boolean = false) {
         flight?.add(FlightKind.SESSION, now(), s.id, s.state.view.epoch, a=s.step.ordinal.toLong(),
             reason=FlightReason.END, incident=stage==LinkStage.FAILED)
+        val scope = if (s.state.view.connected) "connection" else "pairing"
+        val requestEnd = when {
+            timedOut -> "$scope timed out"
+            stage == LinkStage.FAILED -> "$scope failed"
+            else -> "disconnected"
+        }
+        finishSession(s, reason, stage, requestEnd)
+    }
+    private fun finishSession(s: Session, reason: String, stage: LinkStage, requestEnd: String) {
         s.close()
         synchronized(connectionGate) {
             if (current === s) {
                 lastTiming = s.timing.report(now())
                 connectionView = LinkView(reason = reason, stage = stage)
                 current = null
+                attempt.end(requestEnd)
             }
         }
-        wifi.connectionChanged()
     }
     private fun stage(s: Session, value: LinkStage, reason: String) {
         synchronized(connectionGate) { if(current===s && s.alive) s.state.stage(value,reason) }
@@ -359,7 +432,6 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 if(current!==s || !s.alive) throw IOException("Cancelled")
                 s.state.connected(now())
             }
-            wifi.connectionChanged()
             tls.soTimeout=2500
             step(s,ConnectionStep.INPUT_CHANNEL)
             startDatagrams(s)
@@ -384,10 +456,14 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 flight?.add(FlightKind.CONTROL, now(), s.id, s.state.view.epoch, a=s.step.ordinal.toLong(),
                     reason=failureReason(error), incident=true)
                 s.trace.fail(s.step,error)
-                end(s,s.trace.guidance(s.step))
+                end(s,s.trace.guidance(s.step), timedOut = error is SocketTimeoutException)
             }
-        } finally { s.close(); s.inputKey.fill(0); s.statusKey.fill(0) }
+        } finally {
+            finishSession(s, s.trace.guidance(s.step), LinkStage.FAILED, "connection teardown")
+            s.inputKey.fill(0); s.statusKey.fill(0)
+        }
     }
+    private val noInteractiveInput = PhoneSnapshot()
     private fun startDatagrams(s: Session) {
         var sequence=0L
         var previousRun: AndroidLatencyTrace.Run? = null
@@ -425,7 +501,8 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         if (plan == null) return@send true
                         plan.disconnect?.let { end(s, it); return@send false }
                         val encodeStarted = if (run != null) now() else 0L
-                        val bytes = LanWire.input(s.id, ++sequence, plan.epoch, s.inputKey, p, time,
+                        val wireSnapshot = if (plan.withoutInput) noInteractiveInput else p
+                        val bytes = LanWire.input(s.id, ++sequence, plan.epoch, s.inputKey, wireSnapshot, time,
                             plan.armed, plan.stop, plan.suspend)
                         val encoded = if (run != null) now() else 0L
                         if (!s.state.sending(sequence, plan, time)) return@send true
@@ -451,7 +528,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         flight?.add(FlightKind.INPUT_SEND_END, submitted, s.id, plan.epoch, sequence,
                             a=submitted-flightSocketAt, flags=planFlags, reason=FlightReason.ACCEPTED,
                             incident=submitted-flightSocketAt>25_000)
-                        if (run != null && latency.active === run) {
+                        if (run != null && latency.active === run && !plan.withoutInput) {
                             val stamp = p.latencyStamp?.takeIf { it.run === run }
                             val source = minOf(p.producedUs, p.steeringUs, if (p.gyro) p.sensorUs else p.producedUs)
                             run.sent(s.id, sequence, stamp, time, wakeGap, encodeStarted, encoded, socketCall, submitted,

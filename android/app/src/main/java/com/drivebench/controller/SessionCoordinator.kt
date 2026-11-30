@@ -7,7 +7,8 @@ data class LinkCommand(val id: Long = 0, val name: String = "none", val gyro: Bo
 data class ControlAck(val armed: Boolean, val ready: Boolean, val sync: Boolean, val epoch: Long,
     val command: Long, val reason: String, val real: Boolean, val recovering: Boolean = false, val recoveries: Long = 0)
 data class SendPlan(val epoch: Long, val armed: Boolean, val stop: Boolean,
-    val disconnect: String? = null, val suspend: Boolean = false, val phase: DrivePhase? = null) {
+    val disconnect: String? = null, val suspend: Boolean = false, val phase: DrivePhase? = null,
+    val withoutInput: Boolean = false) {
     internal var freshness: FreshnessDecision? = null
 }
 
@@ -28,6 +29,12 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private var lastAck=0L
     private var lastRecoveries=0L
     private var closed=false
+    private var interactive = true
+    private var interactiveSince = 0L
+    private var lifecycleStop = false
+    private var cleanStopEpoch: Long? = null
+    private var restoreEpoch: Long? = null
+    private var automaticArm = false
     private var pendingSince=0L
     private var requestedEpoch=0L
     private var grantedSince=0L
@@ -184,7 +191,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                 " (last at ${lastProofExpiryUs/1000} ms, proof age ${lastExpiredProofAgeUs/1000} ms)"
     }
     fun sending(sequence: Long, plan: SendPlan, sentUs: Long)=synchronized(gate) {
-        if(!closed && plan.epoch==view.epoch && (plan.phase==null || plan.phase==view.phase)) {
+        if(!closed && (interactive || !plan.armed) && plan.epoch==view.epoch && (plan.phase==null || plan.phase==view.phase)) {
             sentPlans[sequence]=SentInput(plan,sentUs)
             if(sentPlans.size>128) sentPlans.remove(sentPlans.keys.first())
             true
@@ -201,7 +208,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             input == null || sent == null -> FlightReason.UNKNOWN_ECHO
             echoed <= lastEcho -> FlightReason.DUPLICATE
             sent.epoch != view.epoch -> FlightReason.WRONG_EPOCH
-            sent.armed || sent.stop || sent.suspend || flags and 33 != 0 -> FlightReason.INELIGIBLE
+            sent.armed || sent.stop || sent.suspend || sent.withoutInput || flags and 33 != 0 -> FlightReason.INELIGIBLE
             now-input.sentUs !in 0..NEUTRAL_PROOF_MAX_AGE_US -> FlightReason.EXPIRED
             else -> FlightReason.ACCEPTED
         }
@@ -239,7 +246,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         armLocked(gyro,feedbackFresh,now)
     }
     private fun armLocked(gyro: Boolean, feedbackFresh: Boolean, now: Long): Boolean {
-        if(closed) return false
+        if(closed || !interactive) return false
         val confirmed=neutralConfirmed(view.armed,view.epoch,now)
         val candidate=if(view.neutralConfirmed==confirmed) view else view.copy(neutralConfirmed=confirmed)
         if(!ConnectionPolicy.canArm(candidate,feedbackFresh)) {
@@ -249,6 +256,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             publish(candidate, HudEvent.RESUME, now)
             return false
         }
+        restoreEpoch = null
         command=LinkCommand(command.id+1,"arm",gyro);requestedEpoch=view.epoch;pendingSince=now
         flight?.add(FlightKind.RESUME_REQUEST, now, flightSession, view.epoch, proofSequence,
             a=neutralAt, b=now-neutralAt, c=now-feedbackReceivedUs, d=command.id, reason=FlightReason.ACCEPTED)
@@ -257,9 +265,42 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             HudEvent.RESUME, now, ResumeBlock.NONE)
         return true
     }
+    internal fun setInteractive(available: Boolean, now: Long) = synchronized(gate) {
+        if (closed || interactive == available) return@synchronized
+        interactive = available
+        if (available) interactiveSince = now
+        else if (view.phase == DrivePhase.DRIVING) pauseForLifecycle(now)
+    }
+
+    private fun pauseForLifecycle(now: Long) {
+        lifecycleStop = true
+        cleanStopEpoch = view.epoch
+        command = LinkCommand(command.id + 1, "stop")
+        pendingSince = now
+        pauses.transient("Interactive controls suspended", now)
+        publish(view.copy(phase = DrivePhase.STOP_PENDING, releaseConfirmed = false,
+            reason = "Suspending controls · waiting for PC acknowledgement"), HudEvent.STOP, now)
+    }
+
+    private fun restoreWhenReady(snapshot: PhoneSnapshot, now: Long) {
+        if (!interactive || restoreEpoch != view.epoch || view.phase != DrivePhase.PAUSED ||
+            neutralAt <= interactiveSince || snapshot.producedUs <= interactiveSince ||
+            now - snapshot.producedUs !in 0..50_000 || now - snapshot.steeringUs !in 0..50_000 ||
+            (snapshot.disabledReason != DisabledReason.NONE && snapshot.disabledReason != DisabledReason.ENGINE_PAUSED) ||
+            (snapshot.gyro && (!snapshot.sensorReady || now - snapshot.sensorUs !in 0..50_000))) return
+        val candidate = view.copy(neutralConfirmed = neutralConfirmed(view.armed, view.epoch, now))
+        val fresh = feedbackFresh(now, feedbackReceivedUs)
+        if (ConnectionPolicy.canArm(candidate, fresh) && armLocked(snapshot.gyro, fresh, now)) automaticArm = true
+    }
+
     fun stop(cause: PauseCause, now: Long, detail: String="")=synchronized(gate) {
         if(closed) return@synchronized
-        if(view.phase.hasIntent || view.armed)
+        val cancellingRestoration = lifecycleStop || restoreEpoch != null
+        restoreEpoch = null
+        cleanStopEpoch = null
+        lifecycleStop = false
+        automaticArm = false
+        if(view.phase.hasIntent || view.armed || cancellingRestoration)
             capture(cause.message,now,detail)
         if(command.name!="stop" || view.phase!=DrivePhase.STOP_PENDING) {
             command=LinkCommand(command.id+1,"stop");pendingSince=now
@@ -294,14 +335,38 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         require(ack.epoch in 1..0xffff_ffffL && ack.epoch>=view.epoch)
         require(ack.command in lastAck..command.id)
         require(!(ack.armed && ack.recovering) && ack.recoveries in lastRecoveries..Int.MAX_VALUE.toLong())
+        if (restoreEpoch != null && (ack.epoch != restoreEpoch || !ack.sync || ack.armed || ack.recovering))
+            restoreEpoch = null
         val progressed=ack.recoveries>lastRecoveries
         lastAck=ack.command
         var phase=view.phase;var confirmed=false;var generation=view.armGeneration
         when(phase) {
             DrivePhase.STOP_PENDING -> if(!ack.armed && !ack.recovering && ack.command>=command.id) {
+                // A clean TLS Stop advances the epoch exactly once. An intervening
+                // Receiver Stop, recovery challenge or fault invalidates restoration.
+                if (lifecycleStop && ack.sync && !progressed && cleanStopEpoch?.plus(1) == ack.epoch)
+                    restoreEpoch = ack.epoch
+                lifecycleStop = false
+                cleanStopEpoch = null
                 phase=DrivePhase.PAUSED;confirmed=true
+            } else if (lifecycleStop && (ack.epoch != cleanStopEpoch || !ack.sync || ack.recovering || progressed)) {
+                cleanStopEpoch = null
             }
-            DrivePhase.ARM_PENDING -> if(ack.command>=command.id) {
+            DrivePhase.ARM_PENDING -> if (automaticArm && (!ack.sync || ack.recovering ||
+                    (ack.command == command.id && ack.epoch != requestedEpoch + 1) ||
+                    (ack.command < command.id && ack.epoch != requestedEpoch))) {
+                automaticArm = false
+                capture("PC state changed during automatic Resume · tap Resume", now)
+                if (ack.armed || ack.recovering || ack.command < command.id) {
+                    command = LinkCommand(command.id + 1, "stop")
+                    pendingSince = now
+                    phase = DrivePhase.STOP_PENDING
+                } else {
+                    phase = DrivePhase.PAUSED
+                    confirmed = true
+                }
+            } else if(ack.command>=command.id) {
+                automaticArm = false
                 if(ack.armed || ack.recovering) {
                     require(ack.epoch>requestedEpoch)
                     generation++;grantedSince=now
@@ -361,6 +426,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                 (if(ack.sync) 4 else 0) or (if(ack.ready) 8 else 0) or (if(confirmed) 16 else 0),
             reason=if(progressed) FlightReason.RECOVERED else FlightReason.ACCEPTED)
         publish(next, HudEvent.CONTROL_ACK, now)
+        if (!interactive && phase == DrivePhase.DRIVING) pauseForLifecycle(now)
     }
     fun plan(snapshot: PhoneSnapshot, now: Long, feedbackUs: Long): SendPlan?=synchronized(gate) {
         senderFreshness = null
@@ -372,6 +438,17 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         }
         val delayed=SenderHealth.feedbackDelayed(now,feedbackUs)
         refreshNeutral(now,delayed)
+        restoreWhenReady(snapshot, now)
+        if (lifecycleStop || (!interactive && view.phase != DrivePhase.RECOVERING)) {
+            // The TLS Stop is the sole epoch change for a lifecycle pause. Keep
+            // the UDP cadence with neutral packets that carry no fresh input.
+            return@synchronized SendPlan(view.epoch, false, view.phase == DrivePhase.STOP_PENDING && !lifecycleStop,
+                phase = view.phase, withoutInput = true)
+        }
+        if (view.phase == DrivePhase.RECOVERING && (!interactive || snapshot.producedUs <= interactiveSince)) {
+            if (now - recoverySince >= RECOVERY_WINDOW_US) stop(PauseCause.RECOVERY_TIMEOUT, now)
+            else return@synchronized SendPlan(view.epoch, false, false, suspend = true, phase = view.phase, withoutInput = true)
+        }
         val health=SenderHealth.interruption(snapshot,now,feedbackUs)
         if(view.phase==DrivePhase.DRIVING || view.phase==DrivePhase.RECOVERING) {
             // Lifecycle disable takes precedence over stale UI/feedback classification.
@@ -404,6 +481,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     }
     fun close(now: Long = 0)=synchronized(gate) {
         closed=true;sentPlans.clear();pcRecovering=false
+        restoreEpoch = null; cleanStopEpoch = null; lifecycleStop = false; automaticArm = false
         publish(view.copy(connected=false,armed=false,phase=DrivePhase.PAUSED,releaseConfirmed=false,neutralConfirmed=false),
             HudEvent.SESSION_CLOSE, now)
     }

@@ -62,6 +62,12 @@ class ControllerView internal constructor(
     }
     private fun hapticsAvailable()=hasWindowFocus() && isShown
     private fun resetNeutralHaptics() { neutralPedalHaptics.reset() }
+    internal fun clearInteractiveInput() {
+        touchInput.clearForSuspension()
+        dispatchProgress.reset()
+        cancelNeutralHaptics()
+    }
+
     fun cancelNeutralHaptics() { hapticPreview.cancel();resetNeutralHaptics() }
     fun setThrottleDirection(direction: ThrottleDirection) {
         if(engine.throttleDirection!=direction) {

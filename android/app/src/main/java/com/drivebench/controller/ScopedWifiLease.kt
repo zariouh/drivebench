@@ -1,30 +1,108 @@
 package com.drivebench.controller
 
-/** Native acquire/release adapters are injected so lifecycle/error behavior is JVM-testable. */
-class ScopedWifiLease(private val acquire: ()->Boolean, private val release: ()->Unit) {
-    private val gate=Any()
-    private var foreground=false;private var connected=false;private var closed=false
-    private var held=false;private var attempted=false;private var error: String?=null
-    fun foreground(value: Boolean)=synchronized(gate) { foreground=value;update() }
-    fun connected(value: Boolean)=synchronized(gate) { connected=value;update() }
-    fun refreshConnected(value: ()->Boolean)=synchronized(gate) { connected=value();update() }
-    fun close()=synchronized(gate) { closed=true;update() }
-    private fun update() {
-        val eligible=foreground && connected && !closed
-        if(!eligible) {
-            if(held) try { release();held=false } catch(e: RuntimeException) { error="release failed: ${e.javaClass.simpleName}" }
-            attempted=false
-        } else if(!held && !attempted) {
-            attempted=true
-            try { held=acquire();error=if(held) null else "not available" }
-            catch(e: RuntimeException) { error="request failed: ${e.javaClass.simpleName}" }
+/** Serializes one framework request. The adapter is injected for lifecycle and failure tests. */
+internal class ScopedWifiLease(
+    private val enabled: Boolean,
+    private val supported: Boolean,
+    private val createLock: () -> Lock?,
+    private val nowUs: () -> Long,
+    private val log: (String) -> Unit
+) {
+    interface Lock {
+        val isHeld: Boolean
+        fun acquire()
+        fun release()
+    }
+
+    private var lock: Lock? = null
+    private var held: Boolean? = false
+    private var closed = false
+    private var connectionActive = false
+    private val history = ArrayDeque<String>()
+    private val configuration = "enabled=$enabled supported=$supported mode=WIFI_MODE_FULL_LOW_LATENCY"
+
+    init { record("configured") }
+
+    @Synchronized
+    fun beginPairing() {
+        if (closed || connectionActive) return
+        connectionActive = true
+        val reason = when {
+            !enabled -> "disabled by build configuration"
+            !supported -> "unavailable before Android 10 (API 29)"
+            else -> null
+        }
+        if (reason == null) acquire()
+        else record("acquisition skipped ($reason)")
+    }
+
+    @Synchronized
+    fun endConnection(reason: String) {
+        if (!connectionActive || closed) return
+        connectionActive = false
+        if (held != false) release(reason)
+        else record("connection ended ($reason)")
+    }
+
+    @Synchronized
+    fun close() {
+        if (closed) return
+        closed = true
+        if (held != false) release("owner disposed")
+        else record("owner disposed")
+    }
+
+    @Synchronized
+    fun retryCleanup() {
+        if (!connectionActive && held != false) release("connection service stopped")
+    }
+
+    private fun acquire() {
+        try {
+            val request = lock ?: createLock()?.also { lock = it }
+            if (request == null) {
+                record("acquisition skipped (WifiManager unavailable)")
+                return
+            }
+            val alreadyHeld = request.isHeld
+            if (!alreadyHeld) request.acquire()
+            held = request.isHeld
+            record(when {
+                held != true -> "acquisition failed (framework lock not held)"
+                alreadyHeld -> "request already held (pairing began)"
+                else -> "acquired (pairing began)"
+            })
+        } catch (error: RuntimeException) {
+            refreshHeld()
+            record("acquisition failed (${error.javaClass.simpleName})")
+            if (held != false) release("failed acquisition cleanup")
         }
     }
-    fun report(): String=synchronized(gate) {
-        "Wi-Fi low-latency request: "+when {
-            error!=null -> error
-            held -> "held; platform/firmware effect unverified"
-            else -> "released (foreground connected sessions only)"
+
+    private fun release(reason: String) {
+        try {
+            val request = checkNotNull(lock)
+            if (request.isHeld) request.release()
+            held = request.isHeld
+            record(if (held == false) "released ($reason)" else "release failed ($reason, framework lock still held)")
+        } catch (error: RuntimeException) {
+            refreshHeld()
+            record("release failed ($reason, ${error.javaClass.simpleName})")
         }
     }
+
+    private fun refreshHeld() {
+        held = try { lock?.isHeld ?: false } catch (_: RuntimeException) { null }
+    }
+
+    private fun record(event: String) {
+        val entry = "elapsedUs=${nowUs()} $event held=${held ?: "unknown"}"
+        if (history.size == 8) history.removeFirst()
+        history.addLast(entry)
+        log("$configuration $entry")
+    }
+
+    @Synchronized
+    fun report(): String = "Wi-Fi lock request state ($configuration, pairing through connection teardown, platform effect unverified)\n" +
+        history.joinToString("\n")
 }

@@ -3,7 +3,11 @@ val flightRecorder = providers.gradleProperty("drivebenchFlightRecorder").map {
     require(it == "true" || it == "false") { "drivebenchFlightRecorder must be true or false" }
     it.toBoolean()
 }.orElse(false).get()
-val candidateLabel = if (flightRecorder) "150 ms Neutral Proof · Full Recorder On" else "150 ms Neutral Proof"
+val wifiLowLatency = providers.gradleProperty("drivebenchWifiLowLatency").map {
+    require(it == "true" || it == "false") { "drivebenchWifiLowLatency must be true or false" }
+    it.toBoolean()
+}.orElse(true).get()
+val candidateLabel = if (flightRecorder) "Background Connection · Full Recorder On" else "Background Connection"
 
 android {
     namespace = "com.drivebench.controller"
@@ -12,11 +16,12 @@ android {
         applicationId = "com.drivebench.controller"
         minSdk = 26
         targetSdk = 35
-        versionCode = 50
-        versionName = "0.3.47"
+        versionCode = 51
+        versionName = "0.3.48"
         manifestPlaceholders["flightRecorderEnabled"] = flightRecorder.toString()
         buildConfigField("boolean", "FLIGHT_RECORDER", flightRecorder.toString())
         buildConfigField("boolean", "HUD_RECORDER", "false")
+        buildConfigField("boolean", "WIFI_LOW_LATENCY", wifiLowLatency.toString())
         buildConfigField("String", "CANDIDATE_LABEL", "\"$candidateLabel\"")
     }
     compileOptions {
@@ -25,7 +30,12 @@ android {
     }
     buildFeatures { buildConfig = true }
     signingConfigs.getByName("debug") {
-        System.getenv("DRIVEBENCH_PREVIEW_KEYSTORE")?.let { storeFile=file(it) }
+        System.getenv("DRIVEBENCH_PREVIEW_KEYSTORE")?.let {
+            storeFile = file(it)
+            System.getenv("DRIVEBENCH_PREVIEW_STORE_PASSWORD")?.let { value -> storePassword = value }
+            System.getenv("DRIVEBENCH_PREVIEW_KEY_ALIAS")?.let { value -> keyAlias = value }
+            System.getenv("DRIVEBENCH_PREVIEW_KEY_PASSWORD")?.let { value -> keyPassword = value }
+        }
     }
     defaultConfig { manifestPlaceholders["appLabel"]="DriveBench" }
     buildTypes {

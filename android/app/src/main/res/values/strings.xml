@@ -106,4 +106,8 @@
     <string name="hub_storage_error">Could not save this change. Existing credentials were retained.</string>
     <string name="hub_v2_pair">Pair a new computer</string>
     <string name="hub_v2_computers">Your computers</string>
+    <string name="connection_notification_channel">DriveBench connection</string>
+    <string name="connection_notification_pairing">Connecting to Receiver…</string>
+    <string name="connection_notification_connected">Receiver connected</string>
+    <string name="connection_notification_disconnect">Disconnect</string>
 </resources>

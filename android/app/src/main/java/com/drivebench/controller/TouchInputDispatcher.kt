@@ -5,6 +5,13 @@ enum class TouchAction { DOWN, POINTER_DOWN, MOVE, POINTER_UP, UP, CANCEL, OUTSI
 data class TouchPointer(val id: Int, val x: Float, val y: Float)
 
 class TouchInputDispatcher(private val engine: ControlEngine, private val roleAt: (Float, Float) -> Role?) {
+    private var awaitingDown = false
+
+    internal fun clearForSuspension() {
+        engine.releaseAll("interactive input suspended")
+        awaitingDown = true
+    }
+
     /** Returns true only when a new pointer actually acquires an unoccupied role.
      * Rejected/stale position samples never suppress authoritative releases.
      */
@@ -12,6 +19,10 @@ class TouchInputDispatcher(private val engine: ControlEngine, private val roleAt
         if (action == TouchAction.CANCEL || action == TouchAction.OUTSIDE) {
             engine.releaseAll(if (action == TouchAction.CANCEL) "Android ACTION_CANCEL" else "Android ACTION_OUTSIDE")
             return false
+        }
+        if (awaitingDown) {
+            if (action != TouchAction.DOWN || !positionsAreFresh) return false
+            awaitingDown = false
         }
         // DOWN starts a new Android stream, not an additional thumb. Remove any orphan
         // left by a missing terminal event before admitting or rejecting the new sample.

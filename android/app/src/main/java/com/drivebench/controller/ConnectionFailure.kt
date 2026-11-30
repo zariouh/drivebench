@@ -5,7 +5,8 @@ enum class ConnectionStep(val label: String) {
     TCP_CONNECT("PC connection"), TLS_WRAP("Secure socket"), TLS_HANDSHAKE("Secure handshake"),
     PAIR_SEND("Pairing request"), PC_APPROVAL("PC approval"), SESSION_SETUP("Session setup"),
     UDP_BIND("Input socket binding"), INPUT_CHANNEL("Input channel"), CONTROL_READ("PC control reply"),
-    CONTROL_WRITE("Phone control reply"), UDP_SEND("Input send"), UDP_FEEDBACK("Input feedback")
+    CONTROL_WRITE("Phone control reply"), UDP_SEND("Input send"), UDP_FEEDBACK("Input feedback"),
+    CONNECTION_SERVICE("Background connection service")
 }
 
 /** Only explicit stage labels and scrubbed exception text enter this report. Never log packets/QRs. */
@@ -30,6 +31,7 @@ class ConnectionTrace {
     }
     fun guidance(step: ConnectionStep): String = when (step) {
         ConnectionStep.PC_APPROVAL -> "PC connection was not accepted. Retry; if this phone was revoked, pair again using a new QR."
+        ConnectionStep.CONNECTION_SERVICE -> "Could not start the connection service · tap Connect to retry"
         ConnectionStep.WIFI_SELECTION, ConnectionStep.WIFI_BIND -> "Wi-Fi connection unavailable. Check both devices are on the same local network, then retry."
         ConnectionStep.TCP_CONNECT -> "PC could not be reached. Start Receiver, check the saved address, then retry or use QR pairing."
         ConnectionStep.TLS_HANDSHAKE -> "Secure PC verification failed. Check the Receiver identity; a changed identity requires a new QR."

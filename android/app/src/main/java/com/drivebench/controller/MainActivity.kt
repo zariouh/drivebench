@@ -2,8 +2,11 @@ package com.drivebench.controller
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -22,6 +25,7 @@ import android.view.*
 import android.widget.*
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -37,7 +41,7 @@ private const val DEFAULT_GYRO_INVERTED = false
 
 class MainActivity : Activity() {
     private val engine = ControlEngine()
-    private val gyro = GyroSteering()
+    private val gyro = PhoneConnection.gyro
     private lateinit var manager: SensorManager
     private var sensor: Sensor? = null
     private var sensorThread: HandlerThread? = null
@@ -56,7 +60,7 @@ class MainActivity : Activity() {
     private lateinit var practiceLabel: TextView
     private lateinit var hudMessage: TextView
     private val cockpitHud = CockpitHud()
-    private val latency = AndroidLatencyTrace()
+    private val latency = PhoneConnection.latency
     private var stoppedLatency: AndroidLatencyTrace.Run? = null
     private lateinit var link: PhoneLink
     private var controlCenter: ControlCenterPanel? = null
@@ -66,6 +70,20 @@ class MainActivity : Activity() {
     private var cancelingSettingsTouches = false
     private var refreshPanelConnection: ((LinkView, Badge) -> Unit)? = null
     private var resumed = false
+    private var inputAvailable = false
+    private var inputAvailableSinceNs = Long.MAX_VALUE
+    private var pendingVisibleConnection: (PhoneLink.() -> Unit)? = null
+    private var touchCancelPending = false
+    private val resolveTouchCancel = Runnable {
+        if (touchCancelPending) {
+            touchCancelPending = false
+            if (interactiveWindow()) link.stop(PauseCause.TOUCH_CANCELLED)
+            updateInputAvailability()
+        }
+    }
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) { onInteractionChanged() }
+    }
     private val inputHandler=Handler(Looper.getMainLooper())
     private val inputCadence = InputPublicationCadence()
     private var nextPublicationId = 0L
@@ -98,13 +116,17 @@ class MainActivity : Activity() {
 
     private fun publishInput(source: PublicationSource, neutralControls: Boolean = controlCenter != null || connectionHub != null,
                              render: Boolean = true): Controls? {
+        if (!inputAvailable) {
+            if (render) pad.publishRenderState()
+            return null
+        }
         val publicationId = ++nextPublicationId
         val history = link.freshness.main
         history.mark(FreshnessMark.PUBLISH_START, inputTimeUs(), publicationId, source.ordinal.toLong(), engine.mode.ordinal.toLong())
         var published = false
         Trace.beginSection("DriveBench.input")
         return try {
-            val sample = motionInput?.latest
+            val sample = motionInput?.latest?.takeIf { it.timestamp >= inputAvailableSinceNs }
             val now = SystemClock.elapsedRealtimeNanos()
             // Use the new sensor sample once. Re-evaluate a held sample at the existing
             // interval so touch bursts cannot repeatedly advance the gyro filter.
@@ -118,12 +140,13 @@ class MainActivity : Activity() {
             }
             engine.gyroReady=gyro.calibrated
             val connection = link.view
+            if (connection.connected && connection.phase.hasIntent) engine.setPaused(false)
             val nowUs = now / 1000
             val sensorUs = (sample?.timestamp ?: 0L) / 1000
             val touchUs = if (engine.mode == DrivingMode.TOUCH) pad.touchSourceUs(nowUs) else 0L
             val snapshot = engine.inputForSession(
                 connection, nowUs, touchUs, sensorUs,
-                window.decorView.hasWindowFocus(), publicationId
+                inputAvailable, publicationId
             )
             if (latency.active != null && (snapshot?.enabled != true || neutralControls)) latency.clearTouch()
             if (snapshot != null) {
@@ -154,10 +177,9 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         if (BuildConfig.FLIGHT_RECORDER) AndroidFlight.start(applicationContext)
-        link = PhoneLink(this, latency).apply {
-            udpRate = UdpRate.fromHz(prefs.getInt(UDP_RATE_PREFERENCE, UdpRate.BASELINE.hz))
-            resumeAvailabilityChanged = ::requestResumeRefresh
-        }
+        link = PhoneConnection.link(this)
+        link.udpRate = UdpRate.fromHz(prefs.getInt(UDP_RATE_PREFERENCE, UdpRate.BASELINE.hz))
+        engine.setMode(PhoneConnection.mode)
         engine.bindConnection(link.view)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         manager = getSystemService(SENSOR_SERVICE) as SensorManager
@@ -172,6 +194,10 @@ class MainActivity : Activity() {
         gyro.fullTurnDegrees = prefs.getFloat("angle", DEFAULT_GYRO_ANGLE.toFloat()).toDouble()
         gyro.inverted = prefs.getBoolean("invert", DEFAULT_GYRO_INVERTED)
         buildInterface()
+        ContextCompat.registerReceiver(this, screenReceiver, IntentFilter(Intent.ACTION_SCREEN_ON).apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     private fun buildInterface() {
@@ -249,14 +275,13 @@ class MainActivity : Activity() {
         pad = ControllerView(this, engine, { gyro.calibrated },
             { cause ->
                 if (!cancelingSettingsTouches || cause != PauseCause.TOUCH_CANCELLED) {
-                    link.stop(cause)
-                    if (!link.view.offlinePractice) engine.setPaused(true)
+                    onControlCancelled(cause)
                 }
             },
             link::suspendStaleTouch, latency,
             freshness = link.freshness.touch,
             onInputChanged = {
-                if (resumed && link.view.connected) publishInput(PublicationSource.TOUCH, render = false) else null
+                if (inputAvailable && link.view.connected) publishInput(PublicationSource.TOUCH, render = false) else null
             }).apply {
             neutralHapticSettings=hapticPreferences.load()
             setThrottleDirection(this@MainActivity.engine.throttleDirection)
@@ -293,6 +318,7 @@ class MainActivity : Activity() {
 
     private fun changeMode(mode: DrivingMode) {
         link.stop(PauseCause.MODE_CHANGED); if (link.view.connected) engine.setPaused(true)
+        PhoneConnection.mode = mode
         engine.setMode(mode); gyro.reset(); updateSensorSubscription(); refreshReadout(); pad.publishRenderState()
     }
     private fun centerGyro() {
@@ -487,7 +513,7 @@ class MainActivity : Activity() {
         val previous = cockpitRoot.importantForAccessibility
         val focusability = cockpitRoot.descendantFocusability
         val previousFocus = currentFocus
-        val hub = ConnectionHub(this, link, { pc -> beginConnection { link.reconnectDiscovered(pc) } }, { action ->
+        val hub = ConnectionHub(this, link, { pc -> beginConnection { reconnectDiscovered(pc) } }, { action ->
             if (action == ConnectionMenuAction.SCAN || action == ConnectionMenuAction.PASTE) connectionHub?.dismiss()
             runConnectionAction(action)
         }, { value -> pair(value) })
@@ -529,7 +555,7 @@ class MainActivity : Activity() {
     private fun runConnectionAction(action: ConnectionMenuAction) {
         val connection = link.view
         when (action) {
-            ConnectionMenuAction.RECONNECT -> beginConnection { link.reconnect() }
+            ConnectionMenuAction.RECONNECT -> beginConnection { reconnect() }
             ConnectionMenuAction.ADDRESS -> {
                 if (!connection.offlinePractice || !link.canReconnect) return
                 val field = EditText(this).apply {
@@ -542,7 +568,9 @@ class MainActivity : Activity() {
                 dialog.setOnShowListener {
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                         try {
-                            beginConnection { link.reconnectAt(field.text.toString()) }
+                            val address = field.text.toString().trim()
+                            require(Ipv4.number(address) != null)
+                            beginConnection { reconnectAt(address) }
                             dialog.dismiss()
                         }
                         catch (_: IllegalArgumentException) {
@@ -601,25 +629,37 @@ class MainActivity : Activity() {
     private fun pair(text: String) {
         try {
             val info = PairInfo.parse(text)
-            beginConnection { link.connect(info) }
+            beginConnection { connect(info) }
         }
         catch (_: Exception) {
             cockpitHud.pairingRejected(SystemClock.uptimeMillis())
             refreshReadout()
         }
     }
-    private fun beginConnection(connect: () -> Unit) {
+    private fun beginConnection(connect: PhoneLink.() -> Unit) {
         if (!link.view.offlinePractice) return
+        if (!resumed) {
+            pendingVisibleConnection = connect
+            return
+        }
         pad.cancelNeutralHaptics()
         engine.setPaused(true)
         engine.gyroSteering = 0f
         engine.gyroReady = false
         gyro.reset()
         motionInput?.latest = null
-        connect()
+        if (PhoneConnection.start(this, connect)) requestConnectionNotifications()
         pad.publishRenderState()
         refreshReadout()
     }
+    private fun requestConnectionNotifications() {
+        if (Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED ||
+            prefs.getBoolean("connection_notification_permission_requested", false)) return
+        prefs.edit { putBoolean("connection_notification_permission_requested", true) }
+        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 73)
+    }
+
     @Deprecated("Activity result bridge for the isolated scanner")
     override fun onActivityResult(requestCode: Int,resultCode: Int,data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
@@ -812,7 +852,7 @@ class MainActivity : Activity() {
             linkPanel.addView(connectionReason)
             val nearbyPanel = settingsGroup(connection, R.string.discovery_title)
             val nearby = PcDiscoveryView(context, link) { pc ->
-                if (link.view.offlinePractice) closeThen { beginConnection { link.reconnectDiscovered(pc) } }
+                if (link.view.offlinePractice) closeThen { beginConnection { reconnectDiscovered(pc) } }
             }.apply { available = link.view.offlinePractice }
             nearbyPanel.addView(nearby)
             yield(Unit)
@@ -970,14 +1010,51 @@ class MainActivity : Activity() {
         if (resumed) publishInput(PublicationSource.SETTINGS, neutralControls = true) else pad.publishRenderState()
     }
 
-    private fun stopForFocusLoss() {
-        if (!resumed) return
-        link.stop(PauseCause.FOCUS_LOST)
-        if (link.view.connected) engine.setPaused(true)
-        engine.releaseAll()
-        engine.gyroSteering = 0f
-        engine.gyroReady = false
-        gyro.reset()
+    private fun interactiveWindow() =
+        resumed && window.decorView.hasWindowFocus() && getSystemService(PowerManager::class.java).isInteractive
+
+    private fun onInteractionChanged() {
+        if (!interactiveWindow() && touchCancelPending) {
+            inputHandler.removeCallbacks(resolveTouchCancel)
+            touchCancelPending = false
+        }
+        updateInputAvailability()
+    }
+
+    private fun updateInputAvailability() {
+        val available = interactiveWindow() && !touchCancelPending
+        if (inputAvailable == available) return
+        inputAvailable = available
+        inputAvailableSinceNs = if (available) SystemClock.elapsedRealtimeNanos() else Long.MAX_VALUE
+        link.setInteractive(this, available)
+        if (!available) {
+            pad.clearInteractiveInput()
+            latency.clearTouch()
+            if (link.view.connected) engine.setPaused(true)
+            engine.gyroSteering = 0f
+            engine.gyroReady = false
+            gyro.clearMotion()
+            lastGyroSample = null
+        }
+    }
+
+    private fun onControlCancelled(cause: PauseCause) {
+        if (!interactiveWindow()) {
+            onInteractionChanged()
+            return
+        }
+        if (cause == PauseCause.TOUCH_CANCELLED) {
+            // Android can cancel the gesture just before delivering focus loss or onPause.
+            // Suspend output immediately and keep a standalone cancellation a safety Stop.
+            if (!touchCancelPending) {
+                touchCancelPending = true
+                updateInputAvailability()
+                inputHandler.postDelayed(resolveTouchCancel, 120)
+            }
+        } else {
+            link.stop(cause)
+            if (!link.view.offlinePractice) engine.setPaused(true)
+        }
     }
 
     private fun settingsGroupLayout() = LinearLayout.LayoutParams(-1, -2).apply {
@@ -1151,7 +1228,9 @@ class MainActivity : Activity() {
     }
 
     override fun onResume() {
-        super.onResume(); resumed=true; link.foreground(true)
+        super.onResume(); resumed=true
+        link.attachUi(this, ::requestResumeRefresh)
+        onInteractionChanged()
         if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.lifecycle(HudEvent.FOREGROUND, link.cockpitConnection())
         if (BuildConfig.FLIGHT_RECORDER)
             AndroidFlight.recorder.add(FlightKind.LIFECYCLE, AndroidFlight.now(), link.diagnosticSession,
@@ -1164,6 +1243,9 @@ class MainActivity : Activity() {
         fallbackDueUptimeMs = SystemClock.uptimeMillis()
         inputHandler.post(inputPulse);requestResumeRefresh()
         recordFallbackRequest(requested)
+        val pending = pendingVisibleConnection
+        pendingVisibleConnection = null
+        if (pending != null) beginConnection(pending)
         if (Build.VERSION.SDK_INT >= 30) {
             window.insetsController?.hide(WindowInsets.Type.systemBars())
             window.insetsController?.systemBarsBehavior=WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -1200,7 +1282,7 @@ class MainActivity : Activity() {
             // Clear before reading the mailbox, so a concurrent arrival can queue another pass.
             queued.set(false)
             val sample = latest
-            val eligible = motionInput === this && resumed && gyro.calibrated && sample != null && sample !== lastGyroSample
+            val eligible = motionInput === this && inputAvailable && gyro.calibrated && sample != null && sample !== lastGyroSample
             if (motionInput === this) link.freshness.main.mark(FreshnessMark.GYRO_DELIVERY, entered,
                 (sample?.timestamp ?: 0L) / 1000, if (eligible) 1 else 0, request)
             if (eligible) publishInput(PublicationSource.GYRO)
@@ -1240,18 +1322,15 @@ class MainActivity : Activity() {
             AndroidFlight.recorder.add(FlightKind.LIFECYCLE, AndroidFlight.now(), link.diagnosticSession,
                 link.view.epoch, reason=FlightReason.BACKGROUND)
         resumed = false
+        onInteractionChanged()
+        link.detachUi(this)
         controlCenter?.dismiss()
         pad.cancelNeutralHaptics()
-        val previous=link.view
-        link.stop(PauseCause.APP_BACKGROUND); link.disconnect(if(previous.stage==LinkStage.FAILED) previous.reason else
-            if(link.canReconnect) "Paused · tap Reconnect to your PC" else "Tap Connect to pair with your PC",
-            if(previous.stage==LinkStage.FAILED) LinkStage.FAILED else LinkStage.DISCONNECTED)
-        link.foreground(false)
         engine.setPaused(true)
         inputHandler.removeCallbacks(inputPulse);readoutSchedule.stop()
         updateSensorSubscription()
         sensorThread?.quitSafely(); sensorThread=null
-        engine.releaseAll(); engine.gyroSteering=0f; engine.gyroReady=false; gyro.reset()
+        engine.releaseAll(); engine.gyroSteering=0f; engine.gyroReady=false
         if (BuildConfig.FLIGHT_RECORDER) AndroidFlight.persistOnPause()
         super.onPause()
     }
@@ -1259,9 +1338,15 @@ class MainActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if (BuildConfig.FLIGHT_RECORDER && ::link.isInitialized) AndroidFlight.recorder.add(FlightKind.LIFECYCLE, AndroidFlight.now(),
             link.diagnosticSession, link.view.epoch, flags=if(hasFocus) 1 else 0, reason=FlightReason.FOCUS)
-        if (!hasFocus) stopForFocusLoss()
+        if (::pad.isInitialized) onInteractionChanged()
     }
-    override fun onDestroy() { link.destroy(); super.onDestroy() }
+    override fun onDestroy() {
+        link.detachUi(this)
+        inputHandler.removeCallbacks(resolveTouchCancel)
+        inputHandler.removeCallbacks(resumeRefresh)
+        unregisterReceiver(screenReceiver)
+        super.onDestroy()
+    }
     private fun dp(value: Int)=(value*resources.displayMetrics.density).toInt()
     private fun label(value: String, size: Float, color: Int)=TextView(this).apply { text=value; textSize=size; setTextColor(color); gravity=Gravity.CENTER_VERTICAL }
     private fun button(value: String, click: () -> Unit)=Button(this).apply {

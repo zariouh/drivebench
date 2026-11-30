@@ -151,7 +151,8 @@ class GyroSteering {
     private var center: Quaternion? = null
     private var filtered = 0.0
     private var lastFrame = 0L
-    fun reset() { center = null; calibrated = false; filtered = 0.0; lastFrame = 0 }
+    fun reset() { center = null; calibrated = false; clearMotion() }
+    fun clearMotion() { filtered = 0.0; lastFrame = 0 }
     fun center(sample: RotationSample?, now: Long): Boolean {
         reset()
         if (sample == null || now - sample.timestamp !in 0..100_000_000L) return false
