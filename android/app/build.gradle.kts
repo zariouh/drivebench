@@ -16,8 +16,8 @@ android {
         applicationId = "com.drivebench.controller"
         minSdk = 26
         targetSdk = 35
-        versionCode = 51
-        versionName = "0.3.48"
+        versionCode = 52
+        versionName = "0.3.49"
         manifestPlaceholders["flightRecorderEnabled"] = flightRecorder.toString()
         buildConfigField("boolean", "FLIGHT_RECORDER", flightRecorder.toString())
         buildConfigField("boolean", "HUD_RECORDER", "false")
