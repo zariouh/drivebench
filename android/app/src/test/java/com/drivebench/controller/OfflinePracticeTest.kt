@@ -33,7 +33,7 @@ class OfflinePracticeTest {
         frame(engine, session.view, 1_000_000)
         session.sending(1, SendPlan(1, false, false), 1_000_000)
         session.feedback(1, 0, 1_000_000)
-        assertTrue(session.arm(false, true, 1_001_000))
+        assertTrue(session.activateAt(1_001_000))
         engine.setPaused(false)
         session.ack(ControlAck(true, true, true, 2, 1, "Driving", true), 1_002_000)
         frame(engine, session.view, 1_003_000)
@@ -65,10 +65,9 @@ class OfflinePracticeTest {
         val render = ControlRenderState.capture(engine, false, 800, 400)
         assertFalse(render.paused)
         assertEquals(Controls(steering = .5f, throttle = 1f), render.controls)
-        val ui = ConnectionPolicy.present(idle, engine.paused, false)
+        val ui = ConnectionPolicy.present(idle, false)
         assertEquals(ConnectionPolicy.Badge.OFFLINE, ui.badge)
         assertEquals(ConnectionPolicy.PRACTICE_NOTICE, ui.message)
-        assertFalse(ui.enabled)
     }
 
     @Test fun bothThrottleDirectionsAndNeutralNotchesWorkDuringPractice() {
@@ -133,7 +132,7 @@ class OfflinePracticeTest {
             assertTrue(engine.paused)
             assertTrue(engine.contacts.isEmpty())
             assertEquals(Controls(), engine.output())
-            assertEquals(badge, ConnectionPolicy.present(pending, true, false).badge)
+            assertEquals(badge, ConnectionPolicy.present(pending, false).badge)
         }
     }
 
@@ -148,12 +147,12 @@ class OfflinePracticeTest {
         val baseline = requireNotNull(frame(engine, session.view, 1_000_000))
         assertEquals(Controls(), baseline.controls)
         assertFalse(baseline.enabled)
-        assertFalse(session.arm(false, true, 1_000_000))
+        assertFalse(session.activateAt(1_000_000))
         val neutralPlan = requireNotNull(session.plan(baseline, 1_000_000, 1_000_000))
         assertEquals(listOf(0, 0, 0), packetAxes(baseline, neutralPlan, 1_000_000))
         assertTrue(session.sending(1, neutralPlan, 1_000_000))
         session.feedback(1, 0, 1_000_000)
-        assertTrue(session.arm(false, true, 1_001_000))
+        assertTrue(session.activateAt(1_001_000))
         engine.setPaused(false)
         engine.move(1, 200f, 150f)
         engine.move(2, 400f, 30f)
@@ -179,11 +178,11 @@ class OfflinePracticeTest {
         val engine = ControlEngine()
         val session = driving(engine)
         holdTouchControls(engine)
-        session.stop(PauseCause.CONNECTION_MENU, 1_010_000)
+        session.release(PauseCause.CONNECTION_MENU, 1_010_000)
         assertFalse(session.view.offlinePractice)
         val stopping = requireNotNull(frame(engine, session.view, 1_011_000))
         val stop = requireNotNull(session.plan(stopping, 1_011_000, 1_011_000))
-        assertTrue(stop.stop)
+        assertTrue(stop.withoutInput)
         assertEquals(listOf(0, 0, 0), packetAxes(stopping, stop, 1_011_000))
         assertFalse(session.view.releaseConfirmed)
         session.ack(ControlAck(false, true, true, 3, 2, "Stopped", true), 1_012_000)
@@ -202,7 +201,7 @@ class OfflinePracticeTest {
     @Test fun disconnectStopUsesTheExistingAcknowledgementDeadline() {
         val engine = ControlEngine()
         val session = driving(engine)
-        session.stop(PauseCause.CONNECTION_MENU, 1_010_000)
+        session.release(PauseCause.CONNECTION_MENU, 1_010_000)
         val atDeadline = requireNotNull(frame(engine, session.view, 3_010_000))
         assertNull(session.plan(atDeadline, 3_010_000, 0)?.disconnect)
         assertNotNull(session.plan(atDeadline, 3_010_001, 0)?.disconnect)
@@ -224,16 +223,16 @@ class OfflinePracticeTest {
         holdTouchControls(engine)
     }
 
-    @Test fun lossDuringArmPendingAlsoRetiresZeroGenerationContacts() {
+    @Test fun lossDuringActivationDoesNotAcceptEarlyTouches() {
         val engine = ControlEngine()
         val session = ready()
         frame(engine, session.view, 1_000_000)
         session.sending(1, SendPlan(1, false, false), 1_000_000)
         session.feedback(1, 0, 1_000_000)
-        assertTrue(session.arm(false, true, 1_001_000))
-        engine.setPaused(false)
+        assertTrue(session.activateAt(1_001_000))
         frame(engine, session.view, 1_002_000)
-        holdTouchControls(engine)
+        assertFalse(engine.down(1, Role.STEER, 100f, 150f))
+        assertEquals(Controls(), engine.output())
         assertEquals(0L, session.view.armGeneration)
         session.close()
         assertNull(frame(engine, idle, 1_003_000))
@@ -251,9 +250,8 @@ class OfflinePracticeTest {
         val recovering = session.view
         assertFalse(recovering.offlinePractice)
         for (feedbackFresh in listOf(true, false)) {
-            val ui = ConnectionPolicy.present(recovering, false, feedbackFresh)
+            val ui = ConnectionPolicy.present(recovering, feedbackFresh)
             assertEquals(ConnectionPolicy.Badge.RECOVERING, ui.badge)
-            assertTrue(ui.enabled)
         }
         val oldPlan = requireNotNull(session.plan(old, 1_012_000, 1_012_000))
         assertTrue(oldPlan.suspend)
@@ -262,7 +260,7 @@ class OfflinePracticeTest {
         assertSame(contact, engine.contacts.last())
         assertTrue(session.plan(fresh, 1_027_000, 1_027_000)!!.armed)
         session.ack(ControlAck(true, true, true, 3, 1, "Driving", true, recoveries = 1), 1_028_000)
-        assertEquals(ConnectionPolicy.Badge.CONNECTED, ConnectionPolicy.present(session.view, false, true).badge)
+        assertEquals(ConnectionPolicy.Badge.CONNECTED, ConnectionPolicy.present(session.view, true).badge)
         assertEquals(fresh.controls, frame(engine, session.view, 1_029_000)!!.controls)
         assertSame(contact, engine.contacts.last())
     }
@@ -271,7 +269,7 @@ class OfflinePracticeTest {
         val engine = ControlEngine()
         val session = driving(engine)
         holdTouchControls(engine)
-        session.stop(PauseCause.STOP_BUTTON, 1_010_000)
+        session.release(PauseCause.DISCONNECT_REQUESTED, 1_010_000)
         frame(engine, session.view, 1_011_000)
         session.ack(ControlAck(false, true, true, 3, 2, "Stopped", true), 1_012_000)
         repeat(20) {

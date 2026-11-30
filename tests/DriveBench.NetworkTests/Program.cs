@@ -11,7 +11,7 @@ using DriveBench.Transport;
 if (args is ["--bridge-sequence-map"]) { await BridgeSequenceMapChecks.Run(); return; }
 if (args is ["--bridge-dry-run", var hostDll]) { await BridgeSequenceMapChecks.RealHost(hostDll); return; }
 if (args is ["--bridge-output-loop"]) { await BridgeSequenceMapChecks.RealHost(); return; }
-if (args is ["--start-button"]) { await StartButtonChecks.Run(); return; }
+if (args is ["--game-button"]) { await AutomaticDrivingChecks.Run(); await GameButtonChecks.Run(); return; }
 if (args is ["--pairing"]) { await AutomaticPairingChecks.Run(); return; }
 if (args is ["--discovery"]) { await DiscoveryChecks.Run(); return; }
 if (args is ["--persistent-trust"]) { await PersistentTrustChecks.Run(); return; }
@@ -659,12 +659,12 @@ if (args.Length == 2)
     bridge.Disarm();
     await phone.Wait(() => bridge.CanArm, "explicit bridge stop");
     Check(bridge.Status.Report.IsNeutral, "explicit stop clears separate Host output");
-    bridge.PulseStart(MonoClock.Us + 40_000);
-    await phone.Wait(() => bridge.Status.Report.Start, "separate Host Start press");
+    bridge.PulseGameButton(MonoClock.Us + 40_000);
+    await phone.Wait(() => bridge.Status.Report.X, "separate Host Xbox X press");
     Check(bridge.Status.State == LeaseState.Idle && bridge.Status.Report == new PadReport(0, 0, 0, true),
-        "Start reaches the separate Host through the negotiated pipe without arming");
-    bridge.CancelStart();
-    await phone.Wait(() => bridge.CanArm && bridge.Status.Report.IsNeutral, "separate Host Start release");
+        "Xbox X reaches the separate Host through the negotiated pipe without arming");
+    bridge.CancelGameButton();
+    await phone.Wait(() => bridge.CanArm && bridge.Status.Report.IsNeutral, "separate Host Xbox X release");
     Check(bridge.Status.Report.IsNeutral, "release restores acknowledged neutral on the separate Host");
     if (Environment.GetEnvironmentVariable(LatencyTrace.DirectoryVariable) is { Length: > 0 })
         await VerifyTracedOutput(bridge);
@@ -692,11 +692,11 @@ sealed class FakeOutput : IOutputOwner
 {
     private readonly object _gate = new();
     private PadReport _report;
-    private int _startPulses, _startCancels;
-    public int StartPulses => Volatile.Read(ref _startPulses);
-    public int StartCancels => Volatile.Read(ref _startCancels);
-    public void PulseStart(long untilUs) { if (untilUs > MonoClock.Us) Interlocked.Increment(ref _startPulses); }
-    public void CancelStart() => Interlocked.Increment(ref _startCancels);
+    private int _gameButtonPulses, _gameButtonCancels;
+    public int GameButtonPulses => Volatile.Read(ref _gameButtonPulses);
+    public int GameButtonCancels => Volatile.Read(ref _gameButtonCancels);
+    public void PulseGameButton(long untilUs) { if (untilUs > MonoClock.Us) Interlocked.Increment(ref _gameButtonPulses); }
+    public void CancelGameButton() => Interlocked.Increment(ref _gameButtonCancels);
     public long DeadlineUs { get; private set; }
     public bool Ready => true;
     public volatile bool PermitArm = true;
@@ -718,7 +718,9 @@ sealed class TestPhone : IAsyncDisposable
     private Task[] _tasks = [];
     private readonly object _gate = new();
     private uint _epoch = 1;
+    private uint _requestedEpoch;
     private long _command;
+    private long _acknowledged;
     private string _commandName = "none";
     private bool _armed, _recovering;
     public bool Ready { get { lock (_gate) return _ready; } }
@@ -729,8 +731,8 @@ sealed class TestPhone : IAsyncDisposable
     public string Credential { get; private set; } = "";
     public bool Buttons { get; private set; }
     public volatile bool Interactive = true;
-    private long _startTapUs, _queuedTapAgeUs = -1;
-    public void TapStart(long ageUs = 0) => Interlocked.Exchange(ref _queuedTapAgeUs, ageUs);
+    private long _gameTapUs, _queuedTapAgeUs = -1;
+    public void TapGameButton(long ageUs = 0) => Interlocked.Exchange(ref _queuedTapAgeUs, ageUs);
     public string DeviceId { get; private set; } = "";
     public string ReceiverVersion { get; private set; } = "";
     public long SourceHoldUs { get; private set; }
@@ -747,10 +749,13 @@ sealed class TestPhone : IAsyncDisposable
     private ulong _sentInputSequence;
     public ulong SentInputSequence => Volatile.Read(ref _sentInputSequence);
     public bool Armed { get { lock (_gate) return _armed; } }
-    public void Arm() { lock (_gate) { _command++; _commandName = "arm"; } }
+    public uint Epoch { get { lock (_gate) return _epoch; } }
+    public long Acknowledged { get { lock (_gate) return _acknowledged; } }
+    public volatile bool Terminal;
+    public void Arm(uint? expectedEpoch = null) { lock (_gate) { _command++; _commandName = "arm"; _requestedEpoch = expectedEpoch ?? _epoch; } }
     public void Stop() { lock (_gate) { _command++; _commandName = "stop"; } }
     public static async Task<TestPhone> Connect(RemoteReceiver receiver, string token, bool resume, bool supportsRecovery=true,
-        bool persistent=false, string deviceId="", int buttonVersion=0)
+        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false)
     {
         var p = new TestPhone();
         try
@@ -761,8 +766,8 @@ sealed class TestPhone : IAsyncDisposable
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             object hello = persistent
                 ? new { v = 1, recovery = supportsRecovery ? 4 : 3, token = resume ? "" : token, resume,
-                    name = "Loopback test phone", auth = 2, device = deviceId, startButton = buttonVersion }
-                : new { v = 1, recovery = supportsRecovery ? 4 : 3, token, resume, name = "Loopback test phone", startButton = buttonVersion };
+                    name = "Loopback test phone", auth = 2, device = deviceId, gameButton = buttonVersion, automaticControls = automatic ? 1 : 0 }
+                : new { v = 1, recovery = supportsRecovery ? 4 : 3, token, resume, name = "Loopback test phone", gameButton = buttonVersion, automaticControls = automatic ? 1 : 0 };
             await ControlFraming.WriteAsync(p._tls, hello, timeout.Token);
             var welcome = await ControlFraming.ReadAsync(p._tls, timeout.Token);
             if (persistent && resume)
@@ -773,7 +778,9 @@ sealed class TestPhone : IAsyncDisposable
                 welcome = await ControlFraming.ReadAsync(p._tls, timeout.Token);
             }
             if(welcome.GetProperty("type").GetString()=="error") throw new InvalidDataException(welcome.GetProperty("reason").GetString());
-            p.Buttons = welcome.TryGetProperty("startButton", out var buttons) && buttons.GetInt32() == 1;
+            if (automatic && welcome.GetProperty("automaticControls").GetInt32() != 1)
+                throw new InvalidDataException("Receiver does not support automatic controls");
+            p.Buttons = welcome.TryGetProperty("gameButton", out var buttons) && buttons.GetInt32() == 1;
             if (welcome.GetProperty("inputBytes").GetInt32() != (p.Buttons ? InputPacket.ButtonSize : InputPacket.Size))
                 throw new InvalidDataException("Unexpected input format");
             p.Session = welcome.GetProperty("session").GetUInt64();
@@ -796,10 +803,20 @@ sealed class TestPhone : IAsyncDisposable
             while (!_stop.IsCancellationRequested)
             {
                 await ControlFraming.ReadAsync(_tls!, _stop.Token); long phone2 = MonoClock.Us - 123_456;
-                long command; string name; lock (_gate) { command = _command; name = _commandName; }
-                await ControlFraming.WriteAsync(_tls!, new { phone2, phone3 = MonoClock.Us - 123_456, command = name, request = command, gyro = false }, _stop.Token);
+                long command; string name; uint epoch;
+                lock (_gate) { command = _command; name = _commandName; epoch = _requestedEpoch; }
+                await ControlFraming.WriteAsync(_tls!, new { phone2, phone3 = MonoClock.Us - 123_456, command = name, request = command, gyro = false, epoch }, _stop.Token);
                 var ack = await ControlFraming.ReadAsync(_tls!, _stop.Token);
-                lock (_gate) { _epoch = ack.GetProperty("epoch").GetUInt32(); _armed = ack.GetProperty("armed").GetBoolean(); _recovering=ack.GetProperty("recovering").GetBoolean(); _ready=ack.GetProperty("ready").GetBoolean(); _reason=ack.GetProperty("reason").GetString()!; }
+                lock (_gate)
+                {
+                    _epoch = ack.GetProperty("epoch").GetUInt32();
+                    _armed = ack.GetProperty("armed").GetBoolean();
+                    _recovering = ack.GetProperty("recovering").GetBoolean();
+                    _ready = ack.GetProperty("ready").GetBoolean();
+                    _reason = ack.GetProperty("reason").GetString()!;
+                    _acknowledged = ack.GetProperty("command").GetInt64();
+                }
+                if (ack.GetProperty("terminal").GetBoolean()) { Terminal = true; break; }
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
@@ -824,11 +841,11 @@ sealed class TestPhone : IAsyncDisposable
                 long now = MonoClock.Us - 123_456;
                 bool foreground = Buttons && Interactive;
                 long tapAge = Interlocked.Exchange(ref _queuedTapAgeUs, -1);
-                if (tapAge >= 0) _startTapUs = now - tapAge;
+                if (tapAge >= 0) _gameTapUs = now - tapAge;
                 Volatile.Write(ref _sentInputSequence, ++sequence);
                 var packet = new InputPacket((ushort)((armed ? 3 : 2) | (foreground ? 64 : 0)), Session, sequence,
                     now, now-SourceAgeUs, epoch, 0, 0, armed ? Throttle : (ushort)0, 0, SourceAgeUs,
-                    Buttons, foreground ? _startTapUs : 0);
+                    Buttons, foreground ? _gameTapUs : 0);
                 await _udp!.SendAsync(packet.Encode(_inputKey), _stop.Token);
             }
         }

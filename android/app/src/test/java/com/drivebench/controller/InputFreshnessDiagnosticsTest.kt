@@ -14,7 +14,7 @@ class InputFreshnessDiagnosticsTest {
         state.ack(ControlAck(false,true,true,1,0,"Ready",true), 1_000_000)
         state.sending(1, SendPlan(1,false,false), 1_000_001)
         state.feedback(1, 0, 1_000_002)
-        assertTrue(state.arm(false, true, 1_001_000))
+        assertTrue(state.activateAt(1_001_000))
         state.ack(ControlAck(true,true,true,2,1,"Driving",true), 1_002_000)
         return state
     }
@@ -65,9 +65,9 @@ class InputFreshnessDiagnosticsTest {
         state.ack(ControlAck(true,true,true,3,2,"Driving",true,recoveries = 1), 1_072_000)
         assertEquals(DrivePhase.DRIVING, state.view.phase)
         assertNull(state.senderFreshness)
-        state.stop(PauseCause.STOP_BUTTON, 1_075_000)
-        assertTrue(state.plan(fresh, 1_076_000, 1_076_000)!!.stop)
-        assertFalse(state.arm(false, true, 1_076_500))
+        state.release(PauseCause.DISCONNECT_REQUESTED, 1_075_000)
+        assertTrue(state.plan(fresh, 1_076_000, 1_076_000)!!.withoutInput)
+        assertFalse(state.activateAt(1_076_500))
         state.close()
         assertEquals(report, diag.report())
     }

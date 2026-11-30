@@ -1,8 +1,16 @@
-# Android APK delivery
+# DriveBench engineering and delivery
 
-When the user requests a downloadable Android build, complete implementation and checks, then commit and push through the repository's normal branch workflow. Deliver through **Build and release Android APKs** in GitHub Actions. Do not publish intermediate commits. Publish the intended main commit using a matching `android-v<versionName>` tag, or dispatch the workflow on that tag with `publish` enabled. Use the established Preview signer through GitHub Actions secrets as documented in [Android README](android/README.md).
+Before changing a feature, fixing a bug, replacing UI, or modifying behavior, trace the affected workflow end to end. Read the applicable handoff, specifications, history, implementation, and tests. Identify the existing responsibilities, dependencies, and state transitions. Assess lifecycle, protocol, compatibility, safety, performance, and downstream user-workflow effects. Prepare an implementation plan from that evidence before editing. When removing or replacing functionality, account for every dependent workflow. Verify complete workflows across component boundaries, and record where physical verification remains.
 
-Monitor the run when access permits. Check the published release, exact tag commit, signed APKs, matching Windows Receiver and Host bundle, and SHA-256 inventory. Return the actual run URL, release page URL, and direct downloads. Workspace APKs are for development checks. If publication or verification is blocked, report the exact blocker and the minimum action needed.
+Connecting expresses the intent to drive. Controls activate automatically after the readiness and safety conditions are met. Users have no Stop/Resume controls mechanism. The cockpit Pause icon sends an ordinary controller button. Games own their bindings and behavior.
+
+When the user requests a downloadable Android build, complete the implementation and workflow checks, then commit and push through the normal branch workflow. Publish the intended main commit with a matching `android-v<versionName>` tag, or dispatch **Build and release Android APK** on that tag with `publish` enabled. Intermediate commits run checks without publishing. Standard CI and release delivery build exactly one Android APK with `drivebenchWifiLowLatency=true`. Use the existing Preview signing identity and the matching Windows Receiver and Host bundle. See the [Android README](android/README.md).
+
+Monitor the run when access permits. Verify the release page, exact source commit, one signed APK, matching Windows bundle, and SHA-256 inventory. Return the actual run URL, release page URL, and direct downloads. Workspace APKs serve development checks. If publication or verification is blocked, report the exact blocker and the minimum action needed.
+
+# Historical records
+
+The following records describe earlier versions and their original behavior.
 
 # Current record65 — Idle output wait scheduling
 

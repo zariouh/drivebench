@@ -37,23 +37,23 @@ class CockpitGuidanceTest {
         assertNull(notice(gyro = true, calibrated = true, now = 7_500))
     }
 
-    @Test fun settingsPauseSupersedesConfirmationAndShowsOnlyTheAvailableAction() {
+    @Test fun preparingControlsSupersedesConfirmationAndShowsCalibration() {
         val cause = PauseCause.SETTINGS.message
         val releasing = stopped.copy(phase = DrivePhase.STOP_PENDING, releaseConfirmed = false)
         hud.centered(10)
-        assertEquals("Paused: Control settings opened · Waiting for PC",
-            notice(releasing, paused = true, reason = cause, gyro = true, calibrated = true, now = 11)?.text)
-        assertEquals("Paused: Control settings opened · Tap the center icon",
-            notice(stopped, paused = true, reason = cause, gyro = true)?.text)
-        assertEquals("Paused: Control settings opened · Keep controls neutral",
-            notice(stopped, paused = true, reason = cause, gyro = true, calibrated = true, now = 1_600)?.text)
+        assertEquals("Control settings opened · Waiting for PC",
+            notice(releasing, reason = cause, gyro = true, calibrated = true, now = 11)?.text)
+        assertEquals("Control settings opened · Tap the center icon",
+            notice(stopped, reason = cause, gyro = true)?.text)
+        assertEquals("Control settings opened · Keep controls neutral",
+            notice(stopped, reason = cause, gyro = true, calibrated = true, now = 1_600)?.text)
     }
 
-    @Test fun manualStopKeepsItsReasonThroughNeutralAndResumeAcknowledgement() {
-        val cause = PauseCause.STOP_BUTTON.message
-        assertEquals("Paused: Stop button pressed · Keep controls neutral",
-            notice(stopped.copy(neutralConfirmed = false), paused = true, reason = cause)?.text)
-        assertEquals("Paused: Stop button pressed · Keep controls neutral", notice(stopped, paused = true, reason = cause)?.text)
+    @Test fun activationShowsNeutralRequirementUntilAcknowledged() {
+        val cause = PauseCause.MODE_CHANGED.message
+        assertEquals("Steering mode changed · Keep controls neutral",
+            notice(stopped.copy(neutralConfirmed = false), reason = cause)?.text)
+        assertEquals("Steering mode changed · Keep controls neutral", notice(stopped, reason = cause)?.text)
         assertEquals("Arming · Keep controls neutral",
             notice(stopped.copy(phase = DrivePhase.ARM_PENDING), reason = cause)?.text)
         assertNull(notice(driving, reason = cause))
@@ -71,17 +71,17 @@ class CockpitGuidanceTest {
     }
 
     @Test fun safetyFaultsWinAndDiagnosticsStayOutOfHudCopy() {
-        val failure = offline.copy(stage = LinkStage.FAILED, reason = "TCP_CONNECT: IOException: verbose exception")
-        assertEquals(CockpitNotice("PC link unavailable · Tap Connect", warning = true),
+        val failure = offline.copy(stage = LinkStage.FAILED, reason = "Input recovery timed out · Reconnect")
+        assertEquals(CockpitNotice("Input recovery timed out · Reconnect", warning = true),
             notice(failure, gyro = true, needsNeutral = true))
         assertEquals(CockpitNotice("Return throttle to its starting dot", warning = true),
             notice(driving, gyro = true, calibrated = true, needsNeutral = true))
         assertEquals(CockpitNotice("Motion sensor unavailable · Use Touch steering", warning = true),
             notice(offline, gyro = true, sensor = false))
-        assertEquals(CockpitNotice("Paused: Interruption lasted too long · Keep controls neutral", warning = true, state = HudState.TAP_RESUME),
-            notice(stopped, paused = true, reason = "PC: Interruption lasted too long — tap Resume; udp=48ms"))
-        assertEquals(CockpitNotice("Paused: Phone input update was delayed · Keep controls neutral", warning = true, state = HudState.TAP_RESUME),
-            notice(stopped, paused = true, reason = "${PauseCause.UI_DELAY.message} (update age 68 ms)"))
+        assertEquals(CockpitNotice("Interruption lasted too long · Keep controls neutral", warning = true, state = HudState.WAITING_NEUTRAL),
+            notice(stopped, reason = "PC: Interruption lasted too long — tap Resume; udp=48ms"))
+        assertEquals(CockpitNotice("Phone input update was delayed · Keep controls neutral", warning = true, state = HudState.WAITING_NEUTRAL),
+            notice(stopped, reason = "${PauseCause.UI_DELAY.message} (update age 68 ms)"))
     }
 
     @Test fun anExpiredOrInvalidatedConfirmationCannotReturn() {
@@ -111,10 +111,10 @@ class CockpitGuidanceTest {
     }
 
     private fun notice(
-        view: LinkView = offline, paused: Boolean = false, reason: String? = null,
+        view: LinkView = offline, reason: String? = null,
         gyro: Boolean = false, sensor: Boolean = true, calibrated: Boolean = false,
         needsNeutral: Boolean = false, now: Long = 0, feedbackFresh: Boolean = true,
         visible: Boolean = true
-    ) = hud.select(view, ConnectionPolicy.present(view, paused, feedbackFresh), paused,
+    ) = hud.select(view, ConnectionPolicy.present(view, feedbackFresh),
         reason, gyro, sensor, calibrated, needsNeutral, now, visible)
 }

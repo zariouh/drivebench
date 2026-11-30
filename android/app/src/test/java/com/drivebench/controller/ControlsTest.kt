@@ -25,8 +25,8 @@ class ControlsTest {
     }
     @Test fun stoppingChangingModeAndCancellingClearHeldState() {
         val e=ControlEngine();e.down(1,Role.PEDALS,400f,200f);e.move(1,400f,100f)
-        e.togglePaused();assertEquals(Controls(),e.output());assertFalse(e.down(2,Role.PEDALS,400f,200f))
-        e.togglePaused();assertEquals(Controls(),e.output());e.move(1,400f,100f);assertEquals(Controls(),e.output())
+        e.setPaused(true);assertEquals(Controls(),e.output());assertFalse(e.down(2,Role.PEDALS,400f,200f))
+        e.setPaused(false);assertEquals(Controls(),e.output());e.move(1,400f,100f);assertEquals(Controls(),e.output())
         e.down(2,Role.STEER,100f,100f);e.move(2,-1000f,100f);assertEquals(-1f,e.output().steering,0f)
         e.setMode(DrivingMode.GYRO);assertTrue(e.contacts.isEmpty());assertEquals(Controls(),e.output())
         e.down(3,Role.THROTTLE,400f,200f);e.move(3,400f,100f);assertEquals(Controls(),e.output())

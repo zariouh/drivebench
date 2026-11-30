@@ -6,8 +6,6 @@ internal enum class ConnectionMenuAction(val label: Int) {
     FORGET(R.string.connection_forget),
     SCAN(R.string.connection_scan),
     PASTE(R.string.connection_paste),
-    STOP_CONTROLS(R.string.cockpit_stop_driving),
-    RESUME_CONTROLS(R.string.cockpit_resume_driving),
     DETAILS(R.string.connection_details),
     DISCONNECT(R.string.connection_disconnect),
     CANCEL(R.string.connection_cancel);
@@ -25,8 +23,6 @@ internal enum class ConnectionMenuAction(val label: Int) {
             }
             add(DETAILS)
             if (view.connected) {
-                if (view.phase.hasIntent) add(STOP_CONTROLS)
-                else if (view.phase == DrivePhase.PAUSED) add(RESUME_CONTROLS)
                 add(DISCONNECT)
             }
             else if (!view.offlinePractice) add(CANCEL)

@@ -13,13 +13,13 @@ internal sealed class OutputLoop : IDisposable
     private readonly AutoResetEvent _changed = new(false);
     private readonly MovementWakeTimer? _movementTimer;
     private Submission? _neutral;
-    private readonly StartPulse _start = new(Stopwatch.Frequency);
-    private ulong _lastStartCommand;
-    private bool _submittedStart;
+    private readonly GameButtonPulse _gameButton = new(Stopwatch.Frequency);
+    private ulong _lastGameButtonCommand;
+    private bool _submittedGameButton;
     private bool _selectedNeutral = true;
     private HostStatus _status;
 
-    private readonly record struct Submission(PadReport Report, ulong Sequence, uint Epoch, LeaseState State, long DeadlineTicks = 0, long StartDeadline = 0);
+    private readonly record struct Submission(PadReport Report, ulong Sequence, uint Epoch, LeaseState State, long DeadlineTicks = 0, long GameButtonDeadline = 0);
 
     public OutputLoop(bool preciseMovementWait = false)
     {
@@ -34,14 +34,14 @@ internal sealed class OutputLoop : IDisposable
     {
         lock (_gate)
         {
-            if (frame.StartCommand != StartCommand.None) return AcceptStart(frame);
+            if (frame.GameButtonCommand != GameButtonCommand.None) return AcceptGameButton(frame);
             var previousState = _lease.State;
             uint previousEpoch = _lease.Epoch;
             bool accepted = _lease.Accept(frame, Stopwatch.GetTimestamp());
             bool transition = previousState != _lease.State || previousEpoch != _lease.Epoch;
             if (transition && _lease.State is LeaseState.Idle or LeaseState.Expired)
             {
-                _start.Clear();
+                _gameButton.Clear();
                 _neutral = new(default, 0, _lease.Epoch, _lease.State);
             }
             else if (accepted && frame.Armed && frame.Report.IsNeutral && !_selectedNeutral)
@@ -53,17 +53,17 @@ internal sealed class OutputLoop : IDisposable
         }
     }
 
-    private bool AcceptStart(InputFrame frame)
+    private bool AcceptGameButton(InputFrame frame)
     {
         long now = Stopwatch.GetTimestamp();
-        if (frame.Sequence <= _lastStartCommand || frame.Epoch != _lease.Epoch || frame.Epoch == 0 ||
+        if (frame.Sequence <= _lastGameButtonCommand || frame.Epoch != _lease.Epoch || frame.Epoch == 0 ||
             frame.SentTicks > now || frame.SentTicks < 0 || frame.DeadlineTicks <= now ||
             frame.DeadlineTicks - frame.SentTicks > Stopwatch.Frequency / 10) return false;
-        _lastStartCommand = frame.Sequence;
-        if (frame.StartCommand == StartCommand.Cancel) _start.Clear();
+        _lastGameButtonCommand = frame.Sequence;
+        if (frame.GameButtonCommand == GameButtonCommand.Cancel) _gameButton.Clear();
         else if (_lease.State is not (LeaseState.Idle or LeaseState.Armed) ||
             (_lease.State == LeaseState.Armed && now >= _lease.DeadlineTicks) ||
-            _submittedStart || !_start.Request(now, frame.DeadlineTicks)) return false;
+            _submittedGameButton || !_gameButton.Request(now, frame.DeadlineTicks)) return false;
         _changed.Set();
         return true;
     }
@@ -140,18 +140,18 @@ internal sealed class OutputLoop : IDisposable
                 ulong sequence = armed ? _lease.CurrentSequence : 0;
                 if (wasArmed && !armed)
                 {
-                    _start.Clear();
+                    _gameButton.Clear();
                     _neutral = new(default, 0, _lease.Epoch, state);
                 }
-                long startDeadline = _start.Deadline(_submittedStart);
-                bool start = now < startDeadline;
-                if (!start) _start.Clear();
+                long gameButtonDeadline = _gameButton.Deadline(_submittedGameButton);
+                bool buttonPressed = now < gameButtonDeadline;
+                if (!buttonPressed) _gameButton.Clear();
 
                 bool fresh = armed && sequence != _lease.LastAppliedSequence;
                 next = _neutral;
                 bool neutralBarrier = next is { State: not LeaseState.Armed };
                 _neutral = null;
-                if (next == null && (start != _submittedStart || now >= movementAt && (fresh || now >= probeAt)))
+                if (next == null && (buttonPressed != _submittedGameButton || now >= movementAt && (fresh || now >= probeAt)))
                 {
                     next = new(report, sequence, _lease.Epoch, state, _lease.DeadlineTicks);
                     movementEligibleAt = movementAt;
@@ -160,10 +160,10 @@ internal sealed class OutputLoop : IDisposable
                 if (next is { } selected)
                 {
                     _selectedNeutral = selected.Report.IsNeutral;
-                    if (start && !neutralBarrier) next = selected with { Report = selected.Report with { Start = true }, StartDeadline = startDeadline };
+                    if (buttonPressed && !neutralBarrier) next = selected with { Report = selected.Report with { X = true }, GameButtonDeadline = gameButtonDeadline };
                 }
                 due = fresh ? Math.Min(movementAt, probeAt) : probeAt;
-                if (start) due = Math.Min(due, startDeadline);
+                if (buttonPressed) due = Math.Min(due, gameButtonDeadline);
                 waitReason = fresh ? HostProgressTrace.WaitReason.MovementSpacing :
                     armed ? HostProgressTrace.WaitReason.ArmedProbe : HostProgressTrace.WaitReason.IdleProbe;
                 if (armed && _lease.DeadlineTicks <= due)
@@ -221,9 +221,9 @@ internal sealed class OutputLoop : IDisposable
             // Sample the original freshness guard after the diagnostic marker.
             checkpoint?.Mark(HostWorkerPhase.BackendSubmitEnter);
             long started = Stopwatch.GetTimestamp();
-            if (output.Report.Start && started >= output.StartDeadline)
-                output = output with { Report = output.Report with { Start = false } };
-            if (!(output.Report with { Start = false }).IsNeutral && started >= output.DeadlineTicks)
+            if (output.Report.X && started >= output.GameButtonDeadline)
+                output = output with { Report = output.Report with { X = false } };
+            if (!(output.Report with { X = false }).IsNeutral && started >= output.DeadlineTicks)
             {
                 checkpoint?.Mark(HostWorkerPhase.OutputSkippedExpired);
                 continue;
@@ -264,7 +264,7 @@ internal sealed class OutputLoop : IDisposable
             lock (_gate)
             {
                 checkpoint?.Mark(HostWorkerPhase.StatusGateAcquired);
-                _submittedStart = output.Report.Start;
+                _submittedGameButton = output.Report.X;
                 _lease.Submitted(output.Sequence);
                 _status = status = new(completed, _lease.LastAppliedSequence, output.Epoch, output.Report,
                     output.State, real, matched);

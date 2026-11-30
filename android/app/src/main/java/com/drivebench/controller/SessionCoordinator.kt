@@ -1,14 +1,13 @@
 package com.drivebench.controller
 
 enum class DrivePhase { PAUSED, STOP_PENDING, ARM_PENDING, DRIVING, RECOVERING }
-val DrivePhase.hasIntent get()=this==DrivePhase.ARM_PENDING || this==DrivePhase.DRIVING || this==DrivePhase.RECOVERING
 private val PauseCause.recoverable get()=this==PauseCause.UI_DELAY || this==PauseCause.GYRO_DELAY
 data class LinkCommand(val id: Long = 0, val name: String = "none", val gyro: Boolean = false)
 data class ControlAck(val armed: Boolean, val ready: Boolean, val sync: Boolean, val epoch: Long,
-    val command: Long, val reason: String, val real: Boolean, val recovering: Boolean = false, val recoveries: Long = 0)
+    val command: Long, val reason: String, val real: Boolean, val recovering: Boolean = false, val recoveries: Long = 0, val terminal: Boolean = false)
 data class SendPlan(val epoch: Long, val armed: Boolean, val stop: Boolean,
     val disconnect: String? = null, val suspend: Boolean = false, val phase: DrivePhase? = null,
-    val withoutInput: Boolean = false, val buttonInteractive: Boolean = false, val startTapUs: Long = 0) {
+    val withoutInput: Boolean = false, val buttonInteractive: Boolean = false, val gameTapUs: Long = 0) {
     internal var freshness: FreshnessDecision? = null
 }
 
@@ -24,25 +23,27 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private var pauseReason = pauses.reason
     @Volatile private var publication=Publication(LinkView(), ResumeEvidence(), pauseReason)
     val view get()=publication.view
+    internal fun terminalFailure() = synchronized(gate) { terminalReason }
     internal val lastFeedbackUs get()=publication.evidence.feedbackUs
     private var command=LinkCommand()
     private var lastAck=0L
     private var lastRecoveries=0L
     private var closed=false
     private var interactive = true
-    private val startTap = StartTap()
-    private fun startEligible() = interactive && view.connected && view.ready && view.sync &&
+    private val gameTap = GameButtonTap()
+    private fun gameButtonEligible() = interactive && view.connected && view.ready && view.sync &&
         (view.phase == DrivePhase.DRIVING && view.armed || view.phase == DrivePhase.PAUSED && view.releaseConfirmed)
 
-    internal fun tapStart(now: Long): Boolean = synchronized(gate) {
-        !closed && startEligible() && startTap.tap(now, view.epoch)
+    internal fun tapGameButton(now: Long): Boolean = synchronized(gate) {
+        !closed && terminalReason == null && gameButtonEligible() && gameTap.tap(now, view.epoch)
     }
-    internal fun canTapStart() = synchronized(gate) { !closed && startEligible() }
+    internal fun canTapGameButton() = synchronized(gate) { !closed && terminalReason == null && gameButtonEligible() }
     private var interactiveSince = 0L
-    private var lifecycleStop = false
-    private var cleanStopEpoch: Long? = null
-    private var restoreEpoch: Long? = null
-    private var automaticArm = false
+    private var releaseEpochLimit = 0L
+    private var activationAfter = 0L
+    private var armDenials = 0
+    private var disconnecting = false
+    private var terminalReason: String? = null
     private var pendingSince=0L
     private var requestedEpoch=0L
     private var grantedSince=0L
@@ -60,7 +61,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private val sentPlans=LinkedHashMap<Long,SentInput>()
     internal var flight: FlightRecorder? = null
     internal var hud: HudTransitionRecorder? = null
-    internal var resumeAvailabilityChanged: (() -> Unit)? = null
+    internal var activationAvailabilityChanged: (() -> Unit)? = null
     private var feedbackSequence = 0L
     private var echoedSequence = 0L
     private var echoedSentUs = 0L
@@ -105,13 +106,17 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         if(!closed) publish(view.copy(stage=stage,reason=reason))
     }
     fun connected(now: Long = 0)=synchronized(gate) {
-        if(!closed) publish(LinkView(connected=true,reason="Paired · preparing the controls…",stage=LinkStage.SYNCHRONIZING),
-            HudEvent.SESSION_OPEN, now)
+        if (!closed) {
+            activationAfter = now
+            publish(LinkView(connected=true,reason="Paired · preparing the controls…",stage=LinkStage.SYNCHRONIZING),
+                HudEvent.SESSION_OPEN, now)
+        }
     }
     fun command(): LinkCommand=synchronized(gate) { command }
+    internal fun controlRequest() = synchronized(gate) { command to requestedEpoch }
     val acceptedRecoveries get()=synchronized(gate) { lastRecoveries }
     fun canArm(feedbackFresh: Boolean, now: Long)=synchronized(gate) {
-        refreshNeutral(now);ConnectionPolicy.canArm(view,feedbackFresh)
+        refreshNeutral(now); terminalReason == null && ConnectionPolicy.canArm(view,feedbackFresh)
     }
     private fun neutralConfirmed(armed: Boolean, epoch: Long, now: Long): Boolean {
         // Callbacks can sample the clock in a different order than they acquire the gate.
@@ -132,7 +137,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             neutralAt != old.proofSentUs || feedbackReceivedUs != old.feedbackUs || proofSequence != old.proofSequence ||
             echoedSequence != old.echo || feedbackSequence != old.feedbackSequence || echoResult != old.echoResult ||
             command != old.command || lastAck != old.ack
-        if (!changed && event != HudEvent.RESUME && event != HudEvent.STOP) return
+        if (!changed && event != HudEvent.ARM && event != HudEvent.STOP) return
         val age=neutralCheckedUs-neutralAt
         if(previous.neutralConfirmed && !next.neutralConfirmed &&
             previous.phase==DrivePhase.PAUSED && next.phase==DrivePhase.PAUSED &&
@@ -151,17 +156,17 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             pauseReason) else prior
         publication = current
         val at = maxOf(now, neutralCheckedUs, feedbackReceivedUs)
-        if (changed) resumeAvailabilityChanged?.let { notify ->
+        if (changed) activationAvailabilityChanged?.let { notify ->
             val before = ConnectionPolicy.canArm(previous, old.feedbackUs > 0)
             val after = ConnectionPolicy.canArm(visible, feedbackReceivedUs > 0)
-            // A new proof can restore a button disabled by the UI deadline before a writer published expiry.
-            if (before != after || after && old.resumeCutoffUs() <= at && at < current.evidence.resumeCutoffUs()) notify()
+            // Refresh status when new proof changes activation eligibility.
+            if (before != after || after && old.activationCutoffUs() <= at && at < current.evidence.activationCutoffUs()) notify()
         }
         hud?.let { recorder ->
             val fresh = visible.connected && feedbackFresh(at, feedbackReceivedUs)
             val block = resumeBlock(visible, fresh, false, at, current.evidence)
             if (block != lastHudBlock || visible.neutralConfirmed != lastHudProof || fresh != lastHudFresh ||
-                event == HudEvent.STOP || event == HudEvent.RESUME ||
+                event == HudEvent.STOP || event == HudEvent.ARM ||
                 event == HudEvent.SESSION_OPEN || event == HudEvent.SESSION_CLOSE ||
                 (event == HudEvent.CONTROL_ACK && (previous.epoch != visible.epoch || old.ack != lastAck ||
                     previous.phase != visible.phase || previous.ready != visible.ready || previous.sync != visible.sync ||
@@ -199,7 +204,10 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                 " (last at ${lastProofExpiryUs/1000} ms, proof age ${lastExpiredProofAgeUs/1000} ms)"
     }
     fun sending(sequence: Long, plan: SendPlan, sentUs: Long)=synchronized(gate) {
-        if(!closed && (interactive || !plan.armed && !plan.buttonInteractive) && plan.epoch==view.epoch && (plan.phase==null || plan.phase==view.phase)) {
+        if (!closed && terminalReason == null && (interactive || !plan.armed && !plan.buttonInteractive) &&
+            (!disconnecting || !plan.armed && !plan.buttonInteractive) &&
+            (plan.gameTapUs == 0L || plan.gameTapUs == gameTap.current(sentUs, plan.epoch)) &&
+            plan.epoch == view.epoch && (plan.phase == null || plan.phase == view.phase)) {
             sentPlans[sequence]=SentInput(plan,sentUs)
             if(sentPlans.size>128) sentPlans.remove(sentPlans.keys.first())
             true
@@ -242,84 +250,71 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         echoResult = reason
         refreshNeutral(now, event = HudEvent.FEEDBACK)
     }
-    internal fun arm(gyro: Boolean, now: Long, expectedEpoch: Long? = null): Boolean=synchronized(gate) {
-        val at=maxOf(now,neutralCheckedUs,feedbackReceivedUs,freshnessClock?.invoke() ?: now)
-        if (expectedEpoch != null && view.epoch != expectedEpoch) {
-            hud?.publication(HudEvent.RESUME, cockpitConnection(at, session = flightSession), ResumeBlock.RENDER_EPOCH_CHANGED)
-            return@synchronized false
-        }
-        armLocked(gyro,feedbackFresh(at,feedbackReceivedUs),at)
-    }
-    fun arm(gyro: Boolean, feedbackFresh: Boolean, now: Long): Boolean=synchronized(gate) {
-        armLocked(gyro,feedbackFresh,now)
-    }
-    private fun armLocked(gyro: Boolean, feedbackFresh: Boolean, now: Long): Boolean {
-        if(closed || !interactive) return false
-        val confirmed=neutralConfirmed(view.armed,view.epoch,now)
-        val candidate=if(view.neutralConfirmed==confirmed) view else view.copy(neutralConfirmed=confirmed)
-        if(!ConnectionPolicy.canArm(candidate,feedbackFresh)) {
-            flight?.add(FlightKind.RESUME_REQUEST, now, flightSession, candidate.epoch, proofSequence,
-                a=neutralAt, b=now-neutralAt, c=now-feedbackReceivedUs, d=command.id,
-                reason=eligibility(candidate, maxOf(now,neutralCheckedUs), feedbackReceivedUs))
-            publish(candidate, HudEvent.RESUME, now)
-            return false
-        }
-        restoreEpoch = null
-        command=LinkCommand(command.id+1,"arm",gyro);requestedEpoch=view.epoch;pendingSince=now
+    private fun activateWhenReady(snapshot: PhoneSnapshot, now: Long) {
+        if (!interactive || disconnecting || view.phase != DrivePhase.PAUSED ||
+            neutralAt <= activationAfter || snapshot.producedUs <= activationAfter ||
+            snapshot.recoveryEpoch != view.epoch ||
+            now - snapshot.producedUs !in 0..50_000 || snapshot.steeringUs <= 0 ||
+            now - snapshot.steeringUs !in 0..50_000 ||
+            (snapshot.disabledReason != DisabledReason.NONE && snapshot.disabledReason != DisabledReason.ENGINE_PAUSED) ||
+            (snapshot.gyro && (!snapshot.sensorReady || snapshot.sensorUs <= 0 ||
+                now - snapshot.sensorUs !in 0..50_000)) ||
+            snapshot.controls.steering != 0f || snapshot.controls.brake != 0f || snapshot.controls.throttle != 0f ||
+            gameTap.current(now, view.epoch) != 0L ||
+            !ConnectionPolicy.canArm(view, feedbackFresh(now, feedbackReceivedUs))) return
+        gameTap.cancel()
+        command = LinkCommand(command.id + 1, "arm", snapshot.gyro)
+        requestedEpoch = view.epoch
+        pendingSince = now
         flight?.add(FlightKind.RESUME_REQUEST, now, flightSession, view.epoch, proofSequence,
             a=neutralAt, b=now-neutralAt, c=now-feedbackReceivedUs, d=command.id, reason=FlightReason.ACCEPTED)
-        pauses.resume();pauseReason=null;timing.beginArm();pcRecovering=false
-        publish(candidate.copy(phase=DrivePhase.ARM_PENDING,releaseConfirmed=false,reason="Arming · keep controls neutral"),
-            HudEvent.RESUME, now, ResumeBlock.NONE)
-        return true
+        pauses.resume(); pauseReason=null; timing.beginArm(); pcRecovering=false
+        publish(view.copy(phase=DrivePhase.ARM_PENDING,releaseConfirmed=false,reason="Preparing controls · keep controls neutral"),
+            HudEvent.ARM, now, ResumeBlock.NONE)
     }
+
     internal fun setInteractive(available: Boolean, now: Long) = synchronized(gate) {
         if (closed || interactive == available) return@synchronized
         interactive = available
-        if (!available) startTap.cancel()
+        activationAfter = now
         if (available) interactiveSince = now
-        else if (view.phase == DrivePhase.DRIVING) pauseForLifecycle(now)
+        else {
+            gameTap.cancel()
+            if (view.phase == DrivePhase.DRIVING || view.phase == DrivePhase.ARM_PENDING)
+                releaseLocked("Interactive controls suspended", now)
+        }
     }
 
-    private fun pauseForLifecycle(now: Long) {
-        lifecycleStop = true
-        cleanStopEpoch = view.epoch
+    internal fun release(cause: PauseCause, now: Long) = synchronized(gate) {
+        if (!closed && terminalReason == null) releaseLocked(cause.message, now)
+    }
+
+    internal fun requestDisconnect(now: Long) = synchronized(gate) {
+        disconnecting = true
+        releaseLocked("Disconnect requested", now)
+    }
+
+    private fun releaseLocked(reason: String, now: Long) {
+        gameTap.cancel()
+        activationAfter = now
+        if (!view.connected || view.phase == DrivePhase.PAUSED || view.phase == DrivePhase.STOP_PENDING) return
+        // One grant or recovery challenge can be in flight when the release is requested.
+        releaseEpochLimit = view.epoch + 2
         command = LinkCommand(command.id + 1, "stop")
         pendingSince = now
-        pauses.transient("Interactive controls suspended", now)
-        publish(view.copy(phase = DrivePhase.STOP_PENDING, releaseConfirmed = false,
-            reason = "Suspending controls · waiting for PC acknowledgement"), HudEvent.STOP, now)
+        pcRecovering = false
+        pauses.transient(reason, now)
+        publish(view.copy(phase=DrivePhase.STOP_PENDING,releaseConfirmed=false,
+            reason="Releasing controls · waiting for PC acknowledgement"), HudEvent.STOP, now)
     }
 
-    private fun restoreWhenReady(snapshot: PhoneSnapshot, now: Long) {
-        if (!interactive || restoreEpoch != view.epoch || view.phase != DrivePhase.PAUSED ||
-            neutralAt <= interactiveSince || snapshot.producedUs <= interactiveSince ||
-            now - snapshot.producedUs !in 0..50_000 || now - snapshot.steeringUs !in 0..50_000 ||
-            (snapshot.disabledReason != DisabledReason.NONE && snapshot.disabledReason != DisabledReason.ENGINE_PAUSED) ||
-            (snapshot.gyro && (!snapshot.sensorReady || now - snapshot.sensorUs !in 0..50_000))) return
-        val candidate = view.copy(neutralConfirmed = neutralConfirmed(view.armed, view.epoch, now))
-        val fresh = feedbackFresh(now, feedbackReceivedUs)
-        if (ConnectionPolicy.canArm(candidate, fresh) && armLocked(snapshot.gyro, fresh, now)) automaticArm = true
-    }
-
-    fun stop(cause: PauseCause, now: Long, detail: String="")=synchronized(gate) {
-        if(closed) return@synchronized
-        startTap.cancel()
-        val cancellingRestoration = lifecycleStop || restoreEpoch != null
-        restoreEpoch = null
-        cleanStopEpoch = null
-        lifecycleStop = false
-        automaticArm = false
-        if(view.phase.hasIntent || view.armed || cancellingRestoration)
-            capture(cause.message,now,detail)
-        if(command.name!="stop" || view.phase!=DrivePhase.STOP_PENDING) {
-            command=LinkCommand(command.id+1,"stop");pendingSince=now
-        }
-        pcRecovering=false
-        flight?.add(FlightKind.PAUSE, now, flightSession, view.epoch, a=cause.ordinal.toLong(),
-            d=command.id, reason=FlightReason.STOP)
-        publish(view.copy(phase=DrivePhase.STOP_PENDING,releaseConfirmed=false,reason="Releasing controls · waiting for PC acknowledgement"),
-            HudEvent.STOP, now)
+    private fun fail(reason: String, now: Long): String {
+        terminalReason?.let { return it }
+        val failure = "${reason.substringBefore(';').trimEnd('.', ' ')} · Reconnect"
+        terminalReason = failure
+        gameTap.cancel()
+        capture(reason, now)
+        return failure
     }
     internal fun suspendStaleTouch(now: Long, snapshot: PhoneSnapshot): FreshnessDecision? = synchronized(gate) {
         suspendLocked(PauseCause.UI_DELAY, now, "", FreshnessReason.TOUCH_EVENT_AGE, snapshot)
@@ -327,7 +322,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private fun suspendLocked(cause: PauseCause, now: Long, detail: String, reason: FreshnessReason,
                               snapshot: PhoneSnapshot): FreshnessDecision? {
         if(closed || view.phase!=DrivePhase.DRIVING) return null
-        startTap.cancel()
+        gameTap.cancel()
         val detectedAt = freshnessClock?.invoke() ?: 0
         val before = view
         recoverySince=now;recoveryBaseEpoch=view.epoch;challengeObserved=0;pcRecovering=false
@@ -346,49 +341,49 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         require(ack.epoch in 1..0xffff_ffffL && ack.epoch>=view.epoch)
         require(ack.command in lastAck..command.id)
         require(!(ack.armed && ack.recovering) && ack.recoveries in lastRecoveries..Int.MAX_VALUE.toLong())
-        if (restoreEpoch != null && (ack.epoch != restoreEpoch || !ack.sync || ack.armed || ack.recovering))
-            restoreEpoch = null
+        if (terminalReason != null) return@synchronized
+        if (ack.terminal) {
+            fail(ack.reason, now)
+            return@synchronized
+        }
         val progressed=ack.recoveries>lastRecoveries
         lastAck=ack.command
         var phase=view.phase;var confirmed=false;var generation=view.armGeneration
         when(phase) {
-            DrivePhase.STOP_PENDING -> if(!ack.armed && !ack.recovering && ack.command>=command.id) {
-                // A clean TLS Stop advances the epoch exactly once. An intervening
-                // Receiver Stop, recovery challenge or fault invalidates restoration.
-                if (lifecycleStop && ack.sync && !progressed && cleanStopEpoch?.plus(1) == ack.epoch)
-                    restoreEpoch = ack.epoch
-                lifecycleStop = false
-                cleanStopEpoch = null
-                phase=DrivePhase.PAUSED;confirmed=true
-            } else if (lifecycleStop && (ack.epoch != cleanStopEpoch || !ack.sync || ack.recovering || progressed)) {
-                cleanStopEpoch = null
+            DrivePhase.STOP_PENDING -> if (ack.command == command.id) {
+                if (ack.armed || ack.recovering || ack.epoch !in (view.epoch + 1)..releaseEpochLimit) {
+                    fail("PC state changed while releasing controls", now)
+                    return@synchronized
+                }
+                activationAfter = now
+                phase = DrivePhase.PAUSED
+                confirmed = true
+            } else if (ack.epoch > releaseEpochLimit - 1) {
+                fail("Unexpected PC state while releasing controls", now)
+                return@synchronized
             }
-            DrivePhase.ARM_PENDING -> if (automaticArm && (!ack.sync || ack.recovering ||
-                    (ack.command == command.id && ack.epoch != requestedEpoch + 1) ||
-                    (ack.command < command.id && ack.epoch != requestedEpoch))) {
-                automaticArm = false
-                capture("PC state changed during automatic Resume · tap Resume", now)
-                if (ack.armed || ack.recovering || ack.command < command.id) {
-                    command = LinkCommand(command.id + 1, "stop")
-                    pendingSince = now
-                    phase = DrivePhase.STOP_PENDING
-                } else {
-                    phase = DrivePhase.PAUSED
-                    confirmed = true
+            DrivePhase.ARM_PENDING -> if (ack.command == command.id) {
+                when {
+                    ack.armed && ack.ready && ack.sync && !ack.recovering && ack.epoch == requestedEpoch + 1 -> {
+                        generation++
+                        grantedSince = now
+                        armDenials = 0
+                        phase = DrivePhase.DRIVING
+                    }
+                    !ack.armed && !ack.recovering && ack.epoch == requestedEpoch && ++armDenials < 3 -> {
+                        // The PC may lose neutral readiness before the request arrives. Require new proof before retrying.
+                        activationAfter = now
+                        phase = DrivePhase.PAUSED
+                        confirmed = true
+                    }
+                    else -> {
+                        fail(ack.reason, now)
+                        return@synchronized
+                    }
                 }
-            } else if(ack.command>=command.id) {
-                automaticArm = false
-                if(ack.armed || ack.recovering) {
-                    require(ack.epoch>requestedEpoch)
-                    generation++;grantedSince=now
-                    if(ack.recovering) {
-                        phase=DrivePhase.RECOVERING;recoverySince=now;recoveryBaseEpoch=requestedEpoch
-                        challengeObserved=now;pcRecovering=true
-                        pauses.transient("PC: "+ack.reason,now);timing.pause(now,"Temporary neutral: "+ack.reason,view.phase,view.armGeneration,command.id)
-                    } else phase=DrivePhase.DRIVING
-                } else {
-                    capture("PC: "+ack.reason,now);phase=DrivePhase.PAUSED;confirmed=true
-                }
+            } else if (ack.epoch != requestedEpoch || ack.armed || ack.recovering) {
+                fail("PC state changed while preparing controls", now)
+                return@synchronized
             }
             DrivePhase.DRIVING -> when {
                 ack.recovering -> {
@@ -397,7 +392,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                     pauses.transient("PC: "+ack.reason,now);timing.pause(now,"Temporary neutral: "+ack.reason,view.phase,view.armGeneration,command.id)
                     phase=DrivePhase.RECOVERING
                 }
-                !ack.armed -> { capture("PC: "+ack.reason,now);phase=DrivePhase.PAUSED;confirmed=true }
+                !ack.armed -> { fail(ack.reason, now); return@synchronized }
                 else -> require(ack.epoch==view.epoch || (progressed && ack.epoch>view.epoch))
             }
             DrivePhase.RECOVERING -> {
@@ -411,15 +406,17 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                     if(ack.armed && pcRecovering && progressed && ack.epoch>recoveryBaseEpoch) {
                         phase=DrivePhase.DRIVING;pcRecovering=false;pauses.recovered(now)
                     } else if(!ack.armed) {
-                        capture("PC: "+ack.reason,now);phase=DrivePhase.PAUSED;confirmed=true;pcRecovering=false
+                        fail(ack.reason, now); return@synchronized
                     }
                 }
             }
-            DrivePhase.PAUSED -> if(!ack.armed && !ack.recovering) confirmed=ack.command>=command.id
-        }
-        // Stop/background/cancel wins even against a late recovery grant.
-        if(phase==DrivePhase.PAUSED && (ack.armed || ack.recovering)) {
-            command=LinkCommand(command.id+1,"stop");pendingSince=now;phase=DrivePhase.STOP_PENDING
+            DrivePhase.PAUSED -> {
+                if (ack.armed || ack.recovering || ack.epoch != view.epoch) {
+                    fail("Unexpected PC control state", now)
+                    return@synchronized
+                }
+                confirmed = ack.command == command.id
+            }
         }
         val reason=when(phase) {
             DrivePhase.ARM_PENDING -> "Arming · waiting for PC acknowledgement"
@@ -427,7 +424,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             DrivePhase.RECOVERING -> "Recovering · output neutral"
             else -> ack.reason
         }
-        if (ack.epoch != view.epoch || phase == DrivePhase.RECOVERING) startTap.cancel()
+        if (ack.epoch != view.epoch || phase == DrivePhase.RECOVERING) gameTap.cancel()
         val next=LinkView(true,ack.armed,ack.ready,ack.sync,ack.epoch,generation,reason,ack.real,
             if(phase==DrivePhase.DRIVING) LinkStage.DRIVING else if(ack.ready && ack.sync) LinkStage.READY else LinkStage.SYNCHRONIZING,
             phase,confirmed,neutralConfirmed(ack.armed,ack.epoch,now),view.feedbackDelayed)
@@ -438,34 +435,40 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                 (if(ack.sync) 4 else 0) or (if(ack.ready) 8 else 0) or (if(confirmed) 16 else 0),
             reason=if(progressed) FlightReason.RECOVERED else FlightReason.ACCEPTED)
         publish(next, HudEvent.CONTROL_ACK, now)
-        if (!interactive && phase == DrivePhase.DRIVING) pauseForLifecycle(now)
+        if (!interactive && phase == DrivePhase.DRIVING)
+            releaseLocked("Interactive controls suspended", now)
+
     }
     fun plan(snapshot: PhoneSnapshot, now: Long, feedbackUs: Long): SendPlan?=synchronized(gate) {
         senderFreshness = null
         if(closed || !view.connected) return@synchronized null
+        terminalReason?.let { return@synchronized SendPlan(view.epoch, false, false, disconnect = it) }
         if((view.phase==DrivePhase.STOP_PENDING || view.phase==DrivePhase.ARM_PENDING) && now-pendingSince>2_000_000) {
             refreshNeutral(now)
-            capture("PC control acknowledgement timed out",now)
-            return@synchronized SendPlan(view.epoch,false,true,"PC control acknowledgement timed out · Reconnect, then Resume")
+            return@synchronized SendPlan(view.epoch, false, false, fail("PC control acknowledgement timed out", now))
         }
         val delayed=SenderHealth.feedbackDelayed(now,feedbackUs)
         refreshNeutral(now,delayed)
-        restoreWhenReady(snapshot, now)
-        if (lifecycleStop || (!interactive && view.phase != DrivePhase.RECOVERING)) {
-            // The TLS Stop is the sole epoch change for a lifecycle pause. Keep
-            // the UDP cadence with neutral packets that carry no fresh input.
-            return@synchronized SendPlan(view.epoch, false, view.phase == DrivePhase.STOP_PENDING && !lifecycleStop,
+        activateWhenReady(snapshot, now)
+        if (view.phase == DrivePhase.STOP_PENDING || view.phase == DrivePhase.ARM_PENDING ||
+            (!interactive && view.phase != DrivePhase.RECOVERING)) {
+            // Keep the UDP cadence without presenting a fresh input during a TLS transition.
+            return@synchronized SendPlan(view.epoch, false, false,
                 phase = view.phase, withoutInput = true)
         }
         if (view.phase == DrivePhase.RECOVERING && (!interactive || snapshot.producedUs <= interactiveSince)) {
-            if (now - recoverySince >= RECOVERY_WINDOW_US) stop(PauseCause.RECOVERY_TIMEOUT, now)
+            if (now - recoverySince >= RECOVERY_WINDOW_US)
+                return@synchronized SendPlan(view.epoch, false, false, fail("Input recovery timed out", now))
             else return@synchronized SendPlan(view.epoch, false, false, suspend = true, phase = view.phase, withoutInput = true)
         }
         val health=SenderHealth.interruption(snapshot,now,feedbackUs)
         if(view.phase==DrivePhase.DRIVING || view.phase==DrivePhase.RECOVERING) {
             // Lifecycle disable takes precedence over stale UI/feedback classification.
-            if(health!=null && !health.recoverable)
-                stop(health,now,SenderHealth.detail(health,snapshot,now,feedbackUs))
+            if(health!=null && !health.recoverable) {
+                if (view.phase == DrivePhase.DRIVING && now - grantedSince <= 50_000 &&
+                    snapshot.armGeneration != view.armGeneration) return@synchronized null
+                return@synchronized SendPlan(view.epoch, false, false, fail(health.message, now))
+            }
             else if(view.phase==DrivePhase.DRIVING) {
                 if(snapshot.armGeneration!=view.armGeneration) {
                     if(now-grantedSince<=50_000) return@synchronized null
@@ -478,7 +481,8 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             }
         }
         if(view.phase==DrivePhase.RECOVERING) {
-            if(now-recoverySince>=RECOVERY_WINDOW_US) stop(PauseCause.RECOVERY_TIMEOUT,now)
+            if(now-recoverySince>=RECOVERY_WINDOW_US)
+                return@synchronized SendPlan(view.epoch, false, false, fail("Input recovery timed out", now))
             else {
                 // Only the input owner can publish the new epoch. Never relabel a cached snapshot here.
                 val fresh=pcRecovering && health==null && snapshot.armGeneration==view.armGeneration &&
@@ -489,16 +493,15 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             }
         }
         val active=view.phase==DrivePhase.DRIVING && view.armed
-        val buttonInteractive = interactive && (active || view.phase == DrivePhase.PAUSED && view.releaseConfirmed) &&
+        val buttonInteractive = interactive && !disconnecting && (active || view.phase == DrivePhase.PAUSED && view.releaseConfirmed) &&
             snapshot.producedUs > interactiveSince && now - snapshot.producedUs in 0..50_000
-        if (!buttonInteractive || !startEligible()) startTap.cancel()
-        SendPlan(view.epoch,active,view.phase==DrivePhase.STOP_PENDING,phase=view.phase,
-            buttonInteractive = buttonInteractive, startTapUs = startTap.current(now, view.epoch))
+        if (!buttonInteractive || !gameButtonEligible()) gameTap.cancel()
+        SendPlan(view.epoch,active,false,phase=view.phase,
+            buttonInteractive = buttonInteractive, gameTapUs = gameTap.current(now, view.epoch))
     }
     fun close(now: Long = 0)=synchronized(gate) {
         closed=true;sentPlans.clear();pcRecovering=false
-        startTap.cancel()
-        restoreEpoch = null; cleanStopEpoch = null; lifecycleStop = false; automaticArm = false
+        gameTap.cancel()
         publish(view.copy(connected=false,armed=false,phase=DrivePhase.PAUSED,releaseConfirmed=false,neutralConfirmed=false),
             HudEvent.SESSION_CLOSE, now)
     }

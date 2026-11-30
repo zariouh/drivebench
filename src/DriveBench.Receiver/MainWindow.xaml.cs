@@ -188,7 +188,7 @@ public partial class MainWindow : Window
             if (_receiver != null) _receiver.InstallOutput(host);
             else _output.Replace(host);
             long until = MonoClock.Us + 2_000_000;
-            // A valid Resume can win after neutral acknowledgement but before this UI continuation.
+            // A valid Arm can win after neutral acknowledgement but before this UI continuation.
             while (!host.CanArm && _receiver?.View.Armed != true)
             {
                 _lifetime.Token.ThrowIfCancellationRequested();
@@ -290,8 +290,8 @@ public partial class MainWindow : Window
         if (_pairText != null && _receiver?.View.PairingExpiresUs == _qrUntil && MonoClock.Us < _qrUntil)
             Clipboard.SetText(_pairText);
     }
-    private void OnStop(object sender, RoutedEventArgs e) => _receiver?.StopInput("Stopped on PC — tap Resume on the phone");
-    private void OnKeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Escape) { OnStop(sender, e); e.Handled = true; } }
+    private void OnDisconnect(object sender, RoutedEventArgs e) => _receiver?.DisconnectPhone();
+    private void OnKeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Escape) { OnDisconnect(sender, e); e.Handled = true; } }
     private void Refresh()
     {
         if (_receiver == null) return;
@@ -308,12 +308,14 @@ public partial class MainWindow : Window
         var view = _receiver.View; var output = _output.Status;
         _wifiLatency?.SetConnected(view.Connected);
         var availability = _output.Availability;
+        if (view.Connected && !availability.Ready && _recovery.Exhausted && !_recovery.InFlight)
+            _receiver.DisconnectPhone("PC controller recovery exhausted · Restart controller on PC");
         Status.Text = view.Message;
-        Output.Text = $"Steering {output.Report.Steering / 327.67:+0;-0;0}% · Brake {output.Report.Brake * 100 / 255}% · Throttle {output.Report.Throttle * 100 / 255}%";
+        Output.Text = $"Steering {output.Report.Steering / 327.67:+0;-0;0}% · Brake {output.Report.Brake * 100 / 255}% · Throttle {output.Report.Throttle * 100 / 255}% · X {(output.Report.X ? "pressed" : "released")}";
         Details.Text = view.Connected ? $"{(view.Recovering ? "Recovering · neutral" : view.Armed ? "Driving" : "Released")} · {(view.Sync ? "Clock ready" : "Synchronizing")}\nReceived {view.ReceivedSequence} · Applied {view.AppliedSequence}" : $"PC address: {_address}\nUDP {_receiver.InputPort} · TLS {_receiver.ControlPort}";
         RecoveryStatus.Text = _recovery.InFlight ? "Restoring PC controller · controls released" :
             !availability.CanArm && !view.Armed && _recovery.Exhausted ? "Automatic recovery stopped after two attempts · use Restart controller to retry" :
-            _recovery.Attempts > 0 ? "Controller recovery complete · tap Resume on the phone when ready" : "";
+            _recovery.Attempts > 0 ? "PC controller ready" : "";
         if (!_closing && _recovery.TryBegin(MonoClock.Us,view.Armed || view.Recovering,availability)) _ = RecoverAutomatically();
         NewQrButton.IsEnabled = !_closing && !view.Connected;
         ForgetTrustedButton.IsEnabled = !_closing && !view.Connected;
@@ -325,7 +327,7 @@ public partial class MainWindow : Window
         if (view.Connected || _pairText == null || view.PairingExpiresUs != _qrUntil || MonoClock.Us >= _qrUntil)
         {
             PairQr.Source = null; _pairText = null; CopyButton.IsEnabled = false;
-            QrCaption.Text = view.Connected ? (view.Recovering ? "Recovering automatically from fresh phone controls." : _output.CanArm || view.Armed ? "Phone paired. Tap Resume on the phone to drive." : _output.Availability.Reason) : "Click New pairing QR to invite a phone.";
+            QrCaption.Text = view.Connected ? (view.Recovering ? "Recovering automatically from fresh phone controls." : _output.CanArm || view.Armed ? "Phone paired. Controls activate automatically when ready." : _output.Availability.Reason) : "Click New pairing QR to invite a phone.";
         }
         else { CopyButton.IsEnabled = true; QrCaption.Text = $"Scan within {Math.Max(0, (_qrUntil - MonoClock.Us) / 1_000_000)} seconds."; }
     }

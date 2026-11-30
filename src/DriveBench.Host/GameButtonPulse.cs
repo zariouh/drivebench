@@ -1,7 +1,7 @@
 namespace DriveBench.Host;
 
 /// <summary>One device-side press with separate admission and release deadlines.</summary>
-internal sealed class StartPulse(long frequency)
+internal sealed class GameButtonPulse(long frequency)
 {
     private readonly long _hold = frequency * 72 / 1000;
     private long _firstSubmitBy;

@@ -12,7 +12,7 @@ public static class MonoClock
 }
 
 public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Sequence, long SentUs,
-    long SampleUs, uint Epoch, short Steering, ushort Brake, ushort Throttle, uint SensorAgeUs, uint UiAgeUs, bool ButtonProtocol = false, long StartTapUs = 0)
+    long SampleUs, uint Epoch, short Steering, ushort Brake, ushort Throttle, uint SensorAgeUs, uint UiAgeUs, bool ButtonProtocol = false, long GameTapUs = 0)
 {
     public const int Size = 88;
     public const int ButtonSize = 96;
@@ -25,7 +25,7 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
     public PadReport Report => new(Steering, (byte)((Brake + 128) / 257), (byte)((Throttle + 128) / 257));
     public byte[] Encode(byte[] key)
     {
-        byte[] b = new byte[ButtonProtocol ? ButtonSize : Size]; "DRC1"u8.CopyTo(b); b[4] = ButtonProtocol ? (byte)2 : (byte)1; b[5] = 1;
+        byte[] b = new byte[ButtonProtocol ? ButtonSize : Size]; "DRC1"u8.CopyTo(b); b[4] = ButtonProtocol ? (byte)3 : (byte)1; b[5] = 1;
         BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(6), Flags);
         BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(8), Session);
         BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(16), Sequence);
@@ -37,7 +37,7 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
         BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(58), Throttle);
         BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(60), SensorAgeUs);
         BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(64), UiAgeUs);
-        if (ButtonProtocol) BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(72), StartTapUs);
+        if (ButtonProtocol) BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(72), GameTapUs);
         Wire.Sign(b, key, b.Length - 16); return b;
     }
     public static bool TryDecode(ReadOnlySpan<byte> b, byte[] key, out InputPacket p)
@@ -45,7 +45,7 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
         p = default;
         if (b.Length is not (Size or ButtonSize)) return false;
         bool buttons = b.Length == ButtonSize;
-        if (!b[..4].SequenceEqual("DRC1"u8) || b[4] != (buttons ? 2 : 1) || b[5] != 1 ||
+        if (!b[..4].SequenceEqual("DRC1"u8) || b[4] != (buttons ? 3 : 1) || b[5] != 1 ||
             !Wire.Authentic(b, key, b.Length - 16)) return false;
         ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(b[6..]);
         if ((flags & ~(buttons ? 127 : 63)) != 0 || b[44..48].IndexOfAnyExcept((byte)0) >= 0 ||
@@ -57,8 +57,8 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
             BinaryPrimitives.ReadUInt32LittleEndian(b[60..]), BinaryPrimitives.ReadUInt32LittleEndian(b[64..]),
             buttons, buttons ? BinaryPrimitives.ReadInt64LittleEndian(b[72..]) : 0);
         return p.Sequence > 0 && p.Sequence <= long.MaxValue && p.SentUs > 0 && p.SampleUs > 0 &&
-            p.SampleUs <= p.SentUs && p.Steering != short.MinValue && p.StartTapUs >= 0 &&
-            (p.StartTapUs == 0 || p.Interactive && !p.Stop && !p.Suspend && p.StartTapUs <= p.SentUs);
+            p.SampleUs <= p.SentUs && p.Steering != short.MinValue && p.GameTapUs >= 0 &&
+            (p.GameTapUs == 0 || p.Interactive && !p.Stop && !p.Suspend && p.GameTapUs <= p.SentUs);
     }
 }
 
@@ -186,7 +186,7 @@ public sealed class Admission
     public long EchoedUs { get; private set; }
     public bool Faulted { get; private set; }
     public string LastRejection { get; private set; } = "None";
-    public string Reason { get; private set; } = "Connected — tap Resume on the phone";
+    public string Reason { get; private set; } = "Preparing controls";
     public readonly ClockModel Clock = new();
     public void Disarm(string reason, bool fault = false)
     {
@@ -197,7 +197,7 @@ public sealed class Admission
     public bool Expire(long now)
     {
         if((Armed || Recovering) && !Clock.Valid(now)) { Disarm("Input clock confidence lost",true);return true; }
-        if(Recovering && now>=RecoveryUntilUs) { Disarm("Interruption lasted too long — tap Resume",true);return true; }
+        if(Recovering && now>=RecoveryUntilUs) { Disarm("Input recovery timed out",true);return true; }
         if(Armed && now>=DeadlineUs) return SuspendInput(now,"Input source deadline expired");
         return false;
     }
@@ -215,7 +215,7 @@ public sealed class Admission
         if (p.Session != session) { LastRejection = "Session"; return false; }
         if (p.Sequence <= Sequence) { LastRejection = "Sequence"; return false; }
         // Authenticated Stop is safe to honor even when clock confidence has been lost.
-        if (p.Stop) { LastRejection = "Stop"; Sequence = p.Sequence; Disarm("Stopped — tap Resume on the phone"); return false; }
+        if (p.Stop) { LastRejection = "Stop"; Sequence = p.Sequence; Disarm("Controls released"); return false; }
         // A Stop from immediately before a recovery challenge still cancels intent; replayed sequences do not.
         if (p.Epoch != Epoch) { LastRejection = "Epoch"; return false; }
         if(p.Suspend)
@@ -227,11 +227,11 @@ public sealed class Admission
         if (!Clock.Deadline(p, now, out deadline, out string timing)) { LastRejection = timing; return false; }
         if ((p.Flags & 2) == 0 || p.UiAgeUs > 50_000 || p.SentUs - p.SampleUs > 50_000 ||
             (p.Gyro && ((p.Flags & 4) == 0 || p.SensorAgeUs > 50_000)))
-        { LastRejection = "PhoneAge"; if (Armed) SuspendInput(now,"Fresh phone input stopped — tap Resume"); return false; }
+        { LastRejection = "PhoneAge"; if (Armed) SuspendInput(now,"Fresh phone input stopped"); return false; }
         Sequence = p.Sequence; LastReceivedUs = now; EchoedUs = p.SentUs;
         if (!p.Armed)
         {
-            if (Armed) { LastRejection = "Released"; Disarm("Stopped — tap Resume on the phone"); return false; }
+            if (Armed) { LastRejection = "Released"; Disarm("Controls released"); return false; }
             if (!p.Neutral) { LastRejection = "NotNeutral"; return false; }
             Gyro = p.Gyro; LastNeutralUs = now; return true;
         }

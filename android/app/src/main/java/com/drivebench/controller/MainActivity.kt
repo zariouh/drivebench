@@ -77,7 +77,6 @@ class MainActivity : Activity() {
     private val resolveTouchCancel = Runnable {
         if (touchCancelPending) {
             touchCancelPending = false
-            if (interactiveWindow()) link.stop(PauseCause.TOUCH_CANCELLED)
             updateInputAvailability()
         }
     }
@@ -140,7 +139,6 @@ class MainActivity : Activity() {
             }
             engine.gyroReady=gyro.calibrated
             val connection = link.view
-            if (connection.connected && connection.phase.hasIntent) engine.setPaused(false)
             val nowUs = now / 1000
             val sensorUs = (sample?.timestamp ?: 0L) / 1000
             val touchUs = if (engine.mode == DrivingMode.TOUCH) pad.touchSourceUs(nowUs) else 0L
@@ -165,13 +163,13 @@ class MainActivity : Activity() {
     }
     private val readoutSchedule = CockpitReadoutSchedule(::inputTimeUs, { task, delay -> inputHandler.postDelayed(task, delay) },
         { inputHandler.removeCallbacks(it) }) { if (resumed) refreshReadout() }
-    private val resumeRefreshPending = java.util.concurrent.atomic.AtomicBoolean()
-    private val resumeRefresh = Runnable {
-        resumeRefreshPending.set(false)
+    private val statusRefreshPending = java.util.concurrent.atomic.AtomicBoolean()
+    private val statusRefresh = Runnable {
+        statusRefreshPending.set(false)
         if (resumed) refreshReadout()
     }
-    private fun requestResumeRefresh() {
-        if (resumeRefreshPending.compareAndSet(false, true)) inputHandler.post(resumeRefresh)
+    private fun requestStatusRefresh() {
+        if (statusRefreshPending.compareAndSet(false, true)) inputHandler.post(statusRefresh)
     }
 
     override fun onCreate(state: Bundle?) {
@@ -254,9 +252,9 @@ class MainActivity : Activity() {
             setImageResource(R.drawable.ic_cockpit_center)
             setHeaderActionLabel(R.string.cockpit_recenter)
         }
-        pauseButton = headerIconButton { link.tapStart(this) }.apply {
+        pauseButton = headerIconButton { link.tapGameButton(this) }.apply {
             setImageResource(R.drawable.ic_cockpit_pause)
-            setHeaderActionLabel(R.string.cockpit_game_start)
+            setHeaderActionLabel(R.string.cockpit_game_button)
         }
         addAction(centerButton)
         addAction(pauseButton)
@@ -310,13 +308,13 @@ class MainActivity : Activity() {
     }
 
     private fun changeMode(mode: DrivingMode) {
-        link.stop(PauseCause.MODE_CHANGED); if (link.view.connected) engine.setPaused(true)
+        link.prepareControls(PauseCause.MODE_CHANGED); if (link.view.connected) engine.setPaused(true)
         PhoneConnection.mode = mode
         engine.setMode(mode); gyro.reset(); updateSensorSubscription(); refreshReadout(); pad.publishRenderState()
     }
     private fun centerGyro() {
         pad.cancelNeutralHaptics()
-        link.stop(PauseCause.CENTER_CHANGED); if (link.view.connected) engine.setPaused(true)
+        link.prepareControls(PauseCause.CENTER_CHANGED); if (link.view.connected) engine.setPaused(true)
         engine.releaseAll()
         lastGyroSample = null
         val success = gyro.center(motionInput?.latest, SystemClock.elapsedRealtimeNanos())
@@ -351,37 +349,13 @@ class MainActivity : Activity() {
         tooltipText = contentDescription
     }
 
-    private var renderedDriveAction = RenderedCockpitAction(CockpitAction.HIDDEN, 0, 0)
-    private fun showDriveAction(action: CockpitAction, presentation: ConnectionPolicy.Presentation,
-                                status: CockpitConnection, gyroReady: Boolean): Boolean {
-        val previous = renderedDriveAction
-        renderedDriveAction = RenderedCockpitAction(action, status.session, status.view.epoch)
-        val visible = status.view.connected
-        val enabled = inputAvailable && link.canSendStart()
-        pauseButton.visibility = if (visible) View.VISIBLE else View.GONE
+    private fun updateGameButton(connection: LinkView) {
+        val enabled = inputAvailable && link.canSendGameButton()
+        pauseButton.visibility = if (connection.connected) View.VISIBLE else View.GONE
         pauseButton.isEnabled = enabled
         pauseButton.alpha = if (enabled) 1f else .45f
-        val changed = previous != renderedDriveAction
-        if (BuildConfig.FLIGHT_RECORDER && changed) {
-            AndroidFlight.recorder.add(FlightKind.RESUME_UI, AndroidFlight.now(), status.session,
-                status.view.epoch, a = when (action) {
-                    CockpitAction.STOP -> 1L
-                    CockpitAction.RESUME -> 2L
-                    else -> 3L
-                }, b = presentation.badge.ordinal.toLong(), c = status.view.phase.ordinal.toLong(),
-                d = status.view.armGeneration, reason = if (!gyroReady) FlightReason.GYRO else FlightReason.NONE)
-        }
-        return changed
     }
 
-    private fun style(button: Button, selected: Boolean) {
-        val key = if (selected) 1 else 0
-        if (button.tag == key) return
-        button.tag = key
-        val fill = if (selected) Color.rgb(37,91,89) else Color.rgb(28,43,55)
-        button.background = GradientDrawable().apply { setColor(fill); cornerRadius = dp(12).toFloat() }
-        button.setTextColor(if (selected) Color.rgb(152,245,217) else Color.WHITE)
-    }
     private fun connectionBadgeLabel(badge: Badge) = getString(when (badge) {
             Badge.OFFLINE, Badge.LINK_ISSUE -> R.string.cockpit_connect
             Badge.CONNECTING -> R.string.cockpit_connecting
@@ -439,8 +413,7 @@ class MainActivity : Activity() {
     private fun refreshReadout() {
         val status=link.cockpitConnection()
         val connection=status.view
-        val paused = engine.paused || status.pausedForDisplay
-        val presentation=ConnectionPolicy.present(connection,paused,status.feedbackFresh,status.disconnecting)
+        val presentation=ConnectionPolicy.present(connection,status.feedbackFresh,status.disconnecting)
         connectionHub?.update(connection)
         val badgeChanged = connectionButton.tag != presentation.badge
         showConnectionBadge(presentation.badge)
@@ -450,15 +423,14 @@ class MainActivity : Activity() {
         val centerVisibility = if (gyroMode && sensorAvailable) View.VISIBLE else View.GONE
         if (centerButton.visibility != centerVisibility) centerButton.visibility = centerVisibility
         val gyroReady = !gyroMode || gyro.calibrated
-        val action = CockpitAction.select(status, presentation, gyroReady)
-        val actionChanged = showDriveAction(action, presentation, status, gyroReady)
+        updateGameButton(connection)
         val output = engine.output()
         val steer = (output.steering * 100).roundToInt()
         setIfChanged(steeringReadout, "STEER ${if (steer >= 0) "+" else ""}$steer%")
         setIfChanged(throttleReadout, "THROTTLE ${(output.throttle * 100).roundToInt()}%")
         setIfChanged(brakeReadout, "BRAKE ${(output.brake * 100).roundToInt()}%")
         val visible = controlCenter == null && connectionHub == null
-        val notice = cockpitHud.select(connection, presentation, paused, status.pauseReason,
+        val notice = cockpitHud.select(connection, presentation, status.pauseReason,
             gyroMode, sensorAvailable, gyro.calibrated, engine.throttleNeedsNeutral(),
             SystemClock.uptimeMillis(), cockpitVisible = visible)
         val text = notice?.text.orEmpty()
@@ -470,10 +442,10 @@ class MainActivity : Activity() {
         val visibility = if (notice == null) View.GONE else View.VISIBLE
         val visibilityChanged = hudMessage.visibility != visibility
         if (visibilityChanged) hudMessage.visibility = visibility
-        if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.rendered(status, notice?.state ?: HudState.HIDDEN, action,
-            gyroReady, resumed, visible, badgeChanged || actionChanged || textChanged || inkChanged || visibilityChanged,
+        if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.rendered(status, notice?.state ?: HudState.HIDDEN,
+            gyroReady, resumed, visible, badgeChanged || textChanged || inkChanged || visibilityChanged,
             textChanged = textChanged)
-        if (resumed) readoutSchedule.schedule(if (action == CockpitAction.RESUME) status.evidence.resumeCutoffUs() else Long.MAX_VALUE)
+        if (resumed) readoutSchedule.schedule()
     }
     private fun setIfChanged(view: TextView,value: String) { if(view.text!=value) view.text=value }
     private var connectionHub: ConnectionHub? = null
@@ -575,22 +547,6 @@ class MainActivity : Activity() {
             }
             ConnectionMenuAction.DISCONNECT, ConnectionMenuAction.CANCEL -> {
                 link.disconnectAfterRelease()
-                refreshReadout()
-            }
-            ConnectionMenuAction.STOP_CONTROLS -> {
-                link.stop()
-                engine.setPaused(true)
-                pad.publishRenderState()
-                refreshReadout()
-            }
-            ConnectionMenuAction.RESUME_CONTROLS -> {
-                val status = link.cockpitConnection()
-                if (inputAvailable && (engine.mode != DrivingMode.GYRO || gyro.calibrated) &&
-                    link.arm(engine.mode == DrivingMode.GYRO, status.session, status.view.epoch)) {
-                    engine.releaseAll()
-                    engine.setPaused(false)
-                    pad.publishRenderState()
-                }
                 refreshReadout()
             }
             ConnectionMenuAction.DETAILS -> showConnectionReport(R.string.connection_details)
@@ -865,7 +821,7 @@ class MainActivity : Activity() {
             fun refreshConnection() {
                 val status = link.cockpitConnection()
                 refresh(status.view, ConnectionPolicy.present(
-                    status.view, engine.paused, status.feedbackFresh, status.disconnecting
+                    status.view, status.feedbackFresh, status.disconnecting
                 ).badge)
             }
             refreshPanelConnection = refresh
@@ -1033,14 +989,14 @@ class MainActivity : Activity() {
         }
         if (cause == PauseCause.TOUCH_CANCELLED) {
             // Android can cancel the gesture just before delivering focus loss or onPause.
-            // Suspend output immediately and keep a standalone cancellation a safety Stop.
+            // Suspend output immediately and require fresh controls afterward.
             if (!touchCancelPending) {
                 touchCancelPending = true
                 updateInputAvailability()
                 inputHandler.postDelayed(resolveTouchCancel, 120)
             }
         } else {
-            link.stop(cause)
+            link.prepareControls(cause)
             if (!link.view.offlinePractice) engine.setPaused(true)
         }
     }
@@ -1217,7 +1173,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume(); resumed=true
-        link.attachUi(this, ::requestResumeRefresh)
+        link.attachUi(this, ::requestStatusRefresh)
         onInteractionChanged()
         if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.lifecycle(HudEvent.FOREGROUND, link.cockpitConnection())
         if (BuildConfig.FLIGHT_RECORDER)
@@ -1229,7 +1185,7 @@ class MainActivity : Activity() {
         inputCadence.reset()
         val requested = inputTimeUs()
         fallbackDueUptimeMs = SystemClock.uptimeMillis()
-        inputHandler.post(inputPulse);requestResumeRefresh()
+        inputHandler.post(inputPulse);requestStatusRefresh()
         recordFallbackRequest(requested)
         val pending = pendingVisibleConnection
         pendingVisibleConnection = null
@@ -1331,7 +1287,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         link.detachUi(this)
         inputHandler.removeCallbacks(resolveTouchCancel)
-        inputHandler.removeCallbacks(resumeRefresh)
+        inputHandler.removeCallbacks(statusRefresh)
         unregisterReceiver(screenReceiver)
         super.onDestroy()
     }

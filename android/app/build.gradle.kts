@@ -7,7 +7,7 @@ val wifiLowLatency = providers.gradleProperty("drivebenchWifiLowLatency").map {
     require(it == "true" || it == "false") { "drivebenchWifiLowLatency must be true or false" }
     it.toBoolean()
 }.orElse(true).get()
-val candidateLabel = if (flightRecorder) "Gamepad Start · Full Recorder On" else "Gamepad Start"
+val candidateLabel = if (flightRecorder) "Automatic controls · Full Recorder On" else "Automatic controls"
 
 android {
     namespace = "com.drivebench.controller"
@@ -16,8 +16,8 @@ android {
         applicationId = "com.drivebench.controller"
         minSdk = 26
         targetSdk = 35
-        versionCode = 53
-        versionName = "0.3.50"
+        versionCode = 54
+        versionName = "0.3.51"
         manifestPlaceholders["flightRecorderEnabled"] = flightRecorder.toString()
         buildConfigField("boolean", "FLIGHT_RECORDER", flightRecorder.toString())
         buildConfigField("boolean", "HUD_RECORDER", "false")

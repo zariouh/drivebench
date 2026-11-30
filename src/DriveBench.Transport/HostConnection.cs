@@ -16,8 +16,8 @@ public interface IOutputOwner
     void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence);
     void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession)
         => Publish(report, absoluteDeadlineUs, networkSequence);
-    void PulseStart(long untilUs) { }
-    void CancelStart() { }
+    void PulseGameButton(long untilUs) { }
+    void CancelGameButton() { }
     void Disarm();
 }
 
@@ -79,8 +79,8 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     public string? WatchdogTiming { get; private set; }
     public string Identity => $"output-instance={_pipeName ?? "unassigned"} output-pid={_processId?.ToString() ?? "none"} completion-source={(_sharedStatusObserved ? "shared-report" : "pipe")}";
     private PadReport _report;
-    private StartCommand _startCommand;
-    private long _startUntilUs;
+    private GameButtonCommand _gameButtonCommand;
+    private long _gameButtonUntilUs;
     private HostStatus _status;
     private readonly Dictionary<ulong, ulong> _mapping = new();
     public event Action<string>? Interrupted;
@@ -108,7 +108,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         EnableHostFlight(start);
         if (managedAssembly != null) start.ArgumentList.Add(managedAssembly);
         start.ArgumentList.Add(name); start.ArgumentList.Add(real ? "vigem" : "dry-run");
-        start.ArgumentList.Add("start-v1"); // Older Hosts reject the new launch contract before opening output.
+        start.ArgumentList.Add("game-x-v1"); // Older Hosts reject the new launch contract before opening output.
         _host = Process.Start(start) ?? throw new IOException("Could not start output host");
         _processId = _host.Id;
         FlightRecording.Record(FlightKind.HOST_STATE, FlightRecorder.NowUs, a: _host.Id, reason: FlightReason.START);
@@ -151,7 +151,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     {
         if (_epoch == uint.MaxValue) { _fault = true; return; }
         _epoch++; _report = default; _deadlineUs = 0; _netSequence = _applied = 0; _mapping.Clear();
-        _startCommand = StartCommand.None;
+        _gameButtonCommand = GameButtonCommand.None;
     }
     public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence)
         => Publish(report, absoluteDeadlineUs, networkSequence, 0);
@@ -164,23 +164,23 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         }
         Wake();
     }
-    public void PulseStart(long untilUs)
+    public void PulseGameButton(long untilUs)
     {
         lock (_gate)
         {
             if (!_ready || _fault || _closing || untilUs <= MonoClock.Us || _status.Epoch != _epoch ||
                 _status.State is not (LeaseState.Idle or LeaseState.Armed)) return;
-            _startUntilUs = untilUs;
-            _startCommand = StartCommand.Pulse;
+            _gameButtonUntilUs = untilUs;
+            _gameButtonCommand = GameButtonCommand.Pulse;
         }
         Wake();
     }
-    public void CancelStart()
+    public void CancelGameButton()
     {
         lock (_gate)
         {
             if (!_ready || _fault || _closing) return;
-            _startCommand = StartCommand.Cancel;
+            _gameButtonCommand = GameButtonCommand.Cancel;
         }
         Wake();
     }
@@ -233,12 +233,12 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                             _mapping.Remove(oldest);
                         }
                     }
-                    if (frame == null && _startCommand != StartCommand.None)
+                    if (frame == null && _gameButtonCommand != GameButtonCommand.None)
                     {
-                        var command = _startCommand;
-                        _startCommand = StartCommand.None;
-                        long deadline = command == StartCommand.Pulse
-                            ? MonoClock.Ticks(_startUntilUs) : now + Stopwatch.Frequency / 25;
+                        var command = _gameButtonCommand;
+                        _gameButtonCommand = GameButtonCommand.None;
+                        long deadline = command == GameButtonCommand.Pulse
+                            ? MonoClock.Ticks(_gameButtonUntilUs) : now + Stopwatch.Frequency / 25;
                         if (deadline > now) frame = new(++_sequence, now, deadline, _epoch, false, default, command);
                     }
                     // While armed, only NEW input can renew the source deadline. No timer resends.

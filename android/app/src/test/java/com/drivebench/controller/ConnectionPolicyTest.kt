@@ -29,51 +29,29 @@ class ConnectionPolicyTest {
         assertTrue(Ipv4Prefix("10.0.0.1",8).matches("10.255.255.254"))
         assertNull(Ipv4.number("010.0.0.1"));assertNull(Ipv4.number("+10.0.0.1"));assertNull(Ipv4.number("192.168.1.999"))
     }
-    @Test fun failedPairingReturnsToPracticeWithItsReasonAndNoResumeAction() {
-        val error=LinkView(reason="Android could not expose Wi-Fi to the app",stage=LinkStage.FAILED)
-        for(paused in listOf(false,true)) {
-            val ui=ConnectionPolicy.present(error,paused,true)
-            assertTrue(ui.message.contains(error.reason))
-            assertTrue(ui.message.contains(ConnectionPolicy.PRACTICE_NOTICE))
-            assertEquals(Badge.LINK_ISSUE, ui.badge)
-            assertFalse(ui.enabled)
-            assertEquals("LOCAL ONLY",ui.action)
-        }
+    @Test fun failureShowsTheReconnectReason() {
+        val error = LinkView(reason = "Input recovery timed out · Reconnect", stage = LinkStage.FAILED)
+        val ui = ConnectionPolicy.present(error, false)
+        assertEquals(error.reason, ui.message)
+        assertEquals(Badge.LINK_ISSUE, ui.badge)
     }
-    @Test fun setupShowsProgressUntilTheInputChannelIsReady() {
+    @Test fun setupShowsProgressUntilControlsActivate() {
         val syncing = LinkView(connected = true, stage = LinkStage.SYNCHRONIZING)
         val ready = syncing.copy(ready = true, sync = true, real = true, stage = LinkStage.READY)
-        assertEquals(Badge.SYNCING, ConnectionPolicy.present(syncing, true, false).badge)
-        assertEquals(Badge.SYNCING, ConnectionPolicy.present(ready, true, false).badge)
-        assertEquals(Badge.CONNECTED, ConnectionPolicy.present(ready, true, true).badge)
-        assertEquals(Badge.DRY_RUN, ConnectionPolicy.present(ready.copy(real = false), true, true).badge)
+        val driving = ready.copy(armed = true, phase = DrivePhase.DRIVING)
+        assertEquals(Badge.SYNCING, ConnectionPolicy.present(syncing, false).badge)
+        assertEquals(Badge.SYNCING, ConnectionPolicy.present(ready, true).badge)
+        assertEquals(Badge.CONNECTED, ConnectionPolicy.present(driving, true).badge)
+        assertEquals(Badge.DRY_RUN, ConnectionPolicy.present(driving.copy(real = false), true).badge)
+        assertEquals(Badge.FEEDBACK_DELAYED, ConnectionPolicy.present(driving, false).badge)
     }
-    @Test fun delayedFeedbackStillOffersStopAndHasADistinctStatus() {
-        val driving = LinkView(connected = true, armed = true, ready = true, sync = true, real = true,
-            stage = LinkStage.DRIVING, phase = DrivePhase.DRIVING)
-        val delayed = ConnectionPolicy.present(driving.copy(feedbackDelayed = true), false, false)
-        assertEquals(Badge.FEEDBACK_DELAYED, delayed.badge)
-        assertEquals("STOP", delayed.action)
-        assertTrue(delayed.enabled)
-        assertFalse(driving.offlinePractice)
-        assertEquals(Badge.CONNECTED, ConnectionPolicy.present(driving, false, true).badge)
+    @Test fun activationRequiresBothAuthenticatedChannelsAndNeutralOutput() {
+        val ready = LinkView(connected = true, ready = true, sync = true, releaseConfirmed = true, neutralConfirmed = true)
+        assertTrue(ConnectionPolicy.canArm(ready, true))
+        assertFalse(ConnectionPolicy.canArm(ready, false))
+        for (v in listOf(ready.copy(armed = true), ready.copy(phase = DrivePhase.STOP_PENDING),
+            ready.copy(ready = false), ready.copy(sync = false), ready.copy(neutralConfirmed = false))) {
+            assertFalse(ConnectionPolicy.canArm(v, true))
+        }
     }
-    @Test fun resumeRequiresBothAuthenticatedChannelsAndReadyOutput() {
-        val ready=LinkView(connected=true,ready=true,sync=true,real=true,stage=LinkStage.READY,releaseConfirmed=true,neutralConfirmed=true)
-        assertTrue(ConnectionPolicy.present(ready,true,true).enabled)
-        assertFalse(ConnectionPolicy.present(ready.copy(armed=true),true,true).enabled)
-        assertFalse(ConnectionPolicy.present(ready.copy(phase=DrivePhase.STOP_PENDING),true,true).enabled)
-        assertFalse(ConnectionPolicy.present(ready,true,false).enabled)
-        assertFalse(ConnectionPolicy.present(ready.copy(ready=false),true,true).enabled)
-        assertFalse(ConnectionPolicy.present(ready.copy(sync=false),true,true).enabled)
-        assertTrue(ConnectionPolicy.present(ready.copy(armed=true),false,false).enabled) // Stop stays available.
-    }
-    @Test fun pausedInstructionsDoNotAskToPressADisabledResumeOrDuplicateTheInstruction() {
-        val waiting=ConnectionPolicy.Presentation(Badge.CONNECTED,"Waiting for acknowledged neutral controls…","WAITING…",false)
-        val message=ConnectionPolicy.pauseMessage("Interruption lasted too long · tap Resume",waiting)
-        assertFalse(message.contains("tap Resume",true));assertTrue(message.contains("Waiting for acknowledged neutral"))
-        val ready=waiting.copy(action="RESUME",enabled=true)
-        assertEquals(1,Regex("tap Resume",RegexOption.IGNORE_CASE).findAll(ConnectionPolicy.pauseMessage("PC: Connection remains unstable — tap Resume",ready)).count())
-    }
-
 }

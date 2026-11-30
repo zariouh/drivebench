@@ -11,8 +11,8 @@ class BackgroundConnectionTest {
         var sequence = 0L
 
         fun ack(at: Long, epoch: Long, command: Long = state.command().id, armed: Boolean = false,
-                recovering: Boolean = false, sync: Boolean = true) {
-            state.ack(ControlAck(armed, true, sync, epoch, command, "Receiver state", true, recovering), at)
+                recovering: Boolean = false, sync: Boolean = true, terminal: Boolean = false) {
+            state.ack(ControlAck(armed, true, sync, epoch, command, "Receiver state", true, recovering, terminal = terminal), at)
         }
 
         fun snapshot(at: Long, controls: Controls = Controls()) =
@@ -39,7 +39,7 @@ class BackgroundConnectionTest {
         fun drive() {
             connect()
             neutralEcho(1_001_000)
-            assertTrue(state.arm(false, 1_002_000, 1))
+            assertTrue(state.activateAt(1_002_000, epoch = 1))
             ack(1_003_000, 2, armed = true)
         }
 
@@ -65,11 +65,38 @@ class BackgroundConnectionTest {
         r.state.setInteractive(true, 6_001_000)
         r.neutralEcho(6_002_000)
         r.input(6_003_000)
-        assertEquals(LinkCommand(), r.state.command())
-        assertEquals(DrivePhase.PAUSED, r.state.view.phase)
+        assertEquals(LinkCommand(1, "arm"), r.state.command())
+        assertEquals(DrivePhase.ARM_PENDING, r.state.view.phase)
     }
 
-    @Test fun backgroundStopUsesTlsAndForegroundRequiresNewNeutralProofAndOneResume() {
+    @Test fun firstPairingUsesTheCockpitPublisherAndStartsWithFreshControls() {
+        val r = Rig()
+        r.engine.down(1, Role.PEDALS, 100f, 120f)
+        r.engine.move(1, 100f, 20f)
+        assertTrue(r.engine.output().throttle > 0f)
+        r.connect()
+        fun published(at: Long) = checkNotNull(r.engine.inputForSession(r.state.view, at, at, 0, true))
+        val neutral = published(1_002_000)
+        assertEquals(Controls(), neutral.controls)
+        assertTrue(r.engine.contacts.isEmpty())
+        assertFalse(r.input(1_002_000, neutral).armed)
+        assertEquals(LinkCommand(), r.state.command())
+        r.state.feedback(r.sequence, 0, 1_002_001)
+        assertTrue(r.input(1_003_000, published(1_003_000)).withoutInput)
+        assertEquals(LinkCommand(1, "arm"), r.state.command())
+        r.ack(1_004_000, 2, armed = true)
+        assertNull(r.state.plan(neutral, 1_004_001, 0))
+        val first = published(1_005_000)
+        val armed = r.input(1_005_000, first)
+        assertTrue(armed.armed)
+        assertEquals(0L, armed.gameTapUs)
+        assertEquals(Controls(), first.controls)
+        assertTrue(r.engine.down(2, Role.PEDALS, 100f, 120f))
+        r.engine.move(2, 100f, 20f)
+        assertTrue(published(1_006_000).controls.throttle > 0f)
+    }
+
+    @Test fun backgroundReleaseUsesTlsAndForegroundRequiresNewNeutralProofAndOneArm() {
         val r = Rig()
         r.drive()
         r.pause()
@@ -111,8 +138,9 @@ class BackgroundConnectionTest {
         r.input(1_010_000)
         assertEquals(LinkCommand(3, "arm"), r.state.command())
         r.state.setInteractive(false, 1_011_000)
+        assertEquals(LinkCommand(4, "stop"), r.state.command())
         assertTrue(r.input(1_012_000).withoutInput)
-        r.ack(1_013_000, 4, armed = true)
+        r.ack(1_013_000, 4, command = 3, armed = true)
         assertEquals(LinkCommand(4, "stop"), r.state.command())
         r.ack(1_014_000, 5)
         r.state.setInteractive(true, 1_015_000)
@@ -122,30 +150,24 @@ class BackgroundConnectionTest {
         assertTrue(r.state.view.connected)
     }
 
-    @Test fun userStopAndReceiverFaultNeverRestoreAutomatically() {
-        for (fault in listOf("explicit stop", "intervening receiver fault", "later receiver fault", "unsynced stop")) {
-            val r = Rig()
-            r.drive()
-            r.pause()
-            when (fault) {
-                "explicit stop" -> {
-                    r.state.stop(PauseCause.STOP_BUTTON, 1_005_000)
-                    assertTrue(r.input(1_005_001).stop)
-                    r.ack(1_006_000, 3)
-                }
-                "intervening receiver fault" -> r.ack(1_006_000, 4)
-                "later receiver fault" -> { r.ack(1_006_000, 3); r.ack(1_007_000, 4) }
-                else -> { r.ack(1_006_000, 3, sync = false); r.ack(1_007_000, 3) }
-            }
-            r.state.setInteractive(true, 1_010_000)
-            r.neutralEcho(1_011_000)
-            r.input(1_012_000)
-            assertEquals(fault, LinkCommand(2, "stop"), r.state.command())
-            assertTrue(r.state.view.connected)
-        }
+    @Test fun disconnectAndTerminalReceiverFaultCannotActivateControls() {
+        val disconnect = Rig()
+        disconnect.drive()
+        disconnect.state.requestDisconnect(1_005_000)
+        disconnect.ack(1_006_000, 3)
+        disconnect.neutralEcho(1_007_000)
+        assertFalse(disconnect.state.activateAt(1_008_000))
+        assertEquals(LinkCommand(2, "stop"), disconnect.state.command())
+
+        val fault = Rig()
+        fault.drive()
+        fault.pause()
+        fault.ack(1_006_000, 4, terminal = true)
+        fault.state.setInteractive(true, 1_010_000)
+        assertNotNull(fault.state.plan(fault.snapshot(1_011_000), 1_011_000, 0)?.disconnect)
     }
 
-    @Test fun faultRacingWithAutomaticArmCannotPublishActiveInput() {
+    @Test fun unexpectedEpochRacingAnAutomaticArmCannotPublishActiveInput() {
         val r = Rig()
         r.drive()
         r.pause()
@@ -154,15 +176,29 @@ class BackgroundConnectionTest {
         r.neutralEcho(1_008_000)
         assertFalse(r.input(1_009_000).armed)
         assertEquals(LinkCommand(3, "arm"), r.state.command())
-
-        // A Receiver disarm advanced the epoch before it processed the automatic arm.
         r.ack(1_010_000, 5, armed = true)
-        assertEquals(LinkCommand(4, "stop"), r.state.command())
-        assertFalse(r.input(1_011_000).armed)
-        r.ack(1_012_000, 6)
-        r.neutralEcho(1_013_000)
-        r.input(1_014_000)
-        assertEquals(LinkCommand(4, "stop"), r.state.command())
+        val terminal = checkNotNull(r.state.plan(r.snapshot(1_011_000), 1_011_000, 0))
+        assertFalse(terminal.armed)
+        assertNotNull(terminal.disconnect)
+    }
+
+    @Test fun modeChangeAndRecenterRequireNewNeutralProofAndCalibration() {
+        val r = Rig()
+        r.drive()
+        r.state.release(PauseCause.MODE_CHANGED, 1_004_000)
+        r.ack(1_005_000, 3)
+        r.neutralEcho(1_006_000)
+        val uncalibrated = r.snapshot(1_007_000).copy(gyro = true, sensorReady = false)
+        r.input(1_007_000, uncalibrated)
+        assertEquals(LinkCommand(2, "stop"), r.state.command())
+        r.state.release(PauseCause.CENTER_CHANGED, 1_008_000)
+        assertFalse(r.state.activateAt(1_009_000, gyro = true))
+        r.neutralEcho(1_010_000)
+        assertTrue(r.state.activateAt(1_011_000, gyro = true))
+        r.ack(1_012_000, 4, armed = true)
+        assertEquals(DrivePhase.DRIVING, r.state.view.phase)
+        assertEquals(0L, r.input(1_013_000, r.snapshot(1_013_000).copy(enabled = true,
+            disabledReason = DisabledReason.NONE)).gameTapUs)
     }
 
     @Test fun independentRecoveryKeepsItsDeadlineWhileBackgrounded() {
@@ -172,13 +208,11 @@ class BackgroundConnectionTest {
         r.state.setInteractive(false, 1_005_000)
         assertTrue(r.input(1_006_000).suspend)
         assertEquals(DrivePhase.RECOVERING, r.state.view.phase)
-        assertTrue(r.input(2_004_000).stop)
-        r.ack(2_005_000, 4)
+        val terminal = r.state.plan(r.snapshot(2_004_000), 2_004_000, 0)
+        assertNotNull(terminal?.disconnect)
+        assertFalse(terminal!!.armed)
         r.state.setInteractive(true, 2_006_000)
-        r.neutralEcho(2_007_000)
-        r.input(2_008_000)
-        assertEquals("stop", r.state.command().name)
-        assertTrue(r.state.view.connected)
+        assertFalse(r.state.activateAt(2_007_000))
         r.state.close(2_009_000)
         assertFalse(r.state.view.connected)
         assertNull(r.state.plan(r.snapshot(2_010_000), 2_010_000, 0))

@@ -50,14 +50,14 @@ class LinkTimingAndWifiTest {
         assertTrue(lock.isHeld)
         assertTrue(state.sending(1, SendPlan(1, false, false), 1_000_000))
         state.feedback(1, 0, 1_000_000)
-        assertTrue(state.arm(false, true, 1_001_000))
+        assertTrue(state.activateAt(1_001_000))
         state.ack(ControlAck(true, true, true, 2, 1, "Driving", true), 1_002_000)
         assertTrue(lock.isHeld)
         state.ack(ControlAck(false, true, true, 3, 1, "Recovering", true, recovering = true), 1_003_000)
         assertEquals(DrivePhase.RECOVERING, state.view.phase)
         assertTrue(lock.isHeld)
-        state.stop(PauseCause.STOP_BUTTON, 1_004_000)
-        state.ack(ControlAck(false, true, true, 3, 2, "Stopped", true), 1_005_000)
+        state.release(PauseCause.DISCONNECT_REQUESTED, 1_004_000)
+        state.ack(ControlAck(false, true, true, 4, 2, "Stopped", true), 1_005_000)
         assertEquals(DrivePhase.PAUSED, state.view.phase)
         assertTrue(lock.isHeld)
         assertEquals(1, lock.acquisitions)
@@ -118,7 +118,7 @@ class LinkTimingAndWifiTest {
 
         // The UI can be recreated, backgrounded, or screen-off while the transport
         // is still open. Drive-state changes alone do not end that transport.
-        state.stop(PauseCause.APP_BACKGROUND, 1_000_000)
+        state.release(PauseCause.APP_BACKGROUND, 1_000_000)
         assertTrue(state.view.connected)
         assertTrue(lock.isHeld)
         assertEquals(1, lock.acquisitions)

@@ -1,4 +1,4 @@
-name: Build and release Android APKs
+name: Build and release Android APK
 
 on:
   workflow_dispatch:
@@ -45,8 +45,12 @@ jobs:
           fi
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
-      - name: Test, lint and build
-        run: sh ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+      - name: Test and lint the latency-enabled configuration
+        shell: bash
+        run: |
+          tasks=(testDebugUnitTest lintDebug)
+          if [[ "$GITHUB_REF" != refs/tags/android-v* ]]; then tasks+=(assembleDebug); fi
+          sh ./gradlew --no-daemon -PdrivebenchWifiLowLatency=true "${tasks[@]}"
 
   sign:
     needs: verify
@@ -84,7 +88,7 @@ jobs:
           fi
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
-      - name: Build and verify signed Preview APKs
+      - name: Build and verify signed Preview APK
         working-directory: android
         shell: bash
         env:
@@ -110,24 +114,20 @@ jobs:
           output="$RUNNER_TEMP/drivebench-assets"
           mkdir -p "$output"
           expected_signer=dc53ee70c0f322e8417a77c34e0dae4dcaf72806c34fa607e7742d30120f2c6c
-          for variant in preview preview-wifi-off; do
-            wifi=true
-            if [[ "$variant" == preview-wifi-off ]]; then wifi=false; fi
-            sh ./gradlew --no-daemon "-PdrivebenchWifiLowLatency=$wifi" assembleDebug
-            apk="$output/DriveBench-Android-$version-$variant.apk"
-            cp app/build/outputs/apk/debug/app-debug.apk "$apk"
-            verification="$("$sdk/apksigner" verify --print-certs "$apk")"
-            signer="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$verification")"
-            if [[ "$signer" != "$expected_signer" ]] || grep -q '^Signer #2 ' <<< "$verification"; then
-              echo "::error::APK signer does not match the shipped DriveBench Preview certificate"
-              exit 1
-            fi
-            metadata="$("$sdk/aapt" dump badging "$apk")"
-            grep -Fq "package: name='com.drivebench.controller.preview'" <<< "$metadata"
-            grep -Fq "versionName='$version'" <<< "$metadata"
-          done
+          sh ./gradlew --no-daemon -PdrivebenchWifiLowLatency=true assembleDebug
+          apk="$output/DriveBench-Android-$version-preview.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$apk"
+          verification="$("$sdk/apksigner" verify --print-certs "$apk")"
+          signer="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$verification")"
+          if [[ "$signer" != "$expected_signer" ]] || grep -q '^Signer #2 ' <<< "$verification"; then
+            echo "::error::APK signer does not match the shipped DriveBench Preview certificate"
+            exit 1
+          fi
+          metadata="$("$sdk/aapt" dump badging "$apk")"
+          grep -Fq "package: name='com.drivebench.controller.preview'" <<< "$metadata"
+          grep -Fq "versionName='$version'" <<< "$metadata"
           cd "$output"
-          sha256sum ./*.apk > SHA256SUMS.txt
+          sha256sum "DriveBench-Android-$version-preview.apk" > SHA256SUMS.txt
           printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -157,7 +157,7 @@ jobs:
         with:
           name: windows-release
           path: assets/windows
-      - name: Publish verified APKs and matching Windows build
+      - name: Publish verified APK and matching Windows build
         shell: bash
         working-directory: assets
         env:
@@ -175,14 +175,13 @@ jobs:
           version="${GITHUB_REF_NAME#android-v}"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "DriveBench Android $version" \
-            --notes "Android Preview for commit $GITHUB_SHA. The preview APK requests Wi-Fi low latency by default. The wifi-off APK is the comparison build. Install one APK. Use the matching Windows Receiver and Host bundle for the cockpit Start button." \
-            ./*.apk "$windows" SHA256SUMS.txt SOURCE_COMMIT.txt
+            --notes "Android Preview for commit $GITHUB_SHA with Wi-Fi low latency enabled. Use the matching Windows Receiver and Host for automatic controls and the Xbox X cockpit button." \
+            "DriveBench-Android-$version-preview.apk" "$windows" SHA256SUMS.txt SOURCE_COMMIT.txt
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > "$RUNNER_TEMP/drivebench-release.json"
           jq -e --arg version "$version" --arg windows "$windows" '
             .isDraft and
             ([.assets[] | select(.size > 0) | .name] | sort) == ([
               "DriveBench-Android-\($version)-preview.apk",
-              "DriveBench-Android-\($version)-preview-wifi-off.apk",
               $windows,
               "SHA256SUMS.txt",
               "SOURCE_COMMIT.txt"

@@ -22,12 +22,7 @@ class ConnectionMenuActionTest {
     @Test fun connectedAndRecoveringSessionsUseAcknowledgedDisconnect() {
         for (phase in DrivePhase.entries) {
             val view = LinkView(connected = true, stage = LinkStage.READY, phase = phase)
-            val controls = when {
-                phase.hasIntent -> listOf(STOP_CONTROLS)
-                phase == DrivePhase.PAUSED -> listOf(RESUME_CONTROLS)
-                else -> emptyList()
-            }
-            assertEquals(listOf(DETAILS) + controls + DISCONNECT, ConnectionMenuAction.available(view, true))
+            assertEquals(listOf(DETAILS, DISCONNECT), ConnectionMenuAction.available(view, true))
         }
     }
 }

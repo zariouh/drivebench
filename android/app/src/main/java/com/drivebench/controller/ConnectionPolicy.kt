@@ -14,7 +14,6 @@ data class LinkView(val connected: Boolean = false, val armed: Boolean = false, 
 internal data class CockpitConnection(val view: LinkView, val feedbackFresh: Boolean, val disconnecting: Boolean = false,
     val session: Long = 0, val sampledAtUs: Long = 0, val evidence: ResumeEvidence = ResumeEvidence(),
     val pauseReason: String? = null) {
-    val pausedForDisplay get() = !view.phase.hasIntent
 }
 
 data class Ipv4Prefix(val address: String, val length: Int) {
@@ -56,12 +55,6 @@ object ConnectionPolicy {
         CONNECTED, DRY_RUN, RECOVERING, FEEDBACK_DELAYED
     }
 
-    private val resumeInstruction=Regex("\\s*[—·]?\\s*tap Resume",RegexOption.IGNORE_CASE)
-    fun pauseMessage(reason: String, presentation: Presentation): String {
-        val cause=reason.replace(resumeInstruction,"").trim()
-        val next=if(presentation.enabled && presentation.action=="RESUME") "Tap Resume" else presentation.message.replace(resumeInstruction,"").trim()
-        return "Paused: $cause · $next"
-    }
     fun canArm(view: LinkView, feedbackFresh: Boolean) = view.connected && !view.armed && view.ready && view.sync && feedbackFresh &&
         view.phase==DrivePhase.PAUSED && view.releaseConfirmed && view.neutralConfirmed
     private fun badge(view: LinkView, feedbackFresh: Boolean): Badge = when {
@@ -73,30 +66,24 @@ object ConnectionPolicy {
         }
         view.phase == DrivePhase.RECOVERING -> Badge.RECOVERING
         !feedbackFresh && view.phase == DrivePhase.DRIVING -> Badge.FEEDBACK_DELAYED
-        !view.sync || !view.ready || !feedbackFresh -> Badge.SYNCING
+        view.phase != DrivePhase.DRIVING || !view.sync || !view.ready || !feedbackFresh -> Badge.SYNCING
         view.real -> Badge.CONNECTED
         else -> Badge.DRY_RUN
     }
-    data class Presentation(val badge: Badge, val message: String, val action: String, val enabled: Boolean)
-    fun present(view: LinkView, paused: Boolean, feedbackFresh: Boolean, disconnecting: Boolean = false): Presentation {
-        val allowed=!disconnecting && canArm(view,feedbackFresh)
-        val message=when {
-            view.offlinePractice -> if (view.stage == LinkStage.FAILED) "$PRACTICE_NOTICE · ${view.reason}" else PRACTICE_NOTICE
+    data class Presentation(val badge: Badge, val message: String)
+    fun present(view: LinkView, feedbackFresh: Boolean, disconnecting: Boolean = false): Presentation {
+        val message = when {
+            view.stage == LinkStage.FAILED -> view.reason
+            view.offlinePractice -> PRACTICE_NOTICE
             !view.connected -> view.reason
             disconnecting -> "Releasing controls · disconnecting"
-            view.phase==DrivePhase.RECOVERING -> "Recovering · output neutral; keep controlling normally"
-            !view.sync || !view.ready -> view.reason
-            !feedbackFresh -> "Paired · waiting for the PC input channel…"
-            !view.releaseConfirmed || !view.neutralConfirmed -> "Waiting for acknowledged neutral controls…"
-            else -> view.reason
+            view.phase == DrivePhase.RECOVERING -> "Recovering · output neutral"
+            view.phase == DrivePhase.DRIVING -> view.reason
+            view.phase == DrivePhase.ARM_PENDING -> "Preparing controls · keep controls neutral"
+            !view.sync || !view.ready || view.phase == DrivePhase.STOP_PENDING -> view.reason
+            !feedbackFresh -> "Paired · waiting for the PC input channel"
+            else -> "Preparing controls · keep controls neutral"
         }
-        val action=when {
-            view.offlinePractice -> "LOCAL ONLY"
-            !view.connected -> "WAITING…"
-            !paused -> "STOP"
-            !allowed -> "WAITING…"
-            else -> "RESUME"
-        }
-        return Presentation(badge(view, feedbackFresh && !disconnecting),message,action,view.connected && (!paused || allowed))
+        return Presentation(badge(view, feedbackFresh && !disconnecting), message)
     }
 }

@@ -109,7 +109,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         val timing=LinkTiming()
         val state=SessionCoordinator(pauses,timing).apply {
             freshnessClock = { SystemClock.elapsedRealtimeNanos() / 1000 }
-            resumeAvailabilityChanged = availabilityChanged
+            activationAvailabilityChanged = availabilityChanged
             if (BuildConfig.FLIGHT_RECORDER) flight=AndroidFlight.recorder
             if (BuildConfig.HUD_RECORDER) hud=AndroidFlight.hud
             stage(LinkStage.CONNECTING, "Preparing the Wi-Fi connection to your PC…")
@@ -128,7 +128,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             current?.takeIf { it.network == network }?.let {
                 flight?.add(FlightKind.WIFI, now(), it.id, it.state.view.epoch,
                     reason=FlightReason.END, incident=true)
-                end(it,"Wi-Fi changed · Reconnect, then Resume")
+                end(it,"Wi-Fi changed · Reconnect")
             }
         }
     }
@@ -258,26 +258,14 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             remembered = rest
         }
     }
-    internal fun arm(gyro: Boolean, renderedSession: Long, renderedEpoch: Long): Boolean = synchronized(connectionGate) {
-        val s = current
-        if (s == null || !s.alive || s.id != renderedSession || s.disconnectRequested) {
-            val status = cockpitConnection()
-            flight?.add(FlightKind.RESUME_REQUEST, status.sampledAtUs, status.session, status.view.epoch,
-                reason=if(status.disconnecting) FlightReason.DISCONNECTING else FlightReason.SESSION_CHANGED)
-            if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.publication(HudEvent.RESUME_SESSION_CHANGED, status,
-                if (status.disconnecting) ResumeBlock.DISCONNECTING else ResumeBlock.SESSION_UNAVAILABLE)
-            return@synchronized false
-        }
-        s.state.arm(gyro, now(), renderedEpoch)
-    }
-    internal fun canSendStart(): Boolean = current?.let {
-        it.alive && it.buttonProtocol && !it.disconnectRequested && it.state.canTapStart()
+    internal fun canSendGameButton(): Boolean = current?.let {
+        it.alive && it.buttonProtocol && !it.disconnectRequested && it.state.canTapGameButton()
     } == true
 
-    internal fun tapStart(owner: Any): Boolean = synchronized(connectionGate) {
+    internal fun tapGameButton(owner: Any): Boolean = synchronized(connectionGate) {
         val session = current ?: return@synchronized false
         ui?.owner === owner && interactive && session.alive && session.buttonProtocol &&
-            !session.disconnectRequested && session.state.tapStart(now())
+            !session.disconnectRequested && session.state.tapGameButton(now())
     }
 
     internal fun dismissTask() = synchronized(connectionGate) {
@@ -287,9 +275,9 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         ui = null
     }
 
-    fun stop(cause: PauseCause=PauseCause.STOP_BUTTON) { current?.let { stop(it,cause) } }
-    private fun stop(s: Session, cause: PauseCause, detail: String="") {
-        if(current===s && s.alive) s.state.stop(cause,now(),detail)
+    internal fun prepareControls(cause: PauseCause) = synchronized(connectionGate) {
+        snapshot = PhoneSnapshot()
+        current?.state?.release(cause, now())
     }
     internal fun suspendStaleTouch() {
         val s = current ?: return
@@ -304,7 +292,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             return
         }
         session.disconnectRequested = true
-        stop(session, PauseCause.CONNECTION_MENU)
+        session.state.requestDisconnect(now())
     }
     fun disconnect(reason: String = "Disconnected · Tap Reconnect", stage: LinkStage = LinkStage.DISCONNECTED) {
         synchronized(connectionGate) {
@@ -389,7 +377,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             val input=DataInputStream(tls.inputStream); val output=DataOutputStream(tls.outputStream)
             step(s,ConnectionStep.PAIR_SEND)
             val persistent = !s.info.resume || s.info.device.isNotEmpty()
-            val hello = JSONObject().put("v",1).put("recovery",4).put("startButton",1)
+            val hello = JSONObject().put("v",1).put("recovery",4).put("automaticControls",1).put("gameButton",1)
                 .put("token", if (persistent && s.info.resume) "" else s.info.token)
                 .put("resume",s.info.resume).put("name",Build.MODEL)
             if (persistent) hello.put("auth", 2).put("device", s.info.device)
@@ -406,13 +394,14 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 welcome = read(input)
             }
             step(s,ConnectionStep.SESSION_SETUP)
-            s.buttonProtocol = welcome.optInt("startButton", 0) == 1
+            s.buttonProtocol = welcome.optInt("gameButton", 0) == 1
             val expectedInputBytes = if (s.buttonProtocol) LanWire.BUTTON_INPUT_SIZE else LanWire.INPUT_SIZE
+            require(welcome.optInt("automaticControls") == 1) { "Install the matching Windows Receiver to activate controls automatically" }
             require(welcome.getString("type")=="welcome" && welcome.getInt("v")==1 &&
                 welcome.getInt("inputBytes")==expectedInputBytes && welcome.getInt("statusBytes")==80 && welcome.getInt("inputHz")==60 && welcome.optInt("recovery")==4 && welcome.getLong("sourceHoldUs")==SessionCoordinator.SOURCE_HOLD_US &&
                 welcome.getLong("recoveryWindowUs")==SessionCoordinator.RECOVERY_WINDOW_US &&
                 welcome.getString("recoveryPolicy")==SessionCoordinator.RECOVERY_POLICY) { "Install the matching PC receiver with automatic recovery support" }
-            s.trace.event(if (s.buttonProtocol) "Xbox Start negotiated (input v2)" else "Xbox Start unavailable (input v1)")
+            s.trace.event(if (s.buttonProtocol) "Xbox X negotiated (input v3)" else "Xbox X unavailable (input v1)")
             s.id=welcome.getLong("session"); require(s.id>0)
             if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER) s.state.flightSession=s.id
             flight?.add(FlightKind.SESSION, now(), s.id, s.state.view.epoch, flags=if(s.info.resume) 1 else 0,
@@ -461,14 +450,19 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             while (s.alive) {
                 s.step=ConnectionStep.CONTROL_READ
                 val tick=read(input); val phone2=now(); require(tick.getString("type")=="tick")
-                val command=s.state.command()
+                val (command, requestedEpoch) = s.state.controlRequest()
                 s.step=ConnectionStep.CONTROL_WRITE
-                write(output,JSONObject().put("phone2",phone2).put("phone3",now()).put("command",command.name).put("request",command.id).put("gyro",command.gyro))
+                write(output,JSONObject().put("phone2",phone2).put("phone3",now()).put("command",command.name).put("request",command.id).put("gyro",command.gyro).put("epoch", requestedEpoch))
                 s.step=ConnectionStep.CONTROL_READ
                 val ack=read(input); require(ack.getString("type")=="ack")
                 if (!s.alive || current !== s) break
                 s.state.ack(ControlAck(ack.getBoolean("armed"),ack.getBoolean("ready"),ack.getBoolean("sync"),
-                    ack.getLong("epoch"),ack.getLong("command"),ack.getString("reason"),ack.getBoolean("real"),ack.getBoolean("recovering"),ack.getLong("recoveries")),now())
+                    ack.getLong("epoch"),ack.getLong("command"),ack.getString("reason"),ack.getBoolean("real"),ack.getBoolean("recovering"),ack.getLong("recoveries"), ack.getBoolean("terminal")),now())
+                val failure = s.state.terminalFailure()
+                if (failure != null) {
+                    end(s, failure)
+                    break
+                }
                 if (s.disconnectRequested && s.state.view.releaseConfirmed) {
                     end(s, "Disconnected · Tap Reconnect", LinkStage.DISCONNECTED)
                     break
@@ -526,7 +520,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         val encodeStarted = if (run != null) now() else 0L
                         val wireSnapshot = if (plan.withoutInput) noInteractiveInput else p
                         val bytes = LanWire.input(s.id, ++sequence, plan.epoch, s.inputKey, wireSnapshot, time,
-                            plan.armed, plan.stop, plan.suspend, s.buttonProtocol, plan.buttonInteractive, plan.startTapUs)
+                            plan.armed, plan.stop, plan.suspend, s.buttonProtocol, plan.buttonInteractive, plan.gameTapUs)
                         val encoded = if (run != null) now() else 0L
                         if (!s.state.sending(sequence, plan, time)) return@send true
                         if (!s.alive || current !== s) return@send false

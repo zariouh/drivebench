@@ -47,9 +47,6 @@
     <string name="connection_disconnect">Disconnect</string>
     <string name="connection_cancel">Cancel connection</string>
     <string name="cockpit_connect">Connect</string>
-    <string name="cockpit_stop_driving">Stop driving</string>
-    <string name="cockpit_resume_driving">Resume driving</string>
-    <string name="cockpit_waiting_to_resume">Waiting to resume</string>
     <string name="cockpit_recenter">Recenter gyro steering</string>
     <string name="cockpit_connecting">Connecting…</string>
     <string name="cockpit_verifying">Verifying…</string>
@@ -110,5 +107,5 @@
     <string name="connection_notification_pairing">Connecting to Receiver…</string>
     <string name="connection_notification_connected">Receiver connected</string>
     <string name="connection_notification_disconnect">Disconnect</string>
-    <string name="cockpit_game_start">Xbox Start button</string>
+    <string name="cockpit_game_button">Xbox X button</string>
 </resources>

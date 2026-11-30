@@ -21,7 +21,7 @@ public sealed record ReceiverView(string Message, bool Connected, bool Armed, bo
 /// <summary>One phone, ephemeral trust, pinned TLS control, authenticated full-state UDP.</summary>
 public sealed class RemoteReceiver : IAsyncDisposable
 {
-    public const string Version = "0.3.28";
+    public const string Version = "0.3.29";
     private static int RejectionCode(string reason) => reason switch
     {
         "None" => 0, "Session" => 1, "Sequence" => 2, "Stop" => 3, "Epoch" => 4,
@@ -44,7 +44,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
         public int Samples;
         public long LastCommand;
         public bool ButtonProtocol;
-        public readonly RemoteStart Start = new();
+        public bool AutomaticControls;
+        public bool DisconnectRequested;
+        public readonly RemoteGameButton GameButton = new();
         public FeedbackCadence FeedbackCadence;
         public ulong StatusSequence;
     }
@@ -214,6 +216,16 @@ public sealed class RemoteReceiver : IAsyncDisposable
     public void RecordOutputLifecycle(string message)
     { lock (_gate) if (!_stop.IsCancellationRequested) FreezeReceive(message); }
 
+    public void DisconnectPhone(string reason = "Disconnected on the PC")
+    {
+        lock (_gate)
+        {
+            if (_active is not { } session || session.DisconnectRequested) return;
+            session.DisconnectRequested = true;
+            StopInput(reason, includeTiming: true);
+        }
+    }
+
     // The Host reports the source deadline it actually expired. A late callback cannot cancel newer input.
     public void OutputSourceExpired(long expiredDeadlineUs) => OutputSourceExpired(expiredDeadlineUs, null);
     public void OutputSourceExpired(long expiredDeadlineUs, IOutputOwner? owner)
@@ -229,13 +241,13 @@ public sealed class RemoteReceiver : IAsyncDisposable
             }
         }
     }
-    // Re-check at the transition boundary: a TLS Resume may have won after the UI poll.
+    // Re-check at the transition boundary: a TLS Arm may have won after the UI poll.
     public bool TryPrepareOutputRecovery(Action detach, bool allowArmed = false)
     {
         lock (_gate)
         {
             if (!allowArmed && _active is { } active && (active.Input.Armed || active.Input.Recovering)) return false;
-            StopInput("PC controller recovery — tap Resume",includeTiming:true);
+            StopInput("PC controller output interrupted",includeTiming:true);
             detach(); // Output becomes unavailable before any concurrent arm can be accepted.
             return true;
         }
@@ -311,8 +323,10 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 await ControlFraming.WriteAsync(tls,new { type="error",reason=incompatible },auth.Token);
                 return;
             }
-            bool buttons = hello.TryGetProperty("startButton", out var buttonVersion) &&
+            bool buttons = hello.TryGetProperty("gameButton", out var buttonVersion) &&
                 buttonVersion.ValueKind == JsonValueKind.Number && buttonVersion.TryGetInt32(out int version) && version == 1;
+            bool automatic = hello.TryGetProperty("automaticControls", out var controlsVersion) &&
+                controlsVersion.ValueKind == JsonValueKind.Number && controlsVersion.TryGetInt32(out int controls) && controls == 1;
             string presented = hello.GetProperty("token").GetString() ?? "";
             bool resume = hello.GetProperty("resume").GetBoolean();
             string? phoneName = hello.GetProperty("name").GetString();
@@ -356,7 +370,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 // A valid invitation grants one session. Check and consume it before releasing the gate.
                 _bootstrap = null; _pairUntil = 0;
                 if (!persistent) _credential = credential;
-                session = new Session(_stop.Token) { Address = address, ButtonProtocol = buttons }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
+                session = new Session(_stop.Token) { Address = address, ButtonProtocol = buttons, AutomaticControls = automatic }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
                 _active = session; _output.Disarm();
                 FreezeReceive(resume ? "Phone reconnected" : "Phone paired");
                 FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch,
@@ -366,7 +380,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             await ControlFraming.WriteAsync(tls, new { type = "welcome", v = 1, session = session.Id, inputPort = InputPort,
                 inputKey = Convert.ToBase64String(session.InKey), statusKey = Convert.ToBase64String(session.OutKey), credential,
                 auth = persistent ? 2 : 1, device = deviceId,
-                receiverVersion = Version, recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, startButton = buttons ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
+                receiverVersion = Version, recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 1 : 0, automaticControls = automatic ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
             while (!session.Stop.IsCancellationRequested)
             {
                 using var step = CancellationTokenSource.CreateLinkedTokenSource(session.Stop.Token); step.CancelAfter(TimeSpan.FromSeconds(2));
@@ -377,27 +391,32 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 string command = reply.GetProperty("command").GetString() ?? "none";
                 long id = reply.GetProperty("request").GetInt64();
                 object ack;
+                bool terminal;
                 lock (_gate)
                 {
                     if (!ReferenceEquals(_active, session)) break;
                     session.Input.Clock.Observe(pc1, reply.GetProperty("phone2").GetInt64(), reply.GetProperty("phone3").GetInt64(), pc4);
                     session.Samples++;
-                    if (id > session.LastCommand)
+                    ExpireInput(session, MonoClock.Us);
+                    if (id > session.LastCommand && !session.DisconnectRequested &&
+                        !(session.AutomaticControls && session.Input.Faulted))
                     {
                         session.LastCommand = id;
-                        if (command == "stop") { if(session.Input.Armed) FreezeReceive("Phone requested Stop over TLS"); session.Input.Disarm("Stopped — tap Resume on the phone"); _output.Disarm(); }
+                        if (command == "stop") { if(session.Input.Armed) FreezeReceive("Phone requested neutral output over TLS"); session.Input.Disarm("Controls released"); _output.Disarm(); }
                         else if (command == "suspend")
                         {
                             if(session.Input.Armed && session.Input.SuspendInput(MonoClock.Us,"Phone requested temporary neutral")) _output.Disarm();
                         }
                         else if (command == "arm" && session.Samples >= 8)
                         {
-                            if(session.Input.Arm(reply.GetProperty("gyro").GetBoolean(), MonoClock.Us, _output.CanArm))
+                            bool expectedEpoch = !session.AutomaticControls ||
+                                (reply.TryGetProperty("epoch", out var requested) && requested.TryGetUInt32(out uint epoch) && epoch == session.Input.Epoch);
+                            if (expectedEpoch && session.Input.Arm(reply.GetProperty("gyro").GetBoolean(), MonoClock.Us, _output.CanArm))
                                 session.Diagnostics.ResetRejection();
                         }
                         else if (command != "none" && command != "arm") throw new InvalidDataException("Unsupported command");
                     }
-                    ExpireInput(session, MonoClock.Us);
+                    terminal = session.DisconnectRequested || session.AutomaticControls && session.Input.Faulted;
                     bool sync = session.Samples >= 8 && session.Input.Clock.Valid(pc4);
                     var availability = _output.Availability;
                     while(session.Changed.Wait(0)) { } // This ACK includes all transitions observed under the gate.
@@ -409,10 +428,11 @@ public sealed class RemoteReceiver : IAsyncDisposable
                             "suspend" => FlightReason.SUSPEND, _ => FlightReason.NONE });
                     ack = new { type = "ack", epoch = session.Input.Epoch, armed = session.Input.Armed, recovering = session.Input.Recovering, recoveries = session.Input.RecoveryCount,
                         sync, ready = availability.Ready && (session.Input.Armed || availability.CanArm), real = _output.Status.RealDriver, command = session.LastCommand,
-                        reason = ConnectionReason(session, sync, availability) };
+                        terminal, reason = ConnectionReason(session, sync, availability) };
                 }
                 controlStage = 5;
                 await ControlFraming.WriteAsync(tls, ack, step.Token);
+                if (terminal) break;
                 await session.Changed.WaitAsync(TimeSpan.FromMilliseconds(session.Samples < 8 ? 5 : 100),session.Stop.Token);
             }
         }
@@ -438,7 +458,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 {
                     FreezeReceive("Phone control session ended (" + endReason + ")");
                     FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch, reason: FlightReason.END);
-                    Retire(session); _active = null; _output.Disarm(); _message = "Phone disconnected — tap Reconnect, then Resume";
+                    Retire(session); _active = null; _output.Disarm(); _message = "Phone disconnected · Reconnect on the phone";
                 }
             }
             if (session != null) { session.Stop.Cancel(); session.Stop.Dispose(); session.Changed.Dispose(); CryptographicOperations.ZeroMemory(session.InKey); CryptographicOperations.ZeroMemory(session.OutKey); }
@@ -455,7 +475,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
             entered = MonoClock.Us; decoded=admitted=published=entered;
             var s = _active;
             _ingress.Stage("auth");
-            if (s != null && endpoint.Address.Equals(s.Address) &&
+            if (s != null && !s.DisconnectRequested && !(s.AutomaticControls && s.Input.Faulted) &&
+                endpoint.Address.Equals(s.Address) &&
                 (s.Endpoint == null || s.Endpoint.Equals(endpoint)) && InputPacket.TryDecode(buffer, s.InKey, out var packet) && packet.ButtonProtocol == s.ButtonProtocol)
             {
                 decoded = MonoClock.Us;
@@ -505,16 +526,16 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     bool idleProof = !s.Input.Armed && !packet.Armed && packet.Neutral &&
                         (packet.Flags & 2) != 0 && packet.UiAgeUs <= 50_000 &&
                         now >= receivedUs && now - receivedUs < 40_000;
-                    bool ready = packet.StartTapUs > 0 && s.Samples >= 8 && before == s.Input.Epoch && !wasRecovering && !s.Input.Recovering &&
+                    bool ready = packet.GameTapUs > 0 && s.Samples >= 8 && before == s.Input.Epoch && !wasRecovering && !s.Input.Recovering &&
                         !s.Input.Faulted && (s.Input.Armed ? accepted && _output.Ready : idleProof && _output.CanArm);
-                    switch (s.Start.Observe(packet, s.Input.Clock, now, ready, out long startDeadline))
+                    switch (s.GameButton.Observe(packet, s.Input.Clock, now, ready, out long gameButtonDeadline))
                     {
-                        case StartCommand.Pulse:
+                        case GameButtonCommand.Pulse:
                             s.Endpoint ??= endpoint;
-                            _output.PulseStart(startDeadline);
+                            _output.PulseGameButton(gameButtonDeadline);
                             break;
-                        case StartCommand.Cancel:
-                            _output.CancelStart();
+                        case GameButtonCommand.Cancel:
+                            _output.CancelGameButton();
                             break;
                     }
                 }

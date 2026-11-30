@@ -35,7 +35,7 @@ try
     await recorderCheck.Finish();
     Console.WriteLine($"Recorder verified: {recorderCheck.PacketRecords} timestamped packet records exported.");
     await capture.Start();
-    Console.WriteLine("RECORDING. Resume on the phone if needed, then drive. After the first pause, return here and press ENTER.");
+    Console.WriteLine("RECORDING. Wait for controls to activate, then drive. After the first pause, return here and press ENTER.");
     Console.WriteLine("Leave this window open; capture stops automatically after five minutes.");
     await Task.WhenAny(Console.In.ReadLineAsync(), Task.Delay(TimeSpan.FromMinutes(5), quit.Token));
     await capture.Finish();

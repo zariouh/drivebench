@@ -1,6 +1,6 @@
 package com.drivebench.controller
 
-/** One UI wake-up. Bring the regular readout forward if displayed Resume will become unsafe. */
+/** One UI wake-up. Keeps the status readout current. */
 internal class CockpitReadoutSchedule(
     private val nowUs: () -> Long,
     private val post: (Runnable, Long) -> Unit,
@@ -13,9 +13,9 @@ internal class CockpitReadoutSchedule(
         refresh()
     }
 
-    fun schedule(resumeCutoffUs: Long = Long.MAX_VALUE) {
+    fun schedule(statusCutoffUs: Long = Long.MAX_VALUE) {
         val now = nowUs()
-        val next = minOf(now + 100_000, resumeCutoffUs)
+        val next = minOf(now + 100_000, statusCutoffUs)
         if (next >= scheduledUs) return
         stop()
         scheduledUs = next

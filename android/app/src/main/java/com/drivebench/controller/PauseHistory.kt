@@ -1,16 +1,16 @@
 package com.drivebench.controller
 
 enum class PauseCause(val message: String) {
-    STOP_BUTTON("Stop button pressed"), TOUCH_CANCELLED("Android cancelled the touch gesture"),
+    DISCONNECT_REQUESTED("Disconnect requested"), TOUCH_CANCELLED("Android cancelled the touch gesture"),
     TOUCH_OUTSIDE("Android ended the gesture outside the controls"), FOCUS_LOST("Phone window lost focus"),
     APP_BACKGROUND("Phone app moved to the background"), SETTINGS("Control settings opened"),
     CONNECTION_MENU("Connection menu opened"), MODE_CHANGED("Steering mode changed"),
     CENTER_CHANGED("Gyro center changed"), UI_DELAY("Phone input update was delayed"),
     GYRO_DELAY("Motion sensor update was delayed"), FEEDBACK_DELAY("PC input feedback was delayed"),
-    INPUT_DISABLED("Phone controls became inactive"), RECOVERY_TIMEOUT("Interruption lasted too long · tap Resume"), DISPLAY_UNAVAILABLE("Controller display became unavailable")
+    INPUT_DISABLED("Phone controls became inactive"), RECOVERY_TIMEOUT("Input recovery timed out · Reconnect"), DISPLAY_UNAVAILABLE("Controller display became unavailable")
 }
 
-/** First cause wins until a deliberate Resume; later generic PC replies cannot erase it. */
+/** First cause wins until a new activation; later generic PC replies cannot erase it. */
 class PauseHistory {
     private val gate=Any()
     private val history=ArrayDeque<String>()

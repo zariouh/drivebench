@@ -6,7 +6,7 @@ internal const val FEEDBACK_MAX_AGE_US = 150_000L
 internal enum class ResumeBlock {
     NONE, SESSION_UNAVAILABLE, DISCONNECTING, STOP_ACK_PENDING, NOT_PAUSED, HOST_NOT_READY, CLOCK_UNSYNCED,
     FEEDBACK_MISSING, FEEDBACK_EXPIRED, NO_ELIGIBLE_NEUTRAL_ECHO, EPOCH_MISMATCH, NEUTRAL_PROOF_EXPIRED,
-    GYRO_NOT_READY, RENDER_EPOCH_CHANGED
+    GYRO_NOT_READY
 }
 
 internal data class ResumeEvidence(
@@ -29,7 +29,7 @@ internal data class ResumeEvidence(
 ) {
     fun proofAge(at: Long) = if (proofSentUs == 0L) -1 else at - proofSentUs
     fun feedbackAge(at: Long) = if (feedbackUs == 0L) -1 else at - feedbackUs
-    fun resumeCutoffUs() = minOf(proofSentUs + NEUTRAL_PROOF_MAX_AGE_US, feedbackUs + FEEDBACK_MAX_AGE_US) + 1
+    fun activationCutoffUs() = minOf(proofSentUs + NEUTRAL_PROOF_MAX_AGE_US, feedbackUs + FEEDBACK_MAX_AGE_US) + 1
 }
 
 internal fun CockpitConnection.resumeBlock(): ResumeBlock = resumeBlock(view, feedbackFresh, disconnecting, sampledAtUs, evidence)
@@ -48,28 +48,4 @@ internal fun resumeBlock(view: LinkView, feedbackFresh: Boolean, disconnecting: 
     evidence.proofSentUs > 0 && evidence.proofEpoch != view.epoch -> ResumeBlock.EPOCH_MISMATCH
     evidence.proofAge(sampledAtUs) > NEUTRAL_PROOF_MAX_AGE_US -> ResumeBlock.NEUTRAL_PROOF_EXPIRED
     else -> ResumeBlock.NO_ELIGIBLE_NEUTRAL_ECHO
-}
-
-internal enum class CockpitAction {
-    HIDDEN, STOP, WAIT, RESUME;
-
-    companion object {
-        fun select(status: CockpitConnection, presentation: ConnectionPolicy.Presentation, gyroReady: Boolean) = when {
-            !status.view.connected -> HIDDEN
-            presentation.action == "STOP" -> STOP
-            presentation.action == "RESUME" && presentation.enabled && gyroReady -> RESUME
-            else -> WAIT
-        }
-    }
-}
-
-/** The visible button identifies the request. Only PhoneLink can authorize Resume. */
-internal data class RenderedCockpitAction(val action: CockpitAction, val session: Long, val epoch: Long) {
-    fun dispatch(stop: () -> Unit, resume: (Long, Long) -> Unit) {
-        when (action) {
-            CockpitAction.STOP -> stop()
-            CockpitAction.RESUME -> resume(session, epoch)
-            else -> Unit
-        }
-    }
 }

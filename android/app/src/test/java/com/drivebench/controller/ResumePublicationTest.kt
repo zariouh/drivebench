@@ -22,11 +22,8 @@ class ResumePublicationTest {
         feedback(seq, 0, received)
     }
 
-    private fun ui(state: SessionCoordinator, now: Long, disconnecting: Boolean = false):
-        ConnectionPolicy.Presentation {
-        val connection = state.cockpitConnection(now, disconnecting)
-        return ConnectionPolicy.present(connection.view, true, connection.feedbackFresh, connection.disconnecting)
-    }
+    private fun eligible(state: SessionCoordinator, now: Long, disconnecting: Boolean = false): Boolean =
+        state.cockpitConnection(now, disconnecting).resumeBlock() == ResumeBlock.NONE
 
     @Test fun normalFeedbackAndAcksKeepResumeAvailable() {
         val state = paused()
@@ -38,7 +35,7 @@ class ResumePublicationTest {
             state.echoNeutral(seq, sent, arrived)
             val plan = state.plan(pausedInput, arrived, state.lastFeedbackUs)!!
             assertFalse(plan.armed)
-            assertTrue(ui(state, arrived).enabled)
+            assertTrue(eligible(state, arrived))
             assertSame("identical eligibility should not replace the published view", original, state.view)
         }
         assertTrue(state.neutralProofReport().endsWith(": 0"))
@@ -54,7 +51,7 @@ class ResumePublicationTest {
         state.ack(readyAck.copy(reason = "Paused"), startUs + 20_000)
         assertEquals("Paused", state.view.reason)
         assertTrue(state.view.neutralConfirmed)
-        assertTrue(ui(state, startUs + 20_000).enabled)
+        assertTrue(eligible(state, startUs + 20_000))
     }
 
     @Test fun delayedClockSampleCannotHideOrReviveProof() {
@@ -62,12 +59,12 @@ class ResumePublicationTest {
         state.echoNeutral(2, startUs + 35_000, startUs + 45_000)
         state.ack(readyAck, startUs + 34_000) // This callback sampled time before the new proof.
         assertTrue(state.view.neutralConfirmed)
-        assertTrue(ui(state, startUs + 185_000).enabled)
-        assertFalse(ui(state, startUs + 185_001).enabled)
+        assertTrue(eligible(state, startUs + 185_000))
+        assertFalse(eligible(state, startUs + 185_001))
         state.plan(pausedInput, startUs + 185_001, state.lastFeedbackUs)
         state.ack(readyAck, startUs + 185_000)
         assertFalse(state.view.neutralConfirmed)
-        assertFalse(state.arm(false, startUs + 185_000))
+        assertFalse(state.activateAt(startUs + 185_000))
     }
 
     @Test fun feedbackGapOf198MsExpiresProofAndNeverQueuesResume() {
@@ -75,25 +72,25 @@ class ResumePublicationTest {
         val hud = CockpitHud()
         fun notice(at: Long): HudState {
             val status = state.cockpitConnection(at)
-            val presentation = ConnectionPolicy.present(status.view, true, status.feedbackFresh)
-            return hud.select(status.view, presentation, true, null,
+            val presentation = ConnectionPolicy.present(status.view, status.feedbackFresh)
+            return hud.select(status.view, presentation, null,
                 false, true, true, false, at / 1000)!!.state
         }
-        assertEquals(HudState.TAP_RESUME, notice(startUs + 150_000))
+        assertEquals(HudState.WAITING_NEUTRAL, notice(startUs + 150_000))
         assertEquals(HudState.WAITING_NEUTRAL, notice(startUs + 150_001))
-        assertFalse(state.arm(false, startUs + 150_001))
-        assertEquals(HudState.WAITING_PC, notice(startUs + 175_000))
+        assertFalse(state.activateAt(startUs + 150_001))
+        assertEquals(HudState.WAITING_NEUTRAL, notice(startUs + 175_000))
         state.ack(readyAck, startUs + 200_000)
         state.feedback(1, 0, startUs + 210_000) // Exactly 198 ms since receipt; duplicate echo.
         assertEquals(HudState.WAITING_NEUTRAL, notice(startUs + 210_000))
-        assertFalse(state.arm(false, startUs + 210_000))
+        assertFalse(state.activateAt(startUs + 210_000))
         assertEquals(LinkCommand(), state.command())
         assertTrue(state.neutralProofReport().startsWith("Paused neutral proof expirations: 1 "))
         state.echoNeutral(2, startUs + 215_000, startUs + 225_000)
-        assertEquals(HudState.TAP_RESUME, notice(startUs + 225_000))
+        assertEquals(HudState.WAITING_NEUTRAL, notice(startUs + 225_000))
         assertEquals(DrivePhase.PAUSED, state.view.phase)
         assertEquals(LinkCommand(), state.command())
-        assertTrue(state.arm(false, startUs + 225_001))
+        assertTrue(state.activateAt(startUs + 225_001))
     }
 
     @Test fun concurrentAckFeedbackAndSenderNeverPublishIncompletePausedView() {
@@ -111,7 +108,7 @@ class ResumePublicationTest {
                     start.await()
                     repeat(50_000) {
                         assertSame(stable, state.view) // Real lock-free reader of the volatile field.
-                        assertTrue(ui(state, at).enabled)
+                        assertTrue(eligible(state, at))
                     }
                 }
             )
@@ -120,50 +117,50 @@ class ResumePublicationTest {
         } finally { pool.shutdownNow() }
     }
 
-    @Test fun missingRejectedRetiredAndWrongEpochEchoesCannotAuthorizeResume() {
+    @Test fun rejectedAndRetiredFeedbackCannotAuthorizeActivation() {
         val state = paused()
-        assertTrue(ui(state, startUs + 13_000).enabled)
-        assertFalse(ui(state, startUs + 13_000, disconnecting = true).enabled)
+        assertTrue(eligible(state, startUs + 13_000))
+        assertFalse(eligible(state, startUs + 13_000, disconnecting = true))
         assertTrue(state.sending(2, SendPlan(1, false, false), startUs + 14_000))
-        state.ack(readyAck.copy(epoch = 2), startUs + 15_000)
-        state.feedback(2, 0, startUs + 16_000)
-        assertTrue(state.sending(3, SendPlan(2, false, false), startUs + 17_000))
+        state.feedback(2, 32, startUs + 16_000)
+        assertTrue(state.sending(3, SendPlan(1, false, false), startUs + 17_000))
         state.feedback(3, 32, startUs + 18_000)
         state.feedback(99, 0, startUs + 19_000)
-        assertFalse(ui(state, startUs + 19_000).enabled)
-        assertFalse(state.arm(false, startUs + 19_000))
-        state.echoNeutral(4, startUs + 20_000, startUs + 21_000)
-        assertTrue(ui(state, startUs + 21_000).enabled)
-        assertTrue(state.sending(5, SendPlan(2, false, false), startUs + 22_000))
+        state.plan(pausedInput, startUs + 166_000, state.lastFeedbackUs)
+        assertFalse(eligible(state, startUs + 166_000))
+        assertFalse(state.activateAt(startUs + 166_000))
+        state.echoNeutral(4, startUs + 170_000, startUs + 171_000)
+        assertTrue(eligible(state, startUs + 171_000))
+        assertTrue(state.sending(5, SendPlan(1, false, false), startUs + 172_000))
         state.close()
-        state.ack(readyAck.copy(epoch = 2), startUs + 23_000)
-        state.feedback(5, 0, startUs + 24_000)
+        state.ack(readyAck.copy(epoch = 2), startUs + 173_000)
+        state.feedback(5, 0, startUs + 174_000)
         assertFalse(state.view.neutralConfirmed)
-        assertFalse(ui(state, startUs + 24_000).enabled)
-        assertFalse(state.arm(false, startUs + 24_000))
+        assertFalse(eligible(state, startUs + 174_000))
+        assertFalse(state.activateAt(startUs + 174_000))
         val reconnect = SessionCoordinator(PauseHistory())
         reconnect.connected()
-        reconnect.ack(readyAck, startUs + 25_000)
-        reconnect.feedback(5, 0, startUs + 26_000)
-        assertFalse(ui(reconnect, startUs + 26_000).enabled)
-        assertFalse(reconnect.arm(false, startUs + 26_000))
+        reconnect.ack(readyAck, startUs + 175_000)
+        reconnect.feedback(5, 0, startUs + 176_000)
+        assertFalse(eligible(reconnect, startUs + 176_000))
+        assertFalse(reconnect.activateAt(startUs + 176_000))
     }
 
     @Test fun stopThenResumeRequiresNewNeutralAndExplicitGrant() {
         val state = paused()
-        assertTrue(state.arm(false, startUs + 13_000))
+        assertTrue(state.activateAt(startUs + 13_000))
         state.ack(readyAck.copy(epoch = 2, command = 1, armed = true), startUs + 14_000)
-        state.stop(PauseCause.STOP_BUTTON, startUs + 15_000)
+        state.release(PauseCause.DISCONNECT_REQUESTED, startUs + 15_000)
         val stop = state.plan(pausedInput, startUs + 16_000, state.lastFeedbackUs)!!
-        assertTrue(stop.stop)
+        assertTrue(stop.withoutInput)
         assertFalse(stop.armed)
-        assertFalse(ui(state, startUs + 16_000).enabled)
+        assertFalse(eligible(state, startUs + 16_000))
         state.ack(readyAck.copy(epoch = 3, command = 2), startUs + 17_000)
-        assertFalse(ui(state, startUs + 17_000).enabled)
+        assertFalse(eligible(state, startUs + 17_000))
         state.echoNeutral(2, startUs + 18_000, startUs + 19_000)
-        assertTrue(ui(state, startUs + 19_000).enabled)
+        assertTrue(eligible(state, startUs + 19_000))
         assertEquals("stop", state.command().name)
-        assertTrue(state.arm(false, startUs + 20_000))
+        assertTrue(state.activateAt(startUs + 20_000))
         assertFalse(state.plan(pausedInput, startUs + 21_000, state.lastFeedbackUs)!!.armed)
         state.ack(readyAck.copy(epoch = 4, command = 3, armed = true), startUs + 22_000)
         assertEquals(DrivePhase.DRIVING, state.view.phase)

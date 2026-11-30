@@ -1,6 +1,6 @@
 package com.drivebench.controller
 
-internal enum class HudState { HIDDEN, OTHER, TAP_RESUME, WAITING_NEUTRAL, WAITING_PC, NEEDS_CENTER }
+internal enum class HudState { HIDDEN, OTHER, WAITING_NEUTRAL, WAITING_PC, NEEDS_CENTER }
 internal data class CockpitNotice(val text: String, val warning: Boolean = false, val state: HudState = HudState.OTHER)
 
 /** Presentation only. The caller supplies live control state and an independent UI clock. */
@@ -27,7 +27,7 @@ internal class CockpitHud {
     }
 
     fun select(
-        connection: LinkView, presentation: ConnectionPolicy.Presentation, paused: Boolean,
+        connection: LinkView, presentation: ConnectionPolicy.Presentation,
         pauseReason: String?, gyroMode: Boolean, sensorAvailable: Boolean, calibrated: Boolean,
         throttleNeedsNeutral: Boolean, nowMs: Long, cockpitVisible: Boolean = true
     ): CockpitNotice? {
@@ -38,7 +38,7 @@ internal class CockpitHud {
 
         val persistent = when {
             connection.stage == LinkStage.FAILED ->
-                CockpitNotice("PC link unavailable · Tap Connect", warning = true)
+                CockpitNotice(presentation.message, warning = true)
             connection.phase == DrivePhase.RECOVERING ->
                 CockpitNotice("Inputs neutral · Keep controlling", warning = true)
             connection.phase == DrivePhase.DRIVING &&
@@ -54,8 +54,8 @@ internal class CockpitHud {
                 CockpitNotice(presentation.message)
             connection.connected && connection.phase == DrivePhase.ARM_PENDING ->
                 CockpitNotice("Arming · Keep controls neutral")
-            connection.connected && (paused || !connection.phase.hasIntent) ->
-                pauseNotice(connection, presentation, pauseReason, gyroAvailable && !calibrated)
+            connection.connected && connection.phase != DrivePhase.DRIVING ->
+                pauseNotice(connection, pauseReason, gyroAvailable && !calibrated)
             nowMs < pairingErrorUntilMs ->
                 CockpitNotice("Invalid pairing text · Try again", warning = true)
             gyroAvailable && !calibrated ->
@@ -70,7 +70,7 @@ internal class CockpitHud {
         }
         if (!gyroAvailable) return null
 
-        // The first-use tip becomes eligible after the brief confirmation and after Resume.
+        // The first-use tip becomes eligible after the brief confirmation and activation.
         if (nowMs >= centeredUntilMs && !gyroTipShown) {
             gyroTipShown = true
             gyroTipUntilMs = nowMs + 4_000
@@ -83,20 +83,16 @@ internal class CockpitHud {
     }
 
     private fun pauseNotice(
-        connection: LinkView, presentation: ConnectionPolicy.Presentation,
-        reason: String?, needsCenter: Boolean
+        connection: LinkView, reason: String?, needsCenter: Boolean
     ): CockpitNotice {
         val state = when {
-            !connection.releaseConfirmed || presentation.badge == ConnectionPolicy.Badge.SYNCING ->
-                HudState.WAITING_PC
             needsCenter -> HudState.NEEDS_CENTER
-            presentation.enabled && presentation.action == "RESUME" -> HudState.TAP_RESUME
+            !connection.releaseConfirmed || !connection.sync || !connection.ready -> HudState.WAITING_PC
             else -> HudState.WAITING_NEUTRAL
         }
         val next = when (state) {
             HudState.NEEDS_CENTER -> "Tap the center icon"
             HudState.WAITING_PC -> "Waiting for PC"
-            // The pause remains true across short proof gaps. The Resume control alone shows eligibility.
             else -> "Keep controls neutral"
         }
         // Diagnostic timing and receiver suffixes stay in the existing reports.
@@ -104,11 +100,7 @@ internal class CockpitHud {
             ?.removePrefix("PC: ")?.substringBefore(';')
             ?.substringBefore(" (")?.substringBefore(" — ")?.substringBefore(" · ")
             ?.trim()?.takeIf { it.isNotEmpty() }
-        val shortCause = when {
-            cause == null -> "Paused"
-            cause.length <= 36 -> "Paused: $cause"
-            else -> "Paused: ${cause.take(35).trimEnd()}…"
-        }
+        val shortCause = cause ?: "Preparing controls"
         val warning = reason != null && (reason.startsWith("PC: ") ||
             safetyPauses.any { reason.startsWith(it.message) })
         return CockpitNotice("$shortCause · $next", warning, state)

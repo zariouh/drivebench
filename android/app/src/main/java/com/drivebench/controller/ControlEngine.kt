@@ -43,18 +43,20 @@ class ControlEngine {
     fun setMode(value: DrivingMode) { releaseAll("mode changed"); gyroSteering = 0f; gyroReady = false; mode = value }
     fun setPaused(value: Boolean) {
         if (paused == value) return
-        releaseAll(if(value) "paused" else "manual resume"); gyroSteering = 0f; paused = value
+        releaseAll(if(value) "controls suspended" else "controls activated"); gyroSteering = 0f; paused = value
     }
-    fun togglePaused() { setPaused(!paused) }
-    // A recovery epoch is not a new manual arm generation. Preserve the existing gesture.
+    // A fresh-input recovery keeps the generation and existing gesture.
     fun bindSession(hasIntent: Boolean, armGeneration: Long) {
         if(!hasIntent && !paused) setPaused(true)
-        if(armGeneration != sessionGeneration) releaseAll("manual arm generation changed")
+        if(armGeneration != sessionGeneration) releaseAll("activation generation changed")
         sessionGeneration = armGeneration
     }
     fun bindConnection(connection: LinkView) {
         if (!connection.offlinePractice) {
-            bindSession(connection.connected && connection.phase.hasIntent, connection.armGeneration)
+            val active = connection.connected &&
+                (connection.phase == DrivePhase.DRIVING || connection.phase == DrivePhase.RECOVERING)
+            bindSession(active, connection.armGeneration)
+            if (active) setPaused(false)
             return
         }
         if (sessionGeneration != PRACTICE_GENERATION) {

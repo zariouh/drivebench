@@ -63,7 +63,7 @@ object LanWire {
     }
     fun input(session: Long, sequence: Long, epoch: Long, key: ByteArray, snapshot: PhoneSnapshot,
               now: Long, armed: Boolean, stop: Boolean, suspend: Boolean = false,
-              buttonProtocol: Boolean = false, interactive: Boolean = false, startTapUs: Long = 0): ByteArray {
+              buttonProtocol: Boolean = false, interactive: Boolean = false, gameTapUs: Long = 0): ByteArray {
         require(session > 0 && sequence > 0 && epoch in 1..0xffff_ffffL)
         val uiAge = (now-snapshot.producedUs).coerceAtLeast(0)
         val sensorAge = if (snapshot.gyro) (now-snapshot.sensorUs).coerceAtLeast(0) else 0
@@ -76,13 +76,13 @@ object LanWire {
         fun axis(value: Float): Short = (value.takeIf { it.isFinite() } ?: 0f).coerceIn(-1f,1f).times(32767).roundToInt().toShort()
         fun pedal(value: Float): Short = (value.takeIf { it.isFinite() } ?: 0f).coerceIn(0f,1f).times(65535).roundToInt().toShort()
         val b = ByteBuffer.allocate(if (buttonProtocol) BUTTON_INPUT_SIZE else INPUT_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-        b.put(byteArrayOf(0x44,0x52,0x43,0x31)); b.put(if (buttonProtocol) 2 else 1); b.put(1); b.putShort(flags.toShort())
+        b.put(byteArrayOf(0x44,0x52,0x43,0x31)); b.put(if (buttonProtocol) 3 else 1); b.put(1); b.putShort(flags.toShort())
         b.putLong(session); b.putLong(sequence); b.putLong(now)
         b.putLong(snapshot.steeringUs.takeIf { it in 1..now } ?: 1); b.putInt(epoch.toInt()); b.putInt(0)
         b.putShort(axis(output.steering)); b.putShort(0); b.putShort(0); b.putShort(0)
         b.putShort(pedal(output.brake)); b.putShort(pedal(output.throttle))
         b.putInt(sensorAge.coerceAtMost(0xffff_ffffL).toInt()); b.putInt(uiAge.coerceAtMost(0xffff_ffffL).toInt()); b.putInt(0)
-        if (buttonProtocol) b.putLong(if (interactive && !stop && !suspend) startTapUs else 0)
+        if (buttonProtocol) b.putLong(if (interactive && !stop && !suspend) gameTapUs else 0)
         return b.array().also { sign(it,it.size-16,key) }
     }
     data class Feedback(val flags: Int, val sequence: Long, val echoed: Long, val echoedUs: Long,

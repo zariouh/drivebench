@@ -1,7 +1,7 @@
 package com.drivebench.controller
 
 /** Retransmit a deliberate click briefly at the normal input cadence with its original timestamp. */
-internal class StartTap {
+internal class GameButtonTap {
     private var lastClick = 0L
     private var pending = 0L
     private var epoch = 0L

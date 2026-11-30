@@ -1,3 +1,11 @@
+# Automatic controller activation — Android 0.3.51, Receiver 0.3.29, Host 0.3.22
+
+The 0.3.50 cockpit replacement moved manual Arm into the connection menus. First pairing and saved-PC reconnect still waited for that action. The previous foreground restoration only covered sessions that had already been driving. This release makes the authenticated session the source of driving intent. The foreground sender proposes Arm after readiness and fresh neutral evidence. Only the exact expected epoch grant can let a new input generation start. Temporary neutralization preserves the connection, while terminal faults retire it and report a reconnect reason. The Wi-Fi lease remains connection-scoped.
+
+The cockpit icon supplies Xbox X. Companion versions negotiate the new meaning explicitly. Game binding and device behavior need physical verification. Normal release delivery contains one latency-enabled APK plus the matching Windows bundle. See [Android README](android/README.md), [Wi-Fi protocol](WIFI_PROTOCOL.md), and [Setup](WIFI-GETTING-STARTED.md).
+
+# Historical records
+
 # Current record65 — Idle output wait scheduling
 
 Receiver 0.3.14 / Host 0.3.15 with Android Preview 0.3.31 at 60 Hz. Read `IDLE-OUTPUT-0.3.14.md`. Three physical 0.3.13 idle watchdog failures had stale actual completion, submission and readback ages. The 0.3.14 host reproduced the marker pattern under controlled managed worker starvation. The precise physical Windows trigger remains unproven. The writer now waits on a dedicated thread with direct cancellation, input and optional precise movement timer signaling. The existing freshness, 150 ms watchdog and Resume rules are preserved. No agents unless asked.
