@@ -815,6 +815,12 @@ sealed class TestPhone : IAsyncDisposable
             p._udp = new UdpClient(AddressFamily.InterNetwork); p._udp.Connect(IPAddress.Loopback, welcome.GetProperty("inputPort").GetInt32());
             p._tasks = [Task.Run(p.Control), Task.Run(p.Send), Task.Run(p.Feedback)]; return p;
         }
+        catch (EndOfStreamException error)
+        {
+            await p.DisposeAsync();
+            throw new EndOfStreamException($"Receiver closed the pairing exchange (reconnect={resume}, " +
+                $"persistent={persistent}, active={receiver.View.Connected}). {receiver.LastHandshakeFailure}", error);
+        }
         catch { await p.DisposeAsync(); throw; }
     }
     private async Task Control()

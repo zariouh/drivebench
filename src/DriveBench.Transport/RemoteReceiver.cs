@@ -87,6 +87,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private ReceiveWorker? _ingress;
     private readonly Queue<string> _receiveFaults = new();
     private long _faultNumber, _retiredSuspensions, _retiredRecoveries;
+    internal string? LastHandshakeFailure { get; private set; }
     public long ReceiveFaultNumber => Interlocked.Read(ref _faultNumber);
     public string ReceiveTimingReport
     {
@@ -522,6 +523,15 @@ public sealed class RemoteReceiver : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or InvalidDataException or JsonException or KeyNotFoundException or InvalidOperationException or TimeoutException or FormatException or CryptographicException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
             endReason = ex.GetType().Name;
+            if (session == null && !_stop.IsCancellationRequested)
+            {
+                string detail = ex is InvalidDataException ? $": {ex.Message}" : "";
+                lock (_gate)
+                {
+                    LastHandshakeFailure = $"Control stage {controlStage}: {endReason}{detail}";
+                    FreezeReceive(LastHandshakeFailure);
+                }
+            }
             bool intentional = _stop.IsCancellationRequested || session?.Stop.IsCancellationRequested == true;
             FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, session?.Id ?? 0, a: controlStage,
                 reason: ex switch
