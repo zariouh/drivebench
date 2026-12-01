@@ -88,6 +88,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private readonly Queue<string> _receiveFaults = new();
     private long _faultNumber, _retiredSuspensions, _retiredRecoveries;
     internal string? LastHandshakeFailure { get; private set; }
+    internal bool ControlClientsDrained => _slots.CurrentCount == 2;
     public long ReceiveFaultNumber => Interlocked.Read(ref _faultNumber);
     public string ReceiveTimingReport
     {
@@ -363,8 +364,20 @@ public sealed class RemoteReceiver : IAsyncDisposable
             while (!_stop.IsCancellationRequested)
             {
                 var client = await _listener!.AcceptTcpClientAsync(_stop.Token);
-                if (!_slots.Wait(0)) { client.Dispose(); continue; }
-                Task task = Task.Run(async () => { try { await Serve(client); } finally { client.Dispose(); _slots.Release(); } });
+                if (!_slots.Wait(0))
+                {
+                    client.Dispose();
+                    continue;
+                }
+                Task task = Task.Run(async () =>
+                {
+                    try { await Serve(client); }
+                    finally
+                    {
+                        try { client.Dispose(); }
+                        finally { _slots.Release(); }
+                    }
+                });
                 lock (_clients) { _clients.RemoveAll(t => t.IsCompleted); _clients.Add(task); }
                 await Task.Delay(100, _stop.Token); // cap unauthenticated TLS work, independently of UDP
             }
@@ -523,7 +536,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or InvalidDataException or JsonException or KeyNotFoundException or InvalidOperationException or TimeoutException or FormatException or CryptographicException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
             endReason = ex.GetType().Name;
-            if (session == null && !_stop.IsCancellationRequested)
+            if (controlStage <= 3 && !_stop.IsCancellationRequested)
             {
                 string detail = ex is InvalidDataException ? $": {ex.Message}" : "";
                 lock (_gate)

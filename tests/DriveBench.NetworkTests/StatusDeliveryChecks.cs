@@ -126,6 +126,7 @@ internal static partial class StatusDeliveryChecks
             await phone.Wait(() => !receiver.View.Armed && host.Output.Status.Report.IsNeutral, "Stop releases mailbox host");
             await phone.Close();
             await phone.Wait(() => !receiver.View.Connected && host.Bridge.CanArm, "new neutral epoch before next reconnect");
+            await TestPhone.WaitForReceiverControlWorkers(receiver);
         }
         Console.WriteLine($"PASS ten authenticated reconnects with blocked reverse status and requested-precise={precise}");
     }

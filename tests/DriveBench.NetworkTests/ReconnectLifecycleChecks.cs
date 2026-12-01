@@ -188,6 +188,7 @@ internal static class ReconnectLifecycleChecks
             }
             await phone.Close();
             await phone.Wait(() => !receiver.View.Connected && current.Report.IsNeutral, "prior TLS session retired");
+            await TestPhone.WaitForReceiverControlWorkers(receiver);
         }
         Check(overlaps == 8, "overlapping reconnect cases not exercised");
         Check(receiver.ReceiveTimingReport.Contains("Ignored interruption from non-current output") &&

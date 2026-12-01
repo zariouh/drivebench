@@ -919,6 +919,12 @@ sealed class TestPhone : IAsyncDisposable
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
         while (!condition()) { try { await Task.Delay(10, timeout.Token); } catch (OperationCanceledException) { throw new Exception("Timed out: " + name); } }
     }
+    internal static async Task WaitForReceiverControlWorkers(RemoteReceiver receiver)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!receiver.ControlClientsDrained)
+            await Task.Delay(10, timeout.Token);
+    }
     public async Task Close()
     {
         _stop.Cancel(); _tcp.Dispose(); _udp?.Dispose();

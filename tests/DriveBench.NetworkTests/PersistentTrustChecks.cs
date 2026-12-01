@@ -255,6 +255,7 @@ internal static class PersistentTrustChecks
         }
         catch (EndOfStreamException) { }
         Check(!server.View.Connected, "invalid, stale or revoked proof creates no session");
+        await TestPhone.WaitForReceiverControlWorkers(server);
         return proof;
     }
 
