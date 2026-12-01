@@ -35,7 +35,16 @@ jobs:
       - name: Verify pairing trust, renewal, and expiry
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --persistent-trust
       - name: Verify completed Host status delivery
-        run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --status-delivery
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'drivebench-status-delivery.log'
+          dotnet run --project tests/DriveBench.NetworkTests -c Release -- --status-delivery 2>&1 | Tee-Object -FilePath $log
+          $exit = $LASTEXITCODE
+          if ($exit -ne 0) {
+            $failure = (Get-Content $log | Select-String 'Unhandled exception|error [A-Z]+[0-9]+:' | Select-Object -Last 1).Line
+            Write-Output "::error::Host status delivery exited $exit. $failure"
+            exit $exit
+          }
       - name: Verify Host retirement and reconnect
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --reconnect-lifecycle
       - name: TCP TLS UDP and separate-host checks
