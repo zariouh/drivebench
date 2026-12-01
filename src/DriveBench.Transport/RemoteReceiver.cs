@@ -75,7 +75,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _slots = new(2);
     private X509Certificate2 _certificate;
-    private long _identityGeneration;
+    private readonly Dictionary<X509Certificate2, int> _certificateUsers = new(ReferenceEqualityComparer.Instance);
     private readonly TrustedDeviceStore? _trust;
     private readonly AdmissionTrace? _admissionTrace;
     private readonly Func<CancellationToken, Task>? _beforeFeedbackSend;
@@ -155,11 +155,10 @@ public sealed class RemoteReceiver : IAsyncDisposable
             var replacement = _trust.RenewIdentity();
             var previous = _certificate;
             _certificate = replacement;
-            _identityGeneration++;
             _credential = _bootstrap = null;
             _pairUntil = 0;
             _message = "Pairing identity renewed. Scan a new QR on each phone.";
-            previous.Dispose();
+            if (!_certificateUsers.ContainsKey(previous)) previous.Dispose();
             return true;
         }
     }
@@ -375,6 +374,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private async Task Serve(TcpClient client)
     {
         Session? session = null;
+        X509Certificate2? serverCertificate = null;
         string endReason = "retired";
         int controlStage = 1;
         FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, a: controlStage, reason: FlightReason.START);
@@ -382,19 +382,18 @@ public sealed class RemoteReceiver : IAsyncDisposable
         {
             client.NoDelay = true;
             var address = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
-            X509Certificate2 serverCertificate;
-            long identity;
             lock (_gate)
             {
                 if (_stop.IsCancellationRequested || IdentityHealth == ReceiverIdentityHealth.Expired) return;
-                serverCertificate = new X509Certificate2(_certificate);
-                identity = _identityGeneration;
+                // Schannel uses the Receiver's OS-backed key. Retain the original key until
+                // each TLS worker exits, including a pending exchange during renewal.
+                serverCertificate = _certificate;
+                _certificateUsers[serverCertificate] = _certificateUsers.GetValueOrDefault(serverCertificate) + 1;
             }
-            using var pinnedCertificate = serverCertificate;
             using var tls = new SslStream(client.GetStream(), false);
             using var auth = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token); auth.CancelAfter(TimeSpan.FromSeconds(30));
             await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
-            { ServerCertificate = pinnedCertificate, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13, ClientCertificateRequired = false }, auth.Token);
+            { ServerCertificate = serverCertificate, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13, ClientCertificateRequired = false }, auth.Token);
             controlStage = 2;
             FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, a: controlStage, reason: FlightReason.ACCEPTED);
             JsonElement hello = await ControlFraming.ReadAsync(tls, auth.Token);
@@ -431,7 +430,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             lock (_gate)
             {
                 auth.Token.ThrowIfCancellationRequested();
-                if (identity != _identityGeneration || IdentityHealth == ReceiverIdentityHealth.Expired)
+                if (!ReferenceEquals(serverCertificate, _certificate) || IdentityHealth == ReceiverIdentityHealth.Expired)
                     throw new InvalidDataException("Receiver pairing identity changed or expired");
                 if (_active != null)
                 {
@@ -538,6 +537,15 @@ public sealed class RemoteReceiver : IAsyncDisposable
         {
             lock (_gate)
             {
+                if (serverCertificate != null)
+                {
+                    if (_certificateUsers[serverCertificate] == 1)
+                    {
+                        _certificateUsers.Remove(serverCertificate);
+                        if (!ReferenceEquals(serverCertificate, _certificate)) serverCertificate.Dispose();
+                    }
+                    else _certificateUsers[serverCertificate]--;
+                }
                 if (session != null && ReferenceEquals(_active, session))
                 {
                     FreezeReceive("Phone control session ended (" + endReason + ")");

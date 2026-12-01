@@ -41,9 +41,10 @@ jobs:
             dotnet run --project tests/DriveBench.NetworkTests -c Release -- --$suite 2>&1 | Tee-Object -FilePath $log
             $code = $LASTEXITCODE
             if ($code -ne 0) {
-              $failure = (Get-Content $log | Select-String 'Unhandled exception|error [A-Z]+[0-9]+:' | Select-Object -Last 1).Line
+              $failure = ((Get-Content $log | Select-String 'Unhandled exception|error [A-Z]+[0-9]+:|^\s+at ' | Select-Object -First 9).Line -join ' ')
               $lastCheck = (Get-Content $log | Select-String '^PASS ' | Select-Object -Last 1).Line
-              Write-Output "::error::$suite exited $code. $failure $lastCheck"
+              Write-Output "::error::$suite exited $code. $failure"
+              if ($lastCheck) { Write-Output "::notice::$suite last completed check. $lastCheck" }
               $failed = $true
             }
           }
