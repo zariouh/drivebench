@@ -108,4 +108,6 @@
     <string name="connection_notification_connected">Receiver connected</string>
     <string name="connection_notification_disconnect">Disconnect</string>
     <string name="cockpit_game_button">Xbox Start/Menu button</string>
+    <string name="cockpit_game_button_needs_update">Xbox Start/Menu unavailable. Install the matching Windows Receiver.</string>
+    <string name="cockpit_game_button_waiting">Xbox Start/Menu unavailable while controls are preparing</string>
 </resources>

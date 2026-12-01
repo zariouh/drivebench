@@ -50,7 +50,7 @@ internal class HudTransitionRecorder(private val onTrigger: (Long) -> Unit = {})
     fun rendered(status: CockpitConnection, state: HudState, gyroReady: Boolean,
         foreground: Boolean, visible: Boolean, changed: Boolean, textChanged: Boolean = false) {
         val before = last
-        val safety = status.resumeBlock()
+        val safety = status.activationBlock()
         val block = if (!gyroReady && safety == ResumeBlock.NONE) ResumeBlock.GYRO_NOT_READY else safety
         val sameContext = before != null && before.status.session == status.session &&
             before.status.view.epoch == status.view.epoch && before.status.view.phase == status.view.phase &&

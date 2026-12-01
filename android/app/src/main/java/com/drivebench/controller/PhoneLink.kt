@@ -93,7 +93,8 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         val timing="Timing scope: current traffic session; pause history can include earlier sessions\n"+(current?.timing?.report(now()) ?: lastTiming)
         val session=current?.state
         val sessionDiagnostics=session?.let {
-            "PC fresh-input recoveries (current session): ${it.acceptedRecoveries}\n${it.neutralProofReport()}\n"
+            "PC fresh-input recoveries (current session): ${it.acceptedRecoveries}\n${it.neutralProofReport()}\n" +
+                "Control preparation: ${cockpitConnection().activationBlock()}\n"
         }.orEmpty()
         return (trace.report(BuildConfig.VERSION_NAME + " · " + BuildConfig.CANDIDATE_LABEL)+"\nPC receiver version: $pcVersion\nSource hold: ${SessionCoordinator.SOURCE_HOLD_US/1000} ms\nUDP transmission target: ${udpRate.hz} Hz\n"+sessionDiagnostics+contacts+"\n"+history+"\n"+timing).take(12_000) +
             "\n\n" + wifi.report() + "\n\n" + freshness.report()
@@ -154,7 +155,9 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         val at=now()
         val s=current ?: return CockpitConnection(connectionView,false,sampledAtUs=at)
         val connection=s.state.cockpitConnection(at,s.disconnectRequested,s.id)
-        return if(s.alive && current===s) connection else CockpitConnection(connectionView,false,sampledAtUs=at)
+        return if(s.alive && current===s)
+            connection.copy(inputBlock = snapshot.activationInputBlock(connection.sampledAtUs, connection.view.epoch))
+        else CockpitConnection(connectionView,false,sampledAtUs=at)
     }
     fun publish(value: PhoneSnapshot) {
         val run = latency.active
@@ -261,6 +264,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     internal fun canSendGameButton(): Boolean = current?.let {
         it.alive && it.buttonProtocol && !it.disconnectRequested && it.state.canTapGameButton()
     } == true
+    internal val supportsGameButton get() = current?.buttonProtocol == true
 
     internal fun tapGameButton(owner: Any): Boolean = synchronized(connectionGate) {
         val session = current ?: return@synchronized false
@@ -385,6 +389,10 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             stage(s,LinkStage.APPROVAL,if(s.info.resume) "Reconnecting to your PC…" else "Completing pairing with your PC…")
             step(s,ConnectionStep.PC_APPROVAL)
             var welcome=read(input)
+            if (welcome.optString("type") == "error" && welcome.optString("code") == "incompatible") {
+                end(s, "Update Android and the Windows Receiver from the same DriveBench release")
+                return
+            }
             if (persistent && s.info.resume) {
                 require(welcome.getString("type") == "challenge" && welcome.getInt("auth") == 2) {
                     "Saved trust was rejected · scan a fresh QR"
@@ -396,11 +404,15 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             step(s,ConnectionStep.SESSION_SETUP)
             s.buttonProtocol = welcome.optInt("gameButton", 0) == 2
             val expectedInputBytes = if (s.buttonProtocol) LanWire.BUTTON_INPUT_SIZE else LanWire.INPUT_SIZE
-            require(welcome.optInt("automaticControls") == 1) { "Install the matching Windows Receiver to activate controls automatically" }
-            require(welcome.getString("type")=="welcome" && welcome.getInt("v")==1 &&
-                welcome.getInt("inputBytes")==expectedInputBytes && welcome.getInt("statusBytes")==80 && welcome.getInt("inputHz")==60 && welcome.optInt("recovery")==4 && welcome.getLong("sourceHoldUs")==SessionCoordinator.SOURCE_HOLD_US &&
-                welcome.getLong("recoveryWindowUs")==SessionCoordinator.RECOVERY_WINDOW_US &&
-                welcome.getString("recoveryPolicy")==SessionCoordinator.RECOVERY_POLICY) { "Install the matching PC receiver with automatic recovery support" }
+            if (welcome.optString("type") != "welcome" || welcome.optInt("v") != 1 ||
+                welcome.optInt("automaticControls") != 1 || welcome.optInt("inputBytes") != expectedInputBytes ||
+                welcome.optInt("statusBytes") != 80 || welcome.optInt("inputHz") != 60 || welcome.optInt("recovery") != 4 ||
+                welcome.optLong("sourceHoldUs") != SessionCoordinator.SOURCE_HOLD_US ||
+                welcome.optLong("recoveryWindowUs") != SessionCoordinator.RECOVERY_WINDOW_US ||
+                welcome.optString("recoveryPolicy") != SessionCoordinator.RECOVERY_POLICY) {
+                end(s, "Update Android and the Windows Receiver from the same DriveBench release")
+                return
+            }
             s.trace.event(if (s.buttonProtocol) "Xbox Start/Menu negotiated (input v4)" else "Xbox Start/Menu unavailable (input v1)")
             s.id=welcome.getLong("session"); require(s.id>0)
             if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER) s.state.flightSession=s.id

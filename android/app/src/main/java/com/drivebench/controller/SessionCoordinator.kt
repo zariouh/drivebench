@@ -253,13 +253,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private fun activateWhenReady(snapshot: PhoneSnapshot, now: Long) {
         if (!interactive || disconnecting || view.phase != DrivePhase.PAUSED ||
             neutralAt <= activationAfter || snapshot.producedUs <= activationAfter ||
-            snapshot.recoveryEpoch != view.epoch ||
-            now - snapshot.producedUs !in 0..50_000 || snapshot.steeringUs <= 0 ||
-            now - snapshot.steeringUs !in 0..50_000 ||
-            (snapshot.disabledReason != DisabledReason.NONE && snapshot.disabledReason != DisabledReason.ENGINE_PAUSED) ||
-            (snapshot.gyro && (!snapshot.sensorReady || snapshot.sensorUs <= 0 ||
-                now - snapshot.sensorUs !in 0..50_000 || !snapshot.gyroPoseNeutral)) ||
-            snapshot.controls.steering != 0f || snapshot.controls.brake != 0f || snapshot.controls.throttle != 0f ||
+            snapshot.activationInputBlock(now, view.epoch) != ResumeBlock.NONE ||
             gameTap.current(now, view.epoch) != 0L ||
             !ConnectionPolicy.canArm(view, feedbackFresh(now, feedbackReceivedUs))) return
         gameTap.cancel()
@@ -269,7 +263,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         flight?.add(FlightKind.RESUME_REQUEST, now, flightSession, view.epoch, proofSequence,
             a=neutralAt, b=now-neutralAt, c=now-feedbackReceivedUs, d=command.id, reason=FlightReason.ACCEPTED)
         pauses.resume(); pauseReason=null; timing.beginArm(); pcRecovering=false
-        publish(view.copy(phase=DrivePhase.ARM_PENDING,releaseConfirmed=false,reason="Preparing controls · keep controls neutral"),
+        publish(view.copy(phase=DrivePhase.ARM_PENDING,releaseConfirmed=false,reason="Preparing controls · waiting for PC"),
             HudEvent.ARM, now, ResumeBlock.NONE)
     }
 

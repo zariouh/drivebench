@@ -8,6 +8,8 @@ val wifiLowLatency = providers.gradleProperty("drivebenchWifiLowLatency").map {
     it.toBoolean()
 }.orElse(true).get()
 val candidateLabel = if (flightRecorder) "Automatic controls · Full Recorder On" else "Automatic controls"
+val sourceRevision = providers.environmentVariable("GITHUB_SHA").orNull
+    ?.takeIf { it.matches(Regex("[0-9a-f]{40}")) }.orEmpty()
 
 android {
     namespace = "com.drivebench.controller"
@@ -16,8 +18,10 @@ android {
         applicationId = "com.drivebench.controller"
         minSdk = 26
         targetSdk = 35
-        versionCode = 55
-        versionName = "0.3.52"
+        versionCode = 56
+        versionName = "0.3.53"
+        testInstrumentationRunner = "com.drivebench.controller.ConnectionLifecycleSmoke"
+        buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")
         manifestPlaceholders["flightRecorderEnabled"] = flightRecorder.toString()
         buildConfigField("boolean", "FLIGHT_RECORDER", flightRecorder.toString())
         buildConfigField("boolean", "HUD_RECORDER", "false")

@@ -13,7 +13,7 @@ data class LinkView(val connected: Boolean = false, val armed: Boolean = false, 
 
 internal data class CockpitConnection(val view: LinkView, val feedbackFresh: Boolean, val disconnecting: Boolean = false,
     val session: Long = 0, val sampledAtUs: Long = 0, val evidence: ResumeEvidence = ResumeEvidence(),
-    val pauseReason: String? = null) {
+    val pauseReason: String? = null, val inputBlock: ResumeBlock = ResumeBlock.NONE) {
 }
 
 data class Ipv4Prefix(val address: String, val length: Int) {
@@ -79,10 +79,10 @@ object ConnectionPolicy {
             disconnecting -> "Releasing controls · disconnecting"
             view.phase == DrivePhase.RECOVERING -> "Recovering · output neutral"
             view.phase == DrivePhase.DRIVING -> view.reason
-            view.phase == DrivePhase.ARM_PENDING -> "Preparing controls · keep controls neutral"
+            view.phase == DrivePhase.ARM_PENDING -> "Preparing controls · waiting for PC"
             !view.sync || !view.ready || view.phase == DrivePhase.STOP_PENDING -> view.reason
             !feedbackFresh -> "Paired · waiting for the PC input channel"
-            else -> "Preparing controls · keep controls neutral"
+            else -> "Preparing controls"
         }
         return Presentation(badge(view, feedbackFresh && !disconnecting), message)
     }

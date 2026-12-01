@@ -74,20 +74,20 @@ class ResumePublicationTest {
             val status = state.cockpitConnection(at)
             val presentation = ConnectionPolicy.present(status.view, status.feedbackFresh)
             return hud.select(status.view, presentation, null,
-                false, true, true, false, at / 1000)!!.state
+                false, true, true, false, at / 1000, activationBlock = status.activationBlock())!!.state
         }
-        assertEquals(HudState.WAITING_NEUTRAL, notice(startUs + 150_000))
-        assertEquals(HudState.WAITING_NEUTRAL, notice(startUs + 150_001))
+        assertEquals(HudState.OTHER, notice(startUs + 150_000))
+        assertEquals(HudState.WAITING_PC, notice(startUs + 150_001))
         assertFalse(state.activateAt(startUs + 150_001))
-        assertEquals(HudState.WAITING_NEUTRAL, notice(startUs + 175_000))
+        assertEquals(HudState.WAITING_PC, notice(startUs + 175_000))
         state.ack(readyAck, startUs + 200_000)
         state.feedback(1, 0, startUs + 210_000) // Exactly 198 ms since receipt; duplicate echo.
-        assertEquals(HudState.WAITING_NEUTRAL, notice(startUs + 210_000))
+        assertEquals(HudState.WAITING_PC, notice(startUs + 210_000))
         assertFalse(state.activateAt(startUs + 210_000))
         assertEquals(LinkCommand(), state.command())
         assertTrue(state.neutralProofReport().startsWith("Paused neutral proof expirations: 1 "))
         state.echoNeutral(2, startUs + 215_000, startUs + 225_000)
-        assertEquals(HudState.WAITING_NEUTRAL, notice(startUs + 225_000))
+        assertEquals(HudState.OTHER, notice(startUs + 225_000))
         assertEquals(DrivePhase.PAUSED, state.view.phase)
         assertEquals(LinkCommand(), state.command())
         assertTrue(state.activateAt(startUs + 225_001))

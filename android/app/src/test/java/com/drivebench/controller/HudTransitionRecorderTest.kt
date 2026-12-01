@@ -25,7 +25,7 @@ class HudTransitionRecorderTest {
             val status = coordinator.cockpitConnection(at, session = coordinator.flightSession)
             val p = ConnectionPolicy.present(status.view, status.feedbackFresh)
             val notice = hud.select(status.view, p, status.pauseReason, false, true,
-                true, false, at / 1000, visible)
+                true, false, at / 1000, visible, status.activationBlock())
             recorder.rendered(status, notice?.state ?: HudState.HIDDEN, true,
                 foreground = true, visible = visible, changed = notice != lastVisual,
                 textChanged = notice?.text != lastVisual?.text)
@@ -51,7 +51,7 @@ class HudTransitionRecorderTest {
         val render = r.recorder.snapshot().filter { it.event == HudEvent.RENDER }
         assertEquals(5, render.size)
         val expiry = render[1]
-        assertFalse(expiry.textChanged)
+        assertTrue(expiry.textChanged)
         assertEquals(ResumeBlock.NEUTRAL_PROOF_EXPIRED, expiry.block)
         assertEquals(150_001L, expiry.status.evidence.proofAge(expiry.status.sampledAtUs))
         assertEquals(141_001L, expiry.status.evidence.feedbackAge(expiry.status.sampledAtUs))

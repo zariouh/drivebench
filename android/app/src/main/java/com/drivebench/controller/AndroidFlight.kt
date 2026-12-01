@@ -27,7 +27,7 @@ internal object AndroidFlight {
     private val anchorUs = now()
     private val anchorUtc = Instant.now().toString()
     private val archive by lazy { FlightArchive(recorder, BuildConfig.VERSION_NAME, UUID.randomUUID().toString(),
-        anchorUs, anchorUtc, Build.VERSION.SDK_INT, Process.myPid()) }
+        anchorUs, anchorUtc, Build.VERSION.SDK_INT, Process.myPid(), BuildConfig.SOURCE_REVISION) }
     private val worker = Executors.newSingleThreadScheduledExecutor { job ->
         Thread(job, "DriveBenchDiagnostics").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
     }
@@ -76,7 +76,7 @@ internal object AndroidFlight {
                         extra = if (BuildConfig.HUD_RECORDER && includeHistory) ::writeHud else null)
                 } else ZipOutputStream(it).use { zip ->
                     zip.putNextEntry(ZipEntry("manifest.json"))
-                    zip.write("""{"schema":1,"component":"android-hud","build":"${BuildConfig.VERSION_NAME}","clock":"android-elapsed-realtime-us","anchor_us":$anchorUs,"anchor_utc":"$anchorUtc"}""".toByteArray(Charsets.UTF_8))
+                    zip.write("""{"schema":1,"component":"android-hud","build":"${BuildConfig.VERSION_NAME}"${sourceRevisionField(BuildConfig.SOURCE_REVISION)},"clock":"android-elapsed-realtime-us","anchor_us":$anchorUs,"anchor_utc":"$anchorUtc"}""".toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
                     writeHud(zip)
                 }

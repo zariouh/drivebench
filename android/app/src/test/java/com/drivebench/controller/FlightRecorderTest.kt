@@ -104,9 +104,16 @@ class FlightRecorderTest {
         assertFalse(zip.values.any { it.contains("private-sentinel-token") })
     }
 
-    private fun archive(flight: FlightRecorder): Map<String,String> {
+    @Test fun archiveIncludesSourceRevisionOnlyWhenAvailable() {
+        val flight = FlightRecorder()
+        val revision = "0123456789abcdef0123456789abcdef01234567"
+        assertTrue(archive(flight, revision).getValue("manifest.json").contains("\"source_revision\":\"$revision\""))
+        assertFalse(archive(flight).getValue("manifest.json").contains("source_revision"))
+    }
+
+    private fun archive(flight: FlightRecorder, revision: String = ""): Map<String,String> {
         val bytes = ByteArrayOutputStream()
-        FlightArchive(flight,"test","test",1,"2026-11-11T00:00:00Z",35,1).write(bytes,flight.events.capacity)
+        FlightArchive(flight,"test","test",1,"2026-11-11T00:00:00Z",35,1,revision).write(bytes,flight.events.capacity)
         val entries = mutableMapOf<String,String>()
         ZipInputStream(ByteArrayInputStream(bytes.toByteArray())).use { zip ->
             while (true) {

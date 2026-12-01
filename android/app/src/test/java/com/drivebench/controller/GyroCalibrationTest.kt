@@ -66,11 +66,11 @@ class GyroCalibrationTest {
             val at = base + i*period
             return g.sample(RotationSample(twist(degrees), at), at)
         }
-        assertEquals(-target * .4727f, feed(angle, 1), .001f)
+        assertEquals(-target * .5507f, feed(angle, 1), .001f)
         repeat(28_798) { feed(angle, it + 2) }
         val held = feed(angle, 28_800)
         assertEquals(-target, held, .000001f)
-        assertTrue(feed(-angle, 28_801) < 0f)
+        assertTrue(feed(-angle, 28_801) > 0f)
         assertTrue(feed(-angle, 28_802) > 0f)
         repeat(12) { feed(0.0, 28_803 + it) }
         assertEquals(0f, feed(0.0, 28_815), .0001f)
@@ -81,13 +81,53 @@ class GyroCalibrationTest {
 
     private fun scale(angle: Double) = ((angle - 1.2) / (30.0 - 1.2)).toFloat()
 
+    @Test fun twentyMillisecondFilterMatchesStepReversalReturnAndIrregularDelivery() {
+        val gyro = GyroSteering()
+        assertTrue(gyro.center(RotationSample(twist(0.0), base), base))
+        var at = base
+        var before = 0.0
+        var after = 0.0
+        val sequence = listOf(14.0 to 16L, 14.0 to 11L, 14.0 to 23L, -14.0 to 9L,
+            -14.0 to 17L, 0.0 to 23L, 0.0 to 39L, .8 to 12L, -.8 to 17L, .8 to 21L)
+        for ((angle, interval) in sequence) {
+            at += interval * 1_000_000
+            val target = -kotlin.math.sign(angle) * scale(kotlin.math.abs(angle)).coerceAtLeast(0f)
+            before += (target - before) * (1 - kotlin.math.exp(-interval / 25.0))
+            after += (target - after) * (1 - kotlin.math.exp(-interval / 20.0))
+            val actual = gyro.sample(RotationSample(twist(angle), at), at)
+            assertEquals(after, actual.toDouble(), .000001)
+        }
+        assertTrue(kotlin.math.abs(after) < kotlin.math.abs(before))
+        gyro.clearMotion()
+        repeat(30) { i ->
+            at += (10 + i % 11) * 1_000_000
+            assertEquals(0f, gyro.sample(RotationSample(twist(if (i % 2 == 0) .8 else -.8), at), at), 0f)
+            assertTrue(gyro.measuredNeutral)
+        }
+    }
+
+    @Test fun smallFluctuationsOutsideTheDeadZoneAreStillAttenuated() {
+        val gyro = GyroSteering()
+        assertTrue(gyro.center(RotationSample(twist(0.0), base), base))
+        var positive = 0f
+        var negative = 0f
+        repeat(80) { i ->
+            val now = base + i * period
+            val value = gyro.sample(RotationSample(twist(if (i % 2 == 0) 14.2 else 13.8), now), now)
+            if (i % 2 == 0) positive = value else negative = value
+        }
+        val peakToPeak = kotlin.math.abs(positive - negative)
+        val unfiltered = scale(14.2) - scale(13.8)
+        assertEquals(.394, (peakToPeak / unfiltered).toDouble(), .002)
+    }
+
     @Test fun suppressedOutputCannotProveNeutralDuringInitialActivationOrForegroundReturn() {
         val gyro = GyroSteering()
         assertTrue(gyro.center(RotationSample(twist(0.0), base), base))
         val engine = ControlEngine().apply { setMode(DrivingMode.GYRO) }
         val state = SessionCoordinator(PauseHistory())
-        fun ack(us: Long, epoch: Long, armed: Boolean = false, recovering: Boolean = false) =
-            state.ack(ControlAck(armed, true, true, epoch, state.command().id, "PC", true, recovering), us)
+        fun ack(us: Long, epoch: Long, armed: Boolean = false, recovering: Boolean = false, recoveries: Long = 0) =
+            state.ack(ControlAck(armed, true, true, epoch, state.command().id, "PC", true, recovering, recoveries), us)
         var sequence = 0L
         fun plan(us: Long, angle: Double, echo: Boolean = false, sensorUs: Long = us): SendPlan {
             engine.gyroSteering = gyro.sample(RotationSample(twist(angle), sensorUs * 1000), us * 1000)
@@ -113,9 +153,9 @@ class GyroCalibrationTest {
         plan(1_100_000, 18.0)
         ack(1_110_000, 3, recovering = true)
         assertTrue(plan(1_120_000, 18.0).armed)
+        ack(1_121_000, 3, armed = true, recoveries = 1)
         state.setInteractive(false, 1_130_000)
-        state.release(PauseCause.CENTER_CHANGED, 1_130_000)
-        ack(1_131_000, 4)
+        ack(1_131_000, 4, recoveries = 1)
         gyro.clearMotion()
         state.setInteractive(true, 1_140_000)
         plan(1_150_000, 18.0, echo = true)

@@ -1,0 +1,106 @@
+package com.drivebench.controller
+
+import android.app.Activity
+import android.app.ActivityManager
+import android.app.Instrumentation
+import android.content.Intent
+import android.os.Bundle
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+
+/** Run on a test device using a fresh QR from a reachable Receiver with ready output. */
+class ConnectionLifecycleSmoke : Instrumentation() {
+    private lateinit var args: Bundle
+
+    override fun onCreate(arguments: Bundle) {
+        super.onCreate(arguments)
+        args = arguments
+        start()
+    }
+
+    override fun onStart() {
+        try {
+            exercise(checkNotNull(args.getString("pairing")) { "Supply a fresh pairing URI for the test Receiver" })
+            finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\nPASS DriveBench runtime connection lifecycle\n") })
+        } catch (failure: Exception) {
+            finish(Activity.RESULT_CANCELED, Bundle().apply {
+                putString("stream", "\nFAIL DriveBench runtime connection lifecycle: ${failure.javaClass.simpleName}: ${failure.message}\n")
+            })
+        }
+    }
+
+    private fun exercise(pairing: String) {
+        if (Build.VERSION.SDK_INT >= 33)
+            shell("pm grant ${targetContext.packageName} android.permission.POST_NOTIFICATIONS")
+        val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        var cockpit = startActivitySync(intent) as MainActivity
+        val link = PhoneConnection.link(targetContext)
+        check(!link.connectionActive) { "Start with DriveBench disconnected" }
+        runOnMainSync { cockpit.pair(pairing) }
+        await("Automatic first-pairing activation") { link.view.phase == DrivePhase.DRIVING && serviceRunning() }
+        val session = link.diagnosticSession
+        val hadFrameworkLock = link.connectionReport().lineSequence().lastOrNull { "held=" in it }?.endsWith("held=true") == true
+
+        shell("input keyevent KEYCODE_HOME")
+        await("Home releases controls without disconnecting") { sameReleasedConnection(link, session) }
+        shell("am start --activity-reorder-to-front -n ${targetContext.packageName}/${MainActivity::class.java.name}")
+        await("Home return activates automatically") { link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING }
+
+        val recreated = addMonitor(MainActivity::class.java.name, null, false)
+        runOnMainSync { cockpit.recreate() }
+        cockpit = checkNotNull(waitForMonitorWithTimeout(recreated, 10_000) as? MainActivity) { "Activity recreation timed out" }
+        await("Recreation preserves session and service") {
+            link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING && serviceRunning()
+        }
+
+        shell("input keyevent KEYCODE_SLEEP")
+        try {
+            await("Screen-off releases controls without disconnecting") { sameReleasedConnection(link, session) }
+        } finally {
+            shell("input keyevent KEYCODE_WAKEUP")
+            shell("wm dismiss-keyguard")
+        }
+        await("Screen-on activates automatically") { link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING }
+
+        runOnMainSync { cockpit.finishAndRemoveTask() }
+        await("Task removal stops the service and transport") { !link.connectionActive && !serviceRunning() }
+        check(link.canReconnect) { "Task removal lost saved pairing" }
+        if (hadFrameworkLock) check(link.connectionReport().lineSequence().any {
+            "released (" in it && it.endsWith("held=false")
+        }) { "Task removal did not release the framework Wi-Fi request" }
+
+        cockpit = startActivitySync(intent) as MainActivity
+        waitForIdleSync()
+        check(link.view.offlinePractice && !link.connectionActive && link.canReconnect) {
+            "Reopened cockpit must be disconnected with pairing still available"
+        }
+        runOnMainSync { cockpit.reconnectSavedPc() }
+        await("Saved PC reconnect activates a new session automatically") {
+            link.diagnosticSession != session && link.view.phase == DrivePhase.DRIVING && serviceRunning()
+        }
+        runOnMainSync { cockpit.finishAndRemoveTask() }
+        await("Second task removal retires the service and transport") { !link.connectionActive && !serviceRunning() }
+    }
+
+    @Suppress("DEPRECATION") // Android exposes the calling app's own services on API 26+.
+    private fun serviceRunning() =
+        targetContext.getSystemService(ActivityManager::class.java).getRunningServices(Int.MAX_VALUE)
+            .any { it.service.className == PhoneConnectionService::class.java.name && it.foreground }
+
+    private fun sameReleasedConnection(link: PhoneLink, session: Long) =
+        link.diagnosticSession == session && link.view.phase == DrivePhase.PAUSED && link.view.releaseConfirmed && serviceRunning()
+
+    private fun shell(command: String) {
+        ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+    }
+
+    private fun await(label: String, done: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (done()) return
+            SystemClock.sleep(50)
+        }
+        error("$label timed out")
+    }
+}

@@ -7,7 +7,7 @@ import java.util.zip.ZipOutputStream
 
 internal class FlightArchive(private val flight: FlightRecorder, private val build: String,
     private val run: String, private val anchorUs: Long, private val anchorUtc: String,
-    private val sdk: Int, private val pid: Int) {
+    private val sdk: Int, private val pid: Int, private val sourceRevision: String = "") {
 
     fun write(destination: OutputStream, limit: Int, previous: File? = null, incident: File? = null,
               extra: ((ZipOutputStream) -> Unit)? = null) {
@@ -15,7 +15,7 @@ internal class FlightArchive(private val flight: FlightRecorder, private val bui
         val incidents = flight.incidents.snapshot(256)
         ZipOutputStream(destination).use { zip ->
             zip.setLevel(1)
-            text(zip, "manifest.json", """{"schema":1,"component":"android","build":"$build","run":"$run","pid":$pid,"clock":"android-elapsed-realtime-us","anchor_us":$anchorUs,"anchor_utc":"$anchorUtc","sdk":$sdk,"logical_cpus":${Runtime.getRuntime().availableProcessors()},"detail":"bounded local events","detailed":true,"history_capacity":${flight.events.capacity}}""")
+            text(zip, "manifest.json", """{"schema":1,"component":"android","build":"$build"${sourceRevisionField(sourceRevision)},"run":"$run","pid":$pid,"clock":"android-elapsed-realtime-us","anchor_us":$anchorUs,"anchor_utc":"$anchorUtc","sdk":$sdk,"logical_cpus":${Runtime.getRuntime().availableProcessors()},"detail":"bounded local events","detailed":true,"history_capacity":${flight.events.capacity}}""")
             text(zip, "summary.txt", "DriveBench Android $build\n${events.rows} recent events, ${flight.incidentCount.get()} incident observations.\nOrder is reservation order. Time is monotonic and local. No payloads, endpoints or secrets.")
             val counts = flight.counts().joinToString(",") {
                 """{"kind":"${it.kind}","reason":"${it.reason}","count":${it.count},"first_us":${it.firstUs},"last_us":${it.lastUs}}"""
@@ -76,3 +76,6 @@ internal class FlightArchive(private val flight: FlightRecorder, private val bui
         }
     }
 }
+
+internal fun sourceRevisionField(revision: String): String =
+    if (revision.matches(Regex("[0-9a-f]{40}"))) ""","source_revision":"$revision"""" else ""

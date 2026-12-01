@@ -29,7 +29,8 @@ internal class CockpitHud {
     fun select(
         connection: LinkView, presentation: ConnectionPolicy.Presentation,
         pauseReason: String?, gyroMode: Boolean, sensorAvailable: Boolean, calibrated: Boolean,
-        throttleNeedsNeutral: Boolean, nowMs: Long, cockpitVisible: Boolean = true
+        throttleNeedsNeutral: Boolean, nowMs: Long, cockpitVisible: Boolean = true,
+        activationBlock: ResumeBlock
     ): CockpitNotice? {
         val gyroAvailable = gyroMode && sensorAvailable
         if (!gyroAvailable || !calibrated) centeredUntilMs = 0
@@ -53,9 +54,9 @@ internal class CockpitHud {
             !connection.connected && !connection.offlinePractice ->
                 CockpitNotice(presentation.message)
             connection.connected && connection.phase == DrivePhase.ARM_PENDING ->
-                CockpitNotice("Arming · Keep controls neutral")
+                CockpitNotice("Preparing controls · waiting for PC")
             connection.connected && connection.phase != DrivePhase.DRIVING ->
-                pauseNotice(connection, pauseReason, gyroAvailable && !calibrated)
+                pauseNotice(pauseReason, gyroAvailable && !calibrated, activationBlock)
             nowMs < pairingErrorUntilMs ->
                 CockpitNotice("Invalid pairing text · Try again", warning = true)
             gyroAvailable && !calibrated ->
@@ -83,27 +84,32 @@ internal class CockpitHud {
     }
 
     private fun pauseNotice(
-        connection: LinkView, reason: String?, needsCenter: Boolean
+        reason: String?, needsCenter: Boolean, block: ResumeBlock
     ): CockpitNotice {
-        val state = when {
-            needsCenter -> HudState.NEEDS_CENTER
-            !connection.releaseConfirmed || !connection.sync || !connection.ready -> HudState.WAITING_PC
-            else -> HudState.WAITING_NEUTRAL
-        }
-        val next = when (state) {
-            HudState.NEEDS_CENTER -> "Tap the center icon"
-            HudState.WAITING_PC -> "Waiting for PC"
-            else -> "Keep controls neutral"
+        val (next, state) = when {
+            needsCenter || block == ResumeBlock.GYRO_NOT_READY -> "Tap the center icon" to HudState.NEEDS_CENTER
+            else -> when (block) {
+                ResumeBlock.STOP_ACK_PENDING -> "Waiting for PC to release controls" to HudState.WAITING_PC
+                ResumeBlock.HOST_NOT_READY -> "Waiting for PC controller output" to HudState.WAITING_PC
+                ResumeBlock.CLOCK_UNSYNCED -> "Synchronizing with PC" to HudState.WAITING_PC
+                ResumeBlock.FEEDBACK_MISSING, ResumeBlock.FEEDBACK_EXPIRED ->
+                    "Waiting for PC input feedback" to HudState.WAITING_PC
+                ResumeBlock.NO_ELIGIBLE_NEUTRAL_ECHO, ResumeBlock.EPOCH_MISMATCH, ResumeBlock.NEUTRAL_PROOF_EXPIRED ->
+                    "Waiting for PC to confirm neutral input" to HudState.WAITING_PC
+                ResumeBlock.GYRO_SAMPLE_STALE -> "Waiting for a fresh motion sample" to HudState.OTHER
+                ResumeBlock.INPUT_NOT_NEUTRAL -> "Keep controls neutral" to HudState.WAITING_NEUTRAL
+                ResumeBlock.DISCONNECTING -> "Disconnecting" to HudState.OTHER
+                else -> "Preparing controls" to HudState.OTHER
+            }
         }
         // Diagnostic timing and receiver suffixes stay in the existing reports.
-        val cause = (reason ?: connection.reason.takeIf { !connection.sync || !connection.ready })
+        val cause = reason
             ?.removePrefix("PC: ")?.substringBefore(';')
             ?.substringBefore(" (")?.substringBefore(" — ")?.substringBefore(" · ")
             ?.trim()?.takeIf { it.isNotEmpty() }
-        val shortCause = cause ?: "Preparing controls"
         val warning = reason != null && (reason.startsWith("PC: ") ||
             safetyPauses.any { reason.startsWith(it.message) })
-        return CockpitNotice("$shortCause · $next", warning, state)
+        return CockpitNotice(if (cause == null || cause == next) next else "$cause · $next", warning, state)
     }
 
     private companion object {

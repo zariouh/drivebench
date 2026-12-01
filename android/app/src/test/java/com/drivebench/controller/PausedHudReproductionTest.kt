@@ -24,7 +24,7 @@ class PausedHudReproductionTest {
         fun show(): Pair<HudState, Boolean> {
             val s = link.cockpitConnection(now)
             val p = present(s.view, s.feedbackFresh, s.disconnecting)
-            return hud.select(s.view, p, null, false, false, false, false, now / 1000)!!.state to (s.resumeBlock() == ResumeBlock.NONE)
+            return hud.select(s.view, p, null, false, false, false, false, now / 1000, activationBlock = s.activationBlock())!!.state to (s.resumeBlock() == ResumeBlock.NONE)
         }
         fun assertShown(state: HudState, enabled: Boolean = false) = assertEquals(state to enabled, show())
     }
@@ -33,16 +33,16 @@ class PausedHudReproductionTest {
         for (ms in listOf(40L, 50L, 60L, 80L, 95L, 99L, 100L, 101L, 120L, 140L, 150L, 151L, 160L, 200L)) {
             val rig = Rig()
             rig.send(1); rig.feedback(1)
-            rig.assertShown(HudState.WAITING_NEUTRAL, true)
+            rig.assertShown(HudState.OTHER, true)
             rig.now = start + ms * 1000
-            if (ms <= 150) rig.assertShown(HudState.WAITING_NEUTRAL, true)
+            if (ms <= 150) rig.assertShown(HudState.OTHER, true)
             else {
-                rig.assertShown(HudState.WAITING_NEUTRAL)
+                rig.assertShown(HudState.WAITING_PC)
                 assertFalse(rig.link.activateAt(rig.now, epoch = 1))
             }
             rig.send(3)
             rig.feedback(3)
-            rig.assertShown(HudState.WAITING_NEUTRAL, true)
+            rig.assertShown(HudState.OTHER, true)
         }
     }
 
@@ -53,13 +53,13 @@ class PausedHudReproductionTest {
             rig.now = start - 9_000 + age
             assertTrue(rig.link.cockpitConnection(rig.now).feedbackFresh)
             val allowed = age <= 150_000
-            rig.assertShown(if (allowed) HudState.WAITING_NEUTRAL else HudState.WAITING_NEUTRAL, allowed)
+            rig.assertShown(if (allowed) HudState.OTHER else HudState.WAITING_PC, allowed)
             assertEquals(allowed, rig.link.activateAt(rig.now, epoch = 1))
             if (!allowed) {
                 assertEquals(LinkCommand(), rig.link.command())
                 rig.now = start + 145_000
                 rig.send(4, rig.now - 9_000); rig.feedback(4)
-                rig.assertShown(HudState.WAITING_NEUTRAL, true)
+                rig.assertShown(HudState.OTHER, true)
             }
         }
     }
@@ -99,40 +99,40 @@ class PausedHudReproductionTest {
         rig.send(2)
         rig.feedback(2)
         rig.now += 150_000
-        rig.assertShown(HudState.WAITING_NEUTRAL, true)
+        rig.assertShown(HudState.OTHER, true)
         rig.now++
-        rig.assertShown(HudState.WAITING_NEUTRAL)
+        rig.assertShown(HudState.WAITING_PC)
         rig.feedback(2) // New authenticated feedback packet, same input echo.
-        rig.assertShown(HudState.WAITING_NEUTRAL)
+        rig.assertShown(HudState.WAITING_PC)
         rig.feedback(1) // New authenticated feedback packet, older echo.
-        rig.assertShown(HudState.WAITING_NEUTRAL)
+        rig.assertShown(HudState.WAITING_PC)
         rig.send(3, start)
         rig.feedback(3) // Authenticated but original input is stale.
-        rig.assertShown(HudState.WAITING_NEUTRAL)
+        rig.assertShown(HudState.WAITING_PC)
         rig.send(4)
         rig.feedback(4, flags = 1) // PC still reports armed.
         rig.send(5)
         rig.feedback(5, flags = 32) // Receiver rejected this input.
-        rig.assertShown(HudState.WAITING_NEUTRAL)
+        rig.assertShown(HudState.WAITING_PC)
         rig.send(7) // Missing/coalesced status packets do not force stepwise proof renewal.
         rig.feedback(7)
-        rig.assertShown(HudState.WAITING_NEUTRAL, true)
+        rig.assertShown(HudState.OTHER, true)
         assertEquals("none", rig.link.command().name)
     }
 
     @Test fun controlAckDoesNotRenewProofAndEpochChangeCannotReuseIt() {
         val rig = Rig()
         rig.send(1, start - 1_000); rig.feedback(1)
-        rig.assertShown(HudState.WAITING_NEUTRAL, true)
+        rig.assertShown(HudState.OTHER, true)
         repeat(149) {
             rig.now += 1000
             rig.ack()
-            rig.assertShown(HudState.WAITING_NEUTRAL, true)
+            rig.assertShown(HudState.OTHER, true)
         }
         rig.now++
         rig.ack()
         assertTrue(rig.link.cockpitConnection(rig.now).feedbackFresh)
-        rig.assertShown(HudState.WAITING_NEUTRAL)
+        rig.assertShown(HudState.WAITING_PC)
         rig.ack(epoch = 2)
         assertNotNull(rig.link.terminalFailure())
         assertFalse(rig.link.activateAt(rig.now + 1))

@@ -41,7 +41,7 @@ class CockpitGuidanceTest {
         val cause = PauseCause.SETTINGS.message
         val releasing = stopped.copy(phase = DrivePhase.STOP_PENDING, releaseConfirmed = false)
         hud.centered(10)
-        assertEquals("Control settings opened · Waiting for PC",
+        assertEquals("Control settings opened · Waiting for PC to release controls",
             notice(releasing, reason = cause, gyro = true, calibrated = true, now = 11)?.text)
         assertEquals("Control settings opened · Tap the center icon",
             notice(stopped, reason = cause, gyro = true)?.text)
@@ -49,13 +49,16 @@ class CockpitGuidanceTest {
             notice(stopped, reason = cause, gyro = true, calibrated = true, now = 1_600)?.text)
     }
 
-    @Test fun activationShowsNeutralRequirementUntilAcknowledged() {
+    @Test fun activationDistinguishesNetworkPrerequisitesFromPhysicalNeutral() {
         val cause = PauseCause.MODE_CHANGED.message
-        assertEquals("Steering mode changed · Keep controls neutral",
+        assertEquals("Steering mode changed · Waiting for PC to confirm neutral input",
             notice(stopped.copy(neutralConfirmed = false), reason = cause)?.text)
         assertEquals("Steering mode changed · Keep controls neutral", notice(stopped, reason = cause)?.text)
-        assertEquals("Arming · Keep controls neutral",
+        assertEquals("Preparing controls · waiting for PC",
             notice(stopped.copy(phase = DrivePhase.ARM_PENDING), reason = cause)?.text)
+        assertEquals("Waiting for PC input feedback", notice(stopped, feedbackFresh = false)?.text)
+        assertEquals("Waiting for PC controller output", notice(stopped.copy(ready = false))?.text)
+        assertEquals("Synchronizing with PC", notice(stopped.copy(ready = false, sync = false))?.text)
         assertNull(notice(driving, reason = cause))
     }
 
@@ -116,5 +119,6 @@ class CockpitGuidanceTest {
         needsNeutral: Boolean = false, now: Long = 0, feedbackFresh: Boolean = true,
         visible: Boolean = true
     ) = hud.select(view, ConnectionPolicy.present(view, feedbackFresh),
-        reason, gyro, sensor, calibrated, needsNeutral, now, visible)
+        reason, gyro, sensor, calibrated, needsNeutral, now, visible,
+        CockpitConnection(view, feedbackFresh, inputBlock = ResumeBlock.INPUT_NOT_NEUTRAL).activationBlock())
 }

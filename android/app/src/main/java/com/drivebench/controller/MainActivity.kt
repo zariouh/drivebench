@@ -384,6 +384,13 @@ class MainActivity : Activity() {
         pauseButton.visibility = if (connection.connected) View.VISIBLE else View.GONE
         pauseButton.isEnabled = enabled
         pauseButton.alpha = if (enabled) 1f else .45f
+        val label = when {
+            connection.connected && !link.supportsGameButton -> R.string.cockpit_game_button_needs_update
+            !enabled -> R.string.cockpit_game_button_waiting
+            else -> R.string.cockpit_game_button
+        }
+        val description = getString(label)
+        if (pauseButton.contentDescription != description) pauseButton.setHeaderActionLabel(label)
     }
 
     private fun connectionBadgeLabel(badge: Badge) = getString(when (badge) {
@@ -447,7 +454,6 @@ class MainActivity : Activity() {
         connectionHub?.update(connection)
         val badgeChanged = connectionButton.tag != presentation.badge
         showConnectionBadge(presentation.badge)
-        refreshPanelConnection?.invoke(connection, presentation.badge)
         val gyroMode = engine.mode == DrivingMode.GYRO
         val sensorAvailable = sensor != null
         val centerVisibility = if (gyroMode && sensorAvailable) View.VISIBLE else View.GONE
@@ -462,8 +468,9 @@ class MainActivity : Activity() {
         val visible = controlCenter == null && connectionHub == null
         val notice = cockpitHud.select(connection, presentation, status.pauseReason,
             gyroMode, sensorAvailable, gyro.calibrated, engine.throttleNeedsNeutral(),
-            SystemClock.uptimeMillis(), cockpitVisible = visible)
+            SystemClock.uptimeMillis(), cockpitVisible = visible, activationBlock = status.activationBlock())
         val text = notice?.text.orEmpty()
+        refreshPanelConnection?.invoke(connection.copy(reason = notice?.text ?: presentation.message), presentation.badge)
         val textChanged = hudMessage.text != text
         if (textChanged) hudMessage.text = text
         val ink = if (notice?.warning == true) Color.rgb(243,196,128) else Color.rgb(239,246,252)
@@ -529,7 +536,7 @@ class MainActivity : Activity() {
     private fun runConnectionAction(action: ConnectionMenuAction) {
         val connection = link.view
         when (action) {
-            ConnectionMenuAction.RECONNECT -> beginConnection { reconnect() }
+            ConnectionMenuAction.RECONNECT -> reconnectSavedPc()
             ConnectionMenuAction.ADDRESS -> {
                 if (!connection.offlinePractice || !link.canReconnect) return
                 val field = EditText(this).apply {
@@ -600,7 +607,9 @@ class MainActivity : Activity() {
             panel.showReport(getString(title), report, ::copyReport, export)
         }
     }
-    private fun pair(text: String) {
+    internal fun reconnectSavedPc() = beginConnection { reconnect() }
+
+    internal fun pair(text: String) {
         try {
             val info = PairInfo.parse(text)
             beginConnection { connect(info) }

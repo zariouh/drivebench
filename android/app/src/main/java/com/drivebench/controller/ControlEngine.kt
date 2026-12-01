@@ -157,6 +157,9 @@ data class RotationSample(val rotation: Quaternion, val timestamp: Long) {
     }
 }
 class GyroSteering {
+    private companion object {
+        const val SMOOTHING_SECONDS = 0.020
+    }
     var fullTurnDegrees = 30.0
         set(value) { field = if(value.isFinite()) value.coerceIn(15.0,60.0) else 30.0 }
     var inverted = false
@@ -195,7 +198,7 @@ class GyroSteering {
         val target = direction * sign(twist) * normalized
         val dt = if (lastFrame == 0L) .016 else ((now-lastFrame)/1e9).coerceIn(.001, .05)
         lastFrame = now
-        filtered += (target-filtered) * (1-exp(-dt/.025))
+        filtered += (target-filtered) * (1-exp(-dt / SMOOTHING_SECONDS))
         return filtered.toFloat()
     }
 }
