@@ -19,7 +19,7 @@ public sealed class TrustedDeviceStore : IDisposable
     private readonly string _path;
     private readonly Func<byte[], byte[]> _protect;
     private readonly FileStream _lease;
-    private readonly Saved _saved;
+    private Saved _saved;
     private readonly List<Device> _devices;
 
     public static TrustedDeviceStore OpenUserStore()
@@ -31,7 +31,8 @@ public sealed class TrustedDeviceStore : IDisposable
             data => UserProtection.Transform(data, protect: false));
     }
 
-    internal TrustedDeviceStore(string directory, Func<byte[], byte[]> protect, Func<byte[], byte[]> unprotect)
+    internal TrustedDeviceStore(string directory, Func<byte[], byte[]> protect, Func<byte[], byte[]> unprotect,
+        DateTimeOffset? issuedAt = null)
     {
         Directory.CreateDirectory(directory);
         _path = Path.Combine(directory, "trusted-devices.bin");
@@ -54,7 +55,7 @@ public sealed class TrustedDeviceStore : IDisposable
             }
             else
             {
-                _saved = new(2, NewCertificate(), []);
+                _saved = new(2, NewCertificate(issuedAt ?? DateTimeOffset.UtcNow), []);
             }
             _devices = [.. _saved.Devices];
             using var certificate = LoadCertificate();
@@ -69,8 +70,31 @@ public sealed class TrustedDeviceStore : IDisposable
         }
     }
 
-    internal X509Certificate2 LoadCertificate() => X509CertificateLoader.LoadPkcs12(_saved.Certificate, null,
+    internal X509Certificate2 LoadCertificate() => LoadCertificate(_saved.Certificate);
+
+    private static X509Certificate2 LoadCertificate(byte[] pfx) => X509CertificateLoader.LoadPkcs12(pfx, null,
         OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.EphemeralKeySet);
+
+    internal X509Certificate2 RenewIdentity()
+    {
+        var replacement = new Saved(2, NewCertificate(DateTimeOffset.UtcNow), []);
+        X509Certificate2? certificate = null;
+        try
+        {
+            certificate = LoadCertificate(replacement.Certificate);
+            Save(replacement);
+        }
+        catch
+        {
+            certificate?.Dispose();
+            CryptographicOperations.ZeroMemory(replacement.Certificate);
+            throw;
+        }
+        CryptographicOperations.ZeroMemory(_saved.Certificate);
+        _saved = replacement;
+        _devices.Clear();
+        return certificate;
+    }
 
     internal Device Enroll(string? name = null)
     {
@@ -127,9 +151,11 @@ public sealed class TrustedDeviceStore : IDisposable
         finally { CryptographicOperations.ZeroMemory(key); }
     }
 
-    private void Save()
+    private void Save() => Save(_saved with { Devices = _devices.ToArray() });
+
+    private void Save(Saved record)
     {
-        byte[] plain = JsonSerializer.SerializeToUtf8Bytes(_saved with { Devices = _devices.ToArray() });
+        byte[] plain = JsonSerializer.SerializeToUtf8Bytes(record);
         byte[] encrypted;
         try { encrypted = _protect(plain); }
         finally { CryptographicOperations.ZeroMemory(plain); }
@@ -150,14 +176,14 @@ public sealed class TrustedDeviceStore : IDisposable
     private static bool ValidToken(string? text) =>
         text is { Length: 43 } && text.All(c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '-');
 
-    private static byte[] NewCertificate()
+    internal static byte[] NewCertificate(DateTimeOffset issuedAt)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest("CN=DriveBench local receiver", key, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
         request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
-        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
+        using var certificate = request.CreateSelfSigned(issuedAt.AddDays(-1), issuedAt.AddYears(1));
         return certificate.Export(X509ContentType.Pfx);
     }
 

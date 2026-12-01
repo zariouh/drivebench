@@ -95,6 +95,32 @@ internal static class ReconnectLifecycleChecks
         Console.WriteLine("PASS healthy idle, withheld feedback with live backend, and actual completion stall");
     }
 
+    internal static async Task VerifyRetirementRetry(string dotnet, string assembly)
+    {
+        await using var bridge = new HostConnection();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await bridge.StartAsync(dotnet, false, timeout.Token, assembly);
+        int pid = 0;
+        try
+        {
+            await bridge.DisposeAsync(process =>
+            {
+                pid = process.Id;
+                throw new IOException("Injected failure confirming Host exit");
+            });
+            throw new InvalidOperationException("Host shutdown swallowed a failed retirement");
+        }
+        catch (IOException ex) when (ex.Message == "Injected failure confirming Host exit") { }
+        Check(!bridge.Ready && pid != 0, "failed retirement must revoke output readiness");
+        await bridge.DisposeAsync(async process =>
+        {
+            Check(process.Id == pid, "retry must use the same retained child process");
+            await HostConnection.EnsureProcessStoppedAsync(process);
+            Check(process.HasExited, "retry must confirm child exit");
+        });
+        Console.WriteLine("PASS failed Host retirement keeps the child handle for a safe retry");
+    }
+
     private static async Task VerifyProcessExit()
     {
         var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };

@@ -5,6 +5,7 @@ using DriveBench.Core;
 namespace DriveBench.Transport;
 
 public sealed record OutputAvailability(bool Ready, bool CanArm, string Reason);
+public enum OutputReadback { Unavailable, DryRun, Verifying, Matches, PersistentMismatch }
 
 public interface IOutputOwner
 {
@@ -76,6 +77,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private bool _sharedStatusObserved;
     private long _pipeStatusReceived, _pipeCompleted;
     private long _deadlineUs, _progress, _completed, _statusReceived;
+    private long _readbackMismatchSince;
     public string? WatchdogTiming { get; private set; }
     public string Identity => $"output-instance={_pipeName ?? "unassigned"} output-pid={_processId?.ToString() ?? "none"} completion-source={(_sharedStatusObserved ? "shared-report" : "pipe")}";
     private PadReport _report;
@@ -95,6 +97,20 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     public bool Ready { get { lock (_gate) return _ready && !_fault; } }
     public bool CanArm { get { lock (_gate) return _ready && !_fault && _status.Epoch == _epoch && _status.State == LeaseState.Idle && _status.Report.IsNeutral; } }
     public HostStatus Status { get { lock (_gate) return _status; } }
+    public OutputReadback Readback
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (!_ready || _fault) return OutputReadback.Unavailable;
+                if (!_status.RealDriver) return OutputReadback.DryRun;
+                if (_status.ReadbackMatches) return OutputReadback.Matches;
+                return _completed - _readbackMismatchSince >= Stopwatch.Frequency / 2
+                    ? OutputReadback.PersistentMismatch : OutputReadback.Verifying;
+            }
+        }
+    }
     public ulong AppliedNetworkSequence { get { lock (_gate) return _applied; } }
     public async Task StartAsync(string executable, bool real, CancellationToken token, string? managedAssembly = null)
     {
@@ -189,6 +205,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         // The mailbox is the state under _gate, not a queue of old reports. Coalesce wakeups.
         if (_changed.CurrentCount != 0) return;
         try { _changed.Release(); } catch (SemaphoreFullException) { }
+        catch (ObjectDisposedException) { /* A caller can be returning as the retired worker exits. */ }
     }
     private bool NeutralAcknowledgedLocked => _deadlineUs == 0 && _ready && !_fault &&
         _status.Epoch == _epoch && _status.State == LeaseState.Idle && _status.Report.IsNeutral;
@@ -299,6 +316,8 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             if (_fault || _closing || status.CompletedTicks <= _completed) return;
             bool neutralAcknowledged = NeutralAcknowledgedLocked;
             _completed = _progress = status.CompletedTicks; _status = status; _ready = true;
+            if (!status.RealDriver || status.ReadbackMatches) _readbackMismatchSince = 0;
+            else if (_readbackMismatchSince == 0) _readbackMismatchSince = status.CompletedTicks;
             _statusReceived = received;
             if (_mapping.TryGetValue(status.AppliedSequence, out var seq)) _applied = Math.Max(_applied, seq);
             expired = status.State == LeaseState.Expired && status.Epoch == _epoch;
@@ -421,7 +440,9 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         try { if (_host is { HasExited: false }) _host.Kill(entireProcessTree: true); } catch { }
         Interrupted?.Invoke(reason);
     }
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => DisposeAsync(EnsureProcessStoppedAsync);
+
+    internal async ValueTask DisposeAsync(Func<Process, Task> retireProcess)
     {
         lock (_gate)
         {
@@ -433,18 +454,20 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         PreserveFlight("CLOSED");
         _stop.Cancel(); _pipe?.Dispose();
         try { await Task.WhenAll(_tasks).WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
-        if (_host is { } process) await EnsureProcessStoppedAsync(process);
+        if (_host is { } process) await retireProcess(process);
         // The supervisor can still be finishing a callback after the bounded task wait.
         // Its view stays open until that task has exited.
-        void DisposeMailboxes()
+        void DisposeWorkerResources()
         {
             _statusMailbox?.Dispose();
             _workerCheckpoint?.Dispose();
+            _progressTrace?.Dispose();
+            _changed.Dispose();
+            _host?.Dispose();
+            _stop.Dispose();
         }
-        if (_tasks.All(task => task.IsCompleted)) DisposeMailboxes();
-        else _ = Task.WhenAll(_tasks).ContinueWith(_ => DisposeMailboxes(), TaskScheduler.Default);
-        _progressTrace?.Dispose();
-        _host?.Dispose(); _stop.Dispose();
+        if (_tasks.All(task => task.IsCompleted)) DisposeWorkerResources();
+        else _ = Task.WhenAll(_tasks).ContinueWith(_ => DisposeWorkerResources(), TaskScheduler.Default);
         lock (_gate) _disposed = true;
     }
     internal static async Task EnsureProcessStoppedAsync(Process process)

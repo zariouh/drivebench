@@ -30,6 +30,8 @@ public sealed class ReceiverDiscovery
     private readonly IPAddress _address;
     private readonly TaskCompletionSource _stop = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _shutdown = new();
+    private readonly object _shutdownGate = new();
+    private Task? _drain;
     private readonly SemaphoreSlim _networkChanged = new(0, 1);
     private volatile TaskCompletionSource<uint> _completion = NewCompletion();
     private static TaskCompletionSource<uint> NewCompletion() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -45,12 +47,24 @@ public sealed class ReceiverDiscovery
     }
     public async Task StopAsync()
     {
-        _stop.TrySetResult(); _shutdown.Cancel();
-        try { await _lifetime.WaitAsync(TimeSpan.FromSeconds(3)); }
+        Task drain;
+        lock (_shutdownGate) drain = _drain ??= DrainAsync();
+        try { await drain.WaitAsync(TimeSpan.FromSeconds(3)); }
         catch (TimeoutException) { /* OS still owns pending request memory; retain its root until callback or process exit. */ }
     }
+    private async Task DrainAsync()
+    {
+        _stop.TrySetResult();
+        _shutdown.Cancel();
+        try { await _lifetime.ConfigureAwait(false); }
+        finally { _networkChanged.Dispose(); _shutdown.Dispose(); }
+    }
     private void AddressChanged(object? sender, EventArgs e)
-    { try { _networkChanged.Release(); } catch (SemaphoreFullException) { } }
+    {
+        try { _networkChanged.Release(); }
+        catch (SemaphoreFullException) { }
+        catch (ObjectDisposedException) { /* A queued notification can outlive subscription removal. */ }
+    }
     private bool AddressPresent() => NetworkInterface.GetAllNetworkInterfaces().Any(n =>
         n.OperationalStatus == OperationalStatus.Up && n.GetIPProperties().UnicastAddresses.Any(a => a.Address.Equals(_address)));
     private async Task AddressLost(CancellationToken token)

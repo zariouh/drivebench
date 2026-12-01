@@ -18,6 +18,8 @@ public partial class MainWindow : Window
 {
     private sealed record Adapter(IPAddress Address, string Name) { public override string ToString() => $"{Name} — {Address}"; }
     private Task _timingWrite = Task.CompletedTask;
+    private Task _startupCleanup = Task.CompletedTask;
+    private Task _identityDiscoveryCleanup = Task.CompletedTask;
     private long _savedReceiveFault = -1;
     private readonly string _timingPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DriveBench-receiver-timing.log");
     private HostConnection? _host;
@@ -33,7 +35,7 @@ public partial class MainWindow : Window
     private string? _pairText;
     private long _qrUntil;
     private bool _closing, _closed;
-    private readonly FlightJournal? _flightJournal;
+    private FlightJournal? _flightJournal;
     private readonly AdmissionTrace? _admissionTrace;
     private bool _reportedAdmissionIncident;
     private Task _diagnosticsExport = Task.CompletedTask;
@@ -109,6 +111,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Title += " — " + FlightRecording.CandidateLabel;
+        BuildStatus.Text = $"Receiver {RemoteReceiver.Version} Preview · Existing ViGEm driver · 150 ms watchdog";
         if (FlightRecording.Enabled && Environment.GetEnvironmentVariable(AdmissionTrace.EnvironmentVariable) == "1")
         {
             _admissionTrace = new AdmissionTrace();
@@ -142,13 +145,14 @@ public partial class MainWindow : Window
             _address = adapter.Address;
             string executable = Path.Combine(AppContext.BaseDirectory, "DriveBench.Host.exe");
             if (!File.Exists(executable)) throw new IOException("Extract the complete Wi-Fi receiver ZIP into its own folder first.");
-            _recovery.TryBeginManual(); // Serialize the initial start with later recovery polls.
             var trust = TrustedDeviceStore.OpenUserStore();
             try { _receiver = new RemoteReceiver(_output, trust, _admissionTrace); }
             catch { trust.Dispose(); throw; }
+            _receiver.Start(_address);
             _wifiLatency = new WifiLatencyController(_address);
-            _receiver.Start(_address); _timer.Start();
             _discovery = new ReceiverDiscovery(_address, _receiver.ControlPort, _receiver.Fingerprint, Environment.MachineName);
+            _recovery.TryBeginManual(); // Serialize the initial start with later recovery polls.
+            _timer.Start();
             NewQrButton.IsEnabled = true;
             try { await ReplaceController(trigger: "startup"); }
             catch (OperationCanceledException) when (_closing) { }
@@ -159,7 +163,19 @@ public partial class MainWindow : Window
                 if (!_closing) { RestartButton.IsEnabled = true; Refresh(); }
             }
         }
-        catch (Exception ex) { Status.Text = "Could not start: " + ex.Message + " Close this receiver and retry. Ports: UDP 49173, TCP 49174."; }
+        catch (Exception ex)
+        {
+            _timer.Stop();
+            var errors = new List<string>();
+            _startupCleanup = StopNetworkAsync(errors);
+            await _startupCleanup;
+            if (_closing) return;
+            bool retry = _receiver == null && _wifiLatency == null && _discovery == null;
+            StartButton.IsEnabled = Adapters.IsEnabled = retry;
+            Status.Text = "Could not start Receiver. " + ex.Message +
+                (retry ? " Check the network and ports, then retry." : " Close Receiver to finish cleanup.") +
+                (errors.Count == 0 ? "" : " " + string.Join(" ", errors));
+        }
     }
     private async Task ReplaceController(bool automatic = false, string trigger = "manual")
     {
@@ -199,7 +215,10 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            _output.Replace(null,"PC controller could not restart: " + ex.Message + " · Click Restart controller on PC");
+            string reason = "PC controller could not restart. " + ex.Message + " · Click Restart controller on PC";
+            if (_receiver is { } receiver)
+                receiver.TryPrepareOutputRecovery(() => _output.Replace(null, reason), allowArmed: true);
+            else _output.Replace(null, reason);
             _receiver?.RecordOutputLifecycle($"Output replacement failed trigger={trigger} type={ex.GetType().Name} {starting?.WatchdogTiming ?? _host?.Identity}");
             if (starting != null)
             {
@@ -285,9 +304,42 @@ public partial class MainWindow : Window
         { TrustStatus.Text = "Could not save revocation. Existing trust was retained."; }
         PopulateTrusted();
     }
+    private async void OnRenewIdentity(object sender, RoutedEventArgs e)
+    {
+        if (_closing || _receiver is not { } receiver || _address is not { } address ||
+            receiver.View.Connected || !_identityDiscoveryCleanup.IsCompleted) return;
+        if (MessageBox.Show(this, "Renew this Receiver's pairing identity? Every trusted phone will need to scan a new QR.",
+            "Renew pairing identity", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+        try
+        {
+            if (!receiver.RenewIdentity())
+            {
+                TrustStatus.Text = "Disconnect the active phone before renewing the pairing identity.";
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or System.ComponentModel.Win32Exception)
+        {
+            TrustStatus.Text = "Renewal failed. The existing identity and trusted phones were retained. " + ex.Message;
+            return;
+        }
+        var retiredDiscovery = _discovery;
+        _discovery = null;
+        MakeQr();
+        TrustStatus.Text = "Pairing identity renewed. Close this panel to scan the new QR.";
+        PopulateTrusted();
+        if (retiredDiscovery != null) _identityDiscoveryCleanup = retiredDiscovery.StopAsync();
+        Refresh();
+        try { await _identityDiscoveryCleanup; }
+        catch (Exception ex) { DiagnosticStatus.Text = "Could not stop the old discovery announcement. " + ex.Message; }
+        if (_closing || !ReferenceEquals(_receiver, receiver)) return;
+        _discovery = new ReceiverDiscovery(address, receiver.ControlPort, receiver.Fingerprint, Environment.MachineName);
+        Refresh();
+    }
     private void OnCopy(object sender, RoutedEventArgs e)
     {
-        if (_pairText != null && _receiver?.View.PairingExpiresUs == _qrUntil && MonoClock.Us < _qrUntil)
+        if (_pairText != null && _receiver is { IdentityHealth: not ReceiverIdentityHealth.Expired } receiver &&
+            receiver.View.PairingExpiresUs == _qrUntil && MonoClock.Us < _qrUntil)
             Clipboard.SetText(_pairText);
     }
     private void OnDisconnect(object sender, RoutedEventArgs e) => _receiver?.DisconnectPhone();
@@ -306,25 +358,45 @@ public partial class MainWindow : Window
             _timingWrite = SaveReceiveTiming(_receiver.ReceiveTimingReport+"\n"+(_wifiLatency?.Report ?? ""));
         }
         var view = _receiver.View; var output = _output.Status;
+        var identityHealth = _receiver.IdentityHealth;
+        IdentityStatus.Text = $"Pairing identity expires {_receiver.IdentityExpires.LocalDateTime:d}.";
+        RenewIdentityButton.IsEnabled = !_closing && !view.Connected && _identityDiscoveryCleanup.IsCompleted;
         _wifiLatency?.SetConnected(view.Connected);
         var availability = _output.Availability;
         if (view.Connected && !availability.Ready && _recovery.Exhausted && !_recovery.InFlight)
             _receiver.DisconnectPhone("PC controller recovery exhausted · Restart controller on PC");
-        Status.Text = view.Message;
-        Output.Text = $"Steering {output.Report.Steering / 327.67:+0;-0;0}% · Brake {output.Report.Brake * 100 / 255}% · Throttle {output.Report.Throttle * 100 / 255}% · Start {(output.Report.Start ? "pressed" : "released")}";
-        Details.Text = view.Connected ? $"{(view.Recovering ? "Recovering · neutral" : view.Armed ? "Driving" : "Released")} · {(view.Sync ? "Clock ready" : "Synchronizing")}\nReceived {view.ReceivedSequence} · Applied {view.AppliedSequence}" : $"PC address: {_address}\nUDP {_receiver.InputPort} · TLS {_receiver.ControlPort}";
+        Status.Text = identityHealth switch
+        {
+            ReceiverIdentityHealth.Expired when !view.Connected => "Pairing identity expired. Open Trusted devices to renew it.",
+            ReceiverIdentityHealth.ExpiringSoon when !view.Connected => "Pairing identity expires soon. Renew it in Trusted devices.",
+            _ => view.Message
+        };
+        var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
+        string observation = readback switch
+        {
+            OutputReadback.Matches => "XInput matches the last completed report",
+            OutputReadback.Verifying => "Verifying XInput output",
+            OutputReadback.PersistentMismatch => "XInput does not match the submitted report. Check the virtual controller.",
+            OutputReadback.DryRun => "Dry run · no virtual controller",
+            _ => "XInput output unavailable"
+        };
+        Output.Text = availability.Ready
+            ? $"Submitted · Steering {output.Report.Steering / 327.67:+0;-0;0}% · Brake {output.Report.Brake * 100 / 255}% · Throttle {output.Report.Throttle * 100 / 255}% · Start {(output.Report.Start ? "pressed" : "released")}\n{observation}"
+            : observation;
+        Details.Text = view.Connected ? $"{(view.Recovering ? "Recovering · neutral" : view.Armed ? "Driving" : "Released")} · {(view.Sync ? "Clock ready" : "Synchronizing")}\nAccepted {view.AcceptedSequence} · Submitted {view.AppliedSequence}" : $"PC address: {_address}\nUDP {_receiver.InputPort} · TLS {_receiver.ControlPort}";
         RecoveryStatus.Text = _recovery.InFlight ? "Restoring PC controller · controls released" :
             !availability.CanArm && !view.Armed && _recovery.Exhausted ? "Automatic recovery stopped after two attempts · use Restart controller to retry" :
             _recovery.Attempts > 0 ? "PC controller ready" : "";
         if (!_closing && _recovery.TryBegin(MonoClock.Us,view.Armed || view.Recovering,availability)) _ = RecoverAutomatically();
-        NewQrButton.IsEnabled = !_closing && !view.Connected;
+        NewQrButton.IsEnabled = !_closing && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
         ForgetTrustedButton.IsEnabled = !_closing && !view.Connected;
         if (TrustedPanel.Visibility == Visibility.Visible && _trustedWasConnected != view.Connected) PopulateTrusted();
         if (TrustedPanel.Visibility == Visibility.Visible)
             foreach (var row in TrustedRows.Children.OfType<System.Windows.Controls.StackPanel>())
                 foreach (var button in row.Children.OfType<System.Windows.Controls.Button>()) button.IsEnabled = !_closing && !view.Connected;
         DiscoveryStatus.Text = _discovery?.Status ?? "Discovery not started";
-        if (view.Connected || _pairText == null || view.PairingExpiresUs != _qrUntil || MonoClock.Us >= _qrUntil)
+        if (view.Connected || _pairText == null || view.PairingExpiresUs != _qrUntil || MonoClock.Us >= _qrUntil ||
+            identityHealth == ReceiverIdentityHealth.Expired)
         {
             PairQr.Source = null; _pairText = null; CopyButton.IsEnabled = false;
             QrCaption.Text = view.Connected ? (view.Recovering ? "Recovering automatically from fresh phone controls." : _output.CanArm || view.Armed ? "Phone paired. Controls activate automatically when ready." : _output.Availability.Reason) : "Click New pairing QR to invite a phone.";
@@ -336,27 +408,65 @@ public partial class MainWindow : Window
         try { File.WriteAllText(_timingPath, report); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Debug.WriteLine("Receive timing report unavailable: " + ex.Message); }
     });
+    private static async Task CleanupAsync(Func<Task> cleanup, string name, List<string> errors)
+    {
+        try { await cleanup(); }
+        catch (Exception ex) { errors.Add($"{name}: {ex.Message}"); }
+    }
+
+    private async Task StopNetworkAsync(List<string> errors)
+    {
+        if (_receiver is { } receiver)
+            await CleanupAsync(async () => { await receiver.DisposeAsync(); _receiver = null; }, "Receiver", errors);
+        if (_wifiLatency is { } wifi)
+            await CleanupAsync(async () => { await wifi.DisposeAsync(); _wifiLatency = null; }, "Wi-Fi request", errors);
+        if (_discovery is { } discovery)
+            await CleanupAsync(async () => { await discovery.StopAsync(); _discovery = null; }, "Discovery", errors);
+    }
+
     private async void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         if (_closed) return; e.Cancel = true; if (_closing) return;
         _closing = true; _recovery.Stop(); _timer.Stop(); _lifetime.Cancel();
-        if (_receiver != null)
-        {
-            await _receiver.DisposeAsync();
-            if(_wifiLatency!=null) await _wifiLatency.DisposeAsync();
-            await _timingWrite;
-            await SaveReceiveTiming(_receiver.ReceiveTimingReport+"\n"+(_wifiLatency?.Report ?? ""));
-        }
+        StartButton.IsEnabled = RestartButton.IsEnabled = NewQrButton.IsEnabled = false;
+        var errors = new List<string>();
+        await _startupCleanup;
+        var receiver = _receiver;
+        var wifi = _wifiLatency;
+        // Start disarming and closing sockets before waiting for any Host replacement in flight.
+        var networkCleanup = StopNetworkAsync(errors);
         await _controllerGate.WaitAsync();
-        try { _output.Replace(null); if (_host != null) await _host.DisposeAsync(); }
-        catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
-        { Debug.WriteLine("Output host shutdown could not be confirmed: " + ex.Message); }
+        try
+        {
+            _output.Replace(null);
+            if (_host is { } host)
+                await CleanupAsync(async () => { await host.DisposeAsync(); _host = null; }, "Output Host", errors);
+        }
         finally { _controllerGate.Release(); }
-        if (_discovery != null) await _discovery.StopAsync();
-        try { await _diagnosticsExport; } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
-        if (_flightJournal != null) await _flightJournal.DisposeAsync();
+        await networkCleanup;
+        await CleanupAsync(() => _identityDiscoveryCleanup, "Previous discovery announcement", errors);
+        await CleanupAsync(async () =>
+        {
+            await _timingWrite;
+            if (receiver != null) await SaveReceiveTiming(receiver.ReceiveTimingReport + "\n" + (wifi?.Report ?? ""));
+        }, "Timing report", errors);
+        await CleanupAsync(() => _diagnosticsExport, "Diagnostic export", errors);
+        if (_flightJournal is { } journal)
+            await CleanupAsync(async () => await journal.DisposeAsync(), "Diagnostic journal", errors);
+        _flightJournal = null;
         if (_powerNotification != IntPtr.Zero) UnregisterPowerSettingNotification(_powerNotification);
+        _powerNotification = IntPtr.Zero;
         _powerSource?.RemoveHook(PowerMessage);
+        _powerSource = null;
+        if (_host != null || _receiver != null || _wifiLatency != null)
+        {
+            Status.Text = "Shutdown is incomplete. Close this window again to retry. " + string.Join(" ", errors);
+            _closing = false;
+            return;
+        }
+        if (errors.Count != 0) Debug.WriteLine(string.Join("\n", errors));
+        _controllerGate.Dispose();
+        _lifetime.Dispose();
         _closed = true; Close();
     }
 }

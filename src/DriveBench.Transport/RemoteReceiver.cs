@@ -16,12 +16,17 @@ public sealed record ReceiverView(string Message, bool Connected, bool Armed, bo
     double UncertaintyMs, ulong ReceivedSequence, ulong AppliedSequence, bool Recovering = false)
 {
     public long PairingExpiresUs { get; init; }
+    public ulong AcceptedSequence { get; init; }
 }
+
+public enum ReceiverIdentityHealth { Valid, ExpiringSoon, Expired }
 
 /// <summary>One phone, ephemeral trust, pinned TLS control, authenticated full-state UDP.</summary>
 public sealed class RemoteReceiver : IAsyncDisposable
 {
-    public const string Version = "0.3.30";
+    public static string Version { get; } = System.Reflection.Assembly.GetEntryAssembly()?.GetName() is
+        { Name: "DriveBench.Receiver", Version: { } version } ? version.ToString(3) :
+        typeof(RemoteReceiver).Assembly.GetName().Version!.ToString(3);
     private static int RejectionCode(string reason) => reason switch
     {
         "None" => 0, "Session" => 1, "Sequence" => 2, "Stop" => 3, "Epoch" => 4,
@@ -49,6 +54,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         public readonly RemoteGameButton GameButton = new();
         public FeedbackCadence FeedbackCadence;
         public ulong StatusSequence;
+        public ulong AcceptedSequence;
     }
     private sealed record Feedback(ulong Session,ulong Sequence,ushort Flags,ulong InputSequence,long InputSentUs,
         long ReceivedUs,ulong Applied,IPEndPoint Destination,CancellationToken Token,uint Epoch,long DueUs,bool Paused);
@@ -67,7 +73,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private readonly IOutputOwner _output;
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _slots = new(2);
-    private readonly X509Certificate2 _certificate;
+    private X509Certificate2 _certificate;
+    private long _identityGeneration;
     private readonly TrustedDeviceStore? _trust;
     private readonly AdmissionTrace? _admissionTrace;
     private readonly Func<CancellationToken, Task>? _beforeFeedbackSend;
@@ -75,6 +82,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private TcpListener? _listener;
     private Socket? _udp;
     private Task[] _tasks = [];
+    private Task? _shutdown;
     private ReceiveWorker? _ingress;
     private readonly Queue<string> _receiveFaults = new();
     private long _faultNumber, _retiredSuspensions, _retiredRecoveries;
@@ -109,7 +117,16 @@ public sealed class RemoteReceiver : IAsyncDisposable
     public const int DefaultControlPort = 49174, DefaultInputPort = 49173;
     public int ControlPort => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
     public int InputPort => (_udp?.LocalEndPoint as IPEndPoint)?.Port ?? 0;
-    public string Fingerprint => Convert.ToHexString(SHA256.HashData(_certificate.RawData)).ToLowerInvariant();
+    public string Fingerprint { get { lock (_gate) return Convert.ToHexString(_certificate.GetCertHash(HashAlgorithmName.SHA256)).ToLowerInvariant(); } }
+    public DateTimeOffset IdentityExpires { get { lock (_gate) return _certificate.NotAfter.ToUniversalTime(); } }
+    public ReceiverIdentityHealth IdentityHealth => IdentityHealthAt(DateTimeOffset.UtcNow);
+
+    internal ReceiverIdentityHealth IdentityHealthAt(DateTimeOffset now)
+    {
+        var remaining = IdentityExpires - now;
+        if (remaining <= TimeSpan.Zero) return ReceiverIdentityHealth.Expired;
+        return remaining <= TimeSpan.FromDays(30) ? ReceiverIdentityHealth.ExpiringSoon : ReceiverIdentityHealth.Valid;
+    }
     public RemoteReceiver(IOutputOwner output) : this(output, null, null, null) { }
     public RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust) : this(output, null, trust, null) { }
     public RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust, AdmissionTrace? admissionTrace)
@@ -123,17 +140,27 @@ public sealed class RemoteReceiver : IAsyncDisposable
         _output = output; _beforeFeedbackSend=beforeFeedbackSend; _trust = trust;
         _admissionTrace = admissionTrace;
         if (trust != null) { _certificate = trust.LoadCertificate(); return; }
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new CertificateRequest("CN=DriveBench local receiver", key, HashAlgorithmName.SHA256);
-        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
-        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
-        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
         // Windows Schannel needs an OS-backed temporary user key; an EphemeralKeySet import cannot serve TLS there.
-        byte[] pfx = certificate.Export(X509ContentType.Pfx);
+        byte[] pfx = TrustedDeviceStore.NewCertificate(DateTimeOffset.UtcNow);
         try { _certificate = X509CertificateLoader.LoadPkcs12(pfx, null,
             OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.EphemeralKeySet); }
         finally { CryptographicOperations.ZeroMemory(pfx); }
+    }
+    public bool RenewIdentity()
+    {
+        lock (_gate)
+        {
+            if (_active != null || _shutdown != null || _trust == null) return false;
+            var replacement = _trust.RenewIdentity();
+            var previous = _certificate;
+            _certificate = replacement;
+            _identityGeneration++;
+            _credential = _bootstrap = null;
+            _pairUntil = 0;
+            _message = "Pairing identity renewed. Scan a new QR on each phone.";
+            previous.Dispose();
+            return true;
+        }
     }
     public TrustedDeviceStore.Phone[] TrustedPhones
     { get { lock (_gate) return _trust?.Phones ?? []; } }
@@ -160,19 +187,41 @@ public sealed class RemoteReceiver : IAsyncDisposable
     }
     public void Start(IPAddress address, int controlPort = DefaultControlPort, int inputPort = DefaultInputPort)
     {
-        if (_listener != null) throw new InvalidOperationException("Receiver already started");
-        _listener = new TcpListener(address, controlPort); _listener.Start(2);
-        _udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ReceiveBufferSize = 16_384 };
-        _udp.Bind(new IPEndPoint(address, inputPort));
-        _ingress = new ReceiveWorker(_udp, ProcessDatagram, reason => StopInput(reason,includeTiming:true), _admissionTrace);
-        _ingress.Start();
-        _tasks = [Task.Run(AcceptLoop), Task.Run(FeedbackLoop), Task.Run(WatchLoop), _ingress.Completion];
+        lock (_gate)
+        {
+            if (_shutdown != null) throw new ObjectDisposedException(nameof(RemoteReceiver));
+            if (_listener != null) throw new InvalidOperationException("Receiver already started");
+            var listener = new TcpListener(address, controlPort);
+            var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            try
+            {
+                listener.Start(2);
+                udp.ReceiveBufferSize = 16_384;
+                udp.Bind(new IPEndPoint(address, inputPort));
+                _listener = listener;
+                _udp = udp;
+                _ingress = new ReceiveWorker(udp, ProcessDatagram,
+                    reason => StopInput(reason, includeTiming: true, terminal: true), _admissionTrace);
+                _ingress.Start();
+                _tasks = [Task.Run(AcceptLoop), Task.Run(FeedbackLoop), Task.Run(WatchLoop)];
+            }
+            catch
+            {
+                listener.Stop();
+                _ingress?.Stop();
+                udp.Dispose();
+                // A partial worker start is drained by disposal before it can use another socket.
+                if (_ingress == null) { _listener = null; _udp = null; }
+                throw;
+            }
+        }
     }
     public (string Text, long ExpiresUs)? OpenPairing(IPAddress address)
     {
         lock (_gate)
         {
-            if (_listener == null || _stop.IsCancellationRequested || _active != null) return null;
+            if (_listener == null || _stop.IsCancellationRequested || _active != null ||
+                IdentityHealth == ReceiverIdentityHealth.Expired) return null;
             _output.Disarm();
             _credential = null;
             _bootstrap = Wire.Token(); _pairUntil = MonoClock.Us + 60_000_000;
@@ -180,7 +229,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             return ($"drivebench://pair?v=1&host={address}&port={ControlPort}&pin={Fingerprint}&token={_bootstrap}", _pairUntil);
         }
     }
-    public void StopInput(string reason, bool includeTiming = false, string? timingDetail = null)
+    public void StopInput(string reason, bool includeTiming = false, string? timingDetail = null, bool terminal = false)
     {
         lock (_gate)
         {
@@ -188,10 +237,11 @@ public sealed class RemoteReceiver : IAsyncDisposable
             if (_active is { } s)
             {
                 // A late output callback must not erase an earlier, more specific input fault.
-                if (!includeTiming || !s.Input.Faulted)
+                if (!s.Input.Faulted)
                 {
                     if(timingDetail == null && (includeTiming || s.Input.Armed)) FreezeReceive(reason);
-                    s.Input.Disarm(includeTiming ? s.Diagnostics.Explain(reason, MonoClock.Us) : reason, includeTiming);Notify(s);
+                    s.Input.Disarm(includeTiming ? s.Diagnostics.Explain(reason, MonoClock.Us) : reason, terminal);
+                    Notify(s);
                 }
             }
             _output.Disarm(); _message = reason;
@@ -210,7 +260,12 @@ public sealed class RemoteReceiver : IAsyncDisposable
         lock (_gate)
         {
             if (!AcceptOutputEvent(owner, "interruption")) return;
-            StopInput(reason, includeTiming: true, timingDetail: timingDetail);
+            if (_active is { } session && !session.Input.Armed && !session.Input.Recovering)
+            {
+                ClearWaitingOutputProof(session);
+                FreezeReceive($"{reason} ({timingDetail})");
+            }
+            else StopInput(reason, includeTiming: true, timingDetail: timingDetail, terminal: true);
         }
     }
     public void RecordOutputLifecycle(string message)
@@ -222,7 +277,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         {
             if (_active is not { } session || session.DisconnectRequested) return;
             session.DisconnectRequested = true;
-            StopInput(reason, includeTiming: true);
+            StopInput(reason, includeTiming: true, terminal: true);
         }
     }
 
@@ -247,11 +302,25 @@ public sealed class RemoteReceiver : IAsyncDisposable
         lock (_gate)
         {
             if (!allowArmed && _active is { } active && (active.Input.Armed || active.Input.Recovering)) return false;
-            StopInput("PC controller output interrupted",includeTiming:true);
+            if (_active is { } waiting && !waiting.Input.Armed && !waiting.Input.Recovering)
+            {
+                ClearWaitingOutputProof(waiting);
+                FreezeReceive("Replacing PC controller while phone is released");
+            }
+            else StopInput("PC controller output interrupted", includeTiming: true, terminal: true);
             detach(); // Output becomes unavailable before any concurrent arm can be accepted.
             return true;
         }
     }
+    private static void ClearWaitingOutputProof(Session session)
+    {
+        // A released phone can keep its network epoch. The replacement has its own Host epoch,
+        // and Arm still needs a new admitted neutral packet and a completed neutral Host report.
+        session.Input.InvalidateNeutral();
+        session.FeedbackCadence = default;
+        Notify(session);
+    }
+
     public void InstallOutput(IOutputOwner owner)
     {
         lock (_gate)
@@ -259,6 +328,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
             if (_stop.IsCancellationRequested) throw new OperationCanceledException();
             if (_output is not OutputSlot slot) throw new InvalidOperationException("Receiver output is not replaceable.");
             slot.Replace(owner);
+            if (_active is { } waiting && !waiting.Input.Armed && !waiting.Input.Recovering)
+                ClearWaitingOutputProof(waiting);
         }
     }
     public ReceiverView View
@@ -271,7 +342,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     return new(_message, false, false, false, 0, 0, 0, 0) { PairingExpiresUs = _pairUntil };
                 bool sync = s.Samples >= 8 && s.Input.Clock.Valid(MonoClock.Us);
                 return new(ConnectionReason(s, sync, _output.Availability), true, s.Input.Armed, sync, s.Input.Epoch,
-                    sync ? s.Input.Clock.Uncertainty(MonoClock.Us) / 1000 : 0, s.Input.Sequence, _output.AppliedNetworkSequence, s.Input.Recovering);
+                    sync ? s.Input.Clock.Uncertainty(MonoClock.Us) / 1000 : 0, s.Input.Sequence, _output.AppliedNetworkSequence, s.Input.Recovering)
+                    { AcceptedSequence = s.AcceptedSequence };
             }
         }
     }
@@ -297,7 +369,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException)
-        { if (!_stop.IsCancellationRequested) StopInput("Control listener stopped; reopen receiver"); }
+        { if (!_stop.IsCancellationRequested) StopInput("Control listener stopped; reopen receiver", terminal: true); }
     }
     private async Task Serve(TcpClient client)
     {
@@ -309,18 +381,27 @@ public sealed class RemoteReceiver : IAsyncDisposable
         {
             client.NoDelay = true;
             var address = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
+            X509Certificate2 serverCertificate;
+            long identity;
+            lock (_gate)
+            {
+                if (_stop.IsCancellationRequested || IdentityHealth == ReceiverIdentityHealth.Expired) return;
+                serverCertificate = new X509Certificate2(_certificate);
+                identity = _identityGeneration;
+            }
+            using var pinnedCertificate = serverCertificate;
             using var tls = new SslStream(client.GetStream(), false);
             using var auth = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token); auth.CancelAfter(TimeSpan.FromSeconds(30));
             await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
-            { ServerCertificate = _certificate, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13, ClientCertificateRequired = false }, auth.Token);
+            { ServerCertificate = pinnedCertificate, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13, ClientCertificateRequired = false }, auth.Token);
             controlStage = 2;
             FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, a: controlStage, reason: FlightReason.ACCEPTED);
             JsonElement hello = await ControlFraming.ReadAsync(tls, auth.Token);
             if (hello.GetProperty("v").GetInt32() != 1 || !hello.TryGetProperty("recovery", out var recovery) || recovery.GetInt32() != 4)
             {
-                const string incompatible="Install Android 0.3.8 and PC receiver 0.3.10 together";
+                const string incompatible = "Update Android and the Windows Receiver from the same DriveBench release";
                 lock(_gate) _message=incompatible;
-                await ControlFraming.WriteAsync(tls,new { type="error",reason=incompatible },auth.Token);
+                await ControlFraming.WriteAsync(tls,new { type="error", code="incompatible", reason=incompatible },auth.Token);
                 return;
             }
             bool buttons = hello.TryGetProperty("gameButton", out var buttonVersion) &&
@@ -349,6 +430,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
             lock (_gate)
             {
                 auth.Token.ThrowIfCancellationRequested();
+                if (identity != _identityGeneration || IdentityHealth == ReceiverIdentityHealth.Expired)
+                    throw new InvalidDataException("Receiver pairing identity changed or expired");
                 if (_active != null)
                 {
                     if (resume && Wire.EqualToken(presented, _credential))
@@ -513,6 +596,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 bool tracePacket = packet.Session == s.Id && Latency.HasRoom;
                 if (accepted)
                 {
+                    s.AcceptedSequence = packet.Sequence;
                     if (s.Endpoint == null && !packet.Armed && packet.Neutral) s.Endpoint = endpoint;
                     if (s.Endpoint != null && packet.Armed && s.Input.Armed)
                     {
@@ -678,11 +762,43 @@ public sealed class RemoteReceiver : IAsyncDisposable
     }
     public async ValueTask DisposeAsync()
     {
-        _stop.Cancel(); _feedback.Writer.TryComplete(); lock (_gate) { _active?.Stop.Cancel(); _output.Disarm(); }
-        _listener?.Stop(); _ingress?.Stop(); _udp?.Dispose();
-        try { await Task.WhenAll(_tasks).WaitAsync(TimeSpan.FromSeconds(2)); } catch (TimeoutException) { throw new IOException("Receive workers did not stop; receiver resources retained for safe shutdown"); } catch (OperationCanceledException) { }
-        Task[] clients; lock (_clients) clients = _clients.ToArray();
-        try { await Task.WhenAll(clients).WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
-        _certificate.Dispose(); _trust?.Dispose(); _stop.Dispose();
+        Task shutdown;
+        lock (_gate) shutdown = _shutdown ??= ShutdownAsync();
+        try { await shutdown.WaitAsync(TimeSpan.FromSeconds(2)); }
+        catch (TimeoutException ex)
+        { throw new IOException("Receiver workers are still stopping. Their resources remain owned until they exit.", ex); }
+    }
+
+    private async Task ShutdownAsync()
+    {
+        _stop.Cancel();
+        _feedback.Writer.TryComplete();
+        _output.Disarm();
+        _listener?.Stop();
+        _ingress?.Stop();
+        _udp?.Dispose();
+        try
+        {
+            try { await Task.WhenAll(_tasks.Append(_ingress?.Completion ?? Task.CompletedTask)).ConfigureAwait(false); }
+            finally
+            {
+                // The accept loop has exited. No new TLS clients can be added.
+                Task[] clients;
+                lock (_clients) clients = _clients.ToArray();
+                await Task.WhenAll(clients).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            lock (_gate) FreezeReceive($"Receiver worker exited during shutdown ({ex.GetType().Name})");
+        }
+        finally
+        {
+            _certificate.Dispose();
+            _trust?.Dispose();
+            _slots.Dispose();
+            _stop.Dispose();
+        }
     }
 }

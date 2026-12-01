@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Reflection;
 using System.Text.Json;
 
 namespace DriveBench.Core;
@@ -113,7 +114,12 @@ public sealed class FlightRecorder
     public static FlightRecorder Receiver => ReceiverInstance.Value;
     private static class ReceiverInstance
     {
-        internal static readonly FlightRecorder Value = new("receiver", "0.3.20-idle-ipc-candidate", 32768);
+        private static readonly Assembly? Entry = Assembly.GetEntryAssembly();
+        internal static readonly FlightRecorder Value = new("receiver",
+            Entry?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ??
+                Entry?.GetName().Version?.ToString() ?? "unknown", 32768,
+            Entry?.GetCustomAttributes<AssemblyMetadataAttribute>()
+                .FirstOrDefault(attribute => attribute.Key == "SourceRevision")?.Value);
     }
     private readonly FlightRing _events, _incidents = new(256);
     private readonly long[] _last = new long[Enum.GetValues<FlightKind>().Length * Enum.GetValues<FlightReason>().Length];
@@ -127,8 +133,9 @@ public sealed class FlightRecorder
     public string Run { get; } = Guid.NewGuid().ToString("N");
     private readonly long _anchorUs = NowUs;
     private readonly DateTimeOffset _anchorUtc = DateTimeOffset.UtcNow;
-    public FlightRecorder(string component, string version, int capacity)
-    { Component = component; Version = version; _events = new(capacity); }
+    private readonly string? _sourceRevision;
+    public FlightRecorder(string component, string version, int capacity, string? sourceRevision = null)
+    { Component = component; Version = version; _events = new(capacity); _sourceRevision = sourceRevision; }
     public void Add(FlightKind kind, long at, ulong session = 0, long epoch = 0, ulong input = 0,
         ulong feedback = 0, long a = 0, long b = 0, long c = 0, long d = 0, int flags = 0,
         FlightReason reason = FlightReason.NONE, bool incident = false)
@@ -153,7 +160,7 @@ public sealed class FlightRecorder
         var events = _events.Snapshot(limit, out int missed);
         var incidents = _incidents.Snapshot(256, out int missedIncidents);
         using var zip = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen: true);
-        Json(zip, "manifest.json", new { schema = 1, component = Component, build = Version, run = Run,
+        Json(zip, "manifest.json", new { schema = 1, component = Component, build = Version, source_revision = _sourceRevision, run = Run,
             pid = Environment.ProcessId, clock = OperatingSystem.IsWindows() ? "windows-qpc-us" : "local-stopwatch-us",
             qpc_frequency = Stopwatch.Frequency, anchor_us = _anchorUs, anchor_utc = _anchorUtc,
             os = Environment.OSVersion.VersionString, architecture = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),

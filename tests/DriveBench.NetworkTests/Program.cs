@@ -15,6 +15,7 @@ if (args is ["--game-button"]) { await AutomaticDrivingChecks.Run(); await GameB
 if (args is ["--pairing"]) { await AutomaticPairingChecks.Run(); return; }
 if (args is ["--discovery"]) { await DiscoveryChecks.Run(); return; }
 if (args is ["--persistent-trust"]) { await PersistentTrustChecks.Run(); return; }
+if (args is ["--receiver-lifecycle"]) { await ReceiverLifecycleChecks.Run(); return; }
 if (args is ["--admission-trace"]) { await AdmissionTraceChecks.Run(); return; }
 if (args is ["--admission-trace-cost"]) { AdmissionTraceChecks.MeasureCost(); return; }
 
@@ -73,6 +74,11 @@ if (args is ["--status-mailbox-child", var mailboxName])
 if (args is ["--reconnect-lifecycle"])
 {
     await ReconnectLifecycleChecks.Run();
+    return;
+}
+if (args is ["--host-retirement", var retirementDotnet, var retirementHost])
+{
+    await ReconnectLifecycleChecks.VerifyRetirementRetry(retirementDotnet, retirementHost);
     return;
 }
 if (args is ["--latency-loopback"])
@@ -364,11 +370,13 @@ Check(!clock.Deadline(Packet(sent:800_000),1_010_000,out _,out var timingReason)
     await using var waitingServer=new RemoteReceiver(slot);
     waitingServer.Start(IPAddress.Loopback,0,0);
     var pair=waitingServer.OpenPairing(IPAddress.Loopback)!.Value.Text;
-    await using var waitingPhone=await TestPhone.Connect(waitingServer,pair.Split("token=")[1],false);
+    await using var waitingPhone=await TestPhone.Connect(waitingServer,pair.Split("token=")[1],false, automatic:true);
     await waitingPhone.Wait(()=>waitingServer.View.Sync && waitingServer.View.ReceivedSequence>5 && waitingPhone.Reason.Contains("Restart controller"),"paired output unavailable");
     Check(!waitingPhone.Ready && !waitingServer.View.Armed && waitingServer.View.Message.Contains("Restart controller"),
-        "paired healthy input with dead output reports recovery instead of tap Resume");
-    waitingPhone.Arm();await Task.Delay(150);
+        "paired healthy input with dead output reports recovery");
+    uint waitingEpoch = waitingPhone.Epoch;
+    waitingPhone.Arm();
+    await waitingPhone.Wait(()=>waitingPhone.Acknowledged == 1,"unavailable output arm denial");
     Check(!waitingServer.View.Armed,"phone cannot arm while controller is unavailable");
     ulong session=waitingPhone.Session;
     var automatic=new RecoveryPolicy();
@@ -377,18 +385,28 @@ Check(!clock.Deadline(Packet(sent:800_000),1_010_000,out _,out var timingReason)
     Check(automatic.TryBegin(recoveryAt+RecoveryPolicy.UnavailableUs,waitingServer.View.Armed,slot.Availability),
         "paired released controller failure requests automatic recovery without a button press");
     Check(waitingServer.TryPrepareOutputRecovery(()=>slot.Replace(null)),
-        "released recovery atomically detaches output before concurrent Resume can arm");
+        "released recovery atomically detaches output before concurrent Arm can succeed");
+    waitingPhone.SendInput = false;
+    waitingPhone.Arm();
+    await waitingPhone.Wait(()=>waitingPhone.Acknowledged == 2,"Arm racing detached output");
     await using var recoveredHost=await LoopbackOutputHost.Connect();
-    slot.Replace(recoveredHost.Bridge);
+    waitingServer.InstallOutput(recoveredHost.Bridge);
     await waitingPhone.Wait(()=>waitingPhone.Ready && recoveredHost.Bridge.CanArm,"replacement neutral readiness");
     automatic.Complete();
-    Check(waitingPhone.Session==session && !waitingPhone.Armed && recoveredHost.Report.IsNeutral,
-        "controller replacement preserves pairing and stays neutral until explicit Resume");
-    waitingPhone.Arm();await waitingPhone.Wait(()=>waitingPhone.Armed,"explicit Resume after replacement");
+    Check(waitingPhone.Session==session && waitingPhone.Epoch == waitingEpoch && !waitingPhone.Terminal &&
+        !waitingPhone.Armed && recoveredHost.Report.IsNeutral,
+        "replacement preserves the automatic phone session and starts a neutral Host epoch");
+    waitingPhone.Arm();
+    await waitingPhone.Wait(()=>waitingPhone.Acknowledged == 3,"Arm before replacement neutral input");
+    Check(!waitingPhone.Armed, "old neutral input cannot authorize Arm after replacement");
+    waitingPhone.AutoActivate = true;
+    waitingPhone.SendInput = true;
+    await waitingPhone.Wait(()=>waitingPhone.Armed,"automatic grant after fresh neutral input");
     waitingPhone.Throttle=32768;
     await waitingPhone.Wait(()=>recoveredHost.Report.Throttle==128,"recovered bridge receives controls");
     Check(waitingServer.View.Armed,"same paired phone can drive after neutral controller recovery");
-    slot.Replace(null);waitingServer.StopInput("Connected — tap Resume on the phone");
+    waitingServer.OutputHostInterrupted(recoveredHost.Bridge, "Active output failed", "test failure");
+    await waitingPhone.Wait(()=>waitingPhone.Terminal && recoveredHost.Report.IsNeutral, "active output failure remains terminal");
 }
 
 // Whole recovery bridge: real TLS/UDP, actual HostConnection pump, and independent200ms Core InputLease.
@@ -396,7 +414,7 @@ Check(!clock.Deadline(Packet(sent:800_000),1_010_000,out _,out var timingReason)
     await using var leaseHost=await LoopbackOutputHost.Connect();
     await using var leaseServer=new RemoteReceiver(leaseHost.Bridge);
     leaseHost.Bridge.SourceLeaseExpired+=leaseServer.OutputSourceExpired;
-    leaseHost.Bridge.Interrupted+=reason=>leaseServer.StopInput(reason,true);
+    leaseHost.Bridge.Interrupted+=reason=>leaseServer.StopInput(reason, includeTiming:true, terminal:true);
     leaseServer.Start(IPAddress.Loopback,0,0);
     var pair=leaseServer.OpenPairing(IPAddress.Loopback)!.Value.Text;
     await using var leasePhone=await TestPhone.Connect(leaseServer,pair.Split("token=")[1],false);
@@ -590,7 +608,7 @@ string token = qr.Split("token=")[1];
 bool mismatchRejected=false;
 try { await using var oldPeer=await TestPhone.Connect(server,token,false,false); }
 catch(InvalidDataException) { mismatchRejected=true; }
-Check(mismatchRejected && !server.View.Connected && server.View.Message.Contains("Install Android 0.3.8"),
+Check(mismatchRejected && !server.View.Connected && server.View.Message.Contains("same DriveBench release"),
     "unsupported old peer receives a clear matched-version error without consuming pairing");
 await using var phone = await TestPhone.Connect(server, token, false);
 await phone.Wait(() => server.View.Sync && phone.NeutralFeedback, "sync and authenticated neutral UDP");
@@ -742,6 +760,7 @@ sealed class TestPhone : IAsyncDisposable
         long OriginalUs, long ReceiptUs, ushort Flags, long ReceiverProducedUs, long ReceiverEncodedUs);
     public Action<FeedbackObservation>? FeedbackObserved;
     public volatile bool NeutralFeedback;
+    public volatile bool AutoActivate;
     public volatile bool SendInput = true;
     public volatile int SendPeriodUs = 12_000;
     public volatile uint SourceAgeUs;
@@ -755,13 +774,15 @@ sealed class TestPhone : IAsyncDisposable
     public void Arm(uint? expectedEpoch = null) { lock (_gate) { _command++; _commandName = "arm"; _requestedEpoch = expectedEpoch ?? _epoch; } }
     public void Stop() { lock (_gate) { _command++; _commandName = "stop"; } }
     public static async Task<TestPhone> Connect(RemoteReceiver receiver, string token, bool resume, bool supportsRecovery=true,
-        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false)
+        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null)
     {
         var p = new TestPhone();
         try
         {
             await p._tcp.ConnectAsync(IPAddress.Loopback, receiver.ControlPort); p._tcp.NoDelay = true;
-            p._tls = new SslStream(p._tcp.GetStream(), false, (_, cert, _, _) => cert != null && Convert.ToHexString(SHA256.HashData(cert.GetRawCertData())).Equals(receiver.Fingerprint, StringComparison.OrdinalIgnoreCase));
+            string pin = pinnedIdentity ?? receiver.Fingerprint;
+            p._tls = new SslStream(p._tcp.GetStream(), false, (_, cert, _, _) => cert != null &&
+                Convert.ToHexString(SHA256.HashData(cert.GetRawCertData())).Equals(pin, StringComparison.OrdinalIgnoreCase));
             await p._tls.AuthenticateAsClientAsync("DriveBench-test");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             object hello = persistent
@@ -861,6 +882,17 @@ sealed class TestPhone : IAsyncDisposable
                 if (data.Buffer.Length == 80 && Wire.Authentic(data.Buffer, _statusKey, 64))
                 {
                     NeutralFeedback = true;
+                    ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(data.Buffer.AsSpan(6));
+                    lock (_gate)
+                    {
+                        if (AutoActivate && Interactive && _ready && !_armed && !_recovering &&
+                            _command == _acknowledged && (flags & 63) == 10)
+                        {
+                            _command++;
+                            _commandName = "arm";
+                            _requestedEpoch = _epoch;
+                        }
+                    }
                     if (FeedbackObserved is { } observe)
                     {
                         uint epoch; lock (_gate) epoch = _epoch;

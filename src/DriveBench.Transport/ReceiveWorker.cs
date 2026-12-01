@@ -44,7 +44,20 @@ internal sealed class ReceiveWorker
         _consumer = new Thread(Process) { IsBackground = true, Name = "DriveBench UDP admission" };
         // Modest per-thread request; no process-wide/realtime priority or busy spinning.
         try { _reader.Priority = ThreadPriority.AboveNormal; } catch (Exception ex) when (ex is PlatformNotSupportedException or System.Security.SecurityException) { }
-        _consumer.Start(); _reader.Start();
+        bool consumerStarted = false;
+        try
+        {
+            _consumer.Start();
+            consumerStarted = true;
+            _reader.Start();
+        }
+        catch
+        {
+            Stop();
+            if (!consumerStarted) Finished();
+            Finished(); // No reader will signal completion.
+            throw;
+        }
     }
     internal void Stop()
     {

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Security.Authentication;
 using System.Text;
 using DriveBench.Transport;
 
@@ -28,6 +29,7 @@ internal static class PersistentTrustChecks
         TrustedDeviceStore Open() => new(directory, Protect, Unprotect);
         try
         {
+            await CheckRenewal(directory + "-renewal", Protect, Unprotect);
             string pin, id, secret, secondId, secondSecret;
             ulong oldSession;
             using (var store = Open())
@@ -169,6 +171,63 @@ internal static class PersistentTrustChecks
             StoreFailures(Protect, Unprotect);
         }
         finally { CryptographicOperations.ZeroMemory(userKey); Directory.Delete(directory, true); }
+    }
+
+    private static async Task CheckRenewal(string directory, Func<byte[], byte[]> protect, Func<byte[], byte[]> unprotect)
+    {
+        bool failSave = false;
+        byte[] Protect(byte[] bytes) => failSave ? throw new IOException("Injected persistence failure") : protect(bytes);
+        TrustedDeviceStore Open() => new(directory, Protect, unprotect, DateTimeOffset.UtcNow.AddYears(-2));
+        string path = Path.Combine(directory, "trusted-devices.bin");
+        string renewedPin;
+        try
+        {
+            await using (var server = new RemoteReceiver(new FakeOutput(), Open()))
+            {
+                server.Start(IPAddress.Loopback, 0, 0);
+                string prior = server.Fingerprint;
+                Check(server.IdentityHealth == ReceiverIdentityHealth.Expired &&
+                    server.OpenPairing(IPAddress.Loopback) == null, "expired identity cannot issue QR invitations");
+                Check(server.IdentityHealthAt(server.IdentityExpires.AddDays(-15)) == ReceiverIdentityHealth.ExpiringSoon,
+                    "identity warns within 30 days of expiry");
+                byte[] priorRecord = File.ReadAllBytes(path);
+                failSave = true;
+                try
+                {
+                    server.RenewIdentity();
+                    throw new InvalidOperationException("Renewal reported success after failed persistence");
+                }
+                catch (IOException) { }
+                finally { failSave = false; }
+                Check(server.Fingerprint == prior && priorRecord.SequenceEqual(File.ReadAllBytes(path)),
+                    "failed renewal preserves both in-memory and committed identity");
+                Check(server.RenewIdentity() && server.IdentityHealth == ReceiverIdentityHealth.Valid, "explicit renewal creates a valid identity");
+                renewedPin = server.Fingerprint;
+                Check(renewedPin != prior, "renewed identity has a different fingerprint");
+                string token = server.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1];
+                try
+                {
+                    await using var obsolete = await TestPhone.Connect(server, token, false, persistent: true, pinnedIdentity: prior);
+                    throw new InvalidOperationException("Old fingerprint authenticated the replacement");
+                }
+                catch (AuthenticationException) { }
+                await using var phone = await TestPhone.Connect(server, token, false, persistent: true);
+                Check(!server.RenewIdentity() && server.TrustedPhones.Length == 1, "renewal cannot retire an active phone");
+                await phone.Close();
+                await phone.Wait(() => !server.View.Connected, "renewal fixture phone disconnects");
+                await RejectProof(server, phone.DeviceId, phone.Credential, null, beforeProof: () =>
+                    Check(server.RenewIdentity() && server.TrustedPhones.Length == 0,
+                        "renewal removes prior phone credentials during an in-flight challenge"));
+                await RejectProof(server, phone.DeviceId, phone.Credential, null, expectChallenge: false);
+                renewedPin = server.Fingerprint;
+            }
+            // An interrupted write may leave a staging file. Only the committed store is loaded.
+            File.WriteAllText(path + ".tmp", "uncommitted");
+            await using var reopened = new RemoteReceiver(new FakeOutput(), Open());
+            Check(reopened.Fingerprint == renewedPin && reopened.TrustedPhones.Length == 0,
+                "restart ignores uncommitted renewal data");
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }
 
     private static async Task<string> RejectProof(RemoteReceiver server, string id, string secret, string? supplied,

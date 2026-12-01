@@ -183,6 +183,7 @@ public sealed class Admission
     public ulong Sequence { get; private set; }
     public long DeadlineUs { get; private set; }
     public long LastNeutralUs { get; private set; }
+    internal void InvalidateNeutral() => LastNeutralUs = 0;
     public long LastReceivedUs { get; private set; }
     public long EchoedUs { get; private set; }
     public bool Faulted { get; private set; }

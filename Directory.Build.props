@@ -3,6 +3,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Deterministic>true</Deterministic>
+    <SourceRevisionId Condition="'$(GITHUB_SHA)' != ''">$(GITHUB_SHA)</SourceRevisionId>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <Version>0.1.0</Version>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
@@ -11,6 +12,9 @@
     <DriveBenchHostFlightRecorder Condition="'$(DriveBenchHostFlightRecorder)' == ''">false</DriveBenchHostFlightRecorder>
     <DefineConstants Condition="'$(DriveBenchHostFlightRecorder)' == 'true'">$(DefineConstants);DRIVEBENCH_HOST_FLIGHT_RECORDER</DefineConstants>
   </PropertyGroup>
+  <ItemGroup Condition="'$(GITHUB_SHA)' != ''">
+    <AssemblyMetadata Include="SourceRevision" Value="$(GITHUB_SHA)" />
+  </ItemGroup>
   <Target Name="ValidateFlightRecorderOptions" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(DriveBenchFlightRecorder)' != 'true' and '$(DriveBenchFlightRecorder)' != 'false'"
            Text="DriveBenchFlightRecorder must be true or false." />
