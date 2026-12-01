@@ -32,19 +32,22 @@ jobs:
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --idle-ipc
       - name: Check Receiver cleanup and XInput observation
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --receiver-lifecycle
-      - name: Verify pairing trust, renewal, and expiry
-        run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --persistent-trust
-      - name: Verify completed Host status delivery
+      - name: Verify persistent trust and completed Host status delivery
         shell: pwsh
         run: |
-          $log = Join-Path $env:RUNNER_TEMP 'drivebench-status-delivery.log'
-          dotnet run --project tests/DriveBench.NetworkTests -c Release -- --status-delivery 2>&1 | Tee-Object -FilePath $log
-          $exit = $LASTEXITCODE
-          if ($exit -ne 0) {
-            $failure = (Get-Content $log | Select-String 'Unhandled exception|error [A-Z]+[0-9]+:' | Select-Object -Last 1).Line
-            Write-Output "::error::Host status delivery exited $exit. $failure"
-            exit $exit
+          $failed = $false
+          foreach ($suite in 'persistent-trust', 'status-delivery') {
+            $log = Join-Path $env:RUNNER_TEMP "drivebench-$suite.log"
+            dotnet run --project tests/DriveBench.NetworkTests -c Release -- --$suite 2>&1 | Tee-Object -FilePath $log
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              $failure = (Get-Content $log | Select-String 'Unhandled exception|error [A-Z]+[0-9]+:' | Select-Object -Last 1).Line
+              $lastCheck = (Get-Content $log | Select-String '^PASS ' | Select-Object -Last 1).Line
+              Write-Output "::error::$suite exited $code. $failure $lastCheck"
+              $failed = $true
+            }
           }
+          if ($failed) { exit 1 }
       - name: Verify Host retirement and reconnect
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --reconnect-lifecycle
       - name: TCP TLS UDP and separate-host checks
