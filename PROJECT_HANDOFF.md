@@ -1,6 +1,6 @@
-# DriveBench 0.3.53 audit follow-up
+# DriveBench 0.3.54 audit follow-up
 
-Android Preview 0.3.53 (56), Windows Receiver 0.3.31, and Host 0.3.24 retain the automatic-controls and Start/Menu protocol. The Receiver clears its admission proof during safe replacement while the released phone stays paired. A genuine active-output fault remains terminal. Android uses fresh measured gyro neutral for a new grant and applies a 20 ms time-based smoothing constant. Windows displays submitted and observed output separately and supports explicit renewal of its pairing identity. See [Wi-Fi setup](WIFI-GETTING-STARTED.md) and [Android verification](android/README.md).
+Android Preview 0.3.54 (57), Windows Receiver 0.3.31, and Host 0.3.24 retain the automatic-controls and Start/Menu protocol. The Receiver clears its admission proof during safe replacement while the released phone stays paired. A genuine active-output fault remains terminal. Android uses fresh measured gyro neutral for a new grant and applies a 20 ms time-based smoothing constant. Windows displays submitted and observed output separately and supports explicit renewal of its pairing identity. See [Wi-Fi setup](WIFI-GETTING-STARTED.md) and [Android verification](android/README.md).
 
 # Start/Menu and gyro calibration — Android 0.3.52, Receiver 0.3.30, Host 0.3.23
 
