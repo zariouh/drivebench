@@ -6,6 +6,6 @@ internal fun SessionCoordinator.activateAt(now: Long, gyro: Boolean = false,
     val before = command().id
     plan(PhoneSnapshot(producedUs = now, steeringUs = now, sensorUs = now, gyro = gyro,
         armGeneration = view.armGeneration, disabledReason = DisabledReason.ENGINE_PAUSED,
-        recoveryEpoch = epoch), now, lastFeedbackUs)
+        recoveryEpoch = epoch, gyroPoseNeutral = gyro), now, lastFeedbackUs)
     return command().name == "arm" && command().id > before
 }

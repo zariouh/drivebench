@@ -2,7 +2,8 @@ package com.drivebench.controller
 
 /** Applies session boundaries on the input owner and publishes only to an established session. */
 internal fun ControlEngine.inputForSession(connection: LinkView, nowUs: Long, touchUs: Long,
-                                            sensorUs: Long, focused: Boolean, publicationId: Long = 0): PhoneSnapshot? {
+                                            sensorUs: Long, focused: Boolean, publicationId: Long = 0,
+                                            gyroPoseNeutral: Boolean = false): PhoneSnapshot? {
     bindConnection(connection)
     if (!connection.connected) return null
 
@@ -15,7 +16,7 @@ internal fun ControlEngine.inputForSession(connection: LinkView, nowUs: Long, to
     }
     return PhoneSnapshot(output(), nowUs, if (gyro) sensorUs else touchUs, sensorUs,
         gyro, disabled == DisabledReason.NONE, connection.armGeneration, gyroReady,
-        disabled, connection.epoch, contactResets, publicationId = publicationId)
+        disabled, connection.epoch, contactResets, publicationId = publicationId, gyroPoseNeutral = gyroPoseNeutral)
 }
 
 /** Immutable, detached copies: the renderer never reads or mutates the control engine. */

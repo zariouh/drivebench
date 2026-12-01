@@ -153,7 +153,8 @@ class MainActivity : Activity() {
             val touchUs = if (engine.mode == DrivingMode.TOUCH) pad.touchSourceUs(nowUs) else 0L
             val snapshot = engine.inputForSession(
                 connection, nowUs, touchUs, sensorUs,
-                inputAvailable, publicationId
+                inputAvailable, publicationId,
+                gyroPoseNeutral = sample != null && sample === lastGyroSample && gyro.measuredNeutral
             )
             if (latency.active != null && (snapshot?.enabled != true || neutralControls)) latency.clearTouch()
             if (snapshot != null) {

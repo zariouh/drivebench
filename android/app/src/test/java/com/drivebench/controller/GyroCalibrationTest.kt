@@ -81,6 +81,50 @@ class GyroCalibrationTest {
 
     private fun scale(angle: Double) = ((angle - 1.2) / (30.0 - 1.2)).toFloat()
 
+    @Test fun suppressedOutputCannotProveNeutralDuringInitialActivationOrForegroundReturn() {
+        val gyro = GyroSteering()
+        assertTrue(gyro.center(RotationSample(twist(0.0), base), base))
+        val engine = ControlEngine().apply { setMode(DrivingMode.GYRO) }
+        val state = SessionCoordinator(PauseHistory())
+        fun ack(us: Long, epoch: Long, armed: Boolean = false, recovering: Boolean = false) =
+            state.ack(ControlAck(armed, true, true, epoch, state.command().id, "PC", true, recovering), us)
+        var sequence = 0L
+        fun plan(us: Long, angle: Double, echo: Boolean = false, sensorUs: Long = us): SendPlan {
+            engine.gyroSteering = gyro.sample(RotationSample(twist(angle), sensorUs * 1000), us * 1000)
+            engine.gyroReady = gyro.calibrated
+            val snapshot = engine.inputForSession(state.view, us, 0, sensorUs, true,
+                gyroPoseNeutral = gyro.measuredNeutral)!!
+            if (state.view.phase == DrivePhase.PAUSED) assertEquals(Controls(), snapshot.controls)
+            val plan = state.plan(snapshot, us, state.lastFeedbackUs)!!
+            assertTrue(state.sending(++sequence, plan, us))
+            if (echo) state.feedback(sequence, 0, us + 1)
+            return plan
+        }
+        state.connected(1_001_000)
+        ack(1_001_100, 1)
+        plan(1_060_000, 18.0, echo = true)
+        plan(1_070_000, 18.0)
+        assertEquals(DrivePhase.PAUSED, state.view.phase)
+        plan(1_080_000, 0.0, sensorUs = 1_029_000)
+        assertEquals(DrivePhase.PAUSED, state.view.phase)
+        plan(1_090_000, 0.0)
+        assertEquals(DrivePhase.ARM_PENDING, state.view.phase)
+        ack(1_091_000, 2, armed = true)
+        plan(1_100_000, 18.0)
+        ack(1_110_000, 3, recovering = true)
+        assertTrue(plan(1_120_000, 18.0).armed)
+        state.setInteractive(false, 1_130_000)
+        state.release(PauseCause.CENTER_CHANGED, 1_130_000)
+        ack(1_131_000, 4)
+        gyro.clearMotion()
+        state.setInteractive(true, 1_140_000)
+        plan(1_150_000, 18.0, echo = true)
+        plan(1_160_000, 18.0)
+        assertEquals(DrivePhase.PAUSED, state.view.phase)
+        plan(1_170_000, 0.0)
+        assertEquals(DrivePhase.ARM_PENDING, state.view.phase)
+    }
+
     @Test fun reverseLandscapeWaitsForFreshCenterBeforePublishingUsableControls() {
         val g = GyroSteering()
         val engine = ControlEngine().apply { setMode(DrivingMode.GYRO) }

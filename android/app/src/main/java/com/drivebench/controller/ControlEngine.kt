@@ -162,12 +162,14 @@ class GyroSteering {
     var inverted = false
     @Volatile var calibrated = false
         private set
+    internal var measuredNeutral = false
+        private set
     private var center: Quaternion? = null
     private var centeredDisplayRotation: Int? = null
     private var filtered = 0.0
     private var lastFrame = 0L
     fun reset() { center = null; centeredDisplayRotation = null; calibrated = false; clearMotion() }
-    fun clearMotion() { filtered = 0.0; lastFrame = 0 }
+    fun clearMotion() { filtered = 0.0; lastFrame = 0; measuredNeutral = false }
     fun center(sample: RotationSample?, now: Long, displayRotation: Int? = null): Boolean {
         reset()
         if (sample == null || now - sample.timestamp !in 0..100_000_000L) return false
@@ -188,6 +190,7 @@ class GyroSteering {
         val twist = q.relativeTo(center!!).screenTwistDegrees() ?: run { reset(); return 0f }
         val direction = if (inverted) 1.0 else -1.0
         val deadZone = 1.2
+        measuredNeutral = abs(twist) <= deadZone
         val normalized = (max(0.0, abs(twist)-deadZone) / (fullTurnDegrees.coerceIn(15.0, 60.0)-deadZone)).coerceIn(0.0, 1.0)
         val target = direction * sign(twist) * normalized
         val dt = if (lastFrame == 0L) .016 else ((now-lastFrame)/1e9).coerceIn(.001, .05)

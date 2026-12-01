@@ -258,7 +258,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             now - snapshot.steeringUs !in 0..50_000 ||
             (snapshot.disabledReason != DisabledReason.NONE && snapshot.disabledReason != DisabledReason.ENGINE_PAUSED) ||
             (snapshot.gyro && (!snapshot.sensorReady || snapshot.sensorUs <= 0 ||
-                now - snapshot.sensorUs !in 0..50_000)) ||
+                now - snapshot.sensorUs !in 0..50_000 || !snapshot.gyroPoseNeutral)) ||
             snapshot.controls.steering != 0f || snapshot.controls.brake != 0f || snapshot.controls.throttle != 0f ||
             gameTap.current(now, view.epoch) != 0L ||
             !ConnectionPolicy.canArm(view, feedbackFresh(now, feedbackReceivedUs))) return
