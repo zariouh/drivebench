@@ -32,7 +32,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
         "None" => 0, "Session" => 1, "Sequence" => 2, "Stop" => 3, "Epoch" => 4,
         "Suspended" => 5, "PhoneAge" => 6, "Released" => 7, "NotNeutral" => 8,
         "RecoverySource" => 9, "HostNeutral" => 10, "NotArmedOrMode" => 11,
-        "PacketAge" => 12, "Clock" => 13, "SourceAge" => 14, "Future" => 15, _ => 255
+        "PacketAge" => 12, "Clock" => 13, "SourceAge" => 14, "Future" => 15,
+        "BeforeOutputReplacement" => 16, _ => 255
     };
     internal static readonly LatencyTrace Latency = new("receiver");
     private sealed class Session(CancellationToken token)
@@ -316,7 +317,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     {
         // A released phone can keep its network epoch. The replacement has its own Host epoch,
         // and Arm still needs a new admitted neutral packet and a completed neutral Host report.
-        session.Input.InvalidateNeutral();
+        session.Input.InvalidateNeutral(MonoClock.Us);
         session.FeedbackCadence = default;
         Notify(session);
     }

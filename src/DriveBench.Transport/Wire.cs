@@ -183,7 +183,12 @@ public sealed class Admission
     public ulong Sequence { get; private set; }
     public long DeadlineUs { get; private set; }
     public long LastNeutralUs { get; private set; }
-    internal void InvalidateNeutral() => LastNeutralUs = 0;
+    private long _neutralRequiredAfterUs;
+    internal void InvalidateNeutral(long now)
+    {
+        LastNeutralUs = 0;
+        _neutralRequiredAfterUs = now;
+    }
     public long LastReceivedUs { get; private set; }
     public long EchoedUs { get; private set; }
     public bool Faulted { get; private set; }
@@ -235,6 +240,9 @@ public sealed class Admission
         {
             if (Armed) { LastRejection = "Released"; Disarm("Controls released"); return false; }
             if (!p.Neutral) { LastRejection = "NotNeutral"; return false; }
+            if (_neutralRequiredAfterUs != 0 && !Clock.ProducedAfter(p, _neutralRequiredAfterUs, now))
+            { LastRejection = "BeforeOutputReplacement"; return false; }
+            _neutralRequiredAfterUs = 0;
             Gyro = p.Gyro; LastNeutralUs = now; return true;
         }
         if(Recovering)

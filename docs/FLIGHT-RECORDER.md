@@ -45,7 +45,7 @@ Every export has manifest.json, summary.txt, events.jsonl, incidents.jsonl and t
 | Host HOST_SUBMIT_START / END, HOST_READBACK_START / END, HOST_COMPLETED | Submit start a selection time, b lease deadline. End a submit duration. Readback end a readback duration, flags 1 matched. Completed a backend completion time, b gap since previous completion, flags LeaseState ordinal. |
 | Receiver HOST_WATCHDOG | a PID, b completion age, c supervisor gap, flags 1 shared completion source. Match with hosts.json and host-events.jsonl. |
 
-Receiver rejection IDs 0–15 are None, Session, Sequence, Stop, Epoch, Suspended, PhoneAge, Released, NotNeutral, RecoverySource, HostNeutral, NotArmedOrMode, PacketAge, Clock, SourceAge, Future. 255 is a new/unmapped code. Android enums are in their production sources. The diagnostic thresholds (for example 120 ms feedback gap, 35 ms sender gap, 25 ms PC stage delay) classify observations only.
+Receiver rejection IDs 0–15 are None, Session, Sequence, Stop, Epoch, Suspended, PhoneAge, Released, NotNeutral, RecoverySource, HostNeutral, NotArmedOrMode, PacketAge, Clock, SourceAge, Future, BeforeOutputReplacement. 255 is a new/unmapped code. Android enums are in their production sources. The diagnostic thresholds (for example 120 ms feedback gap, 35 ms sender gap, 25 ms PC stage delay) classify observations only.
 
 ## How to diagnose a gap
 

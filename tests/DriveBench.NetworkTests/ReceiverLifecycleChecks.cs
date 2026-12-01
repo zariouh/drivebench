@@ -11,6 +11,16 @@ internal static class ReceiverLifecycleChecks
 {
     internal static async Task Run()
     {
+        var admission = new Admission();
+        const long replaced = 1_000_000;
+        Require(admission.Clock.Observe(900_000, 900_000, 900_000, 900_000), "clock initialized");
+        admission.InvalidateNeutral(replaced);
+        var prior = new InputPacket(2, 1, 1, replaced - 2_000, replaced - 3_000, 1, 0, 0, 0, 0, 1_000);
+        Require(!admission.Accept(prior, 1, replaced + 5_000, out _) &&
+            admission.LastRejection == "BeforeOutputReplacement", "delayed pre-replacement neutral packet rejected while still inside packet age limit");
+        var current = prior with { Sequence = 2, SentUs = replaced + 3_000, SampleUs = replaced + 2_000 };
+        Require(admission.Accept(current, 1, replaced + 5_000, out _), "fresh neutral packet after replacement accepted");
+
         using var occupied = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         int udpPort = ((IPEndPoint)occupied.Client.LocalEndPoint!).Port;
         var probe = new TcpListener(IPAddress.Loopback, 0);
