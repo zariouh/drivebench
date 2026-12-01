@@ -1,3 +1,7 @@
+# DriveBench 0.3.53 audit follow-up
+
+Android Preview 0.3.53 (56), Windows Receiver 0.3.31, and Host 0.3.24 retain the automatic-controls and Start/Menu protocol. The Receiver clears its admission proof during safe replacement while the released phone stays paired. A genuine active-output fault remains terminal. Android uses fresh measured gyro neutral for a new grant and applies a 20 ms time-based smoothing constant. Windows displays submitted and observed output separately and supports explicit renewal of its pairing identity. See [Wi-Fi setup](WIFI-GETTING-STARTED.md) and [Android verification](android/README.md).
+
 # Start/Menu and gyro calibration — Android 0.3.52, Receiver 0.3.30, Host 0.3.23
 
 The cockpit icon uses dedicated Xbox Start/Menu via a new negotiated button format. Automatic activation and the connection-scoped Wi-Fi request keep their existing rules. Reversing Android's landscape orientation retires the previous gyro center and requires a fresh calibration. The actual sensor schedule and long-session drift still need physical measurement. The November 29 capture showed no increase in 50 ms gaps across the three complete two-minute armed windows. The detailed replay, coverage boundaries, and physical procedure are in [the latency guide](tools/latency/README.md#gyro-and-long-session-audit).

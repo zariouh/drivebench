@@ -1,3 +1,9 @@
+# DriveBench
+
+DriveBench turns an Android phone into a Wi-Fi controller for a Windows PC. Start with the [latest matched release](https://github.com/zariouh/drivebench/releases/latest) and the [Wi-Fi setup guide](WIFI-GETTING-STARTED.md). The Windows download contains both Receiver and Host. Android Preview pairs by QR and activates controls automatically when ready.
+
+See the [Android README](android/README.md) for lifecycle and release verification, the [protocol contract](WIFI_PROTOCOL.md) for interoperability, and the [diagnostics guide](docs/FLIGHT-RECORDER.md) for incident reports. The records below describe earlier prototypes and experiments.
+
 > Current candidate: Android Preview0.3.8 and Receiver/Host/Core0.3.10 use the user-approved200ms source hold and preserve live touches across brief network recovery. Read [HOLD_0310.md](HOLD_0310.md) and [HOLD_0310_BUILD_VERIFICATION.md](HOLD_0310_BUILD_VERIFICATION.md) before older release notes. Physical acceptance is tracked separately from automated checks.
 
 # Current correction: Android0.3.6 + Receiver0.3.8

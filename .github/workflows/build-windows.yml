@@ -30,10 +30,20 @@ jobs:
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --worker-priority-check
       - name: Check neutral IPC acknowledgment and wake paths
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --idle-ipc
+      - name: Check Receiver cleanup and XInput observation
+        run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --receiver-lifecycle
+      - name: Verify pairing trust, renewal, and expiry
+        run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --persistent-trust
+      - name: Verify completed Host status delivery
+        run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --status-delivery
+      - name: Verify Host retirement and reconnect
+        run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --reconnect-lifecycle
       - name: TCP TLS UDP and separate-host checks
         shell: pwsh
         run: |
           dotnet run --project tests/DriveBench.NetworkTests -c Release -- (Get-Command dotnet).Source (Resolve-Path src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.dll).Path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/DriveBench.NetworkTests -c Release -- --host-retirement (Get-Command dotnet).Source (Resolve-Path src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.dll).Path
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish self-contained Windows package
         shell: pwsh
@@ -56,6 +66,10 @@ jobs:
             $actual = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path "$bundle/$name.dll")).Version
             if ($actual.ToString() -ne "$($declared[0]).0" -or !(Test-Path "$bundle/$name.exe")) {
               throw "$name package version $actual does not match $($declared[0]) or its executable is missing"
+            }
+            $product = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path "$bundle/$name.dll")).ProductVersion
+            if ($product -notlike "*+$env:GITHUB_SHA") {
+              throw "$name product version does not identify this release commit"
             }
             return $actual.ToString(3)
           }

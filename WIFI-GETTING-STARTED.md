@@ -1,6 +1,6 @@
 # DriveBench Wi-Fi setup
 
-Install DriveBench Android Preview 0.3.52 with Windows Receiver 0.3.30 and Host 0.3.23. Download the signed APK and Windows ZIP from the same GitHub Release. Extract the whole Windows ZIP into a new folder and launch `DriveBench.Receiver.exe` there. The Receiver uses the installed ViGEmBus driver for Xbox output.
+Install DriveBench Android Preview 0.3.53 with Windows Receiver 0.3.31 and Host 0.3.24. Download the signed APK and Windows ZIP from the same GitHub Release. Extract the whole Windows ZIP into a new folder and launch `DriveBench.Receiver.exe` there. The Receiver uses the installed ViGEmBus driver for Xbox output.
 
 1. Put both devices on the same local Wi-Fi network. Select your Windows Wi-Fi adapter in DriveBench, click **Start receiver**, and allow access on Private networks if Windows prompts.
 2. Click **New pairing QR** on Windows. Tap **Connect** on the phone and scan the QR. The QR is time-limited. Later, select the saved PC to reconnect.
@@ -11,3 +11,11 @@ Install DriveBench Android Preview 0.3.52 with Windows Receiver 0.3.30 and Host 
 Use Touch steering if motion input is unavailable. With brake priority enabled, bring throttle back to its starting dot or lift and retouch after braking. In games that expose the Xbox controller through a combined DirectInput trigger axis, both pedals share that axis.
 
 For connection problems, check the selected PC address, shared Wi-Fi, and Windows Private-network permission. Guest networks can isolate devices. Default ports are TCP 49174 and UDP 49173. Use **Connect → Connection details** to inspect the failure and Wi-Fi lock request.
+
+## Renew the Receiver pairing identity
+
+Receiver warns within 30 days of expiry. When the phone is disconnected, open **Trusted devices → Renew pairing identity**. Confirm that every previously trusted phone will need to scan a fresh QR. Close the panel and scan the new QR. Remove obsolete saved entries on the phones if they are no longer needed. A failed write leaves the committed identity and phone registry in place. Check the Windows date if the displayed expiry is unexpected. This action affects local pairing credentials only.
+
+## Windows controller status
+
+**Accepted** tracks Receiver admission. **Submitted** tracks completed Host reports. The XInput status describes whether Windows observed the last report. A persistent mismatch is reported after 500 ms of consecutive mismatching completed reports. Check the virtual controller if that message persists.

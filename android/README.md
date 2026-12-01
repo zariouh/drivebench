@@ -8,13 +8,13 @@ Swiping DriveBench out of Recents ends pairing or the Receiver connection, relea
 
 ## Cockpit Pause icon
 
-The two-bar icon sends one dedicated Xbox 360 **Start/Menu** press and release using XInput mask `0x0010`. The game owns its bindings. Android 0.3.52 requires Receiver 0.3.30 and Host 0.3.23 for Start/Menu. An older peer that supports automatic controls can still drive with the cockpit button unavailable.
+The two-bar icon sends one dedicated Xbox 360 **Start/Menu** press and release using XInput mask `0x0010`. The game owns its bindings. Start/Menu requires Receiver 0.3.30 and Host 0.3.23 or later with the negotiated Start/Menu capability. Use the Windows bundle from the same release for current fixes. An older peer that supports automatic controls can still drive with the cockpit button unavailable.
 
 The earlier 0.3.50 implementation mapped Start to `0x0010` in source. The on-screen keyboard reported in Live for Speed still needs an in-game reproduction and raw controller readback on the gaming PC. See the [verification procedure](../tools/latency/README.md#startmenu-and-the-lfs-keyboard).
 
 ## Gyro calibration
 
-Center stores the current grip. Home and returning in the same landscape orientation preserve that reference and reset transient filter state. Reconnect, a mode change, or a reversal of Android's landscape display requires a fresh Center in Gyro mode. The app waits for a fresh sensor sample and keeps output neutral while preparing. See the [gyro audit and capture procedure](../tools/latency/README.md#gyro-and-long-session-audit).
+Center stores the current grip. Home and returning in the same landscape orientation preserve that reference and reset transient filter state. Reconnect, a mode change, or a reversal of Android's landscape display requires a fresh Center in Gyro mode. A new driving grant requires a fresh measured pose inside the calibrated 1.2° neutral region. The app sends neutral output while preparing. The time-based gyro filter uses a 20 ms time constant. Eligible transient recovery can keep an intentional turn. See the [gyro audit and capture procedure](../tools/latency/README.md#gyro-and-long-session-audit).
 
 ## Wi-Fi low latency
 
@@ -36,6 +36,17 @@ The APK keeps application ID `com.drivebench.controller.preview` and the existin
 - `DRIVEBENCH_PREVIEW_KEY_PASSWORD`
 
 The pinned Preview certificate SHA-256 is `dc53ee70c0f322e8417a77c34e0dae4dcaf72806c34fa607e7742d30120f2c6c`. Keep the private key in approved secret storage. Debug APKs signed with the local debug key cannot update an installation signed with the Preview certificate.
+
+## Android runtime lifecycle smoke
+
+On a dedicated Android test device with an unlocked screen and a ready, reachable Receiver, build the local debug app and instrumentation package with `./gradlew -PdrivebenchWifiLowLatency=true assembleDebug assembleDebugAndroidTest`. Install both APKs from that local build. Generate a fresh pairing QR on the test Receiver and pass the pairing URI as the `pairing` argument to the runner. Keep the URI private and use a test installation.
+
+```bash
+adb shell am instrument -w -e pairing "'$pairing_uri'" \
+  com.drivebench.controller.preview.test/com.drivebench.controller.ConnectionLifecycleSmoke
+```
+
+The runner exercises the actual Activity, service and network connection through first pairing, Home and return, screen off and on, recreation, task removal, disconnected reopen and saved reconnect. The instrumented package is a development test tool. The release workflow still distributes one signed latency-enabled app APK.
 
 ## Historical build notes
 
