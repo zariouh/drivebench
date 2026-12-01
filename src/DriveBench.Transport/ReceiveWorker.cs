@@ -24,7 +24,7 @@ internal sealed class ReceiveWorker
     private readonly AutoResetEvent _available = new(false);
     private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Thread? _reader, _consumer;
-    private long _head, _tail, _received, _overflow, _invalid, _maxQueueUs, _maxWorkUs, _lastReceiveUs;
+    private long _head, _tail, _received, _overflow, _invalid, _peerResets, _maxQueueUs, _maxWorkUs, _lastReceiveUs;
     private long _gateUs, _decodeUs, _admitUs, _outputUs, _stageAt;
     private string _stage = "idle";
     private int _running = 1, _remaining = 2;
@@ -77,7 +77,7 @@ internal sealed class ReceiveWorker
     internal string Report()
     {
         long now = MonoClock.Us, last = Interlocked.Read(ref _lastReceiveUs);
-        return $"received={Received} overflow={Overflow} invalid-size={Invalid} queued={Math.Clamp(Interlocked.Read(ref _head)-Interlocked.Read(ref _tail),0,Capacity)}/{Capacity}; " +
+        return $"received={Received} overflow={Overflow} invalid-size={Invalid} peer-resets={Interlocked.Read(ref _peerResets)} queued={Math.Clamp(Interlocked.Read(ref _head)-Interlocked.Read(ref _tail),0,Capacity)}/{Capacity}; " +
             $"last-socket-age-us={(last==0?-1:Math.Max(0,now-last))}; max-queue-us={Interlocked.Read(ref _maxQueueUs)} max-work-us={Interlocked.Read(ref _maxWorkUs)} " +
             $"max-gate-us={Interlocked.Read(ref _gateUs)} max-auth-us={Interlocked.Read(ref _decodeUs)} max-admission-us={Interlocked.Read(ref _admitUs)} max-output-us={Interlocked.Read(ref _outputUs)}; " +
             $"stage={Volatile.Read(ref _stage)} stage-age-us={Math.Max(0,now-Interlocked.Read(ref _stageAt))}; threads={ReaderAlive}/{ConsumerAlive}";
@@ -94,6 +94,13 @@ internal sealed class ReceiveWorker
                 EndPoint endpoint = new IPEndPoint(IPAddress.Any,0);
                 int count;
                 try { count = _socket.ReceiveFrom(buffer, SocketFlags.None, ref endpoint); }
+                catch (SocketException ex) when (OperatingSystem.IsWindows() && ex.SocketErrorCode == SocketError.ConnectionReset)
+                {
+                    // Winsock can report ICMP Port Unreachable on the next receive after
+                    // feedback was sent to a phone that closed its UDP socket.
+                    Interlocked.Increment(ref _peerResets);
+                    continue;
+                }
                 catch (SocketException ex) when (ex.SocketErrorCode == SocketError.MessageSize)
                 {
                     trace?.Reader(FlightKind.ADMISSION_READER_DROP, default, -1, _head, Volatile.Read(ref _tail), 0, flags: 3);
@@ -181,7 +188,11 @@ internal sealed class ReceiveWorker
         finally
         {
             Interlocked.Exchange(ref _running,0); _socket.Dispose();
-            if (_failure != null) _failed("Wi-Fi receive worker stopped; reopen receiver");
+            if (_failure != null)
+            {
+                string failure = _failure is SocketException socket ? socket.SocketErrorCode.ToString() : _failure.GetType().Name;
+                _failed($"Wi-Fi receive worker stopped ({failure}); reopen receiver");
+            }
             trace?.Exit(reader: false);
             Finished();
         }
