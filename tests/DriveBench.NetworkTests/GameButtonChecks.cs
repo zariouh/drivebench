@@ -18,13 +18,16 @@ internal static class GameButtonChecks
         var key = new byte[32];
         var packet = new InputPacket(66, 1, 2, 100, 100, 1, 0, 0, 0, 0, 0, true, 99);
         var bytes = packet.Encode(key);
-        Check(InputPacket.TryDecode(bytes, key, out var decoded) && decoded == packet, "authenticated v3 button input round trips");
+        Check(InputPacket.TryDecode(bytes, key, out var decoded) && decoded == packet, "authenticated v4 button input round trips");
         bytes[72] ^= 1;
         Check(!InputPacket.TryDecode(bytes, key, out _), "changing the tap invalidates authentication");
         bytes[4] = 2;
         Wire.Sign(bytes, key, 80);
-        Check(!InputPacket.TryDecode(bytes, key, out _), "the retired Start format cannot trigger Xbox X");
-        bytes[4] = 4;
+        Check(!InputPacket.TryDecode(bytes, key, out _), "the retired v2 format cannot trigger Start/Menu");
+        bytes[4] = 3;
+        Wire.Sign(bytes, key, 80);
+        Check(!InputPacket.TryDecode(bytes, key, out _), "the Xbox X format cannot trigger Start/Menu");
+        bytes[4] = 5;
         Wire.Sign(bytes, key, 80);
         Check(!InputPacket.TryDecode(bytes, key, out _), "unknown button packet version rejected even with a valid signature");
 
@@ -32,14 +35,14 @@ internal static class GameButtonChecks
         await using var receiver = new RemoteReceiver(output);
         receiver.Start(IPAddress.Loopback, 0, 0);
         string Invite() => receiver.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1];
-        await using (var phone = await TestPhone.Connect(receiver, Invite(), false, buttonVersion: 99))
+        await using (var phone = await TestPhone.Connect(receiver, Invite(), false, buttonVersion: 1))
         {
             await phone.Wait(() => phone.Ready && receiver.View.Sync, "legacy pairing");
-            Check(!phone.Buttons && output.GameButtonPulses == 0, "unsupported capability falls back to v1");
+            Check(!phone.Buttons && output.GameButtonPulses == 0, "legacy Xbox X capability falls back to motion-only v1");
             await phone.Close();
             await phone.Wait(() => !receiver.View.Connected, "legacy session closes");
         }
-        await using (var phone = await TestPhone.Connect(receiver, Invite(), false, buttonVersion: 1))
+        await using (var phone = await TestPhone.Connect(receiver, Invite(), false, buttonVersion: 2))
         {
             await phone.Wait(() => phone.Buttons && phone.Ready && receiver.View.Sync && phone.NeutralFeedback, "button pairing");
             phone.TapGameButton(80_000);
@@ -61,10 +64,10 @@ internal static class GameButtonChecks
             Check(phone.Armed && output.Report.Throttle == 128, "tap leaves throttle and driving intent intact");
             phone.Stop();
             await phone.Wait(() => !phone.Armed && !receiver.View.Armed && output.Report.IsNeutral, "explicit Stop");
-            Check(receiver.View.Connected && output.GameButtonPulses == 2, "internal Stop keeps the connection and never presses Xbox X");
+            Check(receiver.View.Connected && output.GameButtonPulses == 2, "internal Stop keeps the connection and never presses Xbox Start/Menu");
             await phone.Close();
             await phone.Wait(() => !receiver.View.Connected && output.Report.IsNeutral, "disconnect releases output");
-            Check(output.GameButtonPulses == 2, "disconnect never presses Xbox X");
+            Check(output.GameButtonPulses == 2, "disconnect never presses Xbox Start/Menu");
         }
         await OutputEdges();
     }
@@ -93,33 +96,33 @@ internal static class GameButtonChecks
             await Wait(() => reports.Count > 0);
             var start = Frame(1, command: GameButtonCommand.Pulse);
             Check(loop.Accept(InputFrame.Decode(start.Encode())) && !loop.Accept(start), "one IPC pulse and no duplicate");
-            await Wait(() => loop.Status.Report.X);
+            await Wait(() => loop.Status.Report.Start);
             var status = HostStatus.Decode(loop.Status.Encode());
-            Check(status.State == LeaseState.Idle && status.Report == new PadReport(0, 0, 0, true),
-                "idle device report holds only Xbox X and remains idle");
-            await Wait(() => !loop.Status.Report.X);
+            Check(status.State == LeaseState.Idle && status.Report.ButtonMask == 0x0010 && status.Report == new PadReport(0, 0, 0, true),
+                "idle device report holds only Xbox Start/Menu and remains idle");
+            await Wait(() => !loop.Status.Report.Start);
             var idleReports = reports.ToArray();
-            Check(idleReports.Select(r => r.X).Where((on, i) => i == 0 || on != idleReports[i - 1].X)
+            Check(idleReports.Select(r => r.Start).Where((on, i) => i == 0 || on != idleReports[i - 1].Start)
                 .SequenceEqual(new[] { false, true, false }), "one press edge and one release edge");
             var movement = new PadReport(120, 50, 180);
             Check(loop.Accept(Frame(1, true, movement, milliseconds: 180)), "driving lease accepted");
             await Wait(() => loop.Status.Report == movement);
             Check(loop.Accept(Frame(1, command: GameButtonCommand.Pulse)), "driving pulse accepted");
-            await Wait(() => loop.Status.Report.X);
-            Check(loop.Status.Report == (movement with { X = true }), "button overlays all driving axes");
+            await Wait(() => loop.Status.Report.Start);
+            Check(loop.Status.Report == (movement with { Start = true }), "button overlays all driving axes");
             Check(loop.Accept(Frame(1, command: GameButtonCommand.Cancel)), "background cancellation delivered");
-            await Wait(() => !loop.Status.Report.X);
-            Check(loop.Status.Report == movement, "button cancellation leaves active movement intact");
+            await Wait(() => !loop.Status.Report.Start);
+            Check(loop.Status.Report == movement && loop.Status.Report.ButtonMask == 0, "release clears all digital buttons and preserves active movement");
             Check(loop.Accept(Frame(2)), "stop establishes newer neutral epoch");
             await Wait(() => loop.Status.Epoch == 2 && loop.Status.Report.IsNeutral);
-            Check(!loop.Accept(Frame(1, command: GameButtonCommand.Pulse)), "retired host epoch cannot replay Xbox X");
+            Check(!loop.Accept(Frame(1, command: GameButtonCommand.Pulse)), "retired host epoch cannot replay Xbox Start/Menu");
 
             Check(loop.Accept(Frame(2, true, movement, milliseconds: 55)), "short source lease accepted");
             await Wait(() => loop.Status.Report == movement);
             Check(loop.Accept(Frame(2, command: GameButtonCommand.Pulse)), "pulse under short source lease accepted");
-            await Wait(() => loop.Status.Report.X);
+            await Wait(() => loop.Status.Report.Start);
             await Wait(() => loop.Status.State == LeaseState.Expired && loop.Status.Report.IsNeutral);
-            Check(!loop.Status.Report.X, "source watchdog neutralizes Xbox X and axes");
+            Check(!loop.Status.Report.Start, "source watchdog neutralizes Xbox Start/Menu and axes");
         }
         finally
         {

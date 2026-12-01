@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using DriveBench.Core;
 using DriveBench.Host;
 
-if (args.Length is not (2 or 3) || (args.Length == 3 && args[2] != "game-x-v1") || !args[0].StartsWith("DriveBench-", StringComparison.Ordinal) ||
+if (args.Length is not (2 or 3) || (args.Length == 3 && args[2] != "game-start-v2") || !args[0].StartsWith("DriveBench-", StringComparison.Ordinal) ||
     args[0].Length > 80 || args[1] is not ("dry-run" or "vigem")) return 2;
 string pipeName = args[0];
 var latency = new LatencyTrace("host");
@@ -37,7 +37,7 @@ try
                 long receivedUs = latency.HasRoom ? LatencyTrace.NowUs : 0;
                 var frame = InputFrame.Decode(bytes);
                 if (frame.GameButtonCommand != GameButtonCommand.None && args.Length != 3)
-                    throw new InvalidDataException("Xbox X commands require a matching Receiver");
+                    throw new InvalidDataException("Xbox Start/Menu commands require a matching Receiver");
                 bool accepted = output.Accept(frame);
                 if (progress != null)
                 {

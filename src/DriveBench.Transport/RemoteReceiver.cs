@@ -21,7 +21,7 @@ public sealed record ReceiverView(string Message, bool Connected, bool Armed, bo
 /// <summary>One phone, ephemeral trust, pinned TLS control, authenticated full-state UDP.</summary>
 public sealed class RemoteReceiver : IAsyncDisposable
 {
-    public const string Version = "0.3.29";
+    public const string Version = "0.3.30";
     private static int RejectionCode(string reason) => reason switch
     {
         "None" => 0, "Session" => 1, "Sequence" => 2, "Stop" => 3, "Epoch" => 4,
@@ -324,7 +324,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 return;
             }
             bool buttons = hello.TryGetProperty("gameButton", out var buttonVersion) &&
-                buttonVersion.ValueKind == JsonValueKind.Number && buttonVersion.TryGetInt32(out int version) && version == 1;
+                buttonVersion.ValueKind == JsonValueKind.Number && buttonVersion.TryGetInt32(out int version) && version == 2;
             bool automatic = hello.TryGetProperty("automaticControls", out var controlsVersion) &&
                 controlsVersion.ValueKind == JsonValueKind.Number && controlsVersion.TryGetInt32(out int controls) && controls == 1;
             string presented = hello.GetProperty("token").GetString() ?? "";
@@ -380,7 +380,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             await ControlFraming.WriteAsync(tls, new { type = "welcome", v = 1, session = session.Id, inputPort = InputPort,
                 inputKey = Convert.ToBase64String(session.InKey), statusKey = Convert.ToBase64String(session.OutKey), credential,
                 auth = persistent ? 2 : 1, device = deviceId,
-                receiverVersion = Version, recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 1 : 0, automaticControls = automatic ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
+                receiverVersion = Version, recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, automaticControls = automatic ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
             while (!session.Stop.IsCancellationRequested)
             {
                 using var step = CancellationTokenSource.CreateLinkedTokenSource(session.Stop.Token); step.CancelAfter(TimeSpan.FromSeconds(2));

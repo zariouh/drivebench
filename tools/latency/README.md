@@ -12,7 +12,7 @@ Android Preview 0.3.29 or newer and the PC 0.3.10 latency build or newer can rec
    Remove-Item Env:DRIVEBENCH_LATENCY_TRACE_DIR
    ```
 
-2. Pair as usual. In Android Control Center, open **Advanced & Diagnostics** and select **Start latency capture**. Close Control Center, Resume if required, and drive normally for about 30–45 seconds. Avoid leaving the paired receiver idle for a long time before the run.
+2. Pair as usual. In Android Control Center, open **Advanced & Diagnostics** and select **Start latency capture**. Close Control Center, allow controls to activate, and drive normally for about 30–45 seconds. Avoid leaving the paired receiver idle for a long time before the run.
 3. In the same Android panel, select **Stop latency capture**, then **Export latency trace**. Save the CSV. The export opens the system document picker after capture ends and follows the usual focus safety behavior.
 4. Close the Windows receiver normally so both Windows processes can flush their last records. Collect the Android, receiver, and host CSVs from that run.
 
@@ -45,6 +45,42 @@ Android timestamps come from its elapsed realtime clock. Windows receiver and ho
 These are application boundaries. The first Android timestamp follows OS touch acquisition. Socket completion includes OS buffering and scheduling, with no separate radio or NIC measurement. The last boundary is return from the ViGEm submission API. Game polling, simulation, and display latency require other instrumentation.
 
 Tracing is off by default. The enabled paths append to fixed-size buffers and do no file I/O on the control, socket, or output paths. Sidecars contain timestamps and correlation IDs. They omit axis values, addresses, pairing credentials, and keys.
+
+## Gyro and long-session audit
+
+### Gyro source and verified behavior
+
+Android prefers `TYPE_GAME_ROTATION_VECTOR` and falls back to `TYPE_ROTATION_VECTOR`. The requested period is 16,667 µs with zero requested batching. The sensor thread rejects malformed or out-of-order samples and posts one coalesced main-thread callback. The main input looper uses the latest sample and an existing 16 ms fallback. Touch maps eligible events on that looper directly. Gyro adds callback scheduling, the thread handoff, and a time-based filter. Both modes share the snapshot store, UDP cadence, Receiver admission, Host, and virtual-controller submission.
+
+Center stores a normalized reference quaternion. Steering uses the relative twist about the device's screen normal, a 1.2° dead zone, configurable full-lock angle, and a 25 ms exponential time constant. Synthetic tests cover repeated Center, equivalent signs, wraps, pure cross-axis motion, singular poses, invalid and out-of-order callbacks, an eight-minute constant-angle hold, reversal, and return to neutral. The first nominal 16 ms filter step is 47% of the target, and three 60 Hz samples reach about 86%. An ideal continuous exponential reaches 90% in 57.6 ms. These are filter-only results. Delivered sensor frequency, jitter, actual steering response, and drift are unmeasured. No rates, smoothing, or dead-zone change was justified.
+
+A 180° landscape display reversal previously retained the old center and could treat the reversed grip as full steering. The gyro reference now carries that display rotation. A detected change releases controls on the existing session and requires a fresh Center. Same-display foreground return keeps the reference, clears transient motion, and waits for fresh data. Exact ±180° quaternion representations now agree at the wrap boundary. Failed Center attempts still clear calibration. Reconnection and deliberate mode changes still reset it. A fixed software reference cannot prevent the sensor estimate itself from drifting.
+
+### Recorded interruption evidence
+
+The November 29 Windows Npcap trace includes 24,318 consecutive input sequences from one reconnect, with 46.44 s of startup before the first armed packet and 371.49 s of armed Touch input. Assigning each capture gap to the later packet and requiring both neighboring packets to be armed gave these complete windows.
+
+| Minutes from first armed packet | Armed input gaps | Gaps ≥50 ms | Gaps ≥50 ms/min | P99 gap | Maximum gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0–2 | 6,943 | 31 | 15.5 | 29.7 ms | 132.8 ms |
+| 2–4 | 7,024 | 30 | 15.0 | 29.2 ms | 117.5 ms |
+| 4–6 | 7,031 | 29 | 14.5 | 28.5 ms | 115.8 ms |
+
+The first ≥50 ms gap occurred 1.84 s after activation. Minutes 3–5 also contained 29 gaps. The final 11.49 s of coverage after minute 6 is a partial window. This run shows no late increase in capture gaps. It provides limited evidence about longer or Gyro sessions and about actual output interruption frequency.
+
+All 26 matched Receiver socket gaps ≥50 ms already existed in capture, with a maximum discrepancy of 0.291 ms. The Android send CSV covers a separate earlier portion of the same run. At sequence 9,108 the capture gap was 132.77 ms, followed by seven packets in about 0.02 ms. Android sends remained 17–18 ms apart around that burst. The trace places those examples between phone socket submission and Windows capture. It cannot distinguish phone Wi-Fi, hotspot/wireless, or Windows adapter buffering. The Receiver ring contains only the last 6,511 admission decisions, including 76 packet-age rejections. The longest gap between accepted inputs in that tail was 114.35 ms. The timing log records one late transition to neutral recovery after the last input and then TLS termination. HUD warnings, capture gaps, rejected packets, output release, and a disconnected session are separate observations.
+
+### Short physical follow-up
+
+1. Record 8–10 minutes with Wireshark on the gaming PC's Wi-Fi adapter and the usual two-phone hotspot. Note connection time and when controls first become usable. Keep the Windows timing log and **Export Diagnostics** from the Receiver. Keep the full capture for arrival gaps. The rolling flight recorder and the 8,192-row sidecars have shorter coverage. For accepted input, feedback, and stage detail, take separate 20–30 second sidecar exports in the early and late windows and note exact coverage. Mark any settings or export focus breaks so they can be excluded. Use the clock bounds already reported by the analyzer for cross-device intervals.
+2. Repeat Touch and Gyro under comparable temperature, charging, display, network, and workload conditions. For Gyro, use a support and a repeatable angular mark. Center once, hold neutral and a slight turn, reverse, then return to the original pose. Record the angle and reported steering offset at the beginning and late in the run, then repeat after Home, screen-off, and reversing the landscape display. For short-trace comparison, Android CSV source-to-send age and Receiver/Host CSVs measure software stages. A local development build with `drivebenchFlightRecorder=true` also records accepted gyro callback timestamps and event age. It adds tracing load and is outside standard APK delivery.
+3. Compare ≥50 ms gaps/minute, gap percentiles, burst sizes, stale-input and feedback excursions, and separately verified neutral output or disconnects for equal windows. If later windows repeatedly worsen, reconnect immediately while the phones and PC are still warm. A reset of the pattern would motivate a session-age investigation. Persistence would motivate checking device and network conditions. Nearby WLAN scan completions, GC counts, and temperature are clues to correlate with the first delayed stage.
+
+## Start/Menu and the LFS keyboard
+
+Use the matched Windows package. Compare the virtual controller's XInput state during several taps while holding a steady steering or pedal position. The expected digital mask is `0x0010` during the pulse and `0x0000` after it, with the same analog axes. The Host compares the complete button mask in its native readback. Its dry-run tests exercise the report but do not exercise ViGEm on a physical machine.
+
+Reproduce the symptom in Live for Speed, note exactly which UI appears, and record the game's binding and any active Steam Input, overlay, or remapper. Compare one layer at a time in a controlled run if available. Retain the user's original settings and attribute the keyboard only after the raw input and the responsible layer are identified. The older Start implementation's code also used `Xbox360Button.Start` and `0x0010`. The keyboard report alone does not establish Guide input.
 
 ## Compare Android publication before and after
 

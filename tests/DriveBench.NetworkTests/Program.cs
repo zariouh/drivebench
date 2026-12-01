@@ -660,11 +660,11 @@ if (args.Length == 2)
     await phone.Wait(() => bridge.CanArm, "explicit bridge stop");
     Check(bridge.Status.Report.IsNeutral, "explicit stop clears separate Host output");
     bridge.PulseGameButton(MonoClock.Us + 40_000);
-    await phone.Wait(() => bridge.Status.Report.X, "separate Host Xbox X press");
+    await phone.Wait(() => bridge.Status.Report.Start, "separate Host Xbox Start/Menu press");
     Check(bridge.Status.State == LeaseState.Idle && bridge.Status.Report == new PadReport(0, 0, 0, true),
-        "Xbox X reaches the separate Host through the negotiated pipe without arming");
+        "Xbox Start/Menu reaches the separate Host through the negotiated pipe without arming");
     bridge.CancelGameButton();
-    await phone.Wait(() => bridge.CanArm && bridge.Status.Report.IsNeutral, "separate Host Xbox X release");
+    await phone.Wait(() => bridge.CanArm && bridge.Status.Report.IsNeutral, "separate Host Xbox Start/Menu release");
     Check(bridge.Status.Report.IsNeutral, "release restores acknowledged neutral on the separate Host");
     if (Environment.GetEnvironmentVariable(LatencyTrace.DirectoryVariable) is { Length: > 0 })
         await VerifyTracedOutput(bridge);
@@ -780,7 +780,7 @@ sealed class TestPhone : IAsyncDisposable
             if(welcome.GetProperty("type").GetString()=="error") throw new InvalidDataException(welcome.GetProperty("reason").GetString());
             if (automatic && welcome.GetProperty("automaticControls").GetInt32() != 1)
                 throw new InvalidDataException("Receiver does not support automatic controls");
-            p.Buttons = welcome.TryGetProperty("gameButton", out var buttons) && buttons.GetInt32() == 1;
+            p.Buttons = welcome.TryGetProperty("gameButton", out var buttons) && buttons.GetInt32() == 2;
             if (welcome.GetProperty("inputBytes").GetInt32() != (p.Buttons ? InputPacket.ButtonSize : InputPacket.Size))
                 throw new InvalidDataException("Unexpected input format");
             p.Session = welcome.GetProperty("session").GetUInt64();

@@ -28,7 +28,7 @@ internal static class AutomaticDrivingChecks
             server.Start(IPAddress.Loopback, 0, 0);
             string invitation = server.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1];
             await using var first = await TestPhone.Connect(server, invitation, false, persistent: true,
-                buttonVersion: 1, automatic: true);
+                buttonVersion: 2, automatic: true);
             await first.Wait(() => server.View.Sync && first.NeutralFeedback, "first pairing and neutral input");
             first.Arm();
             await first.Wait(() => first.Acknowledged == 1, "unready output denial");
@@ -47,7 +47,7 @@ internal static class AutomaticDrivingChecks
             first.Stop(); // The phone uses this authenticated exchange on loss of interactive focus.
             await first.Wait(() => first.Acknowledged == 4 && !first.Armed && output.Report.IsNeutral, "background neutral acknowledgement");
             Check(server.View.Connected && first.Buttons && output.GameButtonPulses == 0,
-                "background neutralizes the paired controller and generates no Xbox X");
+                "background neutralizes the paired controller and generates no Xbox Start/Menu");
             first.Throttle = 0;
             first.Arm();
             await first.Wait(() => first.Armed, "foreground controls activated");
@@ -55,7 +55,7 @@ internal static class AutomaticDrivingChecks
             await first.Wait(() => !server.View.Connected && output.Report.IsNeutral, "task-dismissal-equivalent transport close");
 
             await using var again = await TestPhone.Connect(server, first.Credential, true, persistent: true,
-                deviceId: first.DeviceId, buttonVersion: 1, automatic: true);
+                deviceId: first.DeviceId, buttonVersion: 2, automatic: true);
             await again.Wait(() => server.View.Sync && again.Ready && again.NeutralFeedback, "saved reconnect");
             again.Arm();
             await again.Wait(() => again.Armed, "saved reconnect controls activated");
@@ -71,7 +71,7 @@ internal static class AutomaticDrivingChecks
             again.SendInput = false;
             await again.Wait(() => again.Terminal && !server.View.Connected, "terminal recovery timeout");
             Check(output.Report.IsNeutral && output.GameButtonPulses == 0,
-                "bounded recovery expiry disconnects and cannot leave motion or Xbox X pressed");
+                "bounded recovery expiry disconnects and cannot leave motion or Xbox Start/Menu pressed");
         }
         finally
         {

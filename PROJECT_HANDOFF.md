@@ -1,3 +1,7 @@
+# Start/Menu and gyro calibration — Android 0.3.52, Receiver 0.3.30, Host 0.3.23
+
+The cockpit icon uses dedicated Xbox Start/Menu via a new negotiated button format. Automatic activation and the connection-scoped Wi-Fi request keep their existing rules. Reversing Android's landscape orientation retires the previous gyro center and requires a fresh calibration. The actual sensor schedule and long-session drift still need physical measurement. The November 29 capture showed no increase in 50 ms gaps across the three complete two-minute armed windows. The detailed replay, coverage boundaries, and physical procedure are in [the latency guide](tools/latency/README.md#gyro-and-long-session-audit).
+
 # Automatic controller activation — Android 0.3.51, Receiver 0.3.29, Host 0.3.22
 
 The 0.3.50 cockpit replacement moved manual Arm into the connection menus. First pairing and saved-PC reconnect still waited for that action. The previous foreground restoration only covered sessions that had already been driving. This release makes the authenticated session the source of driving intent. The foreground sender proposes Arm after readiness and fresh neutral evidence. Only the exact expected epoch grant can let a new input generation start. Temporary neutralization preserves the connection, while terminal faults retire it and report a reconnect reason. The Wi-Fi lease remains connection-scoped.

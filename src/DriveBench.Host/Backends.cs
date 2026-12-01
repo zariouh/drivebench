@@ -21,7 +21,6 @@ internal sealed class DryRun : IBackend
 }
 internal sealed class VigemBackend : IBackend
 {
-    private const ushort XinputGamepadX = 0x4000;
     private readonly ViGEmClient _client;
     private readonly IXbox360Controller _pad;
     public bool Real => true;
@@ -37,7 +36,7 @@ internal sealed class VigemBackend : IBackend
         _pad.SetAxisValue(Xbox360Axis.LeftThumbX, report.Steering);
         _pad.SetSliderValue(Xbox360Slider.LeftTrigger, report.Brake);
         _pad.SetSliderValue(Xbox360Slider.RightTrigger, report.Throttle);
-        _pad.SetButtonState(Xbox360Button.X, report.X);
+        _pad.SetButtonState(Xbox360Button.Start, report.Start);
         _pad.SubmitReport();
     }
     public bool ReadbackMatches(PadReport report)
@@ -47,7 +46,7 @@ internal sealed class VigemBackend : IBackend
             int index = _pad.UserIndex;
             if (index is < 0 or > 3 || XInputGetState((uint)index, out var state) != 0) return false;
             return state.Gamepad.LeftX == report.Steering && state.Gamepad.LeftTrigger == report.Brake &&
-                state.Gamepad.RightTrigger == report.Throttle && state.Gamepad.Buttons == (report.X ? XinputGamepadX : 0) &&
+                state.Gamepad.RightTrigger == report.Throttle && state.Gamepad.Buttons == report.ButtonMask &&
                 state.Gamepad.LeftY == 0 && state.Gamepad.RightX == 0 && state.Gamepad.RightY == 0;
         }
         catch { return false; } // Enumeration/readback failure is shown, never confused with a matched report.

@@ -377,7 +377,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             val input=DataInputStream(tls.inputStream); val output=DataOutputStream(tls.outputStream)
             step(s,ConnectionStep.PAIR_SEND)
             val persistent = !s.info.resume || s.info.device.isNotEmpty()
-            val hello = JSONObject().put("v",1).put("recovery",4).put("automaticControls",1).put("gameButton",1)
+            val hello = JSONObject().put("v",1).put("recovery",4).put("automaticControls",1).put("gameButton",2)
                 .put("token", if (persistent && s.info.resume) "" else s.info.token)
                 .put("resume",s.info.resume).put("name",Build.MODEL)
             if (persistent) hello.put("auth", 2).put("device", s.info.device)
@@ -394,14 +394,14 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 welcome = read(input)
             }
             step(s,ConnectionStep.SESSION_SETUP)
-            s.buttonProtocol = welcome.optInt("gameButton", 0) == 1
+            s.buttonProtocol = welcome.optInt("gameButton", 0) == 2
             val expectedInputBytes = if (s.buttonProtocol) LanWire.BUTTON_INPUT_SIZE else LanWire.INPUT_SIZE
             require(welcome.optInt("automaticControls") == 1) { "Install the matching Windows Receiver to activate controls automatically" }
             require(welcome.getString("type")=="welcome" && welcome.getInt("v")==1 &&
                 welcome.getInt("inputBytes")==expectedInputBytes && welcome.getInt("statusBytes")==80 && welcome.getInt("inputHz")==60 && welcome.optInt("recovery")==4 && welcome.getLong("sourceHoldUs")==SessionCoordinator.SOURCE_HOLD_US &&
                 welcome.getLong("recoveryWindowUs")==SessionCoordinator.RECOVERY_WINDOW_US &&
                 welcome.getString("recoveryPolicy")==SessionCoordinator.RECOVERY_POLICY) { "Install the matching PC receiver with automatic recovery support" }
-            s.trace.event(if (s.buttonProtocol) "Xbox X negotiated (input v3)" else "Xbox X unavailable (input v1)")
+            s.trace.event(if (s.buttonProtocol) "Xbox Start/Menu negotiated (input v4)" else "Xbox Start/Menu unavailable (input v1)")
             s.id=welcome.getLong("session"); require(s.id>0)
             if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER) s.state.flightSession=s.id
             flight?.add(FlightKind.SESSION, now(), s.id, s.state.view.epoch, flags=if(s.info.resume) 1 else 0,

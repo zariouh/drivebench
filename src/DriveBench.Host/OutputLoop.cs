@@ -160,7 +160,7 @@ internal sealed class OutputLoop : IDisposable
                 if (next is { } selected)
                 {
                     _selectedNeutral = selected.Report.IsNeutral;
-                    if (buttonPressed && !neutralBarrier) next = selected with { Report = selected.Report with { X = true }, GameButtonDeadline = gameButtonDeadline };
+                    if (buttonPressed && !neutralBarrier) next = selected with { Report = selected.Report with { Start = true }, GameButtonDeadline = gameButtonDeadline };
                 }
                 due = fresh ? Math.Min(movementAt, probeAt) : probeAt;
                 if (buttonPressed) due = Math.Min(due, gameButtonDeadline);
@@ -221,9 +221,9 @@ internal sealed class OutputLoop : IDisposable
             // Sample the original freshness guard after the diagnostic marker.
             checkpoint?.Mark(HostWorkerPhase.BackendSubmitEnter);
             long started = Stopwatch.GetTimestamp();
-            if (output.Report.X && started >= output.GameButtonDeadline)
-                output = output with { Report = output.Report with { X = false } };
-            if (!(output.Report with { X = false }).IsNeutral && started >= output.DeadlineTicks)
+            if (output.Report.Start && started >= output.GameButtonDeadline)
+                output = output with { Report = output.Report with { Start = false } };
+            if (!(output.Report with { Start = false }).IsNeutral && started >= output.DeadlineTicks)
             {
                 checkpoint?.Mark(HostWorkerPhase.OutputSkippedExpired);
                 continue;
@@ -264,7 +264,7 @@ internal sealed class OutputLoop : IDisposable
             lock (_gate)
             {
                 checkpoint?.Mark(HostWorkerPhase.StatusGateAcquired);
-                _submittedGameButton = output.Report.X;
+                _submittedGameButton = output.Report.Start;
                 _lease.Submitted(output.Sequence);
                 _status = status = new(completed, _lease.LastAppliedSequence, output.Epoch, output.Report,
                     output.State, real, matched);

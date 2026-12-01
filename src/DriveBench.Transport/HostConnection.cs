@@ -108,7 +108,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         EnableHostFlight(start);
         if (managedAssembly != null) start.ArgumentList.Add(managedAssembly);
         start.ArgumentList.Add(name); start.ArgumentList.Add(real ? "vigem" : "dry-run");
-        start.ArgumentList.Add("game-x-v1"); // Older Hosts reject the new launch contract before opening output.
+        start.ArgumentList.Add("game-start-v2"); // Older Hosts reject the new launch contract before opening output.
         _host = Process.Start(start) ?? throw new IOException("Could not start output host");
         _processId = _host.Id;
         FlightRecording.Record(FlightKind.HOST_STATE, FlightRecorder.NowUs, a: _host.Id, reason: FlightReason.START);

@@ -18,6 +18,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.os.*
 import android.text.TextUtils
 import android.util.TypedValue
@@ -31,7 +32,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.drivebench.controller.ConnectionPolicy.Badge
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.sqrt
 import kotlin.math.roundToInt
 
 private const val UDP_RATE_PREFERENCE = "udp_rate_hz"
@@ -48,6 +48,15 @@ class MainActivity : Activity() {
     private var motionInput: MotionInput? = null
     private var lastGyroSample: RotationSample? = null
     private var lastGyroEvaluationNs = 0L
+    private var gyroDisplayRotation: Int? = null
+    private var gyroPoseSinceNs = 0L
+    private val gyroDisplayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (window.decorView.display?.displayId == displayId) updateGyroDisplay()
+        }
+    }
     private lateinit var pad: ControllerView
     private lateinit var centerButton: ImageButton
     private lateinit var pauseButton: ImageButton
@@ -125,7 +134,7 @@ class MainActivity : Activity() {
         var published = false
         Trace.beginSection("DriveBench.input")
         return try {
-            val sample = motionInput?.latest?.takeIf { it.timestamp >= inputAvailableSinceNs }
+            val sample = motionInput?.latest?.takeIf { it.timestamp >= maxOf(inputAvailableSinceNs, gyroPoseSinceNs) }
             val now = SystemClock.elapsedRealtimeNanos()
             // Use the new sensor sample once. Re-evaluate a held sample at the existing
             // interval so touch bursts cannot repeatedly advance the gyro filter.
@@ -313,17 +322,37 @@ class MainActivity : Activity() {
         engine.setMode(mode); gyro.reset(); updateSensorSubscription(); refreshReadout(); pad.publishRenderState()
     }
     private fun centerGyro() {
+        updateGyroDisplay()
         pad.cancelNeutralHaptics()
         link.prepareControls(PauseCause.CENTER_CHANGED); if (link.view.connected) engine.setPaused(true)
         engine.releaseAll()
         lastGyroSample = null
-        val success = gyro.center(motionInput?.latest, SystemClock.elapsedRealtimeNanos())
+        val rotation = gyroDisplayRotation
+        val sample = motionInput?.latest?.takeIf { it.timestamp >= maxOf(inputAvailableSinceNs, gyroPoseSinceNs) }
+        val success = if (rotation != null) gyro.center(sample, SystemClock.elapsedRealtimeNanos(), rotation)
+            else { gyro.reset(); false }
         engine.gyroReady = success
         if (success) {
             cockpitHud.centered(SystemClock.uptimeMillis())
             centerButton.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         }
         else cockpitHud.centerFailed(SystemClock.uptimeMillis())
+        refreshReadout()
+    }
+    private fun updateGyroDisplay() {
+        val rotation = window.decorView.display?.rotation ?: return
+        val changed = gyroDisplayRotation != null && gyroDisplayRotation != rotation
+        gyroDisplayRotation = rotation
+        val invalidated = gyro.invalidateForDisplayRotation(rotation)
+        if (changed || invalidated) gyroPoseSinceNs = SystemClock.elapsedRealtimeNanos()
+        if (!invalidated) return
+        // Sensor coordinates stay fixed to the device when Android reverses the display.
+        link.prepareControls(PauseCause.CENTER_CHANGED)
+        if (link.view.connected) engine.setPaused(true)
+        engine.releaseAll()
+        engine.gyroSteering = 0f
+        engine.gyroReady = false
+        lastGyroSample = null
         refreshReadout()
     }
     private fun headerSurface(fill: Int, border: Int, sideInset: Int = 0): Drawable {
@@ -1174,6 +1203,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume(); resumed=true
         link.attachUi(this, ::requestStatusRefresh)
+        getSystemService(DisplayManager::class.java).registerDisplayListener(gyroDisplayListener, inputHandler)
+        updateGyroDisplay()
         onInteractionChanged()
         if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.lifecycle(HudEvent.FOREGROUND, link.cockpitConnection())
         if (BuildConfig.FLIGHT_RECORDER)
@@ -1234,11 +1265,7 @@ class MainActivity : Activity() {
 
         override fun onSensorChanged(event: SensorEvent) {
             history.mark(FreshnessMark.GYRO_CALLBACK, inputTimeUs(), event.timestamp / 1000)
-            if (event.values.size < 3 || event.timestamp <= (latest?.timestamp ?: 0L)) return
-            val x=event.values[0].toDouble(); val y=event.values[1].toDouble(); val z=event.values[2].toDouble()
-            val w=if (event.values.size>=4) event.values[3].toDouble() else sqrt((1-x*x-y*y-z*z).coerceAtLeast(0.0))
-            val quaternion = Quaternion(x,y,z,w).normalized() ?: return
-            latest = RotationSample(quaternion, event.timestamp)
+            latest = RotationSample.fromSensor(event.values, event.timestamp, latest?.timestamp ?: 0L) ?: return
             if (BuildConfig.FLIGHT_RECORDER) {
                 val at = AndroidFlight.now()
                 AndroidFlight.recorder.add(FlightKind.INPUT_CAPTURE, at, link.diagnosticSession,
@@ -1260,6 +1287,7 @@ class MainActivity : Activity() {
         if (connectionHub != null) connectionHub?.goBack() else if (panel != null) panel.goBack() else super.onBackPressed()
     }
     override fun onPause() {
+        getSystemService(DisplayManager::class.java).unregisterDisplayListener(gyroDisplayListener)
         connectionHub?.dismiss()
         if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.lifecycle(HudEvent.BACKGROUND, link.cockpitConnection())
         if (BuildConfig.FLIGHT_RECORDER)
@@ -1282,7 +1310,10 @@ class MainActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if (BuildConfig.FLIGHT_RECORDER && ::link.isInitialized) AndroidFlight.recorder.add(FlightKind.LIFECYCLE, AndroidFlight.now(),
             link.diagnosticSession, link.view.epoch, flags=if(hasFocus) 1 else 0, reason=FlightReason.FOCUS)
-        if (::pad.isInitialized) onInteractionChanged()
+        if (::pad.isInitialized) {
+            if (hasFocus) updateGyroDisplay()
+            onInteractionChanged()
+        }
     }
     override fun onDestroy() {
         link.detachUi(this)

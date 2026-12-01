@@ -24,7 +24,7 @@ jobs:
         run: dotnet run --project tests/DriveBench.Tests -c Release
       - name: Build host
         run: dotnet build src/DriveBench.Host -c Release
-      - name: Verify automatic controls and authenticated Xbox X output
+      - name: Verify automatic controls and authenticated Xbox Start/Menu output
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --game-button
       - name: Verify native output worker priority
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --worker-priority-check

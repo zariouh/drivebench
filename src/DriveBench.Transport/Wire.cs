@@ -16,6 +16,7 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
 {
     public const int Size = 88;
     public const int ButtonSize = 96;
+    internal const byte ButtonVersion = 4;
     public bool Interactive => ButtonProtocol && (Flags & 64) != 0;
     public bool Armed => (Flags & 1) != 0;
     public bool Gyro => (Flags & 8) != 0;
@@ -25,7 +26,7 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
     public PadReport Report => new(Steering, (byte)((Brake + 128) / 257), (byte)((Throttle + 128) / 257));
     public byte[] Encode(byte[] key)
     {
-        byte[] b = new byte[ButtonProtocol ? ButtonSize : Size]; "DRC1"u8.CopyTo(b); b[4] = ButtonProtocol ? (byte)3 : (byte)1; b[5] = 1;
+        byte[] b = new byte[ButtonProtocol ? ButtonSize : Size]; "DRC1"u8.CopyTo(b); b[4] = ButtonProtocol ? ButtonVersion : (byte)1; b[5] = 1;
         BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(6), Flags);
         BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(8), Session);
         BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(16), Sequence);
@@ -45,7 +46,7 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
         p = default;
         if (b.Length is not (Size or ButtonSize)) return false;
         bool buttons = b.Length == ButtonSize;
-        if (!b[..4].SequenceEqual("DRC1"u8) || b[4] != (buttons ? 3 : 1) || b[5] != 1 ||
+        if (!b[..4].SequenceEqual("DRC1"u8) || b[4] != (buttons ? ButtonVersion : 1) || b[5] != 1 ||
             !Wire.Authentic(b, key, b.Length - 16)) return false;
         ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(b[6..]);
         if ((flags & ~(buttons ? 127 : 63)) != 0 || b[44..48].IndexOfAnyExcept((byte)0) >= 0 ||

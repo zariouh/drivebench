@@ -175,7 +175,7 @@ jobs:
           version="${GITHUB_REF_NAME#android-v}"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "DriveBench Android $version" \
-            --notes "Android Preview for commit $GITHUB_SHA with Wi-Fi low latency enabled. Use the matching Windows Receiver and Host for automatic controls and the Xbox X cockpit button." \
+            --notes "Android Preview for commit $GITHUB_SHA with Wi-Fi low latency enabled. Use the matching Windows Receiver and Host for automatic controls and the Xbox Start/Menu cockpit button." \
             "DriveBench-Android-$version-preview.apk" "$windows" SHA256SUMS.txt SOURCE_COMMIT.txt
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > "$RUNNER_TEMP/drivebench-release.json"
           jq -e --arg version "$version" --arg windows "$windows" '

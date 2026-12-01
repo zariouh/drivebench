@@ -137,13 +137,25 @@ data class Quaternion(val x: Double, val y: Double, val z: Double, val w: Double
     fun screenTwistDegrees(): Double? {
         if (hypot(z, w) < .15) return null
         var result = Math.toDegrees(2 * atan2(z, w))
-        while (result > 180) result -= 360
+        while (result >= 180) result -= 360
         while (result < -180) result += 360
         return result
     }
 }
 
-data class RotationSample(val rotation: Quaternion, val timestamp: Long)
+data class RotationSample(val rotation: Quaternion, val timestamp: Long) {
+    companion object {
+        internal fun fromSensor(values: FloatArray, timestamp: Long, previousTimestamp: Long): RotationSample? {
+            if (values.size < 3 || timestamp <= previousTimestamp) return null
+            val x = values[0].toDouble()
+            val y = values[1].toDouble()
+            val z = values[2].toDouble()
+            val w = if (values.size >= 4) values[3].toDouble() else sqrt((1 - x*x - y*y - z*z).coerceAtLeast(0.0))
+            val rotation = Quaternion(x, y, z, w).normalized() ?: return null
+            return RotationSample(rotation, timestamp)
+        }
+    }
+}
 class GyroSteering {
     var fullTurnDegrees = 30.0
         set(value) { field = if(value.isFinite()) value.coerceIn(15.0,60.0) else 30.0 }
@@ -151,15 +163,23 @@ class GyroSteering {
     @Volatile var calibrated = false
         private set
     private var center: Quaternion? = null
+    private var centeredDisplayRotation: Int? = null
     private var filtered = 0.0
     private var lastFrame = 0L
-    fun reset() { center = null; calibrated = false; clearMotion() }
+    fun reset() { center = null; centeredDisplayRotation = null; calibrated = false; clearMotion() }
     fun clearMotion() { filtered = 0.0; lastFrame = 0 }
-    fun center(sample: RotationSample?, now: Long): Boolean {
+    fun center(sample: RotationSample?, now: Long, displayRotation: Int? = null): Boolean {
         reset()
         if (sample == null || now - sample.timestamp !in 0..100_000_000L) return false
         center = sample.rotation.normalized() ?: return false
+        centeredDisplayRotation = displayRotation
         calibrated = true; return true
+    }
+    internal fun invalidateForDisplayRotation(rotation: Int): Boolean {
+        val centered = centeredDisplayRotation ?: return false
+        if (rotation == centered) return false
+        reset()
+        return true
     }
     fun sample(sample: RotationSample?, now: Long): Float {
         if (!calibrated) return 0f

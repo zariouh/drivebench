@@ -2,8 +2,9 @@ using System.Buffers.Binary;
 
 namespace DriveBench.Core;
 
-public readonly record struct PadReport(short Steering, byte Brake, byte Throttle, bool X = false)
+public readonly record struct PadReport(short Steering, byte Brake, byte Throttle, bool Start = false)
 {
+    public ushort ButtonMask => Start ? (ushort)0x0010 : (ushort)0; // XINPUT_GAMEPAD_START
     public static PadReport Neutral => default;
     public bool IsNeutral => this == Neutral;
     public static PadReport FromPercent(double steer, double brake, double throttle)
@@ -16,7 +17,7 @@ public readonly record struct PadReport(short Steering, byte Brake, byte Throttl
     }
 }
 
-// Local pipe messages. Version 1 carries motion. Version 3 carries a transient button command.
+// Local pipe messages. Version 1 carries motion. Version 4 carries a transient button command.
 public enum GameButtonCommand : byte { None, Pulse, Cancel }
 public readonly record struct InputFrame(ulong Sequence, long SentTicks, long DeadlineTicks,
     uint Epoch, bool Armed, PadReport Report, GameButtonCommand GameButtonCommand = GameButtonCommand.None)
@@ -25,9 +26,9 @@ public readonly record struct InputFrame(ulong Sequence, long SentTicks, long De
     public const uint Magic = 0x31494244; // DBI1
     public byte[] Encode()
     {
-        if (Report.X) throw new InvalidDataException("Xbox X is sent as a separate output command");
+        if (Report.Start) throw new InvalidDataException("Xbox Start/Menu is sent as a separate output command");
         byte[] b = new byte[Size];
-        BinaryPrimitives.WriteUInt32LittleEndian(b, Magic); b[4] = GameButtonCommand == GameButtonCommand.None ? (byte)1 : (byte)3;
+        BinaryPrimitives.WriteUInt32LittleEndian(b, Magic); b[4] = GameButtonCommand == GameButtonCommand.None ? (byte)1 : (byte)4;
         b[5] = Armed ? (byte)1 : (byte)0;
         b[6] = (byte)GameButtonCommand;
         BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(8), Sequence);
@@ -41,7 +42,7 @@ public readonly record struct InputFrame(ulong Sequence, long SentTicks, long De
     {
         if (b.Length != Size || BinaryPrimitives.ReadUInt32LittleEndian(b) != Magic || b[7] != 0 ||
             (b[4] == 1 ? b[5] > 1 || b[6] != 0 :
-             b[4] != 3 || b[5] != 0 || b[6] is not (1 or 2) || b[32..36].IndexOfAnyExcept((byte)0) >= 0)) throw new InvalidDataException("Invalid local frame");
+             b[4] != 4 || b[5] != 0 || b[6] is not (1 or 2) || b[32..36].IndexOfAnyExcept((byte)0) >= 0)) throw new InvalidDataException("Invalid local frame");
         return new(BinaryPrimitives.ReadUInt64LittleEndian(b[8..]), BinaryPrimitives.ReadInt64LittleEndian(b[16..]),
             BinaryPrimitives.ReadInt64LittleEndian(b[24..]), BinaryPrimitives.ReadUInt32LittleEndian(b[36..]), b[5] == 1,
             new(BinaryPrimitives.ReadInt16LittleEndian(b[32..]), b[34], b[35]), (GameButtonCommand)b[6]);
@@ -75,7 +76,7 @@ public sealed class InputLease(long frequency)
     {
         // Expire BEFORE accepting another frame: a new heartbeat cannot mask a stale lease.
         Sample(now);
-        if (frame.GameButtonCommand != GameButtonCommand.None || frame.Report.X || State == LeaseState.Disconnected || frame.Sequence <= _sequence || frame.Epoch == 0 ||
+        if (frame.GameButtonCommand != GameButtonCommand.None || frame.Report.Start || State == LeaseState.Disconnected || frame.Sequence <= _sequence || frame.Epoch == 0 ||
             frame.SentTicks < 0 || frame.SentTicks > now || frame.DeadlineTicks <= now ||
             frame.DeadlineTicks <= frame.SentTicks || frame.DeadlineTicks - frame.SentTicks > _duration ||
             frame.Report.Steering == short.MinValue) return false;
@@ -113,8 +114,8 @@ public readonly record struct HostStatus(long CompletedTicks, ulong AppliedSeque
     {
         if (b.Length != Size) throw new ArgumentException("Invalid host status buffer", nameof(b));
         b.Clear();
-        BinaryPrimitives.WriteUInt32LittleEndian(b, Report.X ? 0x33534244u : 0x31534244u); // DBS3 carries Xbox X.
-        b[32] = Report.X ? (byte)1 : (byte)0;
+        BinaryPrimitives.WriteUInt32LittleEndian(b, Report.Start ? 0x34534244u : 0x31534244u); // DBS4 carries Xbox Start/Menu.
+        b[32] = Report.Start ? (byte)1 : (byte)0;
         b[4] = (byte)State; b[5] = RealDriver ? (byte)1 : (byte)0; b[6] = ReadbackMatches ? (byte)1 : (byte)0;
         BinaryPrimitives.WriteInt64LittleEndian(b[8..], CompletedTicks);
         BinaryPrimitives.WriteUInt64LittleEndian(b[16..], AppliedSequence);
@@ -125,7 +126,7 @@ public readonly record struct HostStatus(long CompletedTicks, ulong AppliedSeque
     {
         if (b.Length != Size) throw new InvalidDataException("Invalid host status");
         uint magic = BinaryPrimitives.ReadUInt32LittleEndian(b);
-        if (magic is not (0x31534244 or 0x33534244) || b[32] != (magic == 0x33534244 ? 1 : 0) ||
+        if (magic is not (0x31534244 or 0x34534244) || b[32] != (magic == 0x34534244 ? 1 : 0) ||
             b[4] > 3 || b[5] > 1 || b[6] > 1 || b[7] != 0 || b[33..].IndexOfAnyExcept((byte)0) >= 0)
             throw new InvalidDataException("Invalid host status");
         return new(BinaryPrimitives.ReadInt64LittleEndian(b[8..]), BinaryPrimitives.ReadUInt64LittleEndian(b[16..]),

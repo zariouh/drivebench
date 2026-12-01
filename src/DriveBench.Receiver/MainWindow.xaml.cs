@@ -311,7 +311,7 @@ public partial class MainWindow : Window
         if (view.Connected && !availability.Ready && _recovery.Exhausted && !_recovery.InFlight)
             _receiver.DisconnectPhone("PC controller recovery exhausted · Restart controller on PC");
         Status.Text = view.Message;
-        Output.Text = $"Steering {output.Report.Steering / 327.67:+0;-0;0}% · Brake {output.Report.Brake * 100 / 255}% · Throttle {output.Report.Throttle * 100 / 255}% · X {(output.Report.X ? "pressed" : "released")}";
+        Output.Text = $"Steering {output.Report.Steering / 327.67:+0;-0;0}% · Brake {output.Report.Brake * 100 / 255}% · Throttle {output.Report.Throttle * 100 / 255}% · Start {(output.Report.Start ? "pressed" : "released")}";
         Details.Text = view.Connected ? $"{(view.Recovering ? "Recovering · neutral" : view.Armed ? "Driving" : "Released")} · {(view.Sync ? "Clock ready" : "Synchronizing")}\nReceived {view.ReceivedSequence} · Applied {view.AppliedSequence}" : $"PC address: {_address}\nUDP {_receiver.InputPort} · TLS {_receiver.ControlPort}";
         RecoveryStatus.Text = _recovery.InFlight ? "Restoring PC controller · controls released" :
             !availability.CanArm && !view.Armed && _recovery.Exhausted ? "Automatic recovery stopped after two attempts · use Restart controller to retry" :

@@ -8,9 +8,13 @@ Swiping DriveBench out of Recents ends pairing or the Receiver connection, relea
 
 ## Cockpit Pause icon
 
-The two-bar icon sends one Xbox 360 **X** button press and release. It works during driving and while safely connected with neutral output. Choose the game's controller binding and tap the icon when prompted. DriveBench uses the ordinary face-button mask `0x4000`, which was unused in its output. The previous Start/Menu mapping opened the on-screen keyboard in Live for Speed on the reported setup. Verify Xbox X in LFS's Wheel/Joystick or Buttons settings. Direct assignment depends on whether LFS exposes Pause as a controller binding. [Live for Speed controls documentation](https://en.lfsmanual.net/wiki/Options/Controls) · [Microsoft XInput button masks](https://learn.microsoft.com/en-us/windows/win32/api/xinput/ns-xinput-xinput_gamepad)
+The two-bar icon sends one dedicated Xbox 360 **Start/Menu** press and release using XInput mask `0x0010`. The game owns its bindings. Android 0.3.52 requires Receiver 0.3.30 and Host 0.3.23 for Start/Menu. An older peer that supports automatic controls can still drive with the cockpit button unavailable.
 
-Android Preview 0.3.51 requires Receiver 0.3.29 for automatic controls. Use the bundled Host 0.3.22 for the X mapping.
+The earlier 0.3.50 implementation mapped Start to `0x0010` in source. The on-screen keyboard reported in Live for Speed still needs an in-game reproduction and raw controller readback on the gaming PC. See the [verification procedure](../tools/latency/README.md#startmenu-and-the-lfs-keyboard).
+
+## Gyro calibration
+
+Center stores the current grip. Home and returning in the same landscape orientation preserve that reference and reset transient filter state. Reconnect, a mode change, or a reversal of Android's landscape display requires a fresh Center in Gyro mode. The app waits for a fresh sensor sample and keeps output neutral while preparing. See the [gyro audit and capture procedure](../tools/latency/README.md#gyro-and-long-session-audit).
 
 ## Wi-Fi low latency
 
