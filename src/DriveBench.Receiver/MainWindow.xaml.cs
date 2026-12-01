@@ -386,7 +386,7 @@ public partial class MainWindow : Window
         Details.Text = view.Connected ? $"{(view.Recovering ? "Recovering · neutral" : view.Armed ? "Driving" : "Released")} · {(view.Sync ? "Clock ready" : "Synchronizing")}\nAccepted {view.AcceptedSequence} · Submitted {view.AppliedSequence}" : $"PC address: {_address}\nUDP {_receiver.InputPort} · TLS {_receiver.ControlPort}";
         RecoveryStatus.Text = _recovery.InFlight ? "Restoring PC controller · controls released" :
             !availability.CanArm && !view.Armed && _recovery.Exhausted ? "Automatic recovery stopped after two attempts · use Restart controller to retry" :
-            _recovery.Attempts > 0 ? "PC controller ready" : "";
+            _recovery.Attempts > 0 && availability.Ready && readback == OutputReadback.Matches ? "PC controller ready" : "";
         if (!_closing && _recovery.TryBegin(MonoClock.Us,view.Armed || view.Recovering,availability)) _ = RecoverAutomatically();
         NewQrButton.IsEnabled = !_closing && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
         ForgetTrustedButton.IsEnabled = !_closing && !view.Connected;
