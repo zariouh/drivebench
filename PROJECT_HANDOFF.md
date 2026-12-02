@@ -1,3 +1,7 @@
+# DriveBench 0.3.58 direct USB tethering
+
+Android 0.3.58 and Receiver 0.3.34 support a mode-selected USB tethering link using the same pinned TLS, UDP, safety, Host output, and capture pipeline. Android pins both sockets to a single tethering interface before dialing. Windows binds to a USB-enumerated network adapter and restricts UDP to it. The TLS handshake verifies that the peers selected the same transport. Keep physical compatibility and the wired performance comparison separate from automated coverage. See the [USB setup](WIFI-GETTING-STARTED.md#connect-by-usb) and [wired baseline](tools/latency/README.md#establish-a-wired-baseline).
+
 # DriveBench 0.3.57 pairing diagnostics and PC hotspot investigation
 
 Android Preview 0.3.57 (60) adds the last failed pairing stage, exception types and Wi-Fi request history to explicit diagnostic ZIPs, even before a traffic session exists. The standard release includes Receiver 0.3.33, Host 0.3.26 and Capture 0.1.5. The matched physical replay found Wi-Fi retries on all 81 long arrivals in the PC hotspot disturbance and a separate Host completion gap with fresh frames available. The evidence and two targeted follow-ups are in the [latency guide](tools/latency/README.md#pc-hosted-hotspot-replay).

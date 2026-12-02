@@ -1,6 +1,6 @@
 package com.drivebench.controller
 
-/** Owned by PhoneLink from Wi-Fi selection through socket teardown. Mutations use its connection gate. */
+/** Owned by PhoneLink from interface selection through socket teardown. Mutations use its connection gate. */
 internal class ConnectionAttempt(
     private val beginRequest: () -> Unit,
     private val endRequest: (String) -> Unit

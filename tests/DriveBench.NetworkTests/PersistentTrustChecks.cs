@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Security;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Authentication;
@@ -8,6 +9,102 @@ using DriveBench.Transport;
 
 internal static class PersistentTrustChecks
 {
+    public static async Task RunUsb()
+    {
+        await using (var wifi = new RemoteReceiver(new FakeOutput()))
+        {
+            wifi.Start(IPAddress.Loopback, 0, 0);
+            await RejectTransport(wifi, Wire.Token(), usb: true);
+        }
+        if (!OperatingSystem.IsWindows())
+        {
+            Console.WriteLine("Wired socket configuration and USB lifecycle exercise require Windows.");
+            return;
+        }
+
+        var loopback = NetworkInterface.GetAllNetworkInterfaces().Single(item =>
+            item.GetIPProperties().UnicastAddresses.Any(entry => entry.Address.Equals(IPAddress.Loopback)));
+        var address = IPAddress.Loopback;
+        var entry = loopback.GetIPProperties().UnicastAddresses.Single(a => a.Address.Equals(address));
+        var usbBinding = new UsbReceiverBinding(loopback.Id, loopback.Name,
+            loopback.GetIPProperties().GetIPv4Properties()!.Index, address, entry.PrefixLength);
+        Check(!usbBinding.Allows(IPAddress.Parse("10.3.4.5")), "USB Receiver rejects an off-link control peer");
+        string directory = Path.Combine(Path.GetTempPath(), "DriveBench-usb-" + Guid.NewGuid());
+        // The disposable trust store and an actual Windows socket interface exercise Receiver lifecycle
+        // and protocol without requiring a tethering driver on the test runner.
+        using var aes = Aes.Create();
+        byte[] Transform(byte[] bytes, bool decrypt)
+        {
+            using var operation = decrypt ? aes.CreateDecryptor() : aes.CreateEncryptor();
+            return operation.TransformFinalBlock(bytes, 0, bytes.Length);
+        }
+        TrustedDeviceStore Open() => new(directory, bytes => Transform(bytes, false), bytes => Transform(bytes, true));
+        try
+        {
+            string pin, id, secret;
+            await using (var wifi = new RemoteReceiver(new FakeOutput(), Open()))
+            {
+                wifi.Start(address, 0, 0);
+                pin = wifi.Fingerprint;
+                string token = wifi.OpenPairing(address)!.Value.Text.Split("token=")[1];
+                await using var phone = await TestPhone.Connect(wifi, token, false, persistent: true, automatic: true);
+                id = phone.DeviceId;
+                secret = phone.Credential;
+            }
+
+            var output = new FakeOutput();
+            await using (var wired = new RemoteReceiver(output, Open()))
+            {
+                wired.Start(address, 0, 0, usb: usbBinding);
+                Check(wired.Fingerprint == pin, "USB retains the Wi-Fi pairing identity");
+                var invitation = wired.OpenPairing(address)!.Value.Text;
+                Check(invitation.EndsWith("&link=usb"), "USB QR explicitly identifies the transport");
+                await RejectTransport(wired, Wire.Token(), usb: false);
+
+                await using var phone = await TestPhone.Connect(wired, secret, true, persistent: true,
+                    deviceId: id, automatic: true, usb: true);
+                phone.AutoActivate = true;
+                await phone.Wait(() => wired.View.Armed && phone.Armed && phone.NeutralFeedback, "automatic wired activation with feedback");
+                phone.PacketAgeUs = 70_000;
+                phone.Throttle = ushort.MaxValue;
+                ulong before = phone.SentInputSequence;
+                await phone.Wait(() => phone.SentInputSequence >= before + 5, "aged wired samples sent");
+                Check(output.Report.IsNeutral, "authenticated stale wired input cannot move the controller");
+                phone.Throttle = 0;
+                phone.PacketAgeUs = 0;
+                await phone.Wait(() => wired.View.Armed && phone.Armed, "fresh wired samples after the aged burst");
+                phone.Throttle = ushort.MaxValue;
+                await phone.Wait(() => output.Report.Throttle == 255, "wired input reaches output");
+                wired.UsbInterfaceLost();
+                await phone.Wait(() => !wired.View.Connected, "interface loss closes TLS and retires USB session");
+                Check(output.Report.IsNeutral && output.AppliedNetworkSequence == 0 && wired.UsbLost &&
+                    wired.OpenPairing(address) == null, "USB loss neutralizes, closes enrollment and cannot reuse the epoch");
+            }
+
+            await using (var wired = new RemoteReceiver(new FakeOutput(), Open()))
+            {
+                wired.Start(address, 0, 0, usb: usbBinding);
+                string token = wired.OpenPairing(address)!.Value.Text.Split("token=")[1].Split('&')[0];
+                await using var fresh = await TestPhone.Connect(wired, token, false, persistent: true, automatic: true, usb: true);
+                fresh.AutoActivate = true;
+                await fresh.Wait(() => wired.View.Armed && fresh.NeutralFeedback, "fresh secure USB enrollment");
+            }
+            Console.WriteLine("PASS actual Winsock binding, secure USB enrollment, cross-transport reconnect, bidirectional input and feedback, loss and neutralization");
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    private static async Task RejectTransport(RemoteReceiver server, string token, bool usb)
+    {
+        try { await using var rejected = await TestPhone.Connect(server, token, false, automatic: true, usb: usb); }
+        catch (InvalidDataException error) when (error.Message.Contains("Choose matching connection types"))
+        {
+            Check(!server.View.Connected, "transport mismatch cannot establish a session");
+            return;
+        }
+        throw new Exception("Transport mismatch was accepted");
+    }
+
     public static async Task Run()
     {
         string directory = Path.Combine(Path.GetTempPath(), "DriveBench-trust-" + Guid.NewGuid());

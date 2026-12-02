@@ -614,7 +614,7 @@ class MainActivity : Activity() {
     internal fun pair(text: String) {
         try {
             val info = link.parseInvitation(text)
-            beginConnection { connect(info) }
+            beginConnection { connectInvitation(info) }
         }
         catch (_: Exception) {
             cockpitHud.pairingRejected(SystemClock.uptimeMillis())

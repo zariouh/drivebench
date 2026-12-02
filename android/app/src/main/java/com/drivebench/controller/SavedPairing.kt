@@ -40,7 +40,7 @@ internal object SavedPairing {
         return try {
             DataInputStream(ByteArrayInputStream(plain)).use { input ->
                 when (input.readInt()) {
-                    2 -> listOf(decode(plain))
+                    2, 4 -> listOf(decode(plain))
                     3 -> {
                         val count = input.readInt(); require(count in 1..16)
                         val infos = List(count) {
@@ -80,16 +80,22 @@ internal object SavedPairing {
     }
 
     fun encode(info: PairInfo): ByteArray {
-        require(info.resume && token.matches(info.device))
+        require(info.resume && token.matches(info.device) && (info.wifiKnown || info.usbEndpoint != null))
         checked(info)
         return ByteArrayOutputStream().also { bytes ->
             DataOutputStream(bytes).use {
-                it.writeInt(2)
+                val hasUsb = info.usbEndpoint != null
+                it.writeInt(if (hasUsb) 4 else 2)
                 it.writeUTF(info.host)
                 it.writeInt(info.port)
                 it.writeUTF(info.pin)
                 it.writeUTF(info.token)
                 it.writeUTF(info.device)
+                info.usbEndpoint?.let { endpoint ->
+                    it.writeBoolean(info.wifiKnown)
+                    it.writeUTF(endpoint.host)
+                    it.writeInt(endpoint.port)
+                }
             }
         }.toByteArray()
     }
@@ -97,8 +103,14 @@ internal object SavedPairing {
     fun decode(bytes: ByteArray): PairInfo {
         require(bytes.size <= 2048)
         return DataInputStream(ByteArrayInputStream(bytes)).use {
-            require(it.readInt() == 2)
-            val info = PairInfo(it.readUTF(), it.readInt(), it.readUTF(), it.readUTF(), true, it.readUTF())
+            val version = it.readInt()
+            require(version == 2 || version == 4)
+            var info = PairInfo(it.readUTF(), it.readInt(), it.readUTF(), it.readUTF(), true, it.readUTF())
+            if (version == 4) {
+                val wifiKnown = it.readBoolean()
+                val usbEndpoint = PcEndpoint(it.readUTF(), it.readInt())
+                info = info.copy(usbEndpoint = usbEndpoint, wifiKnown = wifiKnown)
+            }
             require(it.available() == 0 && token.matches(info.device))
             checked(info)
             info
@@ -113,6 +125,9 @@ internal object SavedPairing {
 
     private fun checked(info: PairInfo) {
         PairInfo.parse("drivebench://pair?v=1&host=${info.host}&port=${info.port}&pin=${info.pin}&token=${info.token}")
+        info.usbEndpoint?.let {
+            PairInfo.parse("drivebench://pair?v=1&host=${it.host}&port=${it.port}&pin=${info.pin}&token=${info.token}")
+        }
     }
 
     fun proof(info: PairInfo, nonce: String): String {

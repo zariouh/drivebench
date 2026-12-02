@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -83,6 +84,13 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private readonly Func<CancellationToken, Task>? _beforeFeedbackSend;
     private readonly List<Task> _clients = [];
     private TcpListener? _listener;
+    private UsbReceiverBinding? _usb;
+    private volatile bool _usbLost;
+    public bool UsbLost => _usbLost;
+    public string TransportReport => _usb is { } usb
+        ? $"Transport: USB tethering; adapter={usb.AdapterName}; index={usb.Index}; local={usb.Address}/{usb.PrefixLength}; " +
+          $"UDP receive/send restricted to adapter; link={(_usbLost ? "lost" : "selected")}"
+        : "Transport: Wi-Fi / LAN";
     private Socket? _udp;
     private Task[] _tasks = [];
     private Task? _shutdown;
@@ -95,7 +103,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     public string ReceiveTimingReport
     {
         get { lock (_gate) return $"DriveBench Receiver{Version} receive timing — worker checkpoint, 150 ms watchdog\nLocal processing measurements, not radio-only. Times in microseconds. Maxima cover this receiver lifetime.\n" +
-            (_ingress?.Report() ?? "not started") +
+            TransportReport + "\n" + (_ingress?.Report() ?? "not started") +
             $"\nCurrent session input sequence: accepted={_active?.AcceptedSequence ?? 0}, last submitted movement={_output.AppliedNetworkSequence}. Zero means no sequence recorded.\n" +
             $"Recovery lifetime: suspensions={_retiredSuspensions+(_active?.Input.SuspensionCount ?? 0)}, completed={_retiredRecoveries+(_active?.Input.RecoveryCount ?? 0)}; active-recovering={_active?.Input.Recovering ?? false}; window-us={Admission.RecoveryWindowUs}, policy={Admission.RecoveryPolicy}, source-hold-us={InputTiming.SourceHoldUs}\nGC collection counts: {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} (counts do not identify a pause cause)\n" + string.Join("\n",_receiveFaults); }
     }
@@ -191,7 +199,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             return true;
         }
     }
-    public void Start(IPAddress address, int controlPort = DefaultControlPort, int inputPort = DefaultInputPort)
+    public void Start(IPAddress address, int controlPort = DefaultControlPort, int inputPort = DefaultInputPort, UsbReceiverBinding? usb = null)
     {
         lock (_gate)
         {
@@ -201,15 +209,25 @@ public sealed class RemoteReceiver : IAsyncDisposable
             var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             try
             {
+                if (usb != null)
+                {
+                    if (!usb.Address.Equals(address) || usb.Index <= 0 || !usb.IsAvailable())
+                        throw new IOException("The selected USB adapter is unavailable. Enable tethering and refresh the adapter list.");
+                    usb.Configure(listener.Server);
+                    usb.Configure(udp);
+                }
                 listener.Start(2);
                 udp.ReceiveBufferSize = 16_384;
                 udp.Bind(new IPEndPoint(address, inputPort));
+                _usb = usb;
                 _listener = listener;
                 _udp = udp;
                 _ingress = new ReceiveWorker(udp, ProcessDatagram,
                     reason => StopInput(reason, includeTiming: true, terminal: true), _admissionTrace);
                 _ingress.Start();
-                _tasks = [Task.Run(AcceptLoop), Task.Run(FeedbackLoop), Task.Run(WatchLoop)];
+                _tasks = usb == null
+                    ? [Task.Run(AcceptLoop), Task.Run(FeedbackLoop), Task.Run(WatchLoop)]
+                    : [Task.Run(AcceptLoop), Task.Run(FeedbackLoop), Task.Run(WatchLoop), Task.Run(() => WatchUsb(usb))];
             }
             catch
             {
@@ -232,7 +250,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
             _credential = null;
             _bootstrap = Wire.Token(); _pairUntil = MonoClock.Us + 60_000_000;
             _message = "Scan this QR in DriveBench within 60 seconds";
-            return ($"drivebench://pair?v=1&host={address}&port={ControlPort}&pin={Fingerprint}&token={_bootstrap}", _pairUntil);
+            string link = _usb == null ? "" : "&link=usb";
+            return ($"drivebench://pair?v=1&host={address}&port={ControlPort}&pin={Fingerprint}&token={_bootstrap}{link}", _pairUntil);
         }
     }
     public void StopInput(string reason, bool includeTiming = false, string? timingDetail = null, bool terminal = false)
@@ -365,7 +384,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         // Preserve the first stop cause while the output performs its neutral handshake.
         if (session.Input.Recovering || (!session.Input.Armed && session.Input.Faulted)) return session.Input.Reason;
         if (!output.Ready || (!session.Input.Armed && !output.CanArm)) return output.Reason;
-        if (!sync) return "Establishing a stable Wi-Fi clock";
+        if (!sync) return "Synchronizing clocks with the phone";
         return session.Input.Reason;
     }
     private async Task AcceptLoop()
@@ -407,6 +426,11 @@ public sealed class RemoteReceiver : IAsyncDisposable
         {
             client.NoDelay = true;
             var address = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
+            if (_usb is { } usb)
+            {
+                if (!usb.Allows(address)) return;
+                usb.Configure(client.Client);
+            }
             lock (_gate)
             {
                 if (_stop.IsCancellationRequested || IdentityHealth == ReceiverIdentityHealth.Expired) return;
@@ -429,6 +453,14 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 await ControlFraming.WriteAsync(tls,new { type="error", code="incompatible", reason=incompatible },auth.Token);
                 return;
             }
+            bool requestsUsb = hello.TryGetProperty("link", out var link) &&
+                link.ValueKind == JsonValueKind.String && link.GetString() == "usb";
+            if (requestsUsb != (_usb != null))
+            {
+                await ControlFraming.WriteAsync(tls, new { type = "error", code = "transport",
+                    reason = "Choose matching connection types on the phone and Receiver" }, auth.Token);
+                return;
+            }
             bool buttons = hello.TryGetProperty("gameButton", out var buttonVersion) &&
                 buttonVersion.ValueKind == JsonValueKind.Number && buttonVersion.TryGetInt32(out int version) && version == 2;
             bool automatic = hello.TryGetProperty("automaticControls", out var controlsVersion) &&
@@ -446,7 +478,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 lock (_gate)
                     if (_active != null || !_trust!.Contains(deviceId)) throw new InvalidDataException("Reconnect rejected");
                 nonce = Wire.Token();
-                await ControlFraming.WriteAsync(tls, new { type = "challenge", auth = 2, nonce }, auth.Token);
+                await ControlFraming.WriteAsync(tls, new { type = "challenge", auth = 2, nonce, link = _usb != null ? "usb" : "wifi" }, auth.Token);
                 var response = await ControlFraming.ReadAsync(tls, auth.Token);
                 if (response.GetProperty("type").GetString() != "proof") throw new InvalidDataException("Invalid reconnect proof");
                 proof = response.GetProperty("proof").GetString() ?? "";
@@ -481,7 +513,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 if (!persistent) _credential = credential;
                 session = new Session(_stop.Token) { Address = address, ButtonProtocol = buttons, AutomaticControls = automatic }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
                 _active = session; _output.Disarm();
-                FreezeReceive(resume ? "Phone reconnected" : "Phone paired");
+                FreezeReceive((resume ? "Phone reconnected" : "Phone paired") + (_usb == null ? "" : " over USB"));
                 FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch,
                     flags: resume ? 1 : 0, reason: FlightReason.START);
             }
@@ -489,7 +521,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             await ControlFraming.WriteAsync(tls, new { type = "welcome", v = 1, session = session.Id, inputPort = InputPort,
                 inputKey = Convert.ToBase64String(session.InKey), statusKey = Convert.ToBase64String(session.OutKey), credential,
                 auth = persistent ? 2 : 1, device = deviceId,
-                receiverVersion = Version, recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, automaticControls = automatic ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
+                receiverVersion = Version, link = _usb != null ? "usb" : "wifi", recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, automaticControls = automatic ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
             while (!session.Stop.IsCancellationRequested)
             {
                 using var step = CancellationTokenSource.CreateLinkedTokenSource(session.Stop.Token); step.CancelAfter(TimeSpan.FromSeconds(2));
@@ -799,6 +831,39 @@ public sealed class RemoteReceiver : IAsyncDisposable
         s.Input.AnnotateInterruption(s.Diagnostics.Explain(s.Input.Reason,now));
         _output.Disarm();Notify(s);
     }
+    private async Task WatchUsb(UsbReceiverBinding usb)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+            while (await timer.WaitForNextTickAsync(_stop.Token))
+            {
+                if (usb.IsAvailable()) continue;
+                UsbInterfaceLost();
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+        catch (NetworkInformationException) { UsbInterfaceLost(); }
+    }
+
+    internal void UsbInterfaceLost()
+    {
+        lock (_gate)
+        {
+            if (_shutdown != null || _usb == null || _usbLost) return;
+            _usbLost = true;
+            const string reason = "USB adapter disconnected. Connect the cable, enable tethering and restart Receiver.";
+            StopInput(reason, includeTiming: true, terminal: true);
+            _message = reason;
+            _stop.Cancel();
+            _feedback.Writer.TryComplete();
+            _listener?.Stop();
+            _udp?.Dispose();
+            _ingress?.Stop();
+        }
+    }
+
     private async Task WatchLoop()
     {
         try

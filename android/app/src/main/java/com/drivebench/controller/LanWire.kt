@@ -9,8 +9,11 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.roundToInt
 
+data class PcEndpoint(val host: String, val port: Int)
+
 data class PairInfo(val host: String, val port: Int, val pin: String, val token: String, val resume: Boolean = false,
-                    val device: String = "") {
+                    val device: String = "", val usbEndpoint: PcEndpoint? = null, val wifiKnown: Boolean = true,
+                    val usbInvitation: Boolean = false) {
     override fun toString() = "PairInfo(host=$host, port=$port, resume=$resume, credentials=[protected])"
     companion object {
         fun parse(text: String): PairInfo {
@@ -20,7 +23,8 @@ data class PairInfo(val host: String, val port: Int, val pin: String, val token:
             val pairs = (uri.rawQuery ?: "").split('&').map { it.split('=', limit = 2) }
             require(pairs.all { it.size == 2 } && pairs.map { it[0] }.distinct().size == pairs.size)
             val fields = pairs.associate { it[0] to it[1] }
-            require(fields.keys == setOf("v", "host", "port", "pin", "token") && fields["v"] == "1")
+            val usb = fields["link"] == "usb"
+            require(fields.keys == setOf("v", "host", "port", "pin", "token") + (if (usb) setOf("link") else emptySet()) && fields["v"] == "1")
             val host = fields.getValue("host")
             require(Ipv4.number(host)!=null) { "Use a numeric local IPv4 address" }
             val octets = host.split('.').map { it.toIntOrNull() ?: -1 }
@@ -29,7 +33,7 @@ data class PairInfo(val host: String, val port: Int, val pin: String, val token:
             val port = fields.getValue("port").toInt(); require(port in 1024..65535)
             val pin = fields.getValue("pin").lowercase(); require(pin.matches(Regex("[0-9a-f]{64}")))
             val token = fields.getValue("token"); require(token.matches(Regex("[A-Za-z0-9_-]{43}")) && Base64.getUrlDecoder().decode(token).size == 32)
-            return PairInfo(host, port, pin, token)
+            return PairInfo(host, port, pin, token, usbInvitation = usb)
         }
     }
 }

@@ -14,6 +14,7 @@ if (args is ["--bridge-output-loop"]) { await BridgeSequenceMapChecks.RealHost()
 if (args is ["--game-button"]) { await AutomaticDrivingChecks.Run(); await GameButtonChecks.Run(); return; }
 if (args is ["--pairing"]) { await AutomaticPairingChecks.Run(); return; }
 if (args is ["--discovery"]) { await DiscoveryChecks.Run(); return; }
+if (args is ["--usb"]) { await PersistentTrustChecks.RunUsb(); return; }
 if (args is ["--persistent-trust"]) { await PersistentTrustChecks.Run(); return; }
 if (args is ["--receiver-lifecycle"]) { await ReceiverLifecycleChecks.Run(); return; }
 if (args is ["--admission-trace"]) { await AdmissionTraceChecks.Run(); return; }
@@ -765,6 +766,7 @@ sealed class TestPhone : IAsyncDisposable
     public volatile bool SendInput = true;
     public volatile int SendPeriodUs = 12_000;
     public volatile uint SourceAgeUs;
+    public volatile int PacketAgeUs;
     public volatile ushort Throttle;
     private ulong _sentInputSequence;
     public ulong SentInputSequence => Volatile.Read(ref _sentInputSequence);
@@ -777,7 +779,7 @@ sealed class TestPhone : IAsyncDisposable
     public void Arm(uint? expectedEpoch = null) { lock (_gate) { _command++; _commandName = "arm"; _requestedEpoch = expectedEpoch ?? _epoch; } }
     public void Stop() { lock (_gate) { _command++; _commandName = "stop"; } }
     public static async Task<TestPhone> Connect(RemoteReceiver receiver, string token, bool resume, bool supportsRecovery=true,
-        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null)
+        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false)
     {
         var p = new TestPhone();
         try
@@ -790,10 +792,14 @@ sealed class TestPhone : IAsyncDisposable
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             object hello = persistent
                 ? new { v = 1, recovery = supportsRecovery ? 4 : 3, token = resume ? "" : token, resume,
-                    name = "Loopback test phone", auth = 2, device = deviceId, gameButton = buttonVersion, automaticControls = automatic ? 1 : 0 }
-                : new { v = 1, recovery = supportsRecovery ? 4 : 3, token, resume, name = "Loopback test phone", gameButton = buttonVersion, automaticControls = automatic ? 1 : 0 };
+                    name = "Loopback test phone", auth = 2, device = deviceId, gameButton = buttonVersion, automaticControls = automatic ? 1 : 0, link = usb ? "usb" : null }
+                : new { v = 1, recovery = supportsRecovery ? 4 : 3, token, resume, name = "Loopback test phone", gameButton = buttonVersion, automaticControls = automatic ? 1 : 0, link = usb ? "usb" : null };
             await ControlFraming.WriteAsync(p._tls, hello, timeout.Token);
             var welcome = await ControlFraming.ReadAsync(p._tls, timeout.Token);
+            if (welcome.GetProperty("type").GetString() == "error")
+                throw new InvalidDataException(welcome.GetProperty("reason").GetString());
+            if (usb && welcome.GetProperty("link").GetString() != "usb")
+                throw new InvalidDataException("Receiver did not confirm USB");
             if (persistent && resume)
             {
                 string nonce = welcome.GetProperty("nonce").GetString()!;
@@ -875,12 +881,13 @@ sealed class TestPhone : IAsyncDisposable
                 if (!SendInput) continue;
                 bool armed; uint epoch; lock (_gate) { armed = _armed || _recovering; epoch = _epoch; }
                 long now = MonoClock.Us - 123_456;
+                long sent = now - PacketAgeUs;
                 bool foreground = Buttons && Interactive;
                 long tapAge = Interlocked.Exchange(ref _queuedTapAgeUs, -1);
                 if (tapAge >= 0) _gameTapUs = now - tapAge;
                 Volatile.Write(ref _sentInputSequence, ++sequence);
                 var packet = new InputPacket((ushort)((armed ? 3 : 2) | (foreground ? 64 : 0)), Session, sequence,
-                    now, now-SourceAgeUs, epoch, 0, 0, armed ? Throttle : (ushort)0, 0, SourceAgeUs,
+                    sent, sent-SourceAgeUs, epoch, 0, 0, armed ? Throttle : (ushort)0, 0, SourceAgeUs,
                     Buttons, foreground ? _gameTapUs : 0);
                 await _udp!.SendAsync(packet.Encode(_inputKey), _stop.Token);
             }

@@ -128,7 +128,7 @@ class PhoneConnectionService : Service() {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_mark)
             .setContentTitle(getString(R.string.connection_notification_channel))
-            .setContentText(getString(status))
+            .setContentText(getString(status) + " · " + link.transport.label)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

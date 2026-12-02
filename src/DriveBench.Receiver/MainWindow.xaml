@@ -6,11 +6,15 @@
   </Window.Resources>
   <Grid Margin="22">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <StackPanel><DockPanel><Button Content="Trusted devices" Click="OnTrustedDevices" DockPanel.Dock="Right"/><TextBlock Text="DRIVEBENCH / WI-FI" FontSize="26" FontWeight="SemiBold"/></DockPanel><TextBlock Text="Start the receiver, click New pairing QR, then scan it on your phone. Controls activate automatically when ready." Foreground="#B4C6D2" Margin="0,6,0,12"/></StackPanel>
-    <Grid Grid.Row="1" Margin="0,0,0,15"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <ComboBox x:Name="Adapters" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,10,0"/>
-      <Button x:Name="StartButton" Grid.Column="1" Content="Start receiver" Click="OnStart"/>
-      <Button Grid.Column="2" Content="Disconnect phone" Click="OnDisconnect" Background="#F29191"/>
+    <StackPanel><DockPanel><Button Content="Trusted devices" Click="OnTrustedDevices" DockPanel.Dock="Right"/><TextBlock Text="DriveBench Receiver" FontSize="26" FontWeight="SemiBold"/></DockPanel><TextBlock Text="Start the receiver, click New pairing QR, then scan it on your phone. Controls activate automatically when ready." Foreground="#B4C6D2" Margin="0,6,0,12"/></StackPanel>
+    <Grid Grid.Row="1" Margin="0,0,0,15"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <ComboBox x:Name="TransportPicker" MinWidth="92" Margin="0,0,8,0" VerticalContentAlignment="Center" AutomationProperties.Name="Connection type" SelectionChanged="OnTransportChanged">
+        <ComboBoxItem Content="Wi-Fi / LAN"/><ComboBoxItem Content="USB"/>
+      </ComboBox>
+      <ComboBox x:Name="Adapters" Grid.Column="1" AutomationProperties.Name="Network adapter" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,10,0"/>
+      <Button x:Name="RefreshAdapters" Grid.Column="2" Content="Refresh" Click="OnRefreshAdapters"/>
+      <Button x:Name="StartButton" Grid.Column="3" Content="Start receiver" Click="OnStart"/>
+      <Button Grid.Column="4" Content="Disconnect phone" Click="OnDisconnect" Background="#F29191"/>
     </Grid>
     <Grid Grid.Row="2"><Grid.ColumnDefinitions><ColumnDefinition Width="300"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <StackPanel><Border Background="White" Width="280" Height="280" HorizontalAlignment="Left"><Image x:Name="PairQr" Stretch="Uniform"/></Border><TextBlock x:Name="QrCaption" Text="Click New pairing QR to invite a phone." FontSize="12" Foreground="#B4C6D2" Margin="0,7,10,0"/></StackPanel>

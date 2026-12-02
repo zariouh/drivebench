@@ -6,7 +6,8 @@ enum class ConnectionStep(val label: String) {
     PAIR_SEND("Pairing request"), PC_APPROVAL("PC approval"), SESSION_SETUP("Session setup"),
     UDP_BIND("Input socket binding"), INPUT_CHANNEL("Input channel"), CONTROL_READ("PC control reply"),
     CONTROL_WRITE("Phone control reply"), UDP_SEND("Input send"), UDP_FEEDBACK("Input feedback"),
-    CONNECTION_SERVICE("Background connection service"), INVITATION("Pairing invitation")
+    CONNECTION_SERVICE("Background connection service"), INVITATION("Pairing invitation"), USB_SELECTION("USB interface selection"), USB_BIND("USB socket binding"),
+    USB_LOST("USB interface lost")
 }
 
 /** Only explicit stage labels and scrubbed exception text enter this report. Never log packets/QRs. */
@@ -31,6 +32,9 @@ class ConnectionTrace {
         ConnectionStep.PC_APPROVAL -> "PC connection was not accepted. Retry; if this phone was revoked, pair again using a new QR."
         ConnectionStep.CONNECTION_SERVICE -> "Could not start the connection service · tap Connect to retry"
         ConnectionStep.WIFI_SELECTION, ConnectionStep.WIFI_BIND -> "Wi-Fi connection unavailable. Check both devices are on the same local network, then retry."
+        ConnectionStep.USB_SELECTION -> "Connect a USB data cable, enable USB tethering, and open Receiver in USB mode."
+        ConnectionStep.USB_BIND -> "This phone could not bind to USB tethering. Check the cable, USB settings and Android compatibility."
+        ConnectionStep.USB_LOST -> "USB connection lost. Check the cable and tethering, then reconnect."
         ConnectionStep.TCP_CONNECT -> "PC could not be reached. Start Receiver, check the saved address, then retry or use QR pairing."
         ConnectionStep.TLS_HANDSHAKE -> "Secure PC verification failed. Check the Receiver identity; a changed identity requires a new QR."
         ConnectionStep.CONTROL_READ, ConnectionStep.CONTROL_WRITE, ConnectionStep.UDP_SEND, ConnectionStep.UDP_FEEDBACK ->
@@ -63,12 +67,12 @@ private fun Throwable.connectionCauses(): List<Throwable> {
 }
 
 /** Shareable failure evidence uses local stage and type names. Exception messages can contain a QR or key. */
-internal enum class PairingOutcome { FAILED, WIFI_UNAVAILABLE, INCOMPATIBLE, NETWORK_LOST }
+internal enum class PairingOutcome { FAILED, WIFI_UNAVAILABLE, USB_UNAVAILABLE, INCOMPATIBLE, NETWORK_LOST }
 
 internal data class PairingFailure(val elapsedUs: Long, val step: ConnectionStep, val outcome: PairingOutcome,
                                   val exceptionTypes: List<String>, val socketCode: String?) {
     companion object {
-        private val socketCodes = Regex("""\b(ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EACCES|EPERM|EADDRNOTAVAIL)\b""")
+        private val socketCodes = Regex("""\b(ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EACCES|EPERM|EADDRNOTAVAIL|ENOPROTOOPT|ENODEV)\b""")
         fun capture(at: Long, step: ConnectionStep, outcome: PairingOutcome, error: Throwable? = null): PairingFailure {
             val causes = error?.connectionCauses().orEmpty()
             val code = causes.asReversed().firstNotNullOfOrNull { socketCodes.find(it.message.orEmpty())?.value }

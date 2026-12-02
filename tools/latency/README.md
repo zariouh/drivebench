@@ -13,6 +13,12 @@ If **Admission delay captured** appears, a short repeat with the [Windows schedu
 
 With tracing enabled, each Windows process holds up to 196,608 timing records and checkpoints on a background worker every 30 seconds and at normal process exit. Android keeps up to 81,920 successful UDP submissions and 81,920 touch publication records, plus 163,840 gyro, feedback and warning records. At 60 Hz the fixed buffers leave room for a 10-minute drive and setup, with approximately 21 MiB of Android trace storage allocated only while capturing or awaiting export. Coverage footers show capacity and incomplete records. Start recording before the measured drive. A killed process can lose unflushed records. An Android export is required before restarting the app. Capture input and output rates and safety deadlines remain the same.
 
+## Establish a wired baseline
+
+Use the matching release for both runs. Keep the controller phone, gaming PC, game, steering mode, input rate, recording options, and workload comparable. Give both drives roughly eight minutes of usable control and compare equal windows from first Host activation. If possible, keep the cable attached for both runs so charging state is comparable. Select USB on both apps for the wired run. Switch off Wi-Fi on both devices before pairing and verify that tethering remains enabled. Use an offline game or workload.
+
+Run `Record-DriveBench.cmd` and Android **Start latency capture** in both modes. Save Android’s latency CSV and diagnostic ZIP, both Windows application CSVs, the Windows diagnostic ZIP and the capture ZIP including the raw ETL for each mode. Note when you felt an interruption or saw a warning. The Android ZIP’s `connection.txt` records interface pinning and the Receiver’s transport confirmation. The Windows ZIP’s `transport.txt` names the selected adapter and interface index. In Packet Monitor check that both input and feedback appear on the USB adapter for the wired run. Compare sender spacing, arrival gaps, stale input, feedback, Receiver queue and Host completion gaps, recovery counts and perceived interruptions. A Host completion gap with fresh frames on USB still points to a PC-local issue.
+
 ## Analyze a run
 
 Copy the Android CSV into the trace folder. Run the report with Python 3.10 or newer from the extracted Windows package. Include files for each output host used in the same run.

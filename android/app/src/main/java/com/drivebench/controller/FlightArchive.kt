@@ -93,7 +93,8 @@ internal fun writeHudArchive(destination: OutputStream, manifest: String, connec
 }
 
 /** Snapshot taken when the user requests a ZIP, independent of whether a traffic session exists. */
-internal data class ConnectionExport(val lastPairingFailure: PairingFailure?, val wifiRequest: String) {
+internal data class ConnectionExport(val lastPairingFailure: PairingFailure?, val wifiRequest: String,
+                                     val transportReport: String = "") {
     fun write(zip: ZipOutputStream) {
         val text = buildString {
             appendLine("Most recent failed pairing or reconnect in this Android process")
@@ -104,6 +105,7 @@ internal data class ConnectionExport(val lastPairingFailure: PairingFailure?, va
                 if (socketCode != null) appendLine("socket_code=$socketCode")
             }
             appendLine()
+            appendLine(transportReport)
             appendLine(wifiRequest)
         }
         zip.putNextEntry(ZipEntry("connection.txt"))

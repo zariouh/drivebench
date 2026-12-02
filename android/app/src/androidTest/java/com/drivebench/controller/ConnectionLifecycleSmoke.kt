@@ -37,6 +37,9 @@ class ConnectionLifecycleSmoke : Instrumentation() {
         var cockpit = startActivitySync(intent) as MainActivity
         val link = PhoneConnection.link(targetContext)
         check(!link.connectionActive) { "Start with DriveBench disconnected" }
+        val usb = PairInfo.parse(pairing).usbInvitation
+        link.selectTransport(if (usb) ConnectionTransport.USB else ConnectionTransport.WIFI)
+        val wifiBeforePairing = link.connectionExport().wifiRequest
         // A deliberate invalid paste exercises the Activity -> PhoneLink -> real shared ZIP path before TLS exists.
         runOnMainSync { cockpit.pair("private-invalid-invitation") }
         val export = java.io.File.createTempFile("pairing-check", ".zip", targetContext.cacheDir)
@@ -63,6 +66,11 @@ class ConnectionLifecycleSmoke : Instrumentation() {
         runOnMainSync { cockpit.pair(pairing) }
         await("Automatic first-pairing activation") { link.view.phase == DrivePhase.DRIVING && serviceRunning() }
         check(link.connectionExport().lastPairingFailure == failedTls)
+        if (usb) {
+            val report = link.connectionExport()
+            check("TCP and UDP pinned; Receiver confirmed USB" in report.transportReport)
+            check(report.wifiRequest == wifiBeforePairing) { "USB must never request a Wi-Fi lock" }
+        }
         val session = link.diagnosticSession
         val hadFrameworkLock = link.connectionReport().lineSequence().lastOrNull { "held=" in it }?.endsWith("held=true") == true
 

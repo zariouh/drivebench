@@ -6,6 +6,12 @@ Home, app switching, screen-off, and Activity recreation keep the connection in 
 
 Swiping DriveBench out of Recents ends pairing or the Receiver connection, releases controls and the Wi-Fi request, and removes the service notification. Reopening starts disconnected with saved PCs and settings intact. On Android 13 and later, allow notifications to see the service's Disconnect action in the notification drawer.
 
+## USB tethering
+
+Use **Connect → Connection type → USB** with the matching Receiver in USB mode. Enable USB tethering on the controller phone and use the Receiver’s USB pairing QR the first time or when the address changes. A saved PC retains its separate addresses and one verified certificate identity. See the [USB setup and compatibility guide](../WIFI-GETTING-STARTED.md#connect-by-usb).
+
+USB uses kernel interface binding for both Android sockets and an explicit transport check in TLS. The connection details and diagnostic ZIP report the selected adapter and socket binding. Physical device support depends on the phone’s tethering and kernel and the PC’s USB network driver.
+
 ## Cockpit Pause icon
 
 The two-bar icon sends one dedicated Xbox 360 **Start/Menu** press and release using XInput mask `0x0010`. The game owns its bindings. Start/Menu requires Receiver 0.3.30 and Host 0.3.23 or later with the negotiated Start/Menu capability. Use the Windows bundle from the same release for current fixes. An older peer that supports automatic controls can still drive with the cockpit button unavailable.

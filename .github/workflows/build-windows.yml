@@ -32,6 +32,8 @@ jobs:
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --idle-ipc
       - name: Check Receiver cleanup and XInput observation
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --receiver-lifecycle
+      - name: Verify USB transport negotiation and wired socket lifecycle
+        run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --usb
       - name: Check delayed admission tracing
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --admission-trace
       - name: Check capture ownership and latency report compatibility
