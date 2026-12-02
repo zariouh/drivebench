@@ -161,6 +161,7 @@ public sealed class FlightRecorder
         var incidents = _incidents.Snapshot(256, out int missedIncidents);
         using var zip = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen: true);
         Json(zip, "manifest.json", new { schema = 1, component = Component, build = Version, source_revision = _sourceRevision, run = Run,
+            recorder_configuration = FlightRecording.CandidateLabel,
             pid = Environment.ProcessId, clock = OperatingSystem.IsWindows() ? "windows-qpc-us" : "local-stopwatch-us",
             qpc_frequency = Stopwatch.Frequency, anchor_us = _anchorUs, anchor_utc = _anchorUtc,
             os = Environment.OSVersion.VersionString, architecture = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
@@ -187,7 +188,7 @@ public sealed class FlightRecorder
         if (hosts != null)
         {
             Json(zip, "hosts.json", hosts.Select(h => new { h.Build, h.Instance, h.Pid, h.AtUs, h.Epoch,
-                h.Reason, h.Progress, h.Timing, h.Unavailable }));
+                h.Reason, h.Progress, h.Timing, h.Unavailable, h.Verification }));
             using var writer = Writer(zip, "host-events.jsonl");
             foreach (var host in hosts)
                 foreach (var value in host.Events)
@@ -239,5 +240,7 @@ public sealed class FlightRecorder
             severity = incident ? e.Kind == FlightKind.HOST_WATCHDOG ? "critical" : "warning" : null }));
     }
 }
+public sealed record HostVerificationHistory(HostStatus Latest, HostStatus[] Transitions);
 public sealed record HostFlightSnapshot(string Build, string Instance, int Pid, long AtUs, long Epoch,
-    string Reason, string Progress, string? Timing, FlightEvent[] Events, int Unavailable);
+    string Reason, string Progress, string? Timing, FlightEvent[] Events, int Unavailable,
+    HostVerificationHistory? Verification = null);

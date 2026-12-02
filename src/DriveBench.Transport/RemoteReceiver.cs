@@ -93,7 +93,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
     public string ReceiveTimingReport
     {
         get { lock (_gate) return $"DriveBench Receiver{Version} receive timing — worker checkpoint, 150 ms watchdog\nLocal processing measurements, not radio-only. Times in microseconds. Maxima cover this receiver lifetime.\n" +
-            (_ingress?.Report() ?? "not started") + $"\nRecovery lifetime: suspensions={_retiredSuspensions+(_active?.Input.SuspensionCount ?? 0)}, completed={_retiredRecoveries+(_active?.Input.RecoveryCount ?? 0)}; active-recovering={_active?.Input.Recovering ?? false}; window-us={Admission.RecoveryWindowUs}, policy={Admission.RecoveryPolicy}, source-hold-us={InputTiming.SourceHoldUs}\nGC collection counts: {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} (counts do not identify a pause cause)\n" + string.Join("\n",_receiveFaults); }
+            (_ingress?.Report() ?? "not started") +
+            $"\nCurrent session input sequence: accepted={_active?.AcceptedSequence ?? 0}, last submitted movement={_output.AppliedNetworkSequence}. Zero means no sequence recorded.\n" +
+            $"Recovery lifetime: suspensions={_retiredSuspensions+(_active?.Input.SuspensionCount ?? 0)}, completed={_retiredRecoveries+(_active?.Input.RecoveryCount ?? 0)}; active-recovering={_active?.Input.Recovering ?? false}; window-us={Admission.RecoveryWindowUs}, policy={Admission.RecoveryPolicy}, source-hold-us={InputTiming.SourceHoldUs}\nGC collection counts: {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} (counts do not identify a pause cause)\n" + string.Join("\n",_receiveFaults); }
     }
     private void FreezeReceive(string reason)
     {
@@ -116,7 +118,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private Session? _active;
     private string? _bootstrap, _credential;
     private long _pairUntil;
-    private string _message = "Waiting for the phone";
+    private string? _message;
     public const int DefaultControlPort = 49174, DefaultInputPort = 49173;
     public int ControlPort => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
     public int InputPort => (_udp?.LocalEndPoint as IPEndPoint)?.Port ?? 0;
@@ -262,7 +264,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
         lock (_gate)
         {
             if (!AcceptOutputEvent(owner, "interruption")) return;
-            if (_active is { } session && !session.Input.Armed && !session.Input.Recovering)
+            if (_active == null)
+                FreezeReceive($"{reason} ({timingDetail})");
+            else if (_active is { } session && !session.Input.Armed && !session.Input.Recovering)
             {
                 ClearWaitingOutputProof(session);
                 FreezeReceive($"{reason} ({timingDetail})");
@@ -309,7 +313,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 ClearWaitingOutputProof(waiting);
                 FreezeReceive("Replacing PC controller while phone is released");
             }
-            else StopInput("PC controller output interrupted", includeTiming: true, terminal: true);
+            else if (_active != null) StopInput("PC controller output interrupted", includeTiming: true, terminal: true);
             detach(); // Output becomes unavailable before any concurrent arm can be accepted.
             return true;
         }
@@ -341,7 +345,12 @@ public sealed class RemoteReceiver : IAsyncDisposable
             lock (_gate)
             {
                 if (_active is not { } s)
-                    return new(_message, false, false, false, 0, 0, 0, 0) { PairingExpiresUs = _pairUntil };
+                {
+                    var output = _output.Availability;
+                    string message = _message ?? (output.CanArm ? "Controller ready · Waiting for phone" : output.Reason);
+                    return new(message,
+                        false, false, false, 0, 0, 0, 0) { PairingExpiresUs = _pairUntil };
+                }
                 bool sync = s.Samples >= 8 && s.Input.Clock.Valid(MonoClock.Us);
                 return new(ConnectionReason(s, sync, _output.Availability), true, s.Input.Armed, sync, s.Input.Epoch,
                     sync ? s.Input.Clock.Uncertainty(MonoClock.Us) / 1000 : 0, s.Input.Sequence, _output.AppliedNetworkSequence, s.Input.Recovering)
@@ -660,7 +669,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     bool offsetValid = s.Input.Clock.TryGetDiagnosticOffset(admitted, out long lower, out long upper);
                     Latency.Add(new(LatencyTrace.Stage.Receiver, s.Id, packet.Sequence, null,
                         receivedUs, waiting, entered, decoded, admitted, lower, upper,
-                        Flags: (accepted ? 1 : 0) | (offsetValid ? 2 : 0) | (packet.Armed ? 4 : 0)));
+                        Flags: (accepted ? 1 : 0) | (offsetValid ? 2 : 0) | (packet.Armed ? 4 : 0) |
+                            (RejectionCode(s.Input.LastRejection) << 8)));
                 }
                 bool paused = !s.Input.Armed && !s.Input.Recovering;
                 if (s.Endpoint != null && packet.Session == s.Id &&
@@ -756,6 +766,10 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         incident: scheduleAge > 25_000);
                     await _udp!.SendToAsync(bytes,SocketFlags.None,feedback.Destination,feedback.Token);
                     long sent = FlightRecording.Enabled ? MonoClock.Us : 0;
+                    if (Latency.HasRoom)
+                        Latency.Add(new(LatencyTrace.Stage.FeedbackSent, feedback.Session, feedback.Sequence, null,
+                            feedback.ReceivedUs, lastSendUs, sent != 0 ? sent : MonoClock.Us,
+                            (long)feedback.InputSequence, (long)feedback.Applied, feedback.DueUs, Flags: feedback.Flags));
                     TraceFeedback(FlightKind.FEEDBACK_SEND_END, feedback, sent, a: sent - lastSendUs,
                         reason: FlightReason.ACCEPTED, incident: sent - lastSendUs > 25_000);
                 }

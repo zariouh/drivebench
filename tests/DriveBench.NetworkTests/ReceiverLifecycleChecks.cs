@@ -39,6 +39,16 @@ internal static class ReceiverLifecycleChecks
             receiver.Start(IPAddress.Loopback, tcpPort, 0);
         }
 
+        var slot = new OutputSlot();
+        await using (var receiver = new RemoteReceiver(slot))
+        {
+            receiver.Start(IPAddress.Loopback, 0, 0);
+            Require(receiver.TryPrepareOutputRecovery(() => slot.Replace(null)), "initial Host can start before pairing");
+            receiver.InstallOutput(new FakeOutput());
+            Require(!receiver.View.Connected && receiver.View.Message == "Controller ready · Waiting for phone",
+                "successful first Host startup publishes ready instead of interrupted");
+        }
+
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using (var receiver = new RemoteReceiver(new FakeOutput(), _ =>
@@ -67,20 +77,42 @@ internal static class ReceiverLifecycleChecks
 
         await using var host = new HostConnection();
         long first = Stopwatch.GetTimestamp();
-        void Complete(long delta, bool real, bool matches)
+        var expected = new PadReport(2300, 34, 57, Start: true);
+        var state = new ObservedController(expected.ButtonMask, expected.Brake, expected.Throttle, expected.Steering, 0, 0, 0, 4);
+        var pending = ControllerVerification.Read(-1, expected, _ => throw new InvalidOperationException("must wait for index"));
+        var unavailable = ControllerVerification.Read(1, expected, _ => (1167, default));
+        var missingDll = ControllerVerification.Read(1, expected, _ => throw new DllNotFoundException());
+        var mismatch = ControllerVerification.Read(1, expected, _ => (0, state with { Buttons = 0 }));
+        var matches = ControllerVerification.Read(1, expected, _ => (0, state));
+        Require(pending.Kind == VerificationKind.PlayerIndexPending && unavailable.Kind == VerificationKind.ReadUnavailable &&
+            unavailable.Error == 1167 && unavailable.Observed is null && missingDll.Error != 0 &&
+            mismatch.Kind == VerificationKind.Mismatch && mismatch.Observed?.Buttons == 0 &&
+            matches.Kind == VerificationKind.Match && matches.Observed == state, "distinguish unavailable from observed analog and Start state");
+        void Complete(int seconds, ControllerVerification verification, bool real = true)
         {
-            long at = first + delta;
-            host.ObserveStatus(new HostStatus(at, 0, 1, default, LeaseState.Idle, real, matches), at);
+            long at = first + seconds * Stopwatch.Frequency;
+            host.ObserveStatus(new HostStatus(at, 0, 1, default, LeaseState.Idle, real,
+                verification.Kind == VerificationKind.Match) { Verification = verification }, at);
         }
-        Complete(0, true, false);
-        Require(host.Readback == OutputReadback.Verifying && host.CanArm, "initial mismatch is observational");
-        Complete(Stopwatch.Frequency, true, false);
+        Complete(0, pending);
+        Require(host.Readback == OutputReadback.Verifying && host.CanArm, "enumeration does not change readiness");
+        Complete(1, pending);
+        Require(host.Readback == OutputReadback.VerificationUnavailable, "missing index never claims a mismatch");
+        Complete(2, unavailable);
+        Complete(3, unavailable);
+        Require(host.Readback == OutputReadback.VerificationUnavailable && host.CanArm, "native error never claims a mismatch");
+        Complete(4, mismatch);
+        Require(host.Readback == OutputReadback.Verifying, "first observed mismatch starts a grace period");
+        Complete(5, mismatch);
         Require(host.Readback == OutputReadback.PersistentMismatch && host.CanArm, "persistent mismatch is visible without changing readiness");
-        Complete(2 * Stopwatch.Frequency, true, true);
+        Complete(6, matches);
         Require(host.Readback == OutputReadback.Matches, "matching output clears the warning");
-        Complete(3 * Stopwatch.Frequency, true, false);
-        Require(host.Readback == OutputReadback.Verifying, "a later mismatch starts a new grace period");
-        Complete(4 * Stopwatch.Frequency, false, false);
+        Complete(5, mismatch);
+        Require(host.Readback == OutputReadback.Matches, "late mismatch cannot replace newer observed state");
+        Complete(7, default);
+        Complete(8, default);
+        Require(host.Readback == OutputReadback.VerificationUnavailable, "legacy false is unclassified");
+        Complete(9, new(VerificationKind.DryRun), real: false);
         Require(host.Readback == OutputReadback.DryRun, "dry run remains distinct");
         using var export = new MemoryStream();
         FlightRecorder.Receiver.WriteZip(export, 1, null, null, null, null);

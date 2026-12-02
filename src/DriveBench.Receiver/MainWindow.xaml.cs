@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private sealed record Adapter(IPAddress Address, string Name) { public override string ToString() => $"{Name} — {Address}"; }
     private Task _timingWrite = Task.CompletedTask;
     private Task _startupCleanup = Task.CompletedTask;
+    private bool _startingOutput;
     private Task _identityDiscoveryCleanup = Task.CompletedTask;
     private long _savedReceiveFault = -1;
     private readonly string _timingPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DriveBench-receiver-timing.log");
@@ -110,12 +111,10 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Title += " — " + FlightRecording.CandidateLabel;
-        BuildStatus.Text = $"Receiver {RemoteReceiver.Version} Preview · Existing ViGEm driver · 150 ms watchdog";
+        BuildStatus.Text = $"Receiver {RemoteReceiver.Version}";
         if (FlightRecording.Enabled && Environment.GetEnvironmentVariable(AdmissionTrace.EnvironmentVariable) == "1")
         {
             _admissionTrace = new AdmissionTrace();
-            Title += " — Admission diagnostics";
             DiagnosticStatus.Text = "Admission recording is on. Export diagnostics after a delay.";
         }
         DiagnosticsButton.IsEnabled = FlightRecording.Enabled;
@@ -154,11 +153,13 @@ public partial class MainWindow : Window
             _recovery.TryBeginManual(); // Serialize the initial start with later recovery polls.
             _timer.Start();
             NewQrButton.IsEnabled = true;
+            _startingOutput = true;
             try { await ReplaceController(trigger: "startup"); }
             catch (OperationCanceledException) when (_closing) { }
             catch (Exception) { /* Keep pairing available; the bounded recovery policy retries output startup. */ }
             finally
             {
+                _startingOutput = false;
                 _recovery.Complete();
                 if (!_closing) { RestartButton.IsEnabled = true; Refresh(); }
             }
@@ -374,17 +375,20 @@ public partial class MainWindow : Window
         var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
         string observation = readback switch
         {
-            OutputReadback.Matches => "XInput matches the last completed report",
-            OutputReadback.Verifying => "Verifying XInput output",
-            OutputReadback.PersistentMismatch => "XInput does not match the submitted report. Check the virtual controller.",
+            OutputReadback.Matches => "Controller output verified",
+            OutputReadback.Verifying => "Verifying controller output",
+            OutputReadback.VerificationUnavailable => "Controller verification unavailable",
+            OutputReadback.PersistentMismatch => "Controller output problem · XInput differs from the submitted report",
             OutputReadback.DryRun => "Dry run · no virtual controller",
-            _ => "XInput output unavailable"
+            _ => "Controller output unavailable"
         };
         Output.Text = availability.Ready
-            ? $"Submitted · Steering {output.Report.Steering / 327.67:+0;-0;0}% · Brake {output.Report.Brake * 100 / 255}% · Throttle {output.Report.Throttle * 100 / 255}% · Start {(output.Report.Start ? "pressed" : "released")}\n{observation}"
+            ? $"{observation}\nSubmitted · Steering {output.Report.Steering / 327.67:+0;-0;0}% · Brake {output.Report.Brake * 100 / 255}% · Throttle {output.Report.Throttle * 100 / 255}% · Start {(output.Report.Start ? "pressed" : "released")}"
             : observation;
-        Details.Text = view.Connected ? $"{(view.Recovering ? "Recovering · neutral" : view.Armed ? "Driving" : "Released")} · {(view.Sync ? "Clock ready" : "Synchronizing")}\nAccepted {view.AcceptedSequence} · Submitted {view.AppliedSequence}" : $"PC address: {_address}\nUDP {_receiver.InputPort} · TLS {_receiver.ControlPort}";
-        RecoveryStatus.Text = _recovery.InFlight ? "Restoring PC controller · controls released" :
+        Details.Text = view.Connected ? (view.Recovering ? "Recovering · controls released" :
+            view.Armed ? "Driving" : "Preparing controls") : "";
+        RecoveryStatus.Text = _startingOutput ? "Starting controller" :
+            _recovery.InFlight ? "Restoring controller · controls released" :
             !availability.CanArm && !view.Armed && _recovery.Exhausted ? "Automatic recovery stopped after two attempts · use Restart controller to retry" :
             _recovery.Attempts > 0 && availability.Ready && readback == OutputReadback.Matches ? "PC controller ready" : "";
         if (!_closing && _recovery.TryBegin(MonoClock.Us,view.Armed || view.Recovering,availability)) _ = RecoverAutomatically();

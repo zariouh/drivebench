@@ -169,8 +169,12 @@ internal static partial class StatusDeliveryChecks
         var copying = Task.Run(() =>
         {
             for (int i = 1; i <= 50_000; i++)
-                writer.Publish(new(i, (ulong)i, (uint)i, new((short)(i % 30000), 0, (byte)(i % 256)),
-                    LeaseState.Armed, false, true));
+                writer.Publish(new HostStatus(i, (ulong)i, (uint)i, new((short)(i % 30000), 0, (byte)(i % 256)),
+                    LeaseState.Armed, true, false)
+                {
+                    Verification = new(VerificationKind.Mismatch, i % 4,
+                        Observed: new(0x0010, 0, (byte)(i % 256), 0, 0, 0, 0, (uint)i))
+                });
         });
         int read = 0;
         while (!copying.IsCompleted)
@@ -178,7 +182,11 @@ internal static partial class StatusDeliveryChecks
             if (reader.TryRead(out var status) && status.CompletedTicks != first.CompletedTicks)
             {
                 Check(status.CompletedTicks == (long)status.AppliedSequence && status.Epoch == status.AppliedSequence &&
-                    status.Report.Steering == status.CompletedTicks % 30000 && status.Report.Throttle == status.CompletedTicks % 256,
+                    status.Report.Steering == status.CompletedTicks % 30000 && status.Report.Throttle == status.CompletedTicks % 256 &&
+                    status.Verification.Kind == VerificationKind.Mismatch &&
+                    status.Verification.PlayerIndex == status.CompletedTicks % 4 &&
+                    status.Verification.Observed is { Buttons: 0x0010 } observed &&
+                    observed.PacketNumber == status.AppliedSequence,
                     "torn completed report");
                 read++;
             }
@@ -212,7 +220,9 @@ internal static partial class StatusDeliveryChecks
         {
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
             Check(process.ExitCode == 0 && reader.TryRead(out var value) &&
-                value.Epoch == 7 && value.AppliedSequence == 42, "cross-process completed report missing");
+                value.Epoch == 7 && value.AppliedSequence == 42 &&
+                value.Verification is { Kind: VerificationKind.ReadUnavailable, PlayerIndex: 2, Error: 1167, Observed: null },
+                "cross-process completed report or verification missing");
         }
         finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
         Console.WriteLine("PASS native Windows completed-report mailbox across real processes");

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 
 namespace DriveBench.Core;
@@ -7,11 +8,11 @@ namespace DriveBench.Core;
 /// <summary>Opt-in process-local sidecar. Only the background writer touches disk.</summary>
 public sealed class LatencyTrace
 {
-    public const int Capacity = 8192;
+    public const int Capacity = 196608;
     public const string DirectoryVariable = "DRIVEBENCH_LATENCY_TRACE_DIR";
     public static long NowUs => (long)(Stopwatch.GetTimestamp() * (1_000_000d / Stopwatch.Frequency));
 
-    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit }
+    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport }
 
     public readonly record struct Sample(Stage Kind, ulong Session, ulong Sequence, string? Pipe,
         long A, long B = 0, long C = 0, long D = 0, long E = 0, long F = 0, long G = 0, int Flags = 0);
@@ -41,7 +42,7 @@ public sealed class LatencyTrace
             return;
         }
         _slots = new Slot[Capacity];
-        _writer = new Timer(_ => Save(), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
+        _writer = new Timer(_ => Save(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
         AppDomain.CurrentDomain.ProcessExit += (_, _) => { _writer.Dispose(); Save(); };
     }
 
@@ -74,7 +75,12 @@ public sealed class LatencyTrace
                 file.Position = _savedBytes;
                 using (var output = new StreamWriter(file, new UTF8Encoding(false), 8192, leaveOpen: true))
                 {
-                    if (_saved == 0) output.WriteLine($"drivebench-latency-v1,{_source}");
+                    if (_saved == 0)
+                    {
+                        output.WriteLine($"drivebench-latency-v1,{_source}");
+                        var build = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+                        if (build != null) output.WriteLine($"build,{build.Replace(',', '_')}");
+                    }
                     for (int i = _saved; i < end; i++)
                     {
                         var row = slots[i].Sample;

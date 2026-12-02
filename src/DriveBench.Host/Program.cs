@@ -83,7 +83,7 @@ try
         Action<string>? reportStartup = startup == null ? null : detail => startup.TrySetResult(detail);
         Task worker = output.RunAsync(backend.Submit, backend.ReadbackMatches, backend.Real, latency, pipeName,
             lifetime.Token, progress, completedStatus, workerCheckpoint,
-            logWorkerStartup: reportStartup);
+            logWorkerStartup: reportStartup, observe: backend.Observe);
         // Write the once-per-worker diagnostic from the startup continuation, off the output thread.
         if (startup != null)
         {

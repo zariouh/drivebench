@@ -103,6 +103,7 @@ public sealed class InputLease(long frequency)
 public readonly record struct HostStatus(long CompletedTicks, ulong AppliedSequence, uint Epoch,
     PadReport Report, LeaseState State, bool RealDriver, bool ReadbackMatches)
 {
+    public ControllerVerification Verification { get; init; }
     public const int Size = 40;
     public byte[] Encode()
     {

@@ -80,13 +80,13 @@ internal sealed class OutputLoop : IDisposable
     public Task RunAsync(Action<PadReport> submit, Func<PadReport, bool> readback,
         bool real, LatencyTrace trace, string pipeName, CancellationToken token, HostProgressTrace? progress = null,
         HostStatusMailbox? completedStatus = null, HostWorkerCheckpoint? checkpoint = null,
-        Action<string>? logWorkerStartup = null)
+        Action<string>? logWorkerStartup = null, Func<PadReport, ControllerVerification>? observe = null)
         // The idle probe and source deadline must not depend on ThreadPool timer work.
         => Task.Factory.StartNew(() =>
         {
             if (OperatingSystem.IsWindows()) OutputWorkerPriority.Apply(logWorkerStartup);
             checkpoint?.Start();
-            try { Run(submit, readback, real, trace, pipeName, token, progress, completedStatus, checkpoint); }
+            try { Run(submit, readback, real, trace, pipeName, token, progress, completedStatus, checkpoint, observe); }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 checkpoint?.Mark(HostWorkerPhase.WorkerStopped);
@@ -103,7 +103,7 @@ internal sealed class OutputLoop : IDisposable
 
     private void Run(Action<PadReport> submit, Func<PadReport, bool> readback,
         bool real, LatencyTrace trace, string pipeName, CancellationToken token, HostProgressTrace? progress,
-        HostStatusMailbox? completedStatus, HostWorkerCheckpoint? checkpoint)
+        HostStatusMailbox? completedStatus, HostWorkerCheckpoint? checkpoint, Func<PadReport, ControllerVerification>? observe)
     {
         WaitHandle[] signals = [token.WaitHandle, _changed];
         WaitHandle[]? preciseSignals = _movementTimer is { } movementTimer
@@ -112,6 +112,9 @@ internal sealed class OutputLoop : IDisposable
         progress?.RecordOutput(FlightKind.HOST_STATE, Stopwatch.GetTimestamp(), flags: PreciseMovementWait ? 1 : 0);
         long movementAt = 0, probeAt = 0, timerWakeSignals = 0, lastIteration = 0;
         ulong lastTracedSequence = 0;
+        ControllerVerification previousVerification = default;
+        LeaseState? previousTracedState = null;
+        bool previousTracedStart = false;
         while (!token.IsCancellationRequested)
         {
             if (progress != null)
@@ -217,7 +220,8 @@ internal sealed class OutputLoop : IDisposable
             }
 
             token.ThrowIfCancellationRequested();
-            bool traced = output.Sequence != 0 && output.Sequence != lastTracedSequence && trace.HasRoom;
+            bool capture = trace.HasRoom;
+            bool traced = capture && output.Sequence != 0 && output.Sequence != lastTracedSequence;
             // Sample the original freshness guard after the diagnostic marker.
             checkpoint?.Mark(HostWorkerPhase.BackendSubmitEnter);
             long started = Stopwatch.GetTimestamp();
@@ -240,7 +244,7 @@ internal sealed class OutputLoop : IDisposable
                 progress.RecordOutput(FlightKind.HOST_SUBMIT_END, returned, output.Epoch, output.Sequence,
                     a: ToUs(returned - started));
             }
-            long submittedUs = traced ? LatencyTrace.NowUs : 0;
+            long submittedUs = capture ? LatencyTrace.NowUs : 0;
             long reading = 0;
             if (progress != null)
             {
@@ -249,8 +253,18 @@ internal sealed class OutputLoop : IDisposable
                 progress.RecordOutput(FlightKind.HOST_READBACK_START, reading, output.Epoch, output.Sequence);
             }
             checkpoint?.Mark(HostWorkerPhase.ReadbackEnter);
-            bool matched = readback(output.Report);
+            long verificationStart = observe == null ? 0 : Stopwatch.GetTimestamp();
+            var verification = observe?.Invoke(output.Report) ?? default;
+            bool matched = observe == null ? readback(output.Report) : verification.Kind == VerificationKind.Match;
             long completed = Stopwatch.GetTimestamp();
+            if (observe != null)
+            {
+                long since = verification.Kind == previousVerification.Kind &&
+                    verification.PlayerIndex == previousVerification.PlayerIndex &&
+                    verification.Error == previousVerification.Error && previousVerification.SinceTicks > 0
+                    ? previousVerification.SinceTicks : completed;
+                previousVerification = verification with { SinceTicks = since, DurationTicks = completed - verificationStart };
+            }
             checkpoint?.Mark(HostWorkerPhase.ReadbackReturn);
             progress?.Mark(HostProgressTrace.Point.ReadbackCompleted, completed);
             progress?.RecordOutput(FlightKind.HOST_READBACK_END, completed, output.Epoch, output.Sequence,
@@ -267,7 +281,7 @@ internal sealed class OutputLoop : IDisposable
                 _submittedGameButton = output.Report.Start;
                 _lease.Submitted(output.Sequence);
                 _status = status = new(completed, _lease.LastAppliedSequence, output.Epoch, output.Report,
-                    output.State, real, matched);
+                    output.State, real, matched) { Verification = previousVerification };
             }
             if (completedStatus != null)
             {
@@ -292,6 +306,16 @@ internal sealed class OutputLoop : IDisposable
                     ToUs(started), submittedUs, ToUs(completed), ToUs(selectedAt),
                     ToUs(movementEligibleAt), ToUs(previousCompletion), timerWakeSignals,
                     Flags: (real ? 1 : 0) | (PreciseMovementWait ? 2 : 0)));
+            }
+            if (capture && !traced && ToUs(completed) - ToUs(started) >= 5_000)
+                trace.Add(new(LatencyTrace.Stage.HostSlowReport, 0, output.Sequence, pipeName,
+                    ToUs(started), submittedUs, ToUs(completed), Flags: (int)verification.Kind));
+            if (capture && (previousTracedState != output.State || previousTracedStart != output.Report.Start))
+            {
+                previousTracedState = output.State;
+                previousTracedStart = output.Report.Start;
+                trace.Add(new(LatencyTrace.Stage.HostTransition, 0, output.Sequence, pipeName,
+                    ToUs(started), ToUs(completed), output.Epoch, Flags: (int)output.State | (output.Report.Start ? 16 : 0)));
             }
         }
     }

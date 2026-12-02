@@ -5,7 +5,7 @@ using DriveBench.Core;
 namespace DriveBench.Transport;
 
 public sealed record OutputAvailability(bool Ready, bool CanArm, string Reason);
-public enum OutputReadback { Unavailable, DryRun, Verifying, Matches, PersistentMismatch }
+public enum OutputReadback { Unavailable, DryRun, Verifying, VerificationUnavailable, Matches, PersistentMismatch }
 
 public interface IOutputOwner
 {
@@ -46,12 +46,14 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         if (instance == null) return null;
         long now = Stopwatch.GetTimestamp();
         HostStatus status;
-        lock (_gate) status = _status;
+        HostStatus[] changes;
+        lock (_gate) { status = _status; changes = _verificationChanges.ToArray(); }
         int unavailable = 0;
         var trace = _progressTrace;
         var events = trace?.ReadOutput(1024, out unavailable) ?? [];
         return new(_hostBuild, instance, _processId ?? 0, FlightRecorder.NowUs, status.Epoch, reason,
-            Identity + trace?.Describe(now), WatchdogTiming, events, unavailable);
+            Identity + trace?.Describe(now), WatchdogTiming, events, unavailable,
+            new HostVerificationHistory(status, changes));
     }
     [Conditional("DRIVEBENCH_FLIGHT_RECORDER")]
     private void ReadHostBuild(string path)
@@ -77,7 +79,9 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private bool _sharedStatusObserved;
     private long _pipeStatusReceived, _pipeCompleted;
     private long _deadlineUs, _progress, _completed, _statusReceived;
-    private long _readbackMismatchSince;
+    private long _verificationSince;
+    private readonly Queue<HostStatus> _verificationChanges = new(32);
+    private OutputReadback _observedReadback = OutputReadback.Unavailable;
     public string? WatchdogTiming { get; private set; }
     public string Identity => $"output-instance={_pipeName ?? "unassigned"} output-pid={_processId?.ToString() ?? "none"} completion-source={(_sharedStatusObserved ? "shared-report" : "pipe")}";
     private PadReport _report;
@@ -99,17 +103,15 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     public HostStatus Status { get { lock (_gate) return _status; } }
     public OutputReadback Readback
     {
-        get
-        {
-            lock (_gate)
-            {
-                if (!_ready || _fault) return OutputReadback.Unavailable;
-                if (!_status.RealDriver) return OutputReadback.DryRun;
-                if (_status.ReadbackMatches) return OutputReadback.Matches;
-                return _completed - _readbackMismatchSince >= Stopwatch.Frequency / 2
-                    ? OutputReadback.PersistentMismatch : OutputReadback.Verifying;
-            }
-        }
+        get { lock (_gate) return _ready && !_fault ? _observedReadback : OutputReadback.Unavailable; }
+    }
+    private static OutputReadback ClassifyReadback(HostStatus status, long since)
+    {
+        if (!status.RealDriver) return OutputReadback.DryRun;
+        if (status.ReadbackMatches) return OutputReadback.Matches;
+        if (status.CompletedTicks - since < Stopwatch.Frequency / 2) return OutputReadback.Verifying;
+        return status.Verification.Kind == VerificationKind.Mismatch
+            ? OutputReadback.PersistentMismatch : OutputReadback.VerificationUnavailable;
     }
     public ulong AppliedNetworkSequence { get { lock (_gate) return _applied; } }
     public async Task StartAsync(string executable, bool real, CancellationToken token, string? managedAssembly = null)
@@ -315,9 +317,22 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         {
             if (_fault || _closing || status.CompletedTicks <= _completed) return;
             bool neutralAcknowledged = NeutralAcknowledgedLocked;
+            var previous = _status.Verification;
+            var observation = status.Verification;
+            bool changed = _completed == 0 || previous.Kind != observation.Kind ||
+                previous.PlayerIndex != observation.PlayerIndex || previous.Error != observation.Error ||
+                _status.ReadbackMatches != status.ReadbackMatches || _status.RealDriver != status.RealDriver;
+            if (observation.SinceTicks > 0 && observation.SinceTicks <= status.CompletedTicks)
+                _verificationSince = observation.SinceTicks;
+            else if (changed) _verificationSince = status.CompletedTicks;
+            var readback = ClassifyReadback(status, _verificationSince);
+            if (changed || readback != _observedReadback)
+            {
+                if (_verificationChanges.Count == 32) _verificationChanges.Dequeue();
+                _verificationChanges.Enqueue(status);
+            }
+            _observedReadback = readback;
             _completed = _progress = status.CompletedTicks; _status = status; _ready = true;
-            if (!status.RealDriver || status.ReadbackMatches) _readbackMismatchSince = 0;
-            else if (_readbackMismatchSince == 0) _readbackMismatchSince = status.CompletedTicks;
             _statusReceived = received;
             if (_mapping.TryGetValue(status.AppliedSequence, out var seq)) _applied = Math.Max(_applied, seq);
             expired = status.State == LeaseState.Expired && status.Epoch == _epoch;

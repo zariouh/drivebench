@@ -68,7 +68,8 @@ if (args is ["--status-mailbox-child", var mailboxName])
 {
     using var mailbox = HostStatusMailbox.TryOpen(mailboxName, supervisor: false)
         ?? throw new IOException("Child could not open the status mailbox");
-    mailbox.Publish(new(Stopwatch.GetTimestamp(), 42, 7, new(123, 0, 99), LeaseState.Armed, false, true));
+    mailbox.Publish(new HostStatus(Stopwatch.GetTimestamp(), 42, 7, new(123, 0, 99), LeaseState.Armed, true, false)
+    { Verification = new(VerificationKind.ReadUnavailable, 2, 1167) });
     return;
 }
 if (args is ["--reconnect-lifecycle"])
