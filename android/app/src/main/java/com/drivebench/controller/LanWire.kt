@@ -26,10 +26,13 @@ data class PairInfo(val host: String, val port: Int, val pin: String, val token:
             val usb = fields["link"] == "usb"
             require(fields.keys == setOf("v", "host", "port", "pin", "token") + (if (usb) setOf("link") else emptySet()) && fields["v"] == "1")
             val host = fields.getValue("host")
-            require(Ipv4.number(host)!=null) { "Use a numeric local IPv4 address" }
-            val octets = host.split('.').map { it.toIntOrNull() ?: -1 }
-            require(octets.size == 4 && octets.all { it in 0..255 } &&
-                (octets[0] == 10 || (octets[0] == 172 && octets[1] in 16..31) || (octets[0] == 192 && octets[1] == 168))) { "Use the PC's local Wi-Fi address" }
+            if (!usb || usbLinkLocal(host) == null) {
+                val numeric = Ipv4.number(host)
+                require(numeric != null) { "Use a numeric local address" }
+                val privateAddress = (numeric ushr 24 == 10L || numeric ushr 20 == 0xAC1L ||
+                    numeric ushr 16 == 0xC0A8L)
+                require(privateAddress) { "Use the PC's local IPv4 address" }
+            }
             val port = fields.getValue("port").toInt(); require(port in 1024..65535)
             val pin = fields.getValue("pin").lowercase(); require(pin.matches(Regex("[0-9a-f]{64}")))
             val token = fields.getValue("token"); require(token.matches(Regex("[A-Za-z0-9_-]{43}")) && Base64.getUrlDecoder().decode(token).size == 32)

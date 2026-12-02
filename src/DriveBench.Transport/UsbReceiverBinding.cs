@@ -14,6 +14,8 @@ public sealed record UsbReceiverBinding(string AdapterId, string AdapterName, in
 
     internal void Configure(Socket socket)
     {
+        // IPv6 endpoints are link-local with an explicit scope on both sides.
+        if (Address.AddressFamily == AddressFamily.InterNetworkV6) return;
         // Winsock takes IP_UNICAST_IF in network byte order and IFLIST indices in host byte order.
         socket.SetSocketOption(SocketOptionLevel.IP, UnicastInterface, IPAddress.HostToNetworkOrder(Index));
         if (socket.SocketType == SocketType.Dgram)
@@ -25,6 +27,8 @@ public sealed record UsbReceiverBinding(string AdapterId, string AdapterName, in
 
     internal bool Allows(IPAddress peer)
     {
+        if (Address.IsIPv6LinkLocal)
+            return peer.IsIPv6LinkLocal && peer.ScopeId == Index;
         if (peer.AddressFamily != AddressFamily.InterNetwork || PrefixLength is < 1 or > 30)
             return false;
         uint mask = uint.MaxValue << (32 - PrefixLength);
@@ -38,7 +42,8 @@ public sealed record UsbReceiverBinding(string AdapterId, string AdapterName, in
         var adapter = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(item => item.Id == AdapterId);
         if (adapter?.OperationalStatus != OperationalStatus.Up) return false;
         var properties = adapter.GetIPProperties();
-        return properties.GetIPv4Properties()?.Index == Index && properties.UnicastAddresses.Any(entry =>
+        int? index = Address.IsIPv6LinkLocal ? properties.GetIPv6Properties()?.Index : properties.GetIPv4Properties()?.Index;
+        return index == Index && properties.UnicastAddresses.Any(entry =>
             entry.Address.Equals(Address) && entry.PrefixLength == PrefixLength);
     }
 }

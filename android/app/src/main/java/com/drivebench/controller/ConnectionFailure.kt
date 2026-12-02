@@ -7,7 +7,8 @@ enum class ConnectionStep(val label: String) {
     UDP_BIND("Input socket binding"), INPUT_CHANNEL("Input channel"), CONTROL_READ("PC control reply"),
     CONTROL_WRITE("Phone control reply"), UDP_SEND("Input send"), UDP_FEEDBACK("Input feedback"),
     CONNECTION_SERVICE("Background connection service"), INVITATION("Pairing invitation"), USB_SELECTION("USB interface selection"), USB_BIND("USB socket binding"),
-    USB_LOST("USB interface lost")
+    USB_LOST("USB interface lost"), USB_TCP_BIND("USB TCP socket binding"),
+    USB_UDP_BIND("USB UDP socket binding"), USB_ROUTING("USB scope verification")
 }
 
 /** Only explicit stage labels and scrubbed exception text enter this report. Never log packets/QRs. */
@@ -33,7 +34,8 @@ class ConnectionTrace {
         ConnectionStep.CONNECTION_SERVICE -> "Could not start the connection service · tap Connect to retry"
         ConnectionStep.WIFI_SELECTION, ConnectionStep.WIFI_BIND -> "Wi-Fi connection unavailable. Check both devices are on the same local network, then retry."
         ConnectionStep.USB_SELECTION -> "Connect a USB data cable, enable USB tethering, and open Receiver in USB mode."
-        ConnectionStep.USB_BIND -> "This phone could not bind to USB tethering. Check the cable, USB settings and Android compatibility."
+        ConnectionStep.USB_BIND, ConnectionStep.USB_TCP_BIND, ConnectionStep.USB_UDP_BIND -> "This phone could not bind to USB tethering. Check the cable, USB settings and Android compatibility."
+        ConnectionStep.USB_ROUTING -> "USB route could not be verified. Reopen Receiver, select its USB adapter and scan a fresh QR."
         ConnectionStep.USB_LOST -> "USB connection lost. Check the cable and tethering, then reconnect."
         ConnectionStep.TCP_CONNECT -> "PC could not be reached. Start Receiver, check the saved address, then retry or use QR pairing."
         ConnectionStep.TLS_HANDSHAKE -> "Secure PC verification failed. Check the Receiver identity; a changed identity requires a new QR."
@@ -73,9 +75,12 @@ internal data class PairingFailure(val elapsedUs: Long, val step: ConnectionStep
                                   val exceptionTypes: List<String>, val socketCode: String?) {
     companion object {
         private val socketCodes = Regex("""\b(ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EACCES|EPERM|EADDRNOTAVAIL|ENOPROTOOPT|ENODEV)\b""")
+        fun socketCode(error: Throwable?) = error?.connectionCauses().orEmpty().asReversed()
+            .firstNotNullOfOrNull { socketCodes.find(it.message.orEmpty())?.value }
+
         fun capture(at: Long, step: ConnectionStep, outcome: PairingOutcome, error: Throwable? = null): PairingFailure {
             val causes = error?.connectionCauses().orEmpty()
-            val code = causes.asReversed().firstNotNullOfOrNull { socketCodes.find(it.message.orEmpty())?.value }
+            val code = socketCode(error)
             return PairingFailure(at, step, outcome, causes.map { it.javaClass.simpleName.take(96) }, code)
         }
     }

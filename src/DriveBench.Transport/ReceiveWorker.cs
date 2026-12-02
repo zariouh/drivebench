@@ -91,7 +91,7 @@ internal sealed class ReceiveWorker
             trace?.Start(reader: true);
             while (Volatile.Read(ref _running) != 0)
             {
-                EndPoint endpoint = new IPEndPoint(IPAddress.Any,0);
+                EndPoint endpoint = new IPEndPoint(_socket.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
                 int count;
                 try { count = _socket.ReceiveFrom(buffer, SocketFlags.None, ref endpoint); }
                 catch (SocketException ex) when (OperatingSystem.IsWindows() && ex.SocketErrorCode == SocketError.ConnectionReset)

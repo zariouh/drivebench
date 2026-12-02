@@ -779,12 +779,13 @@ sealed class TestPhone : IAsyncDisposable
     public void Arm(uint? expectedEpoch = null) { lock (_gate) { _command++; _commandName = "arm"; _requestedEpoch = expectedEpoch ?? _epoch; } }
     public void Stop() { lock (_gate) { _command++; _commandName = "stop"; } }
     public static async Task<TestPhone> Connect(RemoteReceiver receiver, string token, bool resume, bool supportsRecovery=true,
-        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false)
+        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false, IPAddress? target=null)
     {
+        target ??= IPAddress.Loopback;
         var p = new TestPhone();
         try
         {
-            await p._tcp.ConnectAsync(IPAddress.Loopback, receiver.ControlPort); p._tcp.NoDelay = true;
+            await p._tcp.ConnectAsync(target, receiver.ControlPort); p._tcp.NoDelay = true;
             string pin = pinnedIdentity ?? receiver.Fingerprint;
             p._tls = new SslStream(p._tcp.GetStream(), false, (_, cert, _, _) => cert != null &&
                 Convert.ToHexString(SHA256.HashData(cert.GetRawCertData())).Equals(pin, StringComparison.OrdinalIgnoreCase));
@@ -821,7 +822,7 @@ sealed class TestPhone : IAsyncDisposable
             p.DeviceId = welcome.TryGetProperty("device", out var identity) ? identity.GetString()! : "";
             p._inputKey = Convert.FromBase64String(welcome.GetProperty("inputKey").GetString()!);
             p._statusKey = Convert.FromBase64String(welcome.GetProperty("statusKey").GetString()!);
-            p._udp = new UdpClient(AddressFamily.InterNetwork); p._udp.Connect(IPAddress.Loopback, welcome.GetProperty("inputPort").GetInt32());
+            p._udp = new UdpClient(target.AddressFamily); p._udp.Connect(target, welcome.GetProperty("inputPort").GetInt32());
             p._tasks = [Task.Run(p.Control), Task.Run(p.Send), Task.Run(p.Feedback)]; return p;
         }
         catch (EndOfStreamException error)

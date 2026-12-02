@@ -8,14 +8,15 @@ namespace DriveBench.Receiver;
 
 internal sealed record ReceiverAdapter(IPAddress Address, string Name, UsbReceiverBinding? Usb)
 {
-    public override string ToString() => $"{Name} — {Address}";
+    public override string ToString() => Usb == null ? $"{Name} — {Address}" :
+        $"{Name} — {(Address.IsIPv6LinkLocal ? "IPv6 link-local" : "IPv4")} ({Address})";
 
     internal static ReceiverAdapter[] Enumerate(bool usbOnly) =>
         NetworkInterface.GetAllNetworkInterfaces()
             .Where(n => n.OperationalStatus == OperationalStatus.Up &&
                 n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
             .OrderByDescending(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211)
-            .SelectMany(n => Addresses(n, usbOnly)).ToArray();
+            .SelectMany(n => Addresses(n, usbOnly)).OrderByDescending(n => n.Address.IsIPv6LinkLocal).ToArray();
 
     private static IEnumerable<ReceiverAdapter> Addresses(NetworkInterface adapter, bool usbOnly)
     {
@@ -24,6 +25,14 @@ internal sealed record ReceiverAdapter(IPAddress Address, string Name, UsbReceiv
         int index = usbOnly ? properties.GetIPv4Properties()?.Index ?? 0 : 0;
         foreach (var entry in properties.UnicastAddresses)
         {
+            if (usbOnly && entry.Address.IsIPv6LinkLocal && properties.GetIPv6Properties()?.Index is > 0)
+            {
+                int scope = properties.GetIPv6Properties()!.Index;
+                var scoped = new IPAddress(entry.Address.GetAddressBytes(), scope);
+                yield return new ReceiverAdapter(scoped, adapter.Name,
+                    new UsbReceiverBinding(adapter.Id, adapter.Name, scope, scoped, entry.PrefixLength));
+                continue;
+            }
             if (entry.Address.AddressFamily != AddressFamily.InterNetwork || !Private(entry.Address)) continue;
             if (usbOnly && (index <= 0 || entry.PrefixLength is < 1 or > 30)) continue;
             var binding = usbOnly

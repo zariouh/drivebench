@@ -213,6 +213,9 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             val selectedTransport = transport
             disconnect("Finding the ${selectedTransport.label} connection to your PC…", LinkStage.FINDING_WIFI)
             transportReport = "Transport requested: ${selectedTransport.label}; awaiting interface"
+            if (selectedTransport == ConnectionTransport.USB)
+                transportReport += "; Android API=${Build.VERSION.SDK_INT}; kernel=" +
+                    System.getProperty("os.version", "unknown").take(100).filter { it.isLetterOrDigit() || it in ".-+_" }
             val selectionStep = if (selectedTransport == ConnectionTransport.USB) ConnectionStep.USB_SELECTION else ConnectionStep.WIFI_SELECTION
             val attemptTrace=ConnectionTrace();trace=attemptTrace;pauses.resume()
             attemptTrace.event("PC ${info.host}:${info.port}; ${if(info.resume) "reconnect" else "new pairing"}")
@@ -239,20 +242,14 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         try {
             val activeCapabilities=runCatching { connectivity.activeNetwork?.let { connectivity.getNetworkCapabilities(it) } }.getOrNull()
             attemptTrace.event("Default route: Wi-Fi=${activeCapabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)==true}, cellular=${activeCapabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)==true}, VPN=${activeCapabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true}")
-            if (useUsb && Build.VERSION.SDK_INT < 29) {
-                synchronized(connectionGate) {
-                    if (!attempt.isCurrent(token)) return
-                    lastPairingFailure = PairingFailure.capture(now(), selectionStep, PairingOutcome.USB_UNAVAILABLE)
-                    connectionView = LinkView(reason = "USB requires Android 10 or newer. Select Wi-Fi for this phone.", stage = LinkStage.FAILED)
-                    attempt.end("Android version lacks USB socket binding support", token)
-                }
-                return
-            }
             val until=now()+5_000_000
             var network: Network?=null
             var usb: UsbInterface? = null
             while(attempt.isCurrent(token) && now()<until) {
-                if (useUsb) usb = UsbInterface.find(info.host) else network = selectWifi(info.host)
+                if (useUsb) {
+                    usb = UsbInterface.find(info.host)
+                    network = usb?.takeUnless { it.linkLocal }?.let(::selectUsbNetwork)
+                } else network = selectWifi(info.host)
                 if (network != null || usb != null) break
                 synchronized(wifiChanged) { wifiChanged.wait(200) }
             }
@@ -270,7 +267,11 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 if (usb == null) {
                     transportReport = "Transport: Wi-Fi"
                     attemptTrace.event("Selected Wi-Fi; local IPv4=$addresses")
-                } else transportReport = "Transport: USB; Android interface=${usb.name}; index=${usb.index}; awaiting socket binding"
+                } else {
+                    val mechanism = if (usb.linkLocal) "IPv6 link-local scope"
+                        else if (selected != null) "Android USB Network" else "SO_BINDTOIFINDEX"
+                    transportReport += "; interface=${usb.name}; index=${usb.index}; binding=$mechanism"
+                }
                 snapshot = PhoneSnapshot()
                 Session(info, selected, usb, attemptTrace, pauses) { ui?.refresh?.invoke() }.also {
                     it.state.setInteractive(interactive, now())
@@ -287,6 +288,22 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             }
         }
     }
+    @Suppress("DEPRECATION")
+    private fun selectUsbNetwork(usb: UsbInterface): Network? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        return connectivity.allNetworks.singleOrNull { network ->
+            val caps = connectivity.getNetworkCapabilities(network) ?: return@singleOrNull false
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_USB) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return@singleOrNull false
+            val properties = connectivity.getLinkProperties(network) ?: return@singleOrNull false
+            properties.interfaceName == usb.name && properties.linkAddresses.any {
+                it.address.hostAddress == usb.prefix.address && it.prefixLength == usb.prefix.length
+            }
+        }
+    }
+
     @Suppress("DEPRECATION") // One snapshot per selection attempt, with callback-driven change notifications.
     private fun selectWifi(pc: String): Network? {
         val active=connectivity.activeNetwork
@@ -450,18 +467,23 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             }
             val ssl=SSLContext.getInstance("TLS").apply { init(null,arrayOf(trust),SecureRandom()) }
             val raw=Socket(); s.raw=raw; if (!s.alive) throw IOException("Cancelled")
-            step(s, if (s.usb == null) ConnectionStep.WIFI_BIND else ConnectionStep.USB_BIND)
-            if (s.usb == null) checkNotNull(s.network).bindSocket(raw) else s.usb.bind(raw)
+            step(s, if (s.usb == null) ConnectionStep.WIFI_BIND else ConnectionStep.USB_TCP_BIND)
+            if (s.usb == null) checkNotNull(s.network).bindSocket(raw) else s.usb.bind(raw, s.network)
             if (s.usb != null) {
+                step(s, ConnectionStep.USB_UDP_BIND)
                 val udp = DatagramSocket(null)
                 s.udp = udp
                 if (!s.alive) throw IOException("Cancelled")
-                s.usb.bind(udp)
+                s.usb.bind(udp, s.network)
             }
             raw.tcpNoDelay=true; raw.soTimeout=30_000
             stage(s,LinkStage.CONNECTING,"Connecting to PC ${s.info.host}…")
             step(s,ConnectionStep.TCP_CONNECT)
-            raw.connect(InetSocketAddress(s.info.host,s.info.port),5000)
+            raw.connect(s.usb?.endpoint(s.info.host, s.info.port) ?: InetSocketAddress(s.info.host, s.info.port), 5000)
+            if (s.usb?.linkLocal == true) {
+                step(s, ConnectionStep.USB_ROUTING)
+                s.usb.verifyScope(raw.remoteSocketAddress)
+            }
             stage(s,LinkStage.SECURING,"Verifying the PC connection…")
             step(s,ConnectionStep.TLS_WRAP)
             val tls=ssl.socketFactory.createSocket(raw,s.info.host,s.info.port,true) as SSLSocket; s.tls=tls
@@ -551,18 +573,23 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 }
                 remembered = records
             }
-            step(s, if (s.usb == null) ConnectionStep.UDP_BIND else ConnectionStep.USB_BIND)
+            step(s, if (s.usb == null) ConnectionStep.UDP_BIND else ConnectionStep.USB_UDP_BIND)
             val udp = s.udp ?: DatagramSocket().also {
                 s.udp = it
                 if (!s.alive) throw IOException("Cancelled")
                 checkNotNull(s.network).bindSocket(it)
             }
             if (!s.alive) throw IOException("Cancelled")
-            udp.connect(InetSocketAddress(s.info.host,port)); udp.soTimeout=250
+            udp.connect(s.usb?.endpoint(s.info.host, port) ?: InetSocketAddress(s.info.host, port))
+            if (s.usb?.linkLocal == true) {
+                step(s, ConnectionStep.USB_ROUTING)
+                s.usb.verifyScope(udp.remoteSocketAddress)
+            }
+            udp.soTimeout=250
             synchronized(connectionGate) {
                 if(current!==s || !s.alive) throw IOException("Cancelled")
                 if (s.usb != null)
-                    transportReport = "Transport: USB; Android interface=${s.usb.name}; index=${s.usb.index}; TCP and UDP pinned; Receiver confirmed USB"
+                    transportReport += "; TCP and UDP pinned; Receiver confirmed USB"
                 s.state.connected(now())
             }
             tls.soTimeout=2500
@@ -610,14 +637,24 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                     reason=failureReason(error), incident=true)
                 if (s.usb != null && !usbStillPresent(s)) step(s, ConnectionStep.USB_LOST)
                 s.trace.fail(s.step,error)
-                end(s,s.trace.guidance(s.step), timedOut = error is SocketTimeoutException, error = error)
+                val reason = if (s.step == ConnectionStep.USB_TCP_BIND || s.step == ConnectionStep.USB_UDP_BIND) {
+                    when (PairingFailure.socketCode(error)) {
+                        "ENOPROTOOPT" -> "This Android kernel lacks IPv4 USB binding. In Receiver, choose USB IPv6 link-local and scan its QR."
+                        "EACCES", "EPERM" -> "Android denied IPv4 USB binding. In Receiver, choose USB IPv6 link-local and scan its QR."
+                        else -> s.trace.guidance(s.step)
+                    }
+                } else s.trace.guidance(s.step)
+                end(s, reason, timedOut = error is SocketTimeoutException, error = error)
             }
         } finally {
             finishSession(s, s.trace.guidance(s.step), LinkStage.FAILED, "connection teardown")
             s.inputKey.fill(0); s.statusKey.fill(0)
         }
     }
-    private fun usbStillPresent(s: Session) = runCatching { UsbInterface.find(s.info.host) == s.usb }.getOrDefault(false)
+    private fun usbStillPresent(s: Session) = runCatching {
+        UsbInterface.find(s.info.host) == s.usb &&
+            (s.network == null || s.usb?.let(::selectUsbNetwork) == s.network)
+    }.getOrDefault(false)
 
     private val noInteractiveInput = PhoneSnapshot()
     private fun startDatagrams(s: Session) {

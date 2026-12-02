@@ -89,7 +89,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     public bool UsbLost => _usbLost;
     public string TransportReport => _usb is { } usb
         ? $"Transport: USB tethering; adapter={usb.AdapterName}; index={usb.Index}; local={usb.Address}/{usb.PrefixLength}; " +
-          $"UDP receive/send restricted to adapter; link={(_usbLost ? "lost" : "selected")}"
+          $"binding={(usb.Address.IsIPv6LinkLocal ? "IPv6 link-local scope" : "Winsock interface list")}; link={(_usbLost ? "lost" : "selected")}"
         : "Transport: Wi-Fi / LAN";
     private Socket? _udp;
     private Task[] _tasks = [];
@@ -206,7 +206,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             if (_shutdown != null) throw new ObjectDisposedException(nameof(RemoteReceiver));
             if (_listener != null) throw new InvalidOperationException("Receiver already started");
             var listener = new TcpListener(address, controlPort);
-            var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            var udp = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
             try
             {
                 if (usb != null)
@@ -251,7 +251,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
             _bootstrap = Wire.Token(); _pairUntil = MonoClock.Us + 60_000_000;
             _message = "Scan this QR in DriveBench within 60 seconds";
             string link = _usb == null ? "" : "&link=usb";
-            return ($"drivebench://pair?v=1&host={address}&port={ControlPort}&pin={Fingerprint}&token={_bootstrap}{link}", _pairUntil);
+            string host = address.IsIPv6LinkLocal ? new IPAddress(address.GetAddressBytes()).ToString() : address.ToString();
+            return ($"drivebench://pair?v=1&host={host}&port={ControlPort}&pin={Fingerprint}&token={_bootstrap}{link}", _pairUntil);
         }
     }
     public void StopInput(string reason, bool includeTiming = false, string? timingDetail = null, bool terminal = false)

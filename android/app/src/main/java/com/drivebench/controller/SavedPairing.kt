@@ -76,7 +76,7 @@ internal object SavedPairing {
         val trusted = infos.firstOrNull { it.pin.equals(pc.identity, ignoreCase = true) }
             ?: throw IllegalArgumentException("Pair this PC using its QR first")
         require(pc.compatible)
-        return address(trusted.copy(port = pc.port), pc.host)
+        return trusted.copy(host = pc.host, port = pc.port).also(::checked)
     }
 
     fun encode(info: PairInfo): ByteArray {
@@ -124,9 +124,11 @@ internal object SavedPairing {
     }
 
     private fun checked(info: PairInfo) {
-        PairInfo.parse("drivebench://pair?v=1&host=${info.host}&port=${info.port}&pin=${info.pin}&token=${info.token}")
+        val link = if (usbLinkLocal(info.host) != null &&
+            (!info.wifiKnown || info.usbEndpoint == PcEndpoint(info.host, info.port))) "&link=usb" else ""
+        PairInfo.parse("drivebench://pair?v=1&host=${info.host}&port=${info.port}&pin=${info.pin}&token=${info.token}$link")
         info.usbEndpoint?.let {
-            PairInfo.parse("drivebench://pair?v=1&host=${it.host}&port=${it.port}&pin=${info.pin}&token=${info.token}")
+            PairInfo.parse("drivebench://pair?v=1&host=${it.host}&port=${it.port}&pin=${info.pin}&token=${info.token}&link=usb")
         }
     }
 

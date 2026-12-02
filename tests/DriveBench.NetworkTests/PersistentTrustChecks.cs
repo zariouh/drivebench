@@ -16,6 +16,20 @@ internal static class PersistentTrustChecks
             wifi.Start(IPAddress.Loopback, 0, 0);
             await RejectTransport(wifi, Wire.Token(), usb: true);
         }
+        var scoped = new UsbReceiverBinding("test", "USB", 35, IPAddress.Parse("fe80::2%35"), 64);
+        Check(scoped.Allows(IPAddress.Parse("fe80::3%35")) &&
+            !scoped.Allows(IPAddress.Parse("fe80::3%36")) &&
+            !scoped.Allows(IPAddress.Parse("2001:db8::3%35")),
+            "USB IPv6 requires a link-local peer on the selected interface");
+        await using (var ipv6 = new RemoteReceiver(new FakeOutput()))
+        {
+            ipv6.Start(IPAddress.IPv6Loopback, 0, 0);
+            string token = ipv6.OpenPairing(IPAddress.IPv6Loopback)!.Value.Text.Split("token=")[1];
+            await using var phone = await TestPhone.Connect(ipv6, token, false, automatic: true, target: IPAddress.IPv6Loopback);
+            phone.AutoActivate = true;
+            await phone.Wait(() => ipv6.View.Armed && phone.NeutralFeedback, "real IPv6 TLS, UDP admission and feedback");
+            Console.WriteLine("PASS IPv6 Receiver socket path");
+        }
         if (!OperatingSystem.IsWindows())
         {
             Console.WriteLine("Wired socket configuration and USB lifecycle exercise require Windows.");
