@@ -68,7 +68,7 @@ class CockpitGuidanceTest {
         assertEquals(CockpitNotice("Inputs neutral · Keep controlling", warning = true),
             notice(recovery, gyro = true, calibrated = true, now = 100))
         assertNull(notice(driving, gyro = true, calibrated = true, now = 150))
-        assertEquals(CockpitNotice("PC feedback delayed · Keep driving", warning = true),
+        assertEquals(CockpitNotice("PC feedback delayed · Keep driving", warning = true, state = HudState.FEEDBACK_DELAY),
             notice(driving, gyro = true, feedbackFresh = false, now = 160))
         assertEquals("Hold naturally · Tap the center icon", notice(driving, gyro = true, now = 180)?.text)
     }

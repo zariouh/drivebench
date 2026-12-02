@@ -1,6 +1,6 @@
 package com.drivebench.controller
 
-internal enum class HudState { HIDDEN, OTHER, WAITING_NEUTRAL, WAITING_PC, NEEDS_CENTER }
+internal enum class HudState { HIDDEN, OTHER, WAITING_NEUTRAL, WAITING_PC, NEEDS_CENTER, FEEDBACK_DELAY }
 internal data class CockpitNotice(val text: String, val warning: Boolean = false, val state: HudState = HudState.OTHER)
 
 /** Presentation only. The caller supplies live control state and an independent UI clock. */
@@ -44,7 +44,7 @@ internal class CockpitHud {
                 CockpitNotice("Inputs neutral · Keep controlling", warning = true)
             connection.phase == DrivePhase.DRIVING &&
                 (connection.feedbackDelayed || presentation.badge == ConnectionPolicy.Badge.FEEDBACK_DELAYED) ->
-                CockpitNotice("PC feedback delayed · Keep driving", warning = true)
+                CockpitNotice("PC feedback delayed · Keep driving", warning = true, state = HudState.FEEDBACK_DELAY)
             connection.phase == DrivePhase.DRIVING && (!connection.sync || !connection.ready) ->
                 CockpitNotice("PC input channel unavailable", warning = true)
             gyroMode && !sensorAvailable ->

@@ -1,11 +1,11 @@
-# DriveBench 0.3.25 Admission Diagnostic Preview
+# DriveBench admission diagnostics
 
-This experimental Windows x64 Receiver adds an opt-in recorder for admission stalls. The source baseline is `ec6e0a7263ae49f5f2637d6ed0c5d310c880241b` (Receiver 0.3.24, Host 0.3.20, including the verified mDNS target fix). Pair the existing Android app as usual. The validated 0.3.24 folder is the rollback point. Close this Receiver before reopening 0.3.24.
+The Windows x64 Receiver has an opt-in recorder for admission stalls. Use the matching Android and Windows builds from the same release. The `Record-DriveBench.cmd` launcher in the bundle enables admission recording alongside the matching latency traces.
 
 ## Capture during ordinary driving
 
-1. Extract the complete preview ZIP into a separate short path such as `D:\DriveBench-Diagnostic`. Close your usual Receiver first. Open PowerShell in the preview folder.
-2. Launch with admission recording enabled.
+1. Close any existing Receiver instance. Extract the complete Windows ZIP and open PowerShell in that folder if you want admission recording alone.
+2. Launch the Receiver with admission recording enabled.
 
    ```powershell
    $env:DRIVEBENCH_ADMISSION_TRACE = '1'
@@ -13,9 +13,9 @@ This experimental Windows x64 Receiver adds an opt-in recorder for admission sta
    Remove-Item Env:DRIVEBENCH_ADMISSION_TRACE
    ```
 
-3. Verify the title says **Admission diagnostics**. Connect and Resume as usual at 60 Hz. Drive normally. The Receiver's diagnostics status says **Admission delay captured** when the first socket-read-to-`ProcessDatagram` interval exceeds 25 ms. This diagnostic threshold includes all packets entering that method, including packets subsequently rejected by admission.
+3. Verify the Receiver shows **Admission recording is on** below **Export Diagnostics**. Pair and let controls activate normally. Its diagnostics status says **Admission delay captured** when the first socket-read-to-`ProcessDatagram` interval exceeds 25 ms. This threshold includes packets subsequently rejected by admission.
 4. After a suspect event, use **Export Diagnostics** and save the ZIP before closing the Receiver. The first flagged incident remains in memory while you finish driving. If admission never resumes or there is no “captured” message, a live export can still contain the worker's recent checkpoints. Share the ZIP and a brief note about what you observed. If several things happen in one session, the ZIP identifies the first flagged incident. Relaunch for a fresh capture.
-5. To turn off this recorder, close the preview and launch normally with the environment variable unset, or return to 0.3.24. The normal diagnostics exporter still works. The admission files only appear in explicitly requested exports while this mode is enabled.
+5. To turn off this recorder, close the Receiver and launch it normally with the environment variable unset. The admission files only appear in explicit exports while the mode is enabled.
 
 ## Optional short Windows scheduling trace
 

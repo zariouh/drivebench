@@ -19,10 +19,11 @@ var recorderCheck=new CaptureSession(runner,checkFolder,CaptureSession.NewFilter
 using var quit = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; quit.Cancel(); };
 int exitCode = 0;
+string version = typeof(WindowsCommands).Assembly.GetName().Version!.ToString(3);
 try
 {
-    Console.WriteLine("DriveBench network capture 0.1.3");
-    Console.WriteLine("Keep Receiver 0.3.5 and Android 0.3.4. Connect the phone normally first.");
+    Console.WriteLine($"DriveBench network capture {version}");
+    Console.WriteLine("Connect the phone to the Receiver normally first.");
     Console.WriteLine("Records existing UDP port 49173 at network interfaces; sends no packets.");
     Console.WriteLine("No firewall, driver, controller lease or Wi-Fi setting changes.");
     Console.WriteLine("Press ENTER to verify the recorder. Keep the phone connected and wait before driving.");
@@ -35,9 +36,9 @@ try
     await recorderCheck.Finish();
     Console.WriteLine($"Recorder verified: {recorderCheck.PacketRecords} timestamped packet records exported.");
     await capture.Start();
-    Console.WriteLine("RECORDING. Wait for controls to activate, then drive. After the first pause, return here and press ENTER.");
-    Console.WriteLine("Leave this window open; capture stops automatically after five minutes.");
-    await Task.WhenAny(Console.In.ReadLineAsync(), Task.Delay(TimeSpan.FromMinutes(5), quit.Token));
+    Console.WriteLine("RECORDING. Drive normally for 8–10 minutes, including after an interruption. Press ENTER to finish early.");
+    Console.WriteLine("Leave this window open. Capture stops automatically after ten minutes.");
+    await Task.WhenAny(Console.In.ReadLineAsync(), Task.Delay(TimeSpan.FromMinutes(10), quit.Token));
     await capture.Finish();
 }
 catch (Exception ex) { exitCode = 1; Console.Error.WriteLine(ex.Message); File.WriteAllText(Path.Combine(folder, "capture-error.txt"), ex.ToString()); }
@@ -50,7 +51,7 @@ finally
         catch (Exception ex) { exitCode = 1; File.AppendAllText(Path.Combine(folder, "capture-error.txt"), "\nCleanup: " + ex.Message); }
     }
     bool running=capture.OwnsCapture || recorderCheck.OwnsCapture;
-    File.WriteAllText(Path.Combine(folder, "capture-info.txt"), $"DriveBench Capture0.1.3\nFinished local time: {DateTimeOffset.Now:O}\nWindows: {Environment.OSVersion}\nFilter: UDP49173\nComponent: NICs; application processing and over-air timestamps are not measured\nPer-packet prefix:256bytes; circular file ceiling512MB per stage (disk limit, not RAM limit); recorder check5s, main requested duration<=5min\nTimestamped packet records: recorder-check={recorderCheck.PacketRecords}, main={capture.PacketRecords}\nRaw ETL retained for capture-loss/drop metadata; PCAPNG may duplicate a packet across virtual/physical NICs.\nCapture still owned/running: {running}\nCleanup: check={recorderCheck.CleanupNote ?? "none"}; main={capture.CleanupNote ?? "none"}\nResult: {exitCode}\n");
+    File.WriteAllText(Path.Combine(folder, "capture-info.txt"), $"DriveBench Capture {version}\nFinished local time: {DateTimeOffset.Now:O}\nWindows: {Environment.OSVersion}\nFilter: UDP49173\nComponent: NICs; application processing and over-air timestamps are not measured\nPer-packet prefix:256bytes; circular file ceiling512MB per stage (disk limit, not RAM limit); recorder check5s, main requested duration<=10min\nTimestamped packet records: recorder-check={recorderCheck.PacketRecords}, main={capture.PacketRecords}\nRaw ETL retained for capture-loss/drop metadata; PCAPNG may duplicate a packet across virtual/physical NICs.\nCapture still owned/running: {running}\nCleanup: check={recorderCheck.CleanupNote ?? "none"}; main={capture.CleanupNote ?? "none"}\nResult: {exitCode}\n");
     if (!running)
     {
         string zip = folder + ".zip";

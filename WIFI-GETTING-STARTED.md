@@ -1,6 +1,6 @@
 # DriveBench Wi-Fi setup
 
-Install DriveBench Android Preview 0.3.54 with Windows Receiver 0.3.31 and Host 0.3.24. Download the signed APK and Windows ZIP from the same GitHub Release. Extract the whole Windows ZIP into a new folder and launch `DriveBench.Receiver.exe` there. The Receiver uses the installed ViGEmBus driver for Xbox output.
+Install DriveBench Android Preview 0.3.55 with Windows Receiver 0.3.32 and Host 0.3.25. Download the signed APK and Windows ZIP from the same GitHub Release. Extract the whole Windows ZIP into a new folder and launch `DriveBench.Receiver.exe` there. The Receiver uses the installed ViGEmBus driver for Xbox output.
 
 1. Put both devices on the same local Wi-Fi network. Select your Windows Wi-Fi adapter in DriveBench, click **Start receiver**, and allow access on Private networks if Windows prompts.
 2. Click **New pairing QR** on Windows. Tap **Connect** on the phone and scan the QR. The QR is time-limited. Later, select the saved PC to reconnect.
@@ -18,4 +18,4 @@ Receiver warns within 30 days of expiry. When the phone is disconnected, open **
 
 ## Windows controller status
 
-**Accepted** tracks Receiver admission. **Submitted** tracks completed Host reports. The XInput status describes whether Windows observed the last report. A persistent mismatch is reported after 500 ms of consecutive mismatching completed reports. Check the virtual controller if that message persists.
+**Submitted** shows the latest report sent to the virtual backend. **Controller output verified** means XInput returned the expected state. When XInput cannot find or read the controller, the Receiver shows **Verifying controller output** during the initial grace period, then **Controller verification unavailable**. **Controller output problem** means Windows successfully read a different state for at least 500 ms. These observations do not change control activation or watchdog behavior. The diagnostics retain the status transitions, actual report when observed, and native error when available. For a control interruption, open `LATENCY-CAPTURE.md` in the Windows ZIP.

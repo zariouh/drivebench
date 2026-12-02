@@ -22,6 +22,10 @@ On Android 10 and later, DriveBench requests `WIFI_MODE_FULL_LOW_LATENCY` before
 
 The optional `-PdrivebenchWifiLowLatency=false` Gradle flag remains available for local development comparisons. Normal CI and release delivery explicitly build the latency-enabled configuration.
 
+## Recording a control interruption
+
+The normal APK has an opt-in latency capture in **Control Center → Advanced & Diagnostics**. Pair it with a recording from the matching Windows bundle to correlate input timing, feedback, and the on-screen feedback warning. Follow the [full-session capture procedure](../tools/latency/README.md).
+
 ## GitHub Actions delivery
 
 1. Complete the implementation and workflow checks. Increase `versionCode`, set `versionName`, and push the intended commit through the normal branch workflow.

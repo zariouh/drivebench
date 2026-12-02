@@ -1,22 +1,17 @@
 # DriveBench input latency capture
 
-Android Preview 0.3.29 or newer and the PC 0.3.10 latency build or newer can record a short, opt-in trace without changing the on-wire or named-pipe protocols. Each peer still works with compatible older builds. To measure all stages, use the instrumented Android app, receiver, and output host together.
+Use the matching Android APK and Windows bundle to record a full opt-in run. The report reader also accepts historical sidecars with shorter coverage.
 
-## Run a capture
+## Record the next interruption
 
-1. Start the instrumented Windows receiver from PowerShell in its extracted folder. Use a new trace folder for each run.
+1. Close the old Receiver. Extract the Windows ZIP, then double-click **Record-DriveBench.cmd** on the gaming PC. It starts the normal Receiver with opt-in application tracing and launches the UDP capture companion. Approve the administrator prompt for the capture companion. Use your usual controller phone, hotspot phone, and gaming PC.
+2. Start the Receiver. On Android, open **Control Center → Advanced & Diagnostics → Start latency capture**, close Control Center, then connect or reconnect as usual. Press **Enter** in the capture console once connected and wait for **RECORDING**. Drive normally for **8–10 minutes**, even if you notice an interruption early. Write down the approximate time and whether you felt the controls stop, saw a phone warning, or both. The capture stops at ten minutes or when you press **Enter**.
+3. On Android, select **Stop latency capture** and **Export latency trace**. Under **Input and connection log**, copy the report or use **Export Diagnostics** if your build offers a ZIP. On the PC, use **Export Diagnostics** and save the Windows ZIP in the desktop `DriveBench-latency-…` folder shown by the launcher. Close the Receiver normally to flush its application CSVs.
+4. Send the **Android CSV and connection log or Android diagnostics ZIP**, the **Windows capture ZIP**, and the **Windows latency folder** with its Receiver/Host CSVs and diagnostics ZIP. Include the desktop `DriveBench-receiver-timing.log` if present and your timing notes. Use a fresh Receiver launch and phone capture for each test.
 
-   ```powershell
-   $env:DRIVEBENCH_LATENCY_TRACE_DIR = Join-Path ([Environment]::GetFolderPath('Desktop')) 'DriveBench-Latency-01'
-   Start-Process -FilePath .\DriveBench.Receiver.exe
-   Remove-Item Env:DRIVEBENCH_LATENCY_TRACE_DIR
-   ```
+If **Admission delay captured** appears, a short repeat with the [Windows scheduling profile](../../ADMISSION-DIAGNOSTICS.md#optional-short-windows-scheduling-trace) can distinguish a consumer that was ready but unscheduled from a thread still waiting or doing work. The extracted bundle includes the profile and `ADMISSION-DIAGNOSTICS.md`. Start the recording shortly before the repeat. Export diagnostics and stop WPR promptly after the delay to retain the kernel events. This is optional for the first run. Its memory trace is system-wide and can include process names.
 
-2. Pair as usual. In Android Control Center, open **Advanced & Diagnostics** and select **Start latency capture**. Close Control Center, allow controls to activate, and drive normally for about 30–45 seconds. Avoid leaving the paired receiver idle for a long time before the run.
-3. In the same Android panel, select **Stop latency capture**, then **Export latency trace**. Save the CSV. The export opens the system document picker after capture ends and follows the usual focus safety behavior.
-4. Close the Windows receiver normally so both Windows processes can flush their last records. Collect the Android, receiver, and host CSVs from that run.
-
-The PC processes checkpoint every three seconds. Each keeps its first 8,192 stage records, then stops sampling. Android keeps up to 8,192 successful UDP submissions and 8,192 touch publication records. At 60 Hz, a Windows process can consume about 120 records per second. A hard kill can lose the tail after the last completed checkpoint. The Android trace is held in memory until export. Export it before restarting the app.
+With tracing enabled, each Windows process holds up to 196,608 timing records and checkpoints on a background worker every 30 seconds and at normal process exit. Android keeps up to 81,920 successful UDP submissions and 81,920 touch publication records, plus 163,840 gyro, feedback and warning records. At 60 Hz the fixed buffers leave room for a 10-minute drive and setup, with approximately 21 MiB of Android trace storage allocated only while capturing or awaiting export. Coverage footers show capacity and incomplete records. Start recording before the measured drive. A killed process can lose unflushed records. An Android export is required before restarting the app. Capture input and output rates and safety deadlines remain the same.
 
 ## Analyze a run
 
@@ -27,7 +22,7 @@ $traces = Get-ChildItem (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Dr
 python .\report.py $traces.FullName
 ```
 
-It reports sample count, median, P95, P99, and maximum in milliseconds. P95 and P99 use the nearest rank. Check coverage before comparing runs. An unmatched sequence can reflect a capture boundary, loss, unauthenticated data, ingress overflow, or an unavailable trace. A missing pipe write or submission can also reflect deliberate coalescing or the existing lease. See the receiver timing log for its aggregate ingress overflow and invalid packet counts.
+It reports sample count, median, P95, P99, and maximum in milliseconds. P95 and P99 use the nearest rank. It gives two-minute gap and PacketAge windows relative to the first captured accepted armed input. Check that a window covers the intended part of the drive before comparing runs, especially when activation predates recording. An unmatched sequence can reflect capture coverage, loss, unauthenticated data, ingress overflow, or coalescing. Check the Receiver timing log for lifetime ingress overflow and invalid packet counts.
 
 | Segment | Measured boundary |
 | --- | --- |
@@ -36,7 +31,9 @@ It reports sample count, median, P95, P99, and maximum in milliseconds. P95 and 
 | UDP to PC receipt | Android socket submission somewhere within the send call, then the return of the Windows application's socket read. |
 | Receipt to acceptance | Socket read, bounded ingress queue, receiver lock wait, authentication/decoding, and the admission decision. Authenticated rejections are counted separately. |
 | Acceptance to host | The existing mailbox and pipe writer, plus the host's completed frame read. The pipe write call and read can overlap. |
-| Host to output | Host wait and successful backend submission. A dry-run backend has its own labels. Repeat driver submissions of the same frame contribute once. PC 0.3.11 also records the interval from backend return through readback and completion. |
+| Host to output | Host selection, submission call and completion after readback. Output lease-state and Start bit transitions, and repeats taking at least 5 ms, have separate rows. A dry-run backend has its own labels. |
+| Return feedback | PC due and socket send times, phone receipt and authentication/processing. Join by session and feedback sequence, with the forward echo supplying clock bounds where available. The warning rows record the cockpit entering or leaving the feedback warning independently of control output. |
+| Windows Packet Monitor | Timestamp at the Windows network interface capture point for the in-session UDP port, along with packet sequence from the header. This can distinguish earlier batching from Windows socket-reader delays. Captured Windows arrival cannot locate a particular wireless hop or all buffering before that capture point. |
 
 UDP samples join on the existing session ID and packet sequence. The receiver adds a sidecar mapping to the existing host pipe instance and frame sequence. Touch reporting uses the first captured send and first backend submission carrying each touch publication. A lineage older than one second is omitted from touch-to-backend correlation. MotionEvent history, sensor-only input, and system-generated cancellations are outside the touch distribution. Snapshot timestamps mark the publication path immediately before the volatile store.
 
@@ -44,7 +41,7 @@ Android timestamps come from its elapsed realtime clock. Windows receiver and ho
 
 These are application boundaries. The first Android timestamp follows OS touch acquisition. Socket completion includes OS buffering and scheduling, with no separate radio or NIC measurement. The last boundary is return from the ViGEm submission API. Game polling, simulation, and display latency require other instrumentation.
 
-Tracing is off by default. The enabled paths append to fixed-size buffers and do no file I/O on the control, socket, or output paths. Sidecars contain timestamps and correlation IDs. They omit axis values, addresses, pairing credentials, and keys.
+Tracing is off by default. The enabled paths append to fixed-size buffers and do no file I/O on the control, socket, or output paths. Application sidecars contain timestamps and correlation IDs and omit axes, addresses, pairing credentials, and keys. The Windows diagnostics ZIP can include expected and observed virtual-controller state. Packet Monitor captures traffic for the DriveBench UDP port and includes network headers. Keep the capture scoped to the test and share only with your support recipient.
 
 ## Gyro and long-session audit
 
@@ -72,7 +69,7 @@ All 26 matched Receiver socket gaps ≥50 ms already existed in capture, with a 
 
 ### Short physical follow-up
 
-1. Record 8–10 minutes with Wireshark on the gaming PC's Wi-Fi adapter and the usual two-phone hotspot. Note connection time and when controls first become usable. Keep the Windows timing log and **Export Diagnostics** from the Receiver. Keep the full capture for arrival gaps. The rolling flight recorder and the 8,192-row sidecars have shorter coverage. For accepted input, feedback, and stage detail, take separate 20–30 second sidecar exports in the early and late windows and note exact coverage. Mark any settings or export focus breaks so they can be excluded. Use the clock bounds already reported by the analyzer for cross-device intervals.
+1. Follow the full-run procedure above for capture, admission, output and feedback in the same session. Note connection time and when controls first become usable. Mark any settings or export focus breaks so they can be excluded. Use the analyzer’s clock bounds for cross-device durations.
 2. Repeat Touch and Gyro under comparable temperature, charging, display, network, and workload conditions. For Gyro, use a support and a repeatable angular mark. Center once, hold neutral and a slight turn, reverse, then return to the original pose. Record the angle and reported steering offset at the beginning and late in the run, then repeat after Home, screen-off, and reversing the landscape display. For short-trace comparison, Android CSV source-to-send age and Receiver/Host CSVs measure software stages. A local development build with `drivebenchFlightRecorder=true` also records accepted gyro callback timestamps and event age. It adds tracing load and is outside standard APK delivery.
 3. Compare ≥50 ms gaps/minute, gap percentiles, burst sizes, stale-input and feedback excursions, and separately verified neutral output or disconnects for equal windows. If later windows repeatedly worsen, reconnect immediately while the phones and PC are still warm. A reset of the pattern would motivate a session-age investigation. Persistence would motivate checking device and network conditions. Nearby WLAN scan completions, GC counts, and temperature are clues to correlate with the first delayed stage.
 

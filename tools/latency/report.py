@@ -49,9 +49,15 @@ def read_trace(path):
         kind = header[1]
         if kind not in ("android", "receiver", "host"):
             raise ValueError(f"{path}: unknown trace type {kind}")
-        rows, coverage = [], None
+        rows, coverage, build, events, event_coverage = [], None, None, [], None
         for row in reader:
-            if row and row[0] == "coverage":
+            if row and row[0] == "build":
+                build = row
+            elif kind == "android" and row and row[0] == "event-coverage":
+                event_coverage = tuple(map(int, row[1:]))
+            elif kind == "android" and row and row[0] in ("feedback", "feedbackWarning", "gyro"):
+                events.append(row)
+            elif row and row[0] == "coverage":
                 expected = 5 if kind == "android" else 3
                 if len(row) != expected:
                     break  # Incomplete last line.
@@ -69,10 +75,17 @@ def read_trace(path):
                 raise ValueError(f"{path}: truncated completed checkpoint")
         elif len(rows) != min(coverage[0], coverage[3]) + min(coverage[1], coverage[3]) - coverage[2]:
             raise ValueError(f"{path}: truncated Android export")
+        if event_coverage and len(event_coverage) == 3 and len(events) == min(event_coverage[0], event_coverage[2]) - event_coverage[1]:
+            rows.extend(events)
+            rows.append(["event-coverage", *map(str, event_coverage)])
+        elif events or event_coverage:
+            raise ValueError(f"{path}: truncated Android event export")
+        if build:
+            rows.append(build)
     return kind, rows, coverage
 
 
-def clock_range(pc_at, phone_earliest, phone_latest, rx):
+def clock_range(pc_at, phone_earliest, phone_latest, rx, pc_latest=None):
     """Bound elapsed time using PC-minus-phone offset and a phone-clock event interval."""
     if not rx.flags & 2 or rx.lower > rx.upper or phone_latest < phone_earliest:
         return None
@@ -81,6 +94,8 @@ def clock_range(pc_at, phone_earliest, phone_latest, rx):
     extra = math.ceil(elapsed_from_clock_sample * DRIFT / (1 - DRIFT))
     lower = pc_at - (phone_latest + rx.upper + extra)
     upper = pc_at - (phone_earliest + rx.lower - extra)
+    if pc_latest is not None:
+        lower, upper = -upper - (pc_latest - pc_at), -lower
     if upper < 0:
         return None  # Incompatible clocks/events. Do not manufacture a zero sample.
     return max(0, lower), upper
@@ -98,8 +113,8 @@ class Report:
         elif start:
             self.coverage["invalid local intervals omitted"] += 1
 
-    def bounded(self, name, pc_at, earliest, latest, rx):
-        bounds = clock_range(pc_at, earliest, latest, rx)
+    def bounded(self, name, pc_at, earliest, latest, rx, pc_latest=None):
+        bounds = clock_range(pc_at, earliest, latest, rx, pc_latest)
         if bounds is None:
             self.coverage[f"{name} omitted (clock estimate unavailable or inconsistent)"] += 1
         else:
@@ -128,6 +143,8 @@ def percentiles(samples):
 def analyze(paths, target_hz=None):
     report = Report()
     publications, sends, bridge, reads, submissions = {}, {}, {}, {}, {}
+    phone_feedback, pc_feedback, previous_gyro = {}, {}, {}
+    warnings = []
     received = defaultdict(list)
     android_count = 0
     for path in paths:
@@ -145,7 +162,12 @@ def analyze(paths, target_hz=None):
         elif coverage[0] >= coverage[1]:
             report.coverage[f"{path.name} reached capacity"] = 1
         for stage, *row in rows:
-            if kind == "android" and stage == "publication":
+            if stage == "build":
+                report.coverage[f"{path.name} build"] = " ".join(row).strip()
+            elif stage == "event-coverage" and kind == "android":
+                claimed, incomplete, capacity = map(int, row)
+                report.coverage["Android diagnostic events beyond capacity or incomplete"] = max(0, claimed - capacity) + incomplete
+            elif kind == "android" and stage == "publication":
                 pub, touch, count = map(int, row)
                 publications[pub] = touch
                 report.coverage["eligible Android callbacks coalesced before publication"] += count - 1
@@ -153,6 +175,20 @@ def analyze(paths, target_hz=None):
             elif kind == "android" and stage == "send":
                 session, sequence, *fields = map(int, row)
                 sends[session, sequence] = Send(*fields)
+            elif kind == "android" and stage == "feedback":
+                session, sequence, at, validated, processed, echoed, _ = map(int, row)
+                phone_feedback[session, sequence] = at, validated, processed, echoed
+            elif kind == "android" and stage == "feedbackWarning":
+                session, _, at, _, _, _, visible = map(int, row)
+                warnings.append((session, at, visible))
+            elif kind == "android" and stage == "gyro":
+                session, source, at, _, _, _, valid = map(int, row)
+                report.elapsed("Android gyro callback gap", at, previous_gyro.get(session, 0))
+                previous_gyro[session] = at
+                if valid:
+                    report.elapsed("Android gyro hardware timestamp → callback", at, source)
+                else:
+                    report.coverage["Android gyro samples rejected at callback"] += 1
             elif kind != "android":
                 session, sequence, pipe, *fields = row
                 key = int(session), int(sequence)
@@ -165,6 +201,13 @@ def analyze(paths, target_hz=None):
                     reads[pipe, key[1]] = item
                 elif kind == "host" and stage == "HostSubmit":
                     submissions[pipe, key[1]] = item
+                elif kind == "host" and stage == "HostTransition":
+                    report.coverage[f"Host submitted lease state {item.flags & 15} / Start {bool(item.flags & 16)}"] += 1
+                elif kind == "host" and stage == "HostSlowReport":
+                    report.elapsed("Host slow unpaired report, submit call", item.b, item.a)
+                    report.elapsed("Host slow unpaired report, readback and completion", item.c, item.b)
+                elif kind == "receiver" and stage == "FeedbackSent":
+                    pc_feedback[key] = item
                 else:
                     raise ValueError(f"{path}: unexpected stage {stage}")
             else:
@@ -174,6 +217,7 @@ def analyze(paths, target_hz=None):
     # per sequence and keep separate streams for each receiver session.
     first_read = {key: min(rows, key=lambda row: row.a) for key, rows in received.items()}
     previous_arrival, highest_sequence = {}, {}
+    pc_arrivals = defaultdict(list)
     for key, rx in sorted(first_read.items(), key=lambda item: item[1].a):
         session, sequence = key
         if sequence < highest_sequence.get(session, 0):
@@ -191,6 +235,7 @@ def analyze(paths, target_hz=None):
                 if send_gap > 0:
                     report.metrics["PC arrival spacing variation relative to Android submission"].append(abs(gap - send_gap))
         previous_arrival[session] = (key, rx.a)
+        pc_arrivals[session].append((rx.a, rx.flags))
 
     if target_hz:
         # Keep zero counts visible for A/B comparisons.
@@ -213,6 +258,8 @@ def analyze(paths, target_hz=None):
                 report.elapsed("PC socket read → accepted input", rx.e, rx.a)
             else:
                 report.coverage["authenticated inputs rejected by admission"] += 1
+                if rx.flags >> 8 == 12:
+                    report.coverage["PC PacketAge rejections"] += 1
 
     submitted_frames = {}
     timer_signals = defaultdict(int)
@@ -263,6 +310,7 @@ def analyze(paths, target_hz=None):
                 applied[key] = (end, backend, rx)
 
     previous_send = {}
+    first_armed_phone = {}
     touched, applied_touches = set(), set()
     for key, send in sorted(sends.items(), key=lambda entry: entry[1].submitted):
         session, _ = key
@@ -280,6 +328,7 @@ def analyze(paths, target_hz=None):
         report.elapsed("Android socket send call duration", send.submitted, send.send)
         report.elapsed("Android snapshot publication → UDP submission", send.submitted, send.published)
         if send.armed:
+            first_armed_phone.setdefault(session, send.submitted)
             report.coverage["Android armed submissions"] += 1
             if previous and previous.armed and send.produced > 0 and send.produced == previous.produced:
                 report.coverage["Android armed submissions reusing the previous snapshot"] += 1
@@ -303,6 +352,53 @@ def analyze(paths, target_hz=None):
         end, backend, rx = applied[key]
         applied_touches.add(pub)
         report.bounded(f"Touch callback → first {backend} submission estimate", end, touch, touch, rx)
+
+    last_feedback = {}
+    for key, (at, validated, processed, echoed) in sorted(phone_feedback.items(), key=lambda entry: entry[1][0]):
+        session, _ = key
+        report.elapsed("Android authenticated feedback receipt gap", at, last_feedback.get(session, 0))
+        last_feedback[session] = at
+        report.elapsed("Android feedback receipt → authentication", validated, at)
+        report.elapsed("Android feedback authentication → processed", processed, validated)
+        if key in pc_feedback:
+            pc = pc_feedback[key]
+            report.coverage["authenticated feedback records matched to a PC send"] += 1
+            if pc.d == echoed and (rx := first_read.get((session, echoed))):
+                # Send start and return bound the best available PC socket timestamps.
+                report.bounded("PC feedback socket submission → Android socket receipt estimate",
+                               pc.b, at, at, rx, pc_latest=pc.c)
+    last_pc_feedback = {}
+    for key, pc in sorted(pc_feedback.items(), key=lambda entry: entry[1].b):
+        session, _ = key
+        report.elapsed("PC feedback due → socket send", pc.b, pc.lower)
+        report.elapsed("PC feedback selected input receipt → socket send", pc.b, pc.a)
+        report.elapsed("PC feedback socket send duration", pc.c, pc.b)
+        report.elapsed("PC feedback socket send gap", pc.b, last_pc_feedback.get(session, 0))
+        last_pc_feedback[session] = pc.b
+    warning_timeline = defaultdict(list)
+    for session, at, visible in sorted(warnings, key=lambda event: event[1]):
+        baseline = first_armed_phone.get(session)
+        if baseline:
+            state = "shown" if visible else "cleared"
+            warning_timeline[session].append(f"{(at - baseline) / 1e6:.3f}s {state}")
+    for session, timeline in warning_timeline.items():
+        report.coverage[f"Android feedback warnings, session {session}, elapsed from first recorded armed send"] = ", ".join(timeline)
+    report.coverage["rendered Android feedback warning transitions"] = len(warnings)
+    for session, arrivals in pc_arrivals.items():
+        origin = next((at for at, flags in arrivals if flags & 5 == 5), None)
+        if origin is not None:
+            by_window, stale = defaultdict(list), defaultdict(int)
+            for (before, prior_flags), (at, flags) in zip(arrivals, arrivals[1:]):
+                if at >= origin and flags >> 8 == 12 and not flags & 1:
+                    stale[(at - origin) // 120_000_000] += 1
+                if before >= origin and prior_flags & 4 and flags & 4:
+                    by_window[(at - origin) // 120_000_000].append(at - before)
+            for index, gaps in sorted(by_window.items()):
+                duration = min(120_000_000, arrivals[-1][0] - origin - index * 120_000_000)
+                count = sum(gap >= 50_000 for gap in gaps)
+                report.coverage[f"PC session {session} minutes {2*index}–{2*index+2} since first captured accepted armed input"] = (
+                    f"{duration / 1e6:.1f}s covered, {len(gaps)} armed gaps, {count} ≥50 ms, "
+                    f"max {max(gaps)/1000:.3f} ms, {stale[index]} PacketAge rejects")
 
     report.coverage["Android successful UDP submissions"] = len(sends)
     report.coverage["Android submissions matched to authenticated PC reads"] = len(sends.keys() & received.keys())

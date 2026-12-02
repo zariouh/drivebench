@@ -18,8 +18,8 @@ android {
         applicationId = "com.drivebench.controller"
         minSdk = 26
         targetSdk = 35
-        versionCode = 57
-        versionName = "0.3.54"
+        versionCode = 58
+        versionName = "0.3.55"
         testInstrumentationRunner = "com.drivebench.controller.ConnectionLifecycleSmoke"
         buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")
         manifestPlaceholders["flightRecorderEnabled"] = flightRecorder.toString()

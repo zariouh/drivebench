@@ -32,6 +32,14 @@ jobs:
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --idle-ipc
       - name: Check Receiver cleanup and XInput observation
         run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --receiver-lifecycle
+      - name: Check delayed admission tracing
+        run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --admission-trace
+      - name: Check capture ownership and latency report compatibility
+        shell: pwsh
+        run: |
+          dotnet run --project tests/DriveBench.CaptureTests -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B -m unittest discover -s tools/latency
       - name: Verify persistent trust and completed Host status delivery
         shell: pwsh
         run: |
@@ -88,6 +96,7 @@ jobs:
           }
           $receiverVersion = Get-VerifiedVersion Receiver
           $hostVersion = Get-VerifiedVersion Host
+          $null = Get-VerifiedVersion Capture
           New-Item -ItemType Directory -Path artifacts/release -Force | Out-Null
           Compress-Archive -Path "$bundle/*" -DestinationPath "artifacts/release/DriveBench-Windows-Receiver-$receiverVersion-Host-$hostVersion-x64.zip"
           $env:GITHUB_SHA | Set-Content artifacts/release/WINDOWS_SOURCE_COMMIT.txt

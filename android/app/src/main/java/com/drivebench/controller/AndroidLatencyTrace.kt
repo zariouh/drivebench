@@ -6,7 +6,12 @@ import java.util.concurrent.atomic.AtomicIntegerArray
 
 /** UI owns touch/publication state. UDP senders only append completed submissions. */
 class AndroidLatencyTrace {
-    companion object { const val CAPACITY = 8192 }
+    companion object {
+        const val CAPACITY = 81_920
+        const val EVENT_CAPACITY = 163_840
+    }
+
+    enum class Event { feedback, gyro, feedbackWarning }
 
     data class Stamp(val run: Run, val publishedUs: Long, val touchPublicationUs: Long)
 
@@ -53,6 +58,11 @@ class AndroidLatencyTrace {
         private val sends = LongArray(CAPACITY * 13)
         private val sendCount = AtomicInteger()
         private val committed = AtomicIntegerArray(CAPACITY)
+        private val events = LongArray(EVENT_CAPACITY * 8)
+        private val eventCount = AtomicInteger()
+        private val eventCommitted = AtomicIntegerArray(EVENT_CAPACITY)
+        // The cockpit updates warning visibility on the main looper.
+        private var warningVisible = false
         val hasRoom get() = sendCount.get() < CAPACITY
 
         fun publication(atUs: Long, touchUs: Long, touchCount: Int) {
@@ -85,9 +95,32 @@ class AndroidLatencyTrace {
             committed.set(i, 1)
         }
 
+        fun event(kind: Event, session: Long, key: Long, atUs: Long, a: Long = 0,
+                  b: Long = 0, c: Long = 0, flags: Int = 0) {
+            val i = eventCount.getAndIncrement()
+            if (i >= EVENT_CAPACITY) return
+            val row = i * 8
+            events[row] = kind.ordinal.toLong()
+            events[row + 1] = session
+            events[row + 2] = key
+            events[row + 3] = atUs
+            events[row + 4] = a
+            events[row + 5] = b
+            events[row + 6] = c
+            events[row + 7] = flags.toLong()
+            eventCommitted.set(i, 1)
+        }
+
+        fun warning(visible: Boolean, session: Long, atUs: Long) {
+            if (visible == warningVisible) return
+            warningVisible = visible
+            event(Event.feedbackWarning, session, 0, atUs, flags = if (visible) 1 else 0)
+        }
+
         /** Export the stopped run on a worker. A send still in progress at export is omitted. */
         fun write(out: Writer) {
             out.appendLine("drivebench-latency-v1,android")
+            out.appendLine("build,${BuildConfig.VERSION_NAME},${BuildConfig.SOURCE_REVISION}")
             for (i in 0 until minOf(publicationCount, CAPACITY)) {
                 val row = i * 3
                 out.appendLine("publication,${publications[row]},${publications[row + 1]},${publications[row + 2]}")
@@ -101,6 +134,16 @@ class AndroidLatencyTrace {
                 out.append('\n')
             }
             out.appendLine("coverage,${publicationCount},$claimed,$incomplete,$CAPACITY")
+            val claimedEvents = eventCount.get()
+            var incompleteEvents = 0
+            for (i in 0 until minOf(claimedEvents, EVENT_CAPACITY)) {
+                if (eventCommitted.get(i) == 0) { incompleteEvents++; continue }
+                val row = i * 8
+                out.append(Event.entries[events[row].toInt()].name)
+                for (j in 1 until 8) out.append(',').append(events[row + j].toString())
+                out.append('\n')
+            }
+            out.appendLine("event-coverage,$claimedEvents,$incompleteEvents,$EVENT_CAPACITY")
         }
     }
 }

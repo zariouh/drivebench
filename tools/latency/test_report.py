@@ -7,6 +7,48 @@ from report import PcRow, analyze, clock_range, percentiles, read_trace
 
 
 class LatencyReportTest(unittest.TestCase):
+    def test_full_session_rows_join_in_both_directions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            android, receiver, host = (root / f"{name}.csv" for name in ("android", "receiver", "host"))
+            android.write_text(
+                "drivebench-latency-v1,android\n"
+                "build,0.3.55,revision\n"
+                "send,7,1,110000,0,110000,0,110002,110003,110004,110010,110000,110000,1\n"
+                "coverage,0,1,0,81920\n"
+                "feedback,7,4,130000,130020,130040,1,0\n"
+                "gyro,7,108000,109000,0,0,0,1\n"
+                "feedbackWarning,7,0,135000,0,0,0,1\n"
+                "event-coverage,3,0,163840\n", encoding="utf-8")
+            receiver.write_text(
+                "drivebench-latency-v1,receiver\n"
+                "build,0.3.32+revision\n"
+                "Receiver,7,1,,1011000,1011100,1011200,1011300,1011400,899900,900100,7\n"
+                "FeedbackSent,7,4,,1011400,1024000,1024200,1,0,1020000,0,0\n"
+                "Receiver,7,2,,1081000,1134757,1134800,1134900,1134952,899900,900100,3078\n"
+                "coverage,3,196608\n", encoding="utf-8")
+            host.write_text(
+                "drivebench-latency-v1,host\n"
+                "HostTransition,0,5,pipe,1025000,1026000,1,0,0,0,0,16\n"
+                "HostSlowReport,0,5,pipe,1030000,1030100,1040000,0,0,0,0,5\n"
+                "coverage,2,196608\n", encoding="utf-8")
+            report = analyze([android, receiver, host])
+            self.assertEqual(report.metrics["PC socket read → admission worker (ingress queue)"], [100, 53757])
+            self.assertEqual(report.metrics["PC feedback due → socket send"], [4000])
+            self.assertEqual(report.metrics["Android feedback receipt → authentication"], [20])
+            self.assertEqual(report.metrics["Android gyro hardware timestamp → callback"], [1000])
+            low, high = report.ranges["PC feedback socket submission → Android socket receipt estimate"][0]
+            self.assertLess(low, 5800)
+            self.assertGreater(high, 6000)
+            self.assertEqual(report.coverage["PC PacketAge rejections"], 1)
+            self.assertEqual(report.coverage["Host submitted lease state 0 / Start True"], 1)
+            self.assertEqual(report.metrics["Host slow unpaired report, readback and completion"], [9900])
+            self.assertEqual(report.coverage["rendered Android feedback warning transitions"], 1)
+            android.write_text(android.read_text(encoding="utf-8").replace("event-coverage,3", "event-coverage,4"),
+                               encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "truncated Android event export"):
+                read_trace(android)
+
     def test_clock_origins_send_interval_and_missing_sync(self):
         rx = PcRow(1018000, 1018100, 1018200, 1018300, 1018400, 899500, 900500, 3)
         interval = clock_range(rx.a, 115000, 115300, rx)

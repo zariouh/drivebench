@@ -1,3 +1,9 @@
+# DriveBench 0.3.55 interruption investigation
+
+Android Preview 0.3.55 (58), Receiver 0.3.32 and Host 0.3.25. Receiver startup without a phone no longer follows the active-output interruption path. The Host reports pending player assignment, native verification failures, and actual mismatches separately. Matched Windows components carry verification in a versioned shared snapshot. The original 40-byte pipe status remains compatible and has less detail.
+
+The December 2 physical test on 0.3.54 reported both interruptions and phone feedback warnings. It included a 136.636 ms socket gap followed by an input burst and a separate 53.757 ms post-read queue wait. The reported 3.107 s recurrence over one stretch and the cause of the screenshot's XInput warning are unresolved. The November 29 independent Windows capture confirms pre-socket batching for 26 matched events in that recording. Use the matched 8–10 minute procedure in the [latency guide](tools/latency/README.md) to correlate capture, admission, output and return feedback before making timing changes.
+
 # DriveBench 0.3.54 audit follow-up
 
 Android Preview 0.3.54 (57), Windows Receiver 0.3.31, and Host 0.3.24 retain the automatic-controls and Start/Menu protocol. The Receiver clears its admission proof during safe replacement while the released phone stays paired. A genuine active-output fault remains terminal. Android uses fresh measured gyro neutral for a new grant and applies a 20 ms time-based smoothing constant. Windows displays submitted and observed output separately and supports explicit renewal of its pairing identity. See [Wi-Fi setup](WIFI-GETTING-STARTED.md) and [Android verification](android/README.md).

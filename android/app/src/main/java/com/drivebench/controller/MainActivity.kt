@@ -479,6 +479,8 @@ class MainActivity : Activity() {
         val visibility = if (notice == null) View.GONE else View.VISIBLE
         val visibilityChanged = hudMessage.visibility != visibility
         if (visibilityChanged) hudMessage.visibility = visibility
+        latency.active?.warning(resumed && visible && notice?.state == HudState.FEEDBACK_DELAY,
+            link.diagnosticSession, inputTimeUs())
         if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.rendered(status, notice?.state ?: HudState.HIDDEN,
             gyroReady, resumed, visible, badgeChanged || textChanged || inkChanged || visibilityChanged,
             textChanged = textChanged)
@@ -1274,8 +1276,13 @@ class MainActivity : Activity() {
         }
 
         override fun onSensorChanged(event: SensorEvent) {
-            history.mark(FreshnessMark.GYRO_CALLBACK, inputTimeUs(), event.timestamp / 1000)
-            latest = RotationSample.fromSensor(event.values, event.timestamp, latest?.timestamp ?: 0L) ?: return
+            val callback = inputTimeUs()
+            val timestamp = event.timestamp / 1000
+            history.mark(FreshnessMark.GYRO_CALLBACK, callback, timestamp)
+            val sample = RotationSample.fromSensor(event.values, event.timestamp, latest?.timestamp ?: 0L)
+            latency.active?.event(AndroidLatencyTrace.Event.gyro, link.diagnosticSession, timestamp,
+                callback, flags = if (sample != null) 1 else 0)
+            latest = sample ?: return
             if (BuildConfig.FLIGHT_RECORDER) {
                 val at = AndroidFlight.now()
                 AndroidFlight.recorder.add(FlightKind.INPUT_CAPTURE, at, link.diagnosticSession,
@@ -1304,6 +1311,7 @@ class MainActivity : Activity() {
             AndroidFlight.recorder.add(FlightKind.LIFECYCLE, AndroidFlight.now(), link.diagnosticSession,
                 link.view.epoch, reason=FlightReason.BACKGROUND)
         resumed = false
+        latency.active?.warning(false, link.diagnosticSession, inputTimeUs())
         onInteractionChanged()
         link.detachUi(this)
         controlCenter?.dismiss()

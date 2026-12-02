@@ -588,14 +588,15 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             while (s.alive) {
                 try {
                     val datagram=DatagramPacket(buffer,buffer.size); s.udp!!.receive(datagram)
-                    val receipt=if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER) now() else 0L
+                    val run = latency.active
+                    val receipt=if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER || run != null) now() else 0L
                     val feedback=LanWire.feedback(buffer.copyOf(datagram.length),s.id,s.statusKey)
                     if(feedback==null) {
                         flight?.add(FlightKind.FEEDBACK_VALIDATED, now(), s.id, s.state.view.epoch,
                             a=receipt, reason=FlightReason.AUTHENTICATION)
                         continue
                     }
-                    val validated=if (BuildConfig.FLIGHT_RECORDER) now() else 0L
+                    val validated=if (BuildConfig.FLIGHT_RECORDER || run != null) now() else 0L
                     val epoch=if (BuildConfig.FLIGHT_RECORDER) s.state.view.epoch else 0L
                     if (feedback.sequence<=last || !s.alive || current!==s) {
                         flight?.add(FlightKind.FEEDBACK_RECEIPT, receipt, s.id, epoch, feedback.echoed,
@@ -608,7 +609,9 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                     val previous=if (BuildConfig.FLIGHT_RECORDER) last else 0L
                     last=feedback.sequence; val time=now()
                     s.state.feedback(feedback.echoed,feedback.flags,time,feedback.sequence,receipt,feedback.receivedUs,feedback.sentUs)
-                    val processed=if (BuildConfig.FLIGHT_RECORDER) now() else 0L
+                    val processed=if (BuildConfig.FLIGHT_RECORDER || run != null) now() else 0L
+                    run?.event(AndroidLatencyTrace.Event.feedback, s.id, feedback.sequence, receipt,
+                        validated, processed, feedback.echoed, feedback.flags)
                     s.timing.feedback(time,feedback.echoedUs,feedback.receivedUs,feedback.sentUs)
                     flight?.add(FlightKind.FEEDBACK_RECEIPT, receipt, s.id, epoch, feedback.echoed,
                         feedback.sequence, a=feedback.sentUs, b=feedback.receivedUs, c=feedback.echoedUs, flags=feedback.flags)
