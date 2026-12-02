@@ -8,6 +8,34 @@ using System.Diagnostics;
 using DriveBench.Core;
 using DriveBench.Transport;
 
+if (args is ["--portable-host", var packagedHost])
+{
+    using var portableDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+    await using (var bridge = new HostConnection())
+    {
+        await bridge.StartAsync(packagedHost, false, portableDeadline.Token);
+        int pid = bridge.ProcessId ?? throw new Exception("Packaged Host process not found");
+        using var process = System.Diagnostics.Process.GetProcessById(pid);
+        if (!string.Equals(process.MainModule?.FileName, packagedHost, StringComparison.OrdinalIgnoreCase))
+            throw new Exception("An unexpected Host executable started");
+        await bridge.DisposeAsync();
+        if (!process.HasExited) throw new Exception("Packaged Host remained after teardown");
+    }
+
+    if (!File.Exists(Path.Combine(Environment.SystemDirectory, "drivers", "ViGEmBus.sys")))
+    {
+        await using var bridge = new HostConnection();
+        try
+        {
+            await bridge.StartAsync(packagedHost, true, portableDeadline.Token);
+            throw new Exception("Unexpected real virtual controller on a runner without ViGEmBus");
+        }
+        catch (IOException error) when (error.Message.Contains("ViGEmBus driver was not found"))
+        { Console.WriteLine("PASS packaged Host reports missing ViGEmBus"); }
+    }
+    Console.WriteLine("PASS packaged Host loads from the extracted ZIP and retires its process");
+    return;
+}
 if (args is ["--bridge-sequence-map"]) { await BridgeSequenceMapChecks.Run(); return; }
 if (args is ["--bridge-dry-run", var hostDll]) { await BridgeSequenceMapChecks.RealHost(hostDll); return; }
 if (args is ["--bridge-output-loop"]) { await BridgeSequenceMapChecks.RealHost(); return; }

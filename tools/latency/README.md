@@ -4,12 +4,12 @@ Use the matching Android APK and Windows bundle to record a full opt-in run. The
 
 ## Record the next interruption
 
-1. Close the old Receiver. Extract the Windows ZIP, then double-click **Record-DriveBench.cmd** on the gaming PC. It starts the normal Receiver with opt-in application tracing and launches the UDP capture companion. Approve the administrator prompt for the capture companion. Use your usual controller phone, hotspot phone, and gaming PC.
+1. Close the old Receiver. Extract the Windows ZIP, then double-click **tools/Record-DriveBench.cmd** on the gaming PC. It starts the normal Receiver with opt-in application tracing and launches the UDP capture companion. Approve the administrator prompt for the capture companion. Use your usual controller phone, hotspot phone, and gaming PC.
 2. Start the Receiver. On Android, open **Control Center → Advanced & Diagnostics → Start latency capture**, close Control Center, then connect or reconnect as usual. Press **Enter** in the capture console once connected and wait for **RECORDING**. Drive normally for **8–10 minutes**, even if you notice an interruption early. Write down the approximate time and whether you felt the controls stop, saw a phone warning, or both. The capture stops at ten minutes or when you press **Enter**.
 3. On Android, select **Stop latency capture** and **Export latency trace**. Under **Input and connection log**, copy the report or use **Export Diagnostics** if your build offers a ZIP. On the PC, use **Export Diagnostics** and save the Windows ZIP in the desktop `DriveBench-latency-…` folder shown by the launcher. Close the Receiver normally to flush its application CSVs.
 4. Send the **Android CSV and connection log or Android diagnostics ZIP**, the **Windows capture ZIP**, and the **Windows latency folder** with its Receiver/Host CSVs and diagnostics ZIP. Include the desktop `DriveBench-receiver-timing.log` if present and your timing notes. Use a fresh Receiver launch and phone capture for each test.
 
-If **Admission delay captured** appears, a short repeat with the [Windows scheduling profile](../../ADMISSION-DIAGNOSTICS.md#optional-short-windows-scheduling-trace) can distinguish a consumer that was ready but unscheduled from a thread still waiting or doing work. The extracted bundle includes the profile and `ADMISSION-DIAGNOSTICS.md`. Start the recording shortly before the repeat. Export diagnostics and stop WPR promptly after the delay to retain the kernel events. This is optional for the first run. Its memory trace is system-wide and can include process names.
+If **Admission delay captured** appears, a short repeat with the [Windows scheduling profile](../../ADMISSION-DIAGNOSTICS.md#optional-short-windows-scheduling-trace) can distinguish a consumer that was ready but unscheduled from a thread still waiting or doing work. The extracted bundle includes the profile in `tools/` and its guide in `docs/`. Start the recording shortly before the repeat. Export diagnostics and stop WPR promptly after the delay to retain the kernel events. This is optional for the first run. Its memory trace is system-wide and can include process names.
 
 With tracing enabled, each Windows process holds up to 196,608 timing records and checkpoints on a background worker every 30 seconds and at normal process exit. Android keeps up to 81,920 successful UDP submissions and 81,920 touch publication records, plus 163,840 gyro, feedback and warning records. At 60 Hz the fixed buffers leave room for a 10-minute drive and setup, with approximately 21 MiB of Android trace storage allocated only while capturing or awaiting export. Coverage footers show capacity and incomplete records. Start recording before the measured drive. A killed process can lose unflushed records. An Android export is required before restarting the app. Capture input and output rates and safety deadlines remain the same.
 
@@ -17,7 +17,7 @@ With tracing enabled, each Windows process holds up to 196,608 timing records an
 
 Use the matching release for both runs. Keep the controller phone, gaming PC, game, steering mode, input rate, recording options, and workload comparable. Give both drives roughly eight minutes of usable control and compare equal windows from first Host activation. If possible, keep the cable attached for both runs so charging state is comparable. Select USB on both apps for the wired run. Switch off Wi-Fi on both devices before pairing and verify that tethering remains enabled. Use an offline game or workload.
 
-Run `Record-DriveBench.cmd` and Android **Start latency capture** in both modes. Save Android’s latency CSV and diagnostic ZIP, both Windows application CSVs, the Windows diagnostic ZIP and the capture ZIP including the raw ETL for each mode. Note when you felt an interruption or saw a warning. The Android ZIP’s `connection.txt` records interface pinning and the Receiver’s transport confirmation. The Windows ZIP’s `transport.txt` names the selected adapter and interface index. In Packet Monitor check that both input and feedback appear on the USB adapter for the wired run. Compare sender spacing, arrival gaps, stale input, feedback, Receiver queue and Host completion gaps, recovery counts and perceived interruptions. A Host completion gap with fresh frames on USB still points to a PC-local issue.
+Run `tools/Record-DriveBench.cmd` and Android **Start latency capture** in both modes. Save Android’s latency CSV and diagnostic ZIP, both Windows application CSVs, the Windows diagnostic ZIP and the capture ZIP including the raw ETL for each mode. Note when you felt an interruption or saw a warning. The Android ZIP’s `connection.txt` records interface pinning and the Receiver’s transport confirmation. The Windows ZIP’s `transport.txt` names the selected adapter and interface index. In Packet Monitor check that both input and feedback appear on the USB adapter for the wired run. Compare sender spacing, arrival gaps, stale input, feedback, Receiver queue and Host completion gaps, recovery counts and perceived interruptions. A Host completion gap with fresh frames on USB still points to a PC-local issue.
 
 ## Analyze a run
 
@@ -25,7 +25,7 @@ Copy the Android CSV into the trace folder. Run the report with Python 3.10 or n
 
 ```powershell
 $traces = Get-ChildItem (Join-Path ([Environment]::GetFolderPath('Desktop')) 'DriveBench-Latency-01\*.csv')
-python .\report.py $traces.FullName
+python .\tools\report.py $traces.FullName
 ```
 
 It reports sample count, median, P95, P99, and maximum in milliseconds. P95 and P99 use the nearest rank. It gives two-minute gap and PacketAge windows relative to the first captured accepted armed input. Check that a window covers the intended part of the drive before comparing runs, especially when activation predates recording. An unmatched sequence can reflect capture coverage, loss, unauthenticated data, ingress overflow, or coalescing. Check the Receiver timing log for lifetime ingress overflow and invalid packet counts.
@@ -90,7 +90,7 @@ Reproduce the symptom in Live for Speed, note exactly which UI appears, and reco
 Use Android Preview 0.3.29 and 0.3.30 with the same Windows 0.3.10 receiver and unchanged phone, network, display settings, controller settings, and workload. Keep Touch and Gyro runs separate. Calibrate Gyro the same way before each run.
 
 1. With the session armed, start Android latency capture from Control Center, close the panel, and run the same 20–30 second input sequence. Include motion, a stationary hold, and a release. Repeat at least three times per build and mode. Export each Android CSV under a distinct name.
-2. From the extracted Windows package, run the same report on each Android CSV separately, for example `python .\report.py .\0.3.30-touch-01.csv`. Compare sample counts, median, P95, P99, and maximum for touch callback → publication, oldest input source age at UDP submission, and both sender wake and successful UDP submission gaps. Use the armed-only input-source row. Check coverage for buffer limits and compare the recorded windows if a trace filled.
+2. From the extracted Windows package, run the same report on each Android CSV separately, for example `python .\tools\report.py .\0.3.30-touch-01.csv`. Compare sample counts, median, P95, P99, and maximum for touch callback → publication, oldest input source age at UDP submission, and both sender wake and successful UDP submission gaps. Use the armed-only input-source row. Check coverage for buffer limits and compare the recorded windows if a trace filled.
 3. Repeat the same runs with latency capture off for CPU measurements. On a PC with ADB connected, save a fixed 30-second process sample during each run. For example, in PowerShell:
 
    ```powershell
@@ -127,7 +127,7 @@ The Host 0.3.12 package contains Receiver 0.3.11 and a new host. Use this same p
    $env:DRIVEBENCH_LATENCY_TRACE_DIR = $traceDir
    Remove-Item Env:DRIVEBENCH_PRECISE_OUTPUT_WAIT -ErrorAction SilentlyContinue
    if ($mode -eq 'precise') { $env:DRIVEBENCH_PRECISE_OUTPUT_WAIT = '1' }
-   Start-Process -FilePath .\DriveBench.Receiver.exe
+   Start-Process -FilePath .\DriveBench.exe
    Remove-Item Env:DRIVEBENCH_LATENCY_TRACE_DIR
    Remove-Item Env:DRIVEBENCH_PRECISE_OUTPUT_WAIT -ErrorAction SilentlyContinue
    ```
@@ -138,7 +138,7 @@ The Host 0.3.12 package contains Receiver 0.3.11 and a new host. Use this same p
 
    ```powershell
    $traces = Get-ChildItem (Join-Path $traceDir '*.csv')
-   python .\report.py --target-hz 60 $traces.FullName
+   python .\tools\report.py --target-hz 60 $traces.FullName
    ```
 
    Compare sample counts and median/P95/P99/max for acceptance → host read, host read → report selection, report selection → ViGEm submission, and acceptance → ViGEm submission. Compare the movement spacing remaining at read, eligible → selected, backend call, and readback/completion rows to distinguish timer delay from the serial backend. Eligibility is estimated from the completed host read, the previous backend completion, and the movement floor. The estimate also includes decode, host lock and scheduling effects. Check the precise timer wake count, coalesced/unmatched counts, source recoveries, and watchdog records alongside the distributions. A zero wake count means no precise wakes were observed in that trace. The ViGEm call includes report preparation and API return. It does not capture the game's polling or display.
@@ -155,7 +155,7 @@ Use Android Preview 0.3.31 and the same PC 0.3.11 receiver/host build for all th
 3. From the updated source ZIP, use `tools/latency/report.py` on the matching files, for example:
 
    ```powershell
-   python .\report.py --target-hz 90 $traces.FullName
+   python .\tools\report.py --target-hz 90 $traces.FullName
    ```
 
    Compare median, P95, P99, maximum, and sample counts for Android UDP submission gaps, wake gaps, armed input-source age, PC authenticated arrival gaps, and touch-to-first-ViGEm bounds. Also compare the counts of short gaps (under 75% of the target period), out-of-order arrivals, and reused armed snapshots. Arrival spacing variation is the absolute difference between the PC receive interval and Android submission interval for consecutive sequences seen at both ends. It does not subtract absolute phone and PC clocks.
@@ -238,7 +238,7 @@ For input 31,275 the reader published in 3 µs and returned from signaling in 16
    $env:DRIVEBENCH_LATENCY_TRACE_DIR = Join-Path ([Environment]::GetFolderPath('Desktop')) ("DriveBench-host-" + (Get-Date -Format yyyyMMdd-HHmmss))
    New-Item -ItemType Directory -Path $env:DRIVEBENCH_LATENCY_TRACE_DIR
    $env:DRIVEBENCH_ADMISSION_TRACE = '1'
-   Start-Process .\DriveBench.Receiver.exe
+   Start-Process .\DriveBench.exe
    ```
 
    Use the bundled [short WPR procedure](../../ADMISSION-DIAGNOSTICS.md#optional-short-windows-scheduling-trace) just before activation. Drive about 30–45 seconds. Export Windows diagnostics while WPR is still running, then stop WPR immediately and close Receiver to flush its CSVs. Send the ETL, Windows diagnostics ZIP, Receiver and Host CSVs and the corresponding worker startup lines from `%LOCALAPPDATA%\DriveBench\host.log`. Match HostGap QPC, Host PID and native worker TID to ReadyThread, switch-in, wait stacks and CLR events. Report whether ETW retained the interval. An incident-free trace cannot classify the earlier gap.

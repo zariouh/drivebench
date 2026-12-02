@@ -1,38 +1,90 @@
+param([string] $Destination = 'artifacts/portable')
+
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Push-Location $projectRoot
+$publishRoot = Join-Path ([IO.Path]::GetTempPath()) ("DriveBench-publish-" + [guid]::NewGuid())
 try {
-    dotnet publish src/DriveBench.Receiver -c Release -r win-x64 --self-contained true -o artifacts/receiver
-    if ($LASTEXITCODE -ne 0) { throw 'Receiver publish failed' }
-    dotnet publish src/DriveBench.Host -c Release -r win-x64 --self-contained true -o artifacts/host
-    if ($LASTEXITCODE -ne 0) { throw 'Host publish failed' }
-    dotnet publish src/DriveBench.Capture -c Release -r win-x64 --self-contained true -o artifacts/capture
-    if ($LASTEXITCODE -ne 0) { throw 'Network capture publish failed' }
-    $stage = Join-Path $projectRoot 'artifacts/drivebench-wifi-windows-x64'
-    if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-    New-Item $stage -ItemType Directory | Out-Null
-    Copy-Item artifacts/receiver/* $stage -Recurse
-    foreach ($component in 'host', 'capture') {
-        $root = (Resolve-Path "artifacts/$component").Path
-        Get-ChildItem $root -File -Recurse | ForEach-Object {
+    $releaseRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
+    New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
+    if (Get-ChildItem -LiteralPath $releaseRoot -Force | Select-Object -First 1) {
+        throw 'The portable package destination must be empty.'
+    }
+    New-Item -ItemType Directory -Path $publishRoot | Out-Null
+
+    foreach ($component in 'Receiver', 'Host', 'Capture') {
+        dotnet publish "src/DriveBench.$component" -c Release -r win-x64 --self-contained true -o (Join-Path $publishRoot $component)
+        if ($LASTEXITCODE -ne 0) { throw "$component publish failed." }
+    }
+    $stage = Join-Path $publishRoot 'stage'
+    foreach ($relative in 'app', 'tools', 'docs', 'licenses') {
+        New-Item -ItemType Directory -Path (Join-Path $stage $relative) -Force | Out-Null
+    }
+    $app = Join-Path $stage 'app'
+    foreach ($component in 'Receiver', 'Host', 'Capture') {
+        $root = Join-Path $publishRoot $component
+        Get-ChildItem -LiteralPath $root -File -Recurse | ForEach-Object {
             $relative = [IO.Path]::GetRelativePath($root, $_.FullName)
-            $destination = Join-Path $stage $relative
-            if (!(Test-Path $destination)) {
-                New-Item (Split-Path $destination -Parent) -ItemType Directory -Force | Out-Null
-                Copy-Item $_.FullName $destination
-            } elseif ((Get-FileHash $_.FullName).Hash -ne (Get-FileHash $destination).Hash) {
-                # Keep the WPF implementation instead of the console runtime facade.
-                if ($relative -ne 'WindowsBase.dll') { throw "Unexpected shared runtime mismatch: $relative" }
+            $target = Join-Path $app $relative
+            if (!(Test-Path -LiteralPath $target)) {
+                New-Item -ItemType Directory -Path (Split-Path $target -Parent) -Force | Out-Null
+                Copy-Item -LiteralPath $_.FullName -Destination $target
+            } elseif ((Get-FileHash -LiteralPath $_.FullName).Hash -ne (Get-FileHash -LiteralPath $target).Hash) {
+                # Keep the WPF implementation from Receiver in place of the console facade.
+                if ($relative -ne 'WindowsBase.dll') { throw "Unexpected shared dependency mismatch: $relative" }
             }
         }
     }
-    # A previous interrupted publish can leave temporary dot-prefixed runtime copies.
-    Get-ChildItem $stage -Force -File -Recurse | Where-Object { $_.Name -like '.*' } | Remove-Item
-    Copy-Item HOLD_0310.md,HOLD_0310_BUILD_VERIFICATION.md,RECOVERY_039.md,RECOVERY_039_BUILD_VERIFICATION.md,WIFI-GETTING-STARTED.md,WIFI_PROTOCOL.md,NETWORK_BUILD_VERIFICATION.md,RECEIVER_036.md,RECEIVER_036_BUILD_VERIFICATION.md,WIFI_LOCK_REVIEW_2026-11-01.md,LICENSE,VIGEMCLIENT-LICENSE.txt,QRCODER-LICENSE.txt,LICENSE.dotnet.txt,THIRD-PARTY-NOTICES.dotnet.txt,THIRD-PARTY-NOTICES.md $stage
-    Copy-Item tools/latency/README.md (Join-Path $stage 'LATENCY-CAPTURE.md')
-    Copy-Item tools/latency/report.py,tools/latency/Record-DriveBench.cmd,tools/admission/DriveBenchAdmission.wprp,ADMISSION-DIAGNOSTICS.md $stage
-    $stagePath = (Resolve-Path $stage).Path
-    Get-ChildItem $stage -File -Recurse | Get-FileHash -Algorithm SHA256 | ForEach-Object {
-        "$($_.Hash.ToLower())  $([IO.Path]::GetRelativePath($stagePath, $_.Path))"
-    } | Set-Content (Join-Path $stage 'SHA256SUMS.txt')
-} finally { Pop-Location }
+
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+    $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'The MSVC x64 build tools are required to build the portable launcher.' }
+    Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
+    Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
+    & cl.exe /nologo /W4 /WX /MT /O2 /utf-8 "/Fo$publishRoot/launcher.obj" "/Fe$stage/DriveBench.exe" tools/windows/Launcher.c /link /SUBSYSTEM:WINDOWS /Brepro user32.lib
+    if ($LASTEXITCODE -ne 0) { throw 'Portable launcher build failed.' }
+
+    Copy-Item tools/windows/README.txt $stage
+    Copy-Item WIFI-GETTING-STARTED.md,WIFI_PROTOCOL.md,ADMISSION-DIAGNOSTICS.md (Join-Path $stage 'docs')
+    Copy-Item tools/latency/README.md (Join-Path $stage 'docs/LATENCY-CAPTURE.md')
+    Copy-Item tools/latency/Record-DriveBench.cmd,tools/latency/report.py,tools/admission/DriveBenchAdmission.wprp (Join-Path $stage 'tools')
+    Copy-Item LICENSE,VIGEMCLIENT-LICENSE.txt,QRCODER-LICENSE.txt,LICENSE.dotnet.txt,THIRD-PARTY-NOTICES.dotnet.txt,THIRD-PARTY-NOTICES.md (Join-Path $stage 'licenses')
+
+    $revision = git rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[a-f0-9]{40}$') { throw 'Source revision unavailable.' }
+    if ($env:GITHUB_SHA -and $revision -ne $env:GITHUB_SHA) { throw 'Source revision differs from the workflow commit.' }
+    $versions = @{}
+    foreach ($component in 'Receiver', 'Host', 'Capture') {
+        $name = "DriveBench.$component"
+        [xml]$project = Get-Content "src/$name/$name.csproj"
+        $declared = ($project.Project.PropertyGroup.Version | Where-Object { $_ }) -split '-'
+        $dll = Join-Path $app "$name.dll"
+        $actual = [Reflection.AssemblyName]::GetAssemblyName($dll).Version
+        $product = [Diagnostics.FileVersionInfo]::GetVersionInfo($dll).ProductVersion
+        if ($actual.ToString() -ne "$($declared[0]).0" -or $product -notlike "*+$revision" -or
+            !(Test-Path -LiteralPath (Join-Path $app "$name.exe"))) {
+            throw "The packaged $component does not match the declared version and source revision."
+        }
+        $versions[$component] = $actual.ToString(3)
+    }
+    $revision | Set-Content -Encoding ascii (Join-Path $stage 'docs/SOURCE_COMMIT.txt')
+    Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object {
+        $path = [IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\', '/')
+        "$((Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant())  $path"
+    } | Set-Content -Encoding utf8NoBOM (Join-Path $stage 'docs/SHA256SUMS.txt')
+
+    $name = "DriveBench-Windows-Receiver-$($versions.Receiver)-Host-$($versions.Host)-x64.zip"
+    $zip = [IO.Compression.ZipFile]::Open((Join-Path $releaseRoot $name), [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object {
+            $path = [IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\', '/')
+            $entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $path,
+                [IO.Compression.CompressionLevel]::Optimal)
+            $entry.LastWriteTime = [DateTimeOffset]'2000-01-01T00:00:00Z'
+        }
+    } finally { $zip.Dispose() }
+    $revision | Set-Content -Encoding ascii (Join-Path $releaseRoot 'WINDOWS_SOURCE_COMMIT.txt')
+} finally {
+    if (Test-Path -LiteralPath $publishRoot) { Remove-Item -LiteralPath $publishRoot -Recurse -Force }
+    Pop-Location
+}

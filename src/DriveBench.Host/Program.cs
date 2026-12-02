@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using DriveBench.Core;
 using DriveBench.Host;
+using Nefarius.ViGEm.Client.Exceptions;
 
 if (args.Length is not (2 or 3) || (args.Length == 3 && args[2] != "game-start-v2") || !args[0].StartsWith("DriveBench-", StringComparison.Ordinal) ||
     args[0].Length > 80 || args[1] is not ("dry-run" or "vigem")) return 2;
@@ -116,5 +117,7 @@ try
     }
     Log("Neutral submitted; closing device"); return 0;
 }
+catch (VigemBusNotFoundException ex) { Log(ex.ToString()); Console.Error.WriteLine("ViGEmBus driver not found."); return 4; }
+catch (VigemBusVersionMismatchException ex) { Log(ex.ToString()); Console.Error.WriteLine("Installed ViGEmBus driver is incompatible."); return 5; }
 catch (ControllerInitializationException ex) { Log(ex.ToString()); Console.Error.WriteLine(ex.Message); return 3; }
 catch (Exception ex) { Log(ex.ToString()); Console.Error.WriteLine(ex.Message); return 1; }

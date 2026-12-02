@@ -139,8 +139,6 @@ jobs:
   windows:
     if: startsWith(github.ref, 'refs/tags/android-v') && (github.event_name == 'push' || inputs.publish)
     uses: ./.github/workflows/build-windows.yml
-    with:
-      release_bundle: true
 
   publish:
     needs: [sign, windows]

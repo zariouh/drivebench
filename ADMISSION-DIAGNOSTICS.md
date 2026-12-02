@@ -1,6 +1,6 @@
 # DriveBench admission diagnostics
 
-The Windows x64 Receiver has an opt-in recorder for admission stalls. Use the matching Android and Windows builds from the same release. The `Record-DriveBench.cmd` launcher in the bundle enables admission recording alongside the matching latency traces.
+The Windows x64 Receiver has an opt-in recorder for admission stalls. Use the matching Android and Windows builds from the same release. The `tools/Record-DriveBench.cmd` launcher in the bundle enables admission recording alongside the matching latency traces.
 
 ## Capture during ordinary driving
 
@@ -9,7 +9,7 @@ The Windows x64 Receiver has an opt-in recorder for admission stalls. Use the ma
 
    ```powershell
    $env:DRIVEBENCH_ADMISSION_TRACE = '1'
-   Start-Process .\DriveBench.Receiver.exe
+   Start-Process .\DriveBench.exe
    Remove-Item Env:DRIVEBENCH_ADMISSION_TRACE
    ```
 
@@ -22,7 +22,7 @@ The Windows x64 Receiver has an opt-in recorder for admission stalls. Use the ma
 Use this when you need OS-level attribution, or when the original stall is reproducible in a short drive. Use a separate **administrator PowerShell** window in the extracted preview folder. Start shortly before driving. The profile requests a circular memory trace (about 28 MiB of configured buffers before WPR adjustments), with context switches, ReadyThread, process/thread and module identity, hard faults, selected stacks, CLR GC and contention. The trace is system-wide and the oldest intervals may be overwritten. Stacks and ETW may add overhead, so compare ordinary in-app captures separately.
 
 ```powershell
-wpr -start ".\DriveBenchAdmission.wprp!DriveBenchAdmission"
+wpr -start ".\tools\DriveBenchAdmission.wprp!DriveBenchAdmission"
 ```
 
 When the capture status appears or you observe a stall, safely end the driving session and use **Export Diagnostics** while WPR is still running. Stop WPR immediately after the export.

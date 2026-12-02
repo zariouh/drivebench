@@ -1,18 +1,8 @@
 @echo off
 setlocal
-rem Launch this from the extracted Windows bundle as your normal Windows user.
-for /f "delims=" %%D in ('powershell.exe -NoProfile -Command "[Environment]::GetFolderPath('DesktopDirectory')"') do set "DB_DESKTOP=%%D"
-if not defined DB_DESKTOP (
-    echo Could not locate the Windows Desktop.
-    pause
-    exit /b 1
-)
-set "DRIVEBENCH_LATENCY_TRACE_DIR=%DB_DESKTOP%\DriveBench-latency-%RANDOM%-%RANDOM%"
-set "DRIVEBENCH_ADMISSION_TRACE=1"
-mkdir "%DRIVEBENCH_LATENCY_TRACE_DIR%" || exit /b 1
-echo Windows application traces will be saved here:
-echo "%DRIVEBENCH_LATENCY_TRACE_DIR%"
-start "" "%~dp0DriveBench.Receiver.exe"
-start "" "%~dp0DriveBench.Capture.exe"
-echo Follow the capture window after pairing. See LATENCY-CAPTURE.md.
+rem Run this from the tools folder of an extracted portable bundle.
+set "DRIVEBENCH_TOOL_DIR=%~dp0"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$ErrorActionPreference='Stop'; $root=Split-Path ($env:DRIVEBENCH_TOOL_DIR.TrimEnd([char]92)) -Parent; $launcher=Join-Path $root 'DriveBench.exe'; $capture=Join-Path $root 'app\DriveBench.Capture.exe'; if (!(Test-Path -LiteralPath $launcher) -or !(Test-Path -LiteralPath $capture)) { throw 'Extract the complete DriveBench ZIP first.' }; $env:DRIVEBENCH_LATENCY_TRACE_DIR=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) ('DriveBench-latency-' + [guid]::NewGuid().ToString('N').Substring(0,8)); $env:DRIVEBENCH_ADMISSION_TRACE='1'; New-Item -ItemType Directory -Path $env:DRIVEBENCH_LATENCY_TRACE_DIR | Out-Null; Write-Host ('Windows application traces: ' + $env:DRIVEBENCH_LATENCY_TRACE_DIR); Start-Process -FilePath $launcher -WorkingDirectory $root; Start-Process -FilePath $capture -WorkingDirectory (Split-Path $capture -Parent) -Verb RunAs"
+if errorlevel 1 echo Could not start the complete recording setup.
+echo Follow the capture window after pairing. See docs\LATENCY-CAPTURE.md.
 pause

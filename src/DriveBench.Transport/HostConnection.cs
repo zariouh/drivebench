@@ -37,6 +37,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private ulong _sequence, _netSequence, _applied, _diagnosticSession;
     private string? _pipeName;
     private int? _processId;
+    internal int? ProcessId => _processId;
     private HostProgressTrace? _progressTrace;
     private int _flightFrozen;
     private string _hostBuild = "unknown";
@@ -286,7 +287,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
-        { if (!_stop.IsCancellationRequested) Fail("Output connection ended"); }
+        { await FailOutputPipe("Output connection ended"); }
     }
     private async Task ReadStatus()
     {
@@ -307,7 +308,25 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException or ObjectDisposedException)
-        { if (!_stop.IsCancellationRequested) Fail("Output Host disconnected. Check host.log for startup or device errors."); }
+        { await FailOutputPipe("Output Host disconnected. Check host.log for startup or device errors."); }
+    }
+
+    private async Task FailOutputPipe(string reason)
+    {
+        if (_stop.IsCancellationRequested) return;
+        bool starting;
+        lock (_gate) starting = _status.CompletedTicks == 0;
+        if (starting && _host is { } host)
+        {
+            // A startup failure can close the pipe shortly before the process posts its exit code.
+            using var exit = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            exit.CancelAfter(TimeSpan.FromMilliseconds(250));
+            try { await host.WaitForExitAsync(exit.Token); }
+            catch (OperationCanceledException) { }
+            if (_stop.IsCancellationRequested) return;
+            if (host.HasExited) reason = HostExitReason(host.ExitCode);
+        }
+        Fail(reason);
     }
     internal void ObserveStatus(HostStatus status, long received)
     {
@@ -346,6 +365,14 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         if (expired || lostNeutralAcknowledgment) Wake();
         if (expired) SourceLeaseExpired?.Invoke(expiredDeadline);
     }
+    private static string HostExitReason(int code) => code switch
+    {
+        3 => "Could not verify neutral controller output. Check host.log.",
+        4 => "ViGEmBus driver was not found. See docs/WIFI-GETTING-STARTED.md in the extracted DriveBench folder.",
+        5 => "Installed ViGEmBus driver is incompatible. See docs/WIFI-GETTING-STARTED.md.",
+        _ => "Output host exited. Check host.log."
+    };
+
     private async Task Supervise()
     {
         long start = Stopwatch.GetTimestamp(), lastCheck = start;
@@ -355,7 +382,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             while (await timer.WaitForNextTickAsync(_stop.Token))
             {
                 long now = Stopwatch.GetTimestamp();
-                if (_host is { HasExited: true }) { Fail(_host.ExitCode == 3 ? "Could not verify neutral controller output. Check host.log." : "Output host exited. Check host.log."); return; }
+                if (_host is { HasExited: true }) { Fail(HostExitReason(_host.ExitCode)); return; }
                 if (CheckWatchdog(now, start, lastCheck)) return;
                 lastCheck = now;
             }

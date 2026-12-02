@@ -1,3 +1,9 @@
+# DriveBench 0.3.59 USB compatibility and portable Windows ZIP
+
+The first physical IPv4 USB attempt selected rndis0 and failed before TCP connect because the phone returned ENOPROTOOPT from SO_BINDTOIFINDEX. Receiver 0.3.35 and Android 0.3.59 default to scoped IPv6 link-local when the USB adapter has that address. IPv4 still requires a matching public USB Network or supported kernel pinning. See the [USB setup and prerequisites](WIFI-GETTING-STARTED.md#connect-by-usb).
+
+The portable Windows ZIP has a native launcher and a short readme at the root. The Receiver, Host 0.3.27, Capture 0.1.5 and their shared self-contained runtime reside in app/. ViGEmBus remains a Windows system driver. CI verifies the final extracted ZIP, shared runtime, executable paths, Host startup/retirement and missing-driver handling when the runner has no driver. Application data remains in the same Windows profile. Diagnose from tools/Record-DriveBench.cmd.
+
 # DriveBench 0.3.58 direct USB tethering
 
 Android 0.3.58 and Receiver 0.3.34 support a mode-selected USB tethering link using the same pinned TLS, UDP, safety, Host output, and capture pipeline. Android pins both sockets to a single tethering interface before dialing. Windows binds to a USB-enumerated network adapter and restricts UDP to it. The TLS handshake verifies that the peers selected the same transport. Keep physical compatibility and the wired performance comparison separate from automated coverage. See the [USB setup](WIFI-GETTING-STARTED.md#connect-by-usb) and [wired baseline](tools/latency/README.md#establish-a-wired-baseline).
