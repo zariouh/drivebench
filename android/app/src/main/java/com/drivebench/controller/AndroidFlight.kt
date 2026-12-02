@@ -65,7 +65,7 @@ internal object AndroidFlight {
         }
         worker.scheduleWithFixedDelay({ checkpoint() }, 2, 2, TimeUnit.SECONDS)
     }
-    private fun save(path: File, limit: Int, includeHistory: Boolean = false) {
+    private fun save(path: File, limit: Int, includeHistory: Boolean = false, connection: ConnectionExport? = null) {
         path.parentFile?.mkdirs()
         val temporary = File(path.parentFile, path.name + ".tmp")
         try {
@@ -73,12 +73,10 @@ internal object AndroidFlight {
                 if (BuildConfig.FLIGHT_RECORDER) {
                     archive.write(it, limit, File(history, "previous.zip").takeIf { includeHistory },
                         File(history, "incident.zip").takeIf { includeHistory },
-                        extra = if (BuildConfig.HUD_RECORDER && includeHistory) ::writeHud else null)
-                } else ZipOutputStream(it).use { zip ->
-                    zip.putNextEntry(ZipEntry("manifest.json"))
-                    zip.write("""{"schema":1,"component":"android-hud","build":"${BuildConfig.VERSION_NAME}"${sourceRevisionField(BuildConfig.SOURCE_REVISION)},"clock":"android-elapsed-realtime-us","anchor_us":$anchorUs,"anchor_utc":"$anchorUtc"}""".toByteArray(Charsets.UTF_8))
-                    zip.closeEntry()
-                    writeHud(zip)
+                        connection = connection, extra = if (BuildConfig.HUD_RECORDER && includeHistory) ::writeHud else null)
+                } else {
+                    val manifest = """{"schema":1,"component":"android-hud","build":"${BuildConfig.VERSION_NAME}"${sourceRevisionField(BuildConfig.SOURCE_REVISION)},"clock":"android-elapsed-realtime-us","anchor_us":$anchorUs,"anchor_utc":"$anchorUtc"}"""
+                    writeHudArchive(it, manifest, connection, ::writeHud)
                 }
             }
             if (!temporary.renameTo(path)) throw java.io.IOException("Could not commit diagnostics ZIP")
@@ -105,13 +103,16 @@ internal object AndroidFlight {
                 finally { pauseSavePending.set(false) }
             }
     }
-    fun share(activity: Activity) {
+    internal fun saveExport(path: File, connection: ConnectionExport) =
+        save(path, if (BuildConfig.FLIGHT_RECORDER) recorder.events.capacity else 0, includeHistory = true, connection = connection)
+
+    fun share(activity: Activity, connection: ConnectionExport) {
         if (!exporting.compareAndSet(false, true)) return
         val cache = activity.cacheDir
         worker.execute {
             val path = File(cache, "flight-exports/DriveBench-Android-${exportSlot++ and 1}.zip")
             val uri = try {
-                save(path, if (BuildConfig.FLIGHT_RECORDER) recorder.events.capacity else 0, includeHistory = true)
+                saveExport(path, connection)
                 FileProvider.getUriForFile(activity, activity.packageName + ".diagnostics", path)
             } catch (_: Exception) { null }
             activity.runOnUiThread {

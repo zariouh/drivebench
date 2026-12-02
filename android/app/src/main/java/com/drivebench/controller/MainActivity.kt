@@ -602,10 +602,10 @@ class MainActivity : Activity() {
             val dialog = AlertDialog.Builder(this).setTitle(title).setMessage(report)
                 .setPositiveButton(R.string.control_center_copy) { _, _ -> copyReport() }
             if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER)
-                dialog.setNeutralButton("Export Diagnostics") { _, _ -> AndroidFlight.share(this) }
+                dialog.setNeutralButton("Export Diagnostics") { _, _ -> AndroidFlight.share(this, link.connectionExport()) }
             dialog.setNegativeButton("Close", null).show()
         } else {
-            val export: (() -> Unit)? = if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER) ({ AndroidFlight.share(this) }) else null
+            val export: (() -> Unit)? = if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER) ({ AndroidFlight.share(this, link.connectionExport()) }) else null
             panel.showReport(getString(title), report, ::copyReport, export)
         }
     }
@@ -613,7 +613,7 @@ class MainActivity : Activity() {
 
     internal fun pair(text: String) {
         try {
-            val info = PairInfo.parse(text)
+            val info = link.parseInvitation(text)
             beginConnection { connect(info) }
         }
         catch (_: Exception) {

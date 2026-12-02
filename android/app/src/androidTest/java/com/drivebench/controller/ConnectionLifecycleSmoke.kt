@@ -37,8 +37,32 @@ class ConnectionLifecycleSmoke : Instrumentation() {
         var cockpit = startActivitySync(intent) as MainActivity
         val link = PhoneConnection.link(targetContext)
         check(!link.connectionActive) { "Start with DriveBench disconnected" }
+        // A deliberate invalid paste exercises the Activity -> PhoneLink -> real shared ZIP path before TLS exists.
+        runOnMainSync { cockpit.pair("private-invalid-invitation") }
+        val export = java.io.File.createTempFile("pairing-check", ".zip", targetContext.cacheDir)
+        try {
+            AndroidFlight.saveExport(export, link.connectionExport())
+            java.util.zip.ZipFile(export).use { zip ->
+                val report = zip.getInputStream(checkNotNull(zip.getEntry("connection.txt"))).bufferedReader().use { it.readText() }
+                check("stage=INVITATION" in report && "private-invalid-invitation" !in report)
+            }
+        } finally { export.delete() }
+        // A mismatched test pin fails before the phone sends the real invitation token.
+        val pin = PairInfo.parse(pairing).pin
+        val wrongPin = (if (pin.first() == '0') "1" else "0") + pin.drop(1)
+        val untrusted = pairing.replace(Regex("(?i)(?<=pin=)[0-9a-f]{64}"), wrongPin)
+        check(untrusted != pairing)
+        runOnMainSync { cockpit.pair(untrusted) }
+        await("Failed TLS pairing retires its service and preserves its failure") {
+            !link.connectionActive && !serviceRunning() &&
+                link.connectionExport().lastPairingFailure?.step == ConnectionStep.TLS_HANDSHAKE
+        }
+        val failedTls = checkNotNull(link.connectionExport().lastPairingFailure)
+        check(failedTls.exceptionTypes.isNotEmpty())
+
         runOnMainSync { cockpit.pair(pairing) }
         await("Automatic first-pairing activation") { link.view.phase == DrivePhase.DRIVING && serviceRunning() }
+        check(link.connectionExport().lastPairingFailure == failedTls)
         val session = link.diagnosticSession
         val hadFrameworkLock = link.connectionReport().lineSequence().lastOrNull { "held=" in it }?.endsWith("held=true") == true
 

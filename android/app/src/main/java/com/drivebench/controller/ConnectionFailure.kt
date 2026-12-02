@@ -6,7 +6,7 @@ enum class ConnectionStep(val label: String) {
     PAIR_SEND("Pairing request"), PC_APPROVAL("PC approval"), SESSION_SETUP("Session setup"),
     UDP_BIND("Input socket binding"), INPUT_CHANNEL("Input channel"), CONTROL_READ("PC control reply"),
     CONTROL_WRITE("Phone control reply"), UDP_SEND("Input send"), UDP_FEEDBACK("Input feedback"),
-    CONNECTION_SERVICE("Background connection service")
+    CONNECTION_SERVICE("Background connection service"), INVITATION("Pairing invitation")
 }
 
 /** Only explicit stage labels and scrubbed exception text enter this report. Never log packets/QRs. */
@@ -20,9 +20,7 @@ class ConnectionTrace {
         events.addLast(scrub(text).take(220))
     }
     fun fail(step: ConnectionStep,error: Throwable): String = synchronized(gate) {
-        val causes=mutableListOf<Throwable>();var next: Throwable?=error
-        while(next!=null && causes.size<6 && causes.none { it===next }) { causes+=next;next=next.cause }
-        val deepest=causes.last()
+        val deepest = error.connectionCauses().last()
         val detail=scrub(deepest.message ?: "No error text supplied")
         failure="${step.name}: ${deepest.javaClass.simpleName}: $detail".take(220)
         if(events.size>=24) events.removeFirst()
@@ -51,5 +49,30 @@ class ConnectionTrace {
             .replace(Regex("drivebench://[^\\s]+",RegexOption.IGNORE_CASE),"[pairing text removed]")
             .replace(Regex("[A-Za-z0-9_+/=-]{40,}"),"[credential removed]")
             .replace(Regex("[\\r\\n\\t]+")," ")
+    }
+}
+
+private fun Throwable.connectionCauses(): List<Throwable> {
+    val causes = mutableListOf<Throwable>()
+    var next: Throwable? = this
+    while (next != null && causes.size < 6 && causes.none { it === next }) {
+        causes.add(next)
+        next = next.cause
+    }
+    return causes
+}
+
+/** Shareable failure evidence uses local stage and type names. Exception messages can contain a QR or key. */
+internal enum class PairingOutcome { FAILED, WIFI_UNAVAILABLE, INCOMPATIBLE, NETWORK_LOST }
+
+internal data class PairingFailure(val elapsedUs: Long, val step: ConnectionStep, val outcome: PairingOutcome,
+                                  val exceptionTypes: List<String>, val socketCode: String?) {
+    companion object {
+        private val socketCodes = Regex("""\b(ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EACCES|EPERM|EADDRNOTAVAIL)\b""")
+        fun capture(at: Long, step: ConnectionStep, outcome: PairingOutcome, error: Throwable? = null): PairingFailure {
+            val causes = error?.connectionCauses().orEmpty()
+            val code = causes.asReversed().firstNotNullOfOrNull { socketCodes.find(it.message.orEmpty())?.value }
+            return PairingFailure(at, step, outcome, causes.map { it.javaClass.simpleName.take(96) }, code)
+        }
     }
 }

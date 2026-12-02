@@ -22,6 +22,10 @@ On Android 10 and later, DriveBench requests `WIFI_MODE_FULL_LOW_LATENCY` before
 
 The optional `-PdrivebenchWifiLowLatency=false` Gradle flag remains available for local development comparisons. Normal CI and release delivery explicitly build the latency-enabled configuration.
 
+## Exporting an unsuccessful connection attempt
+
+Open **Connect → Connection details → Export Diagnostics** after the attempt. The ZIP's `connection.txt` keeps the most recent unsuccessful pairing or reconnect in this Android process, including its elapsed-realtime timestamp, stage, outcome, exception types and a recognized socket error code when available. A later successful connection preserves that record. The entry also includes recent framework Wi-Fi lock transitions. No invitation text, address, credential or raw exception message is included in this entry. Export before closing the process.
+
 ## Recording a control interruption
 
 The normal APK has an opt-in latency capture in **Control Center → Advanced & Diagnostics**. Pair it with a recording from the matching Windows bundle to correlate input timing, feedback, and the on-screen feedback warning. Follow the [full-session capture procedure](../tools/latency/README.md).

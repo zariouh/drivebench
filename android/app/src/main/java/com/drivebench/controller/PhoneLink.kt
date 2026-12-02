@@ -58,7 +58,23 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         ui = null
     }
 
+    // One process-local failure survives teardown and a subsequent successful connection.
+    private var lastPairingFailure: PairingFailure? = null
+    internal fun connectionExport() = synchronized(connectionGate) {
+        ConnectionExport(lastPairingFailure, wifi.report())
+    }
+    internal fun parseInvitation(text: String): PairInfo = try {
+        PairInfo.parse(text)
+    } catch (error: Exception) {
+        synchronized(connectionGate) {
+            if (!connectionActive)
+                lastPairingFailure = PairingFailure.capture(now(), ConnectionStep.INVITATION, PairingOutcome.FAILED, error)
+        }
+        throw error
+    }
+
     internal fun connectionServiceFailed(error: RuntimeException) = synchronized(connectionGate) {
+        lastPairingFailure = PairingFailure.capture(now(), ConnectionStep.CONNECTION_SERVICE, PairingOutcome.FAILED, error)
         connectionView = LinkView(stage = LinkStage.FAILED,
             reason = trace.fail(ConnectionStep.CONNECTION_SERVICE, error))
     }
@@ -129,7 +145,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             current?.takeIf { it.network == network }?.let {
                 flight?.add(FlightKind.WIFI, now(), it.id, it.state.view.epoch,
                     reason=FlightReason.END, incident=true)
-                end(it,"Wi-Fi changed · Reconnect")
+                end(it,"Wi-Fi changed · Reconnect", outcome = PairingOutcome.NETWORK_LOST)
             }
         }
     }
@@ -179,10 +195,15 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 }
             } catch (error: RuntimeException) {
                 unregisterWifiCallback()
-                connectionView=LinkView(reason=attemptTrace.fail(ConnectionStep.WIFI_SELECTION,error),stage=LinkStage.FAILED)
+                recordWifiSelectionFailure(attemptTrace, error)
             }
         }
     }
+    private fun recordWifiSelectionFailure(attemptTrace: ConnectionTrace, error: Exception) {
+        lastPairingFailure = PairingFailure.capture(now(), ConnectionStep.WIFI_SELECTION, PairingOutcome.FAILED, error)
+        connectionView = LinkView(reason = attemptTrace.fail(ConnectionStep.WIFI_SELECTION, error), stage = LinkStage.FAILED)
+    }
+
     private fun connectOnWorker(info: PairInfo, attemptTrace: ConnectionTrace, token: ConnectionAttempt.Token) {
         try {
             val activeCapabilities=runCatching { connectivity.activeNetwork?.let { connectivity.getNetworkCapabilities(it) } }.getOrNull()
@@ -198,6 +219,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 if(!attempt.isCurrent(token)) return
                 val selected = network
                 if(selected==null) {
+                    lastPairingFailure = PairingFailure.capture(now(), ConnectionStep.WIFI_SELECTION, PairingOutcome.WIFI_UNAVAILABLE)
                     connectionView=LinkView(reason="Android has not made a Wi-Fi connection available to this app yet. Tap Connect to retry.",stage=LinkStage.FAILED)
                     attempt.end("pairing timed out waiting for Wi-Fi", token)
                     return
@@ -214,7 +236,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         } catch (error: Exception) {
             synchronized(connectionGate) {
                 if (attempt.isCurrent(token)) {
-                    connectionView=LinkView(reason=attemptTrace.fail(ConnectionStep.WIFI_SELECTION,error),stage=LinkStage.FAILED)
+                    recordWifiSelectionFailure(attemptTrace, error)
                     attempt.end("pairing failed", token)
                 }
             }
@@ -318,7 +340,12 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         unregisterWifiCallback()
         wifi.retryCleanup()
     }
-    private fun end(s: Session, reason: String, stage: LinkStage = LinkStage.FAILED, timedOut: Boolean = false) {
+    private fun end(s: Session, reason: String, stage: LinkStage = LinkStage.FAILED, timedOut: Boolean = false,
+                    error: Exception? = null, outcome: PairingOutcome = PairingOutcome.FAILED) {
+        if (stage == LinkStage.FAILED) synchronized(connectionGate) {
+            if (current === s && s.alive && !s.state.view.connected)
+                lastPairingFailure = PairingFailure.capture(now(), s.step, outcome, error)
+        }
         flight?.add(FlightKind.SESSION, now(), s.id, s.state.view.epoch, a=s.step.ordinal.toLong(),
             reason=FlightReason.END, incident=stage==LinkStage.FAILED)
         val scope = if (s.state.view.connected) "connection" else "pairing"
@@ -390,7 +417,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             step(s,ConnectionStep.PC_APPROVAL)
             var welcome=read(input)
             if (welcome.optString("type") == "error" && welcome.optString("code") == "incompatible") {
-                end(s, "Update Android and the Windows Receiver from the same DriveBench release")
+                end(s, "Update Android and the Windows Receiver from the same DriveBench release", outcome = PairingOutcome.INCOMPATIBLE)
                 return
             }
             if (persistent && s.info.resume) {
@@ -410,7 +437,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 welcome.optLong("sourceHoldUs") != SessionCoordinator.SOURCE_HOLD_US ||
                 welcome.optLong("recoveryWindowUs") != SessionCoordinator.RECOVERY_WINDOW_US ||
                 welcome.optString("recoveryPolicy") != SessionCoordinator.RECOVERY_POLICY) {
-                end(s, "Update Android and the Windows Receiver from the same DriveBench release")
+                end(s, "Update Android and the Windows Receiver from the same DriveBench release", outcome = PairingOutcome.INCOMPATIBLE)
                 return
             }
             s.trace.event(if (s.buttonProtocol) "Xbox Start/Menu negotiated (input v4)" else "Xbox Start/Menu unavailable (input v1)")
@@ -491,7 +518,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 flight?.add(FlightKind.CONTROL, now(), s.id, s.state.view.epoch, a=s.step.ordinal.toLong(),
                     reason=failureReason(error), incident=true)
                 s.trace.fail(s.step,error)
-                end(s,s.trace.guidance(s.step), timedOut = error is SocketTimeoutException)
+                end(s,s.trace.guidance(s.step), timedOut = error is SocketTimeoutException, error = error)
             }
         } finally {
             finishSession(s, s.trace.guidance(s.step), LinkStage.FAILED, "connection teardown")

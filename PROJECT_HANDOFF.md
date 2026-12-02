@@ -1,3 +1,7 @@
+# DriveBench 0.3.57 pairing diagnostics and PC hotspot investigation
+
+Android Preview 0.3.57 (60) adds the last failed pairing stage, exception types and Wi-Fi request history to explicit diagnostic ZIPs, even before a traffic session exists. The standard release includes Receiver 0.3.33, Host 0.3.26 and Capture 0.1.5. The matched physical replay found Wi-Fi retries on all 81 long arrivals in the PC hotspot disturbance and a separate Host completion gap with fresh frames available. The evidence and two targeted follow-ups are in the [latency guide](tools/latency/README.md#pc-hosted-hotspot-replay).
+
 # DriveBench 0.3.56 full-path investigation
 
 Android Preview 0.3.56 (59), Receiver 0.3.33, Host 0.3.26 and Capture 0.1.5. Before exposing the real Host as ready, its exclusive owner requires an XInput observation matching the entire neutral report. The one-time ViGEm workaround requires two identical reads of the known enumeration signature from the assigned slot. It submits that same already-visible state and immediately submits neutral to change the driver cache. Startup fails if a neutral read cannot be obtained within the startup budget. Ongoing report observation, output deadlines and watchdogs retain their existing policies. The installed driver file version, slot and result are recorded in the Host startup log.

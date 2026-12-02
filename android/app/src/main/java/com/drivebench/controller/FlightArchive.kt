@@ -10,7 +10,7 @@ internal class FlightArchive(private val flight: FlightRecorder, private val bui
     private val sdk: Int, private val pid: Int, private val sourceRevision: String = "") {
 
     fun write(destination: OutputStream, limit: Int, previous: File? = null, incident: File? = null,
-              extra: ((ZipOutputStream) -> Unit)? = null) {
+              connection: ConnectionExport? = null, extra: ((ZipOutputStream) -> Unit)? = null) {
         val events = flight.events.snapshot(limit)
         val incidents = flight.incidents.snapshot(256)
         ZipOutputStream(destination).use { zip ->
@@ -34,6 +34,7 @@ internal class FlightArchive(private val flight: FlightRecorder, private val bui
             attach(zip, "previous-run.zip", previous)
             attach(zip, "recent-incident.zip", incident)
             extra?.invoke(zip)
+            connection?.write(zip)
         }
     }
     private fun text(zip: ZipOutputStream, name: String, value: String) {
@@ -79,3 +80,34 @@ internal class FlightArchive(private val flight: FlightRecorder, private val bui
 
 internal fun sourceRevisionField(revision: String): String =
     if (revision.matches(Regex("[0-9a-f]{40}"))) ""","source_revision":"$revision"""" else ""
+
+internal fun writeHudArchive(destination: OutputStream, manifest: String, connection: ConnectionExport?,
+                             writeHud: (ZipOutputStream) -> Unit) {
+    ZipOutputStream(destination).use { zip ->
+        zip.putNextEntry(ZipEntry("manifest.json"))
+        zip.write(manifest.toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+        writeHud(zip)
+        connection?.write(zip)
+    }
+}
+
+/** Snapshot taken when the user requests a ZIP, independent of whether a traffic session exists. */
+internal data class ConnectionExport(val lastPairingFailure: PairingFailure?, val wifiRequest: String) {
+    fun write(zip: ZipOutputStream) {
+        val text = buildString {
+            appendLine("Most recent failed pairing or reconnect in this Android process")
+            if (lastPairingFailure == null) appendLine("None recorded")
+            else with(lastPairingFailure) {
+                appendLine("elapsed_us=$elapsedUs stage=${step.name} outcome=${outcome.name}")
+                if (exceptionTypes.isNotEmpty()) appendLine("exception_chain=${exceptionTypes.joinToString(" -> ")}")
+                if (socketCode != null) appendLine("socket_code=$socketCode")
+            }
+            appendLine()
+            appendLine(wifiRequest)
+        }
+        zip.putNextEntry(ZipEntry("connection.txt"))
+        zip.write(text.toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+    }
+}

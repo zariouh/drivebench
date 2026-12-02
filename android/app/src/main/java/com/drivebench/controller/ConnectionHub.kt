@@ -338,7 +338,10 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         val box=modal("Paste pairing code","Copy the invitation from Receiver’s current pairing window.");box.addView(field)
         box.addView(HubV2Style.button(context,"Connect securely",true){
             val value=field.text.toString()
-            try{PairInfo.parse(value)}catch(_:IllegalArgumentException){field.error="Enter a valid current DriveBench pairing invitation";return@button}
+            try { link.parseInvitation(value) } catch (_: Exception) {
+                field.error = "Enter a valid current DriveBench pairing invitation"
+                return@button
+            }
             closeOverlay();goBack();paste(value)
         })
     }
