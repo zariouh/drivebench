@@ -912,7 +912,10 @@ class MainActivity : Activity() {
                 exportButton.isEnabled = stoppedLatency != null && latency.active == null
             }
             captureButton = ControlCenterStyle.button(context, getString(R.string.latency_start), primary = true) {
-                if (latency.active == null) latency.start() else stoppedLatency = latency.stop()
+                if (latency.active == null) {
+                    stoppedLatency = null
+                    latency.start()
+                } else stoppedLatency = latency.stop()
                 refreshLatencyButtons()
             }
             refreshLatencyButtons()
