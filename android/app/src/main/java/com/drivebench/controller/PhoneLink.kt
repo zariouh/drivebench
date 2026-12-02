@@ -468,6 +468,12 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 s.step=ConnectionStep.CONTROL_READ
                 val ack=read(input); require(ack.getString("type")=="ack")
                 if (!s.alive || current !== s) break
+                if (ConnectionPolicy.receiverClosed(ack.getBoolean("terminal"), ack.getBoolean("armed"),
+                        ack.getBoolean("recovering"), ack.optString("closeCause"))) {
+                    s.trace.event("Receiver closed the authenticated session")
+                    end(s, "Receiver closed on PC. Open it and tap Connect.", LinkStage.RECEIVER_CLOSED)
+                    break
+                }
                 s.state.ack(ControlAck(ack.getBoolean("armed"),ack.getBoolean("ready"),ack.getBoolean("sync"),
                     ack.getLong("epoch"),ack.getLong("command"),ack.getString("reason"),ack.getBoolean("real"),ack.getBoolean("recovering"),ack.getLong("recoveries"), ack.getBoolean("terminal")),now())
                 val failure = s.state.terminalFailure()
@@ -577,7 +583,8 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 if (s.alive) {
                     flight?.add(FlightKind.INPUT_SEND_END, now(), s.id, s.state.view.epoch, sequence,
                         reason=failureReason(error), incident=true)
-                    end(s, s.trace.fail(ConnectionStep.UDP_SEND, error))
+                    s.trace.fail(ConnectionStep.UDP_SEND, error)
+                    end(s, s.trace.guidance(ConnectionStep.UDP_SEND))
                 }
             }
         }
@@ -629,7 +636,8 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                     if (s.alive) {
                         flight?.add(FlightKind.FEEDBACK_VALIDATED, now(), s.id, s.state.view.epoch,
                             reason=failureReason(error), incident=true)
-                        end(s,s.trace.fail(ConnectionStep.UDP_FEEDBACK,error))
+                        s.trace.fail(ConnectionStep.UDP_FEEDBACK, error)
+                        end(s, s.trace.guidance(ConnectionStep.UDP_FEEDBACK))
                     }
                     break
                 }

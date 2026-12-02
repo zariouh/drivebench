@@ -12,7 +12,7 @@ public sealed class LatencyTrace
     public const string DirectoryVariable = "DRIVEBENCH_LATENCY_TRACE_DIR";
     public static long NowUs => (long)(Stopwatch.GetTimestamp() * (1_000_000d / Stopwatch.Frequency));
 
-    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport }
+    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport, HostGap }
 
     public readonly record struct Sample(Stage Kind, ulong Session, ulong Sequence, string? Pipe,
         long A, long B = 0, long C = 0, long D = 0, long E = 0, long F = 0, long G = 0, int Flags = 0);

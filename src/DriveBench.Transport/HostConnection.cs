@@ -151,7 +151,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         long until = MonoClock.Us + 10_000_000;
         while (!Ready)
         {
-            lock (_gate) { if (_fault) throw new IOException("Output host could not start. Check host.log."); }
+            lock (_gate) { if (_fault) throw new IOException(_failureReason); }
             if (MonoClock.Us >= until) { Fail("Output host startup timed out"); throw new IOException("Output host startup timed out"); }
             await Task.Delay(10, token);
         }
@@ -307,7 +307,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException or ObjectDisposedException)
-        { if (!_stop.IsCancellationRequested) Fail("Output host disconnected; reopen receiver"); }
+        { if (!_stop.IsCancellationRequested) Fail("Output Host disconnected. Check host.log for startup or device errors."); }
     }
     internal void ObserveStatus(HostStatus status, long received)
     {
@@ -355,7 +355,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             while (await timer.WaitForNextTickAsync(_stop.Token))
             {
                 long now = Stopwatch.GetTimestamp();
-                if (_host is { HasExited: true }) { Fail("Output host exited; reopen receiver. Check host.log."); return; }
+                if (_host is { HasExited: true }) { Fail(_host.ExitCode == 3 ? "Could not verify neutral controller output. Check host.log." : "Output host exited. Check host.log."); return; }
                 if (CheckWatchdog(now, start, lastCheck)) return;
                 lastCheck = now;
             }

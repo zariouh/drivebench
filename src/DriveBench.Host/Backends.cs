@@ -27,7 +27,7 @@ internal sealed class VigemBackend : IBackend
     private readonly IXbox360Controller _pad;
     private int _playerIndex = -1;
     public bool Real => true;
-    public VigemBackend()
+    public VigemBackend(Action<string>? log = null)
     {
         _client = new ViGEmClient();
         try
@@ -36,10 +36,37 @@ internal sealed class VigemBackend : IBackend
             _pad.FeedbackReceived += OnControllerFeedback;
             _pad.AutoSubmitReport = false;
             _pad.Connect();
-            Submit(default);
+            try
+            {
+                Submit(default);
+                var last = ControllerStartup.Verify(() => Observe(default), MirrorEnumerationAxes,
+                    () => Submit(default), TimeSpan.FromSeconds(8), log);
+                if (last.Kind != VerificationKind.Match)
+                    throw new ControllerInitializationException($"Neutral verification failed: {last}");
+            }
+            catch
+            {
+                _pad.FeedbackReceived -= OnControllerFeedback;
+                try { Submit(default); }
+                finally { _pad.Disconnect(); }
+                throw;
+            }
         }
         catch { _client.Dispose(); throw; }
     }
+    private void MirrorEnumerationAxes(ControllerVerification observation)
+    {
+        if (observation.PlayerIndex != Volatile.Read(ref _playerIndex))
+            throw new ControllerInitializationException("Controller slot changed during initialization");
+        var state = observation.Observed!.Value;
+        _pad.ResetReport();
+        _pad.SetAxisValue(Xbox360Axis.LeftThumbX, state.LeftX);
+        _pad.SetAxisValue(Xbox360Axis.LeftThumbY, state.LeftY);
+        _pad.SetAxisValue(Xbox360Axis.RightThumbX, state.RightX);
+        _pad.SetAxisValue(Xbox360Axis.RightThumbY, state.RightY);
+        _pad.SubmitReport();
+    }
+
     public void Submit(PadReport report)
     {
         _pad.ResetReport();

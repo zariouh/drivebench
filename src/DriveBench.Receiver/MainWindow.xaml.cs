@@ -418,10 +418,10 @@ public partial class MainWindow : Window
         catch (Exception ex) { errors.Add($"{name}: {ex.Message}"); }
     }
 
-    private async Task StopNetworkAsync(List<string> errors)
+    private async Task StopNetworkAsync(List<string> errors, bool closingWindow = false)
     {
         if (_receiver is { } receiver)
-            await CleanupAsync(async () => { await receiver.DisposeAsync(); _receiver = null; }, "Receiver", errors);
+            await CleanupAsync(async () => { await (closingWindow ? receiver.CloseFromPcAsync() : receiver.DisposeAsync()); _receiver = null; }, "Receiver", errors);
         if (_wifiLatency is { } wifi)
             await CleanupAsync(async () => { await wifi.DisposeAsync(); _wifiLatency = null; }, "Wi-Fi request", errors);
         if (_discovery is { } discovery)
@@ -438,7 +438,7 @@ public partial class MainWindow : Window
         var receiver = _receiver;
         var wifi = _wifiLatency;
         // Start disarming and closing sockets before waiting for any Host replacement in flight.
-        var networkCleanup = StopNetworkAsync(errors);
+        var networkCleanup = StopNetworkAsync(errors, closingWindow: true);
         await _controllerGate.WaitAsync();
         try
         {

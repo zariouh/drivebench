@@ -35,6 +35,8 @@ class ConnectionTrace {
         ConnectionStep.WIFI_SELECTION, ConnectionStep.WIFI_BIND -> "Wi-Fi connection unavailable. Check both devices are on the same local network, then retry."
         ConnectionStep.TCP_CONNECT -> "PC could not be reached. Start Receiver, check the saved address, then retry or use QR pairing."
         ConnectionStep.TLS_HANDSHAKE -> "Secure PC verification failed. Check the Receiver identity; a changed identity requires a new QR."
+        ConnectionStep.CONTROL_READ, ConnectionStep.CONTROL_WRITE, ConnectionStep.UDP_SEND, ConnectionStep.UDP_FEEDBACK ->
+            "Disconnected from PC. Check Receiver and tap Connect."
         else -> "Connection interrupted. Retry from Connect. See Connection details for the recorded failure."
     }
     fun report(version: String): String = synchronized(gate) {

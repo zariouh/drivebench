@@ -11,6 +11,20 @@ class CockpitGuidanceTest {
     private val stopped = driving.copy(armed = false, phase = DrivePhase.PAUSED,
         releaseConfirmed = true, neutralConfirmed = true)
 
+    @Test fun receiverWindowCloseShowsReconnectGuidanceWithoutFault() {
+        val message = "Receiver closed on PC. Open it and tap Connect."
+        val closed = LinkView(stage = LinkStage.RECEIVER_CLOSED, reason = message)
+        assertTrue(ConnectionPolicy.receiverClosed(true, false, false, "receiverClosing"))
+        assertFalse(ConnectionPolicy.receiverClosed(true, false, false, null))
+        assertFalse(ConnectionPolicy.receiverClosed(false, false, false, "receiverClosing"))
+        assertFalse(ConnectionPolicy.receiverClosed(true, true, false, "receiverClosing"))
+        assertFalse(ConnectionPolicy.receiverClosed(true, false, true, "receiverClosing"))
+        assertTrue(closed.offlinePractice)
+        assertEquals(ConnectionPolicy.Badge.OFFLINE, ConnectionPolicy.present(closed, false).badge)
+        assertEquals(message, notice(closed)?.text)
+        assertFalse(notice(closed)!!.warning)
+    }
+
     @Test fun touchPracticeAndNormalDrivingLeaveTheHudEmpty() {
         assertNull(notice(offline))
         assertNull(notice(driving))

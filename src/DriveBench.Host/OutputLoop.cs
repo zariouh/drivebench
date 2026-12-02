@@ -111,6 +111,8 @@ internal sealed class OutputLoop : IDisposable
         progress?.MarkOutputThread();
         progress?.RecordOutput(FlightKind.HOST_STATE, Stopwatch.GetTimestamp(), flags: PreciseMovementWait ? 1 : 0);
         long movementAt = 0, probeAt = 0, timerWakeSignals = 0, lastIteration = 0;
+        long lastWaitStart = 0, lastWaitDue = 0, lastWaitReturn = 0;
+        int lastWake = -1;
         ulong lastTracedSequence = 0;
         ControllerVerification previousVerification = default;
         LeaseState? previousTracedState = null;
@@ -127,6 +129,7 @@ internal sealed class OutputLoop : IDisposable
             Submission? next;
             long selectedAt, due, pacedDue = 0, movementEligibleAt = 0;
             HostProgressTrace.WaitReason waitReason;
+            long gateEnter = trace.HasRoom ? Stopwatch.GetTimestamp() : 0;
             checkpoint?.Mark(HostWorkerPhase.SelectionGateEnter);
             lock (_gate)
             {
@@ -199,6 +202,13 @@ internal sealed class OutputLoop : IDisposable
                     a: (long)waitReason, b: waitMs * 1000L, c: ToUs(due), flags: precise ? 1 : 0);
                 checkpoint?.Mark(HostWorkerPhase.WaitEnter);
                 int wake = WaitHandle.WaitAny(precise ? preciseSignals! : signals, waitMs);
+                if (trace.HasRoom)
+                {
+                    lastWaitReturn = Stopwatch.GetTimestamp();
+                    lastWaitStart = waitStarted;
+                    lastWaitDue = due;
+                    lastWake = wake;
+                }
                 checkpoint?.Mark(HostWorkerPhase.WaitReturn);
                 if (wake == 2) timerWakeSignals++;
                 if (progress != null)
@@ -299,6 +309,12 @@ internal sealed class OutputLoop : IDisposable
                     a: ToUs(completed), b: previousCompletion == 0 ? 0 : ToUs(completed - previousCompletion),
                     flags: (int)output.State);
             }
+            if (capture && previousCompletion > 0 && ToUs(completed - previousCompletion) >= 50_000)
+                trace.Add(new(LatencyTrace.Stage.HostGap, 0, output.Sequence, pipeName,
+                    ToUs(previousCompletion), ToUs(completed), ToUs(lastWaitStart), ToUs(lastWaitDue),
+                    ToUs(lastWaitReturn), ToUs(gateEnter), ToUs(selectedAt), Flags: lastWake));
+            lastWaitStart = lastWaitDue = lastWaitReturn = 0;
+            lastWake = -1;
             if (traced)
             {
                 lastTracedSequence = output.Sequence;

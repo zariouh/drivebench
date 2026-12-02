@@ -201,6 +201,12 @@ def analyze(paths, target_hz=None):
                     reads[pipe, key[1]] = item
                 elif kind == "host" and stage == "HostSubmit":
                     submissions[pipe, key[1]] = item
+                elif kind == "host" and stage == "HostGap":
+                    report.elapsed("Host long completion interval", item.b, item.a)
+                    if item.c:
+                        report.elapsed("Host last wait within long interval", item.e, item.c)
+                        report.metrics["Host last wait overdue within long interval"].append(max(0, item.e - item.d))
+                    report.elapsed("Host final selection gate entry to sample within long interval", item.upper, item.lower)
                 elif kind == "host" and stage == "HostTransition":
                     report.coverage[f"Host submitted lease state {item.flags & 15} / Start {bool(item.flags & 16)}"] += 1
                 elif kind == "host" and stage == "HostSlowReport":

@@ -1,3 +1,11 @@
+# DriveBench 0.3.56 full-path investigation
+
+Android Preview 0.3.56 (59), Receiver 0.3.33, Host 0.3.26 and Capture 0.1.5. Before exposing the real Host as ready, its exclusive owner requires an XInput observation matching the entire neutral report. The one-time ViGEm workaround requires two identical reads of the known enumeration signature from the assigned slot. It submits that same already-visible state and immediately submits neutral to change the driver cache. Startup fails if a neutral read cannot be obtained within the startup budget. Ongoing report observation, output deadlines and watchdogs retain their existing policies. The installed driver file version, slot and result are recorded in the Host startup log.
+
+Closing the Receiver window immediately disarms the session and gives its existing authenticated TLS writer up to 350 ms to send a terminal acknowledgment with the optional `closeCause` value `receiverClosing`. Older controllers still understand the terminal acknowledgment. An unexpected transport failure has separate reconnect guidance. Android retires the service, Wi-Fi request and sockets through the existing connection owner and keeps the saved pairing.
+
+The December 2 recording separates a bidirectional delivery problem from a local Host completion pause. The replay and controlled follow-up are in the [latency guide](tools/latency/README.md#december-2-full-path-replay). Capture 0.1.5 starts its deadline independently of console input and requests Packet Monitor stop before exporting.
+
 # DriveBench 0.3.55 interruption investigation
 
 Android Preview 0.3.55 (58), Receiver 0.3.32 and Host 0.3.25. Receiver startup without a phone no longer follows the active-output interruption path. The Host reports pending player assignment, native verification failures, and actual mismatches separately. Matched Windows components carry verification in a versioned shared snapshot. The original 40-byte pipe status remains compatible and has less detail.

@@ -1,6 +1,6 @@
 package com.drivebench.controller
 
-enum class LinkStage { DISCONNECTED, FINDING_WIFI, CONNECTING, SECURING, APPROVAL, SYNCHRONIZING, READY, DRIVING, FAILED }
+enum class LinkStage { DISCONNECTED, FINDING_WIFI, CONNECTING, SECURING, APPROVAL, SYNCHRONIZING, READY, DRIVING, FAILED, RECEIVER_CLOSED }
 
 data class LinkView(val connected: Boolean = false, val armed: Boolean = false, val ready: Boolean = false,
     val sync: Boolean = false, val epoch: Long = 1, val armGeneration: Long = 0,
@@ -8,7 +8,7 @@ data class LinkView(val connected: Boolean = false, val armed: Boolean = false, 
     val stage: LinkStage = LinkStage.DISCONNECTED, val phase: DrivePhase = DrivePhase.PAUSED,
     val releaseConfirmed: Boolean = false, val neutralConfirmed: Boolean = false, val feedbackDelayed: Boolean = false) {
     val offlinePractice get() = !connected && phase == DrivePhase.PAUSED &&
-        (stage == LinkStage.DISCONNECTED || stage == LinkStage.FAILED)
+        (stage == LinkStage.DISCONNECTED || stage == LinkStage.FAILED || stage == LinkStage.RECEIVER_CLOSED)
 }
 
 internal data class CockpitConnection(val view: LinkView, val feedbackFresh: Boolean, val disconnecting: Boolean = false,
@@ -55,6 +55,9 @@ object ConnectionPolicy {
         CONNECTED, DRY_RUN, RECOVERING, FEEDBACK_DELAYED
     }
 
+    internal fun receiverClosed(terminal: Boolean, armed: Boolean, recovering: Boolean, cause: String?) =
+        terminal && !armed && !recovering && cause == "receiverClosing"
+
     fun canArm(view: LinkView, feedbackFresh: Boolean) = view.connected && !view.armed && view.ready && view.sync && feedbackFresh &&
         view.phase==DrivePhase.PAUSED && view.releaseConfirmed && view.neutralConfirmed
     private fun badge(view: LinkView, feedbackFresh: Boolean): Badge = when {
@@ -73,7 +76,7 @@ object ConnectionPolicy {
     data class Presentation(val badge: Badge, val message: String)
     fun present(view: LinkView, feedbackFresh: Boolean, disconnecting: Boolean = false): Presentation {
         val message = when {
-            view.stage == LinkStage.FAILED -> view.reason
+            view.stage == LinkStage.FAILED || view.stage == LinkStage.RECEIVER_CLOSED -> view.reason
             view.offlinePractice -> PRACTICE_NOTICE
             !view.connected -> view.reason
             disconnecting -> "Releasing controls · disconnecting"

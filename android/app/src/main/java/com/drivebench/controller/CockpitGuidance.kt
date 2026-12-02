@@ -38,6 +38,7 @@ internal class CockpitHud {
         if (!connection.offlinePractice) pairingErrorUntilMs = 0
 
         val persistent = when {
+            connection.stage == LinkStage.RECEIVER_CLOSED -> CockpitNotice(presentation.message)
             connection.stage == LinkStage.FAILED ->
                 CockpitNotice(presentation.message, warning = true)
             connection.phase == DrivePhase.RECOVERING ->

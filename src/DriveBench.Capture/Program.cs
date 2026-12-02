@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.IO.Compression;
 using System.Security.Principal;
 using DriveBench.Capture;
 
@@ -27,7 +26,7 @@ try
     Console.WriteLine("Records existing UDP port 49173 at network interfaces; sends no packets.");
     Console.WriteLine("No firewall, driver, controller lease or Wi-Fi setting changes.");
     Console.WriteLine("Press ENTER to verify the recorder. Keep the phone connected and wait before driving.");
-    Console.ReadLine();
+    await Task.Run(Console.ReadLine).WaitAsync(quit.Token);
     if(await CaptureSession.RecoverKnownLegacyFilter(runner))
         Console.WriteLine("Removed the verified leftover DriveBench recorder filter.");
     Console.WriteLine("RECORDER CHECK: observing existing UDP for five seconds. No packets are generated.");
@@ -38,9 +37,9 @@ try
     await capture.Start();
     Console.WriteLine("RECORDING. Drive normally for 8–10 minutes, including after an interruption. Press ENTER to finish early.");
     Console.WriteLine("Leave this window open. Capture stops automatically after ten minutes.");
-    await Task.WhenAny(Console.In.ReadLineAsync(), Task.Delay(TimeSpan.FromMinutes(10), quit.Token));
-    await capture.Finish();
+    await capture.RecordUntil(TimeSpan.FromMinutes(10), Console.ReadLine, quit.Token);
 }
+catch (OperationCanceledException) when (quit.IsCancellationRequested) { Console.WriteLine("Capture cancelled."); }
 catch (Exception ex) { exitCode = 1; Console.Error.WriteLine(ex.Message); File.WriteAllText(Path.Combine(folder, "capture-error.txt"), ex.ToString()); }
 finally
 {
@@ -54,12 +53,11 @@ finally
     File.WriteAllText(Path.Combine(folder, "capture-info.txt"), $"DriveBench Capture {version}\nFinished local time: {DateTimeOffset.Now:O}\nWindows: {Environment.OSVersion}\nFilter: UDP49173\nComponent: NICs; application processing and over-air timestamps are not measured\nPer-packet prefix:256bytes; circular file ceiling512MB per stage (disk limit, not RAM limit); recorder check5s, main requested duration<=10min\nTimestamped packet records: recorder-check={recorderCheck.PacketRecords}, main={capture.PacketRecords}\nRaw ETL retained for capture-loss/drop metadata; PCAPNG may duplicate a packet across virtual/physical NICs.\nCapture still owned/running: {running}\nCleanup: check={recorderCheck.CleanupNote ?? "none"}; main={capture.CleanupNote ?? "none"}\nResult: {exitCode}\n");
     if (!running)
     {
-        string zip = folder + ".zip";
-        try { ZipFile.CreateFromDirectory(folder, zip, CompressionLevel.Fastest, false); Console.WriteLine("Attach this ZIP in chat:\n" + zip); }
+        try { Console.WriteLine("Attach this ZIP in chat:\n" + CaptureSession.Package(folder, capture, recorderCheck)); }
         catch (Exception ex) { exitCode = 1; Console.Error.WriteLine("ZIP could not be created: " + ex.Message + "\nFiles remain in " + folder); }
     }
     else Console.Error.WriteLine("Packet Monitor did not confirm stopping. Run 'pktmon stop' in this same administrator session before closing. Output: " + folder);
-    Console.WriteLine("Press ENTER to close."); Console.ReadLine();
+
 }
 return exitCode;
 
@@ -78,7 +76,9 @@ sealed class WindowsCommands(string log) : ICommandRunner
         string output = await outputTask + await errorTask;
         // Trace-session inventory is inspected in memory, not saved to the shareable report.
         string recorded = executable == "logman.exe" ? "Trace inventory checked; output omitted.\n" : output;
-        await File.AppendAllTextAsync(log, $"{DateTimeOffset.Now:O} {executable} {string.Join(' ', arguments)}\nexit={process.ExitCode}\n{recorded}\n");
+        try { await File.AppendAllTextAsync(log, $"{DateTimeOffset.Now:O} {executable} {string.Join(' ', arguments)}\nexit={process.ExitCode}\n{recorded}\n"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { Console.Error.WriteLine("Capture command log unavailable: " + ex.Message); }
         return new(process.ExitCode, output);
     }
 }

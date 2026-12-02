@@ -31,7 +31,8 @@ class LatencyReportTest(unittest.TestCase):
                 "drivebench-latency-v1,host\n"
                 "HostTransition,0,5,pipe,1025000,1026000,1,0,0,0,0,16\n"
                 "HostSlowReport,0,5,pipe,1030000,1030100,1040000,0,0,0,0,5\n"
-                "coverage,2,196608\n", encoding="utf-8")
+                "HostGap,0,5,pipe,1000000,1090000,1001000,1041000,1070000,1071000,1072000,258\n"
+                "coverage,3,196608\n", encoding="utf-8")
             report = analyze([android, receiver, host])
             self.assertEqual(report.metrics["PC socket read → admission worker (ingress queue)"], [100, 53757])
             self.assertEqual(report.metrics["PC feedback due → socket send"], [4000])
@@ -42,6 +43,8 @@ class LatencyReportTest(unittest.TestCase):
             self.assertGreater(high, 6000)
             self.assertEqual(report.coverage["PC PacketAge rejections"], 1)
             self.assertEqual(report.coverage["Host submitted lease state 0 / Start True"], 1)
+            self.assertEqual(report.metrics["Host long completion interval"], [90000])
+            self.assertEqual(report.metrics["Host last wait overdue within long interval"], [29000])
             self.assertEqual(report.metrics["Host slow unpaired report, readback and completion"], [9900])
             self.assertEqual(report.coverage["rendered Android feedback warning transitions"], 1)
             android.write_text(android.read_text(encoding="utf-8").replace("event-coverage,3", "event-coverage,4"),

@@ -772,6 +772,8 @@ sealed class TestPhone : IAsyncDisposable
     public uint Epoch { get { lock (_gate) return _epoch; } }
     public long Acknowledged { get { lock (_gate) return _acknowledged; } }
     public volatile bool Terminal;
+    public string? TerminalCause { get; private set; }
+    public volatile Func<Task>? BeforeControlReply;
     public void Arm(uint? expectedEpoch = null) { lock (_gate) { _command++; _commandName = "arm"; _requestedEpoch = expectedEpoch ?? _epoch; } }
     public void Stop() { lock (_gate) { _command++; _commandName = "stop"; } }
     public static async Task<TestPhone> Connect(RemoteReceiver receiver, string token, bool resume, bool supportsRecovery=true,
@@ -831,6 +833,7 @@ sealed class TestPhone : IAsyncDisposable
             while (!_stop.IsCancellationRequested)
             {
                 await ControlFraming.ReadAsync(_tls!, _stop.Token); long phone2 = MonoClock.Us - 123_456;
+                if (BeforeControlReply is { } pause) await pause();
                 long command; string name; uint epoch;
                 lock (_gate) { command = _command; name = _commandName; epoch = _requestedEpoch; }
                 await ControlFraming.WriteAsync(_tls!, new { phone2, phone3 = MonoClock.Us - 123_456, command = name, request = command, gyro = false, epoch }, _stop.Token);
@@ -844,7 +847,12 @@ sealed class TestPhone : IAsyncDisposable
                     _reason = ack.GetProperty("reason").GetString()!;
                     _acknowledged = ack.GetProperty("command").GetInt64();
                 }
-                if (ack.GetProperty("terminal").GetBoolean()) { Terminal = true; break; }
+                if (ack.GetProperty("terminal").GetBoolean())
+                {
+                    TerminalCause = ack.TryGetProperty("closeCause", out var cause) ? cause.GetString() : null;
+                    Terminal = true;
+                    break;
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }

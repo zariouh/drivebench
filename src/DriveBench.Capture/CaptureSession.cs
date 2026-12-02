@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text.RegularExpressions;
 
 namespace DriveBench.Capture;
@@ -87,12 +88,31 @@ public sealed class CaptureSession(ICommandRunner runner, string folder, string 
         }
         catch { await Cleanup(); throw; }
     }
+    // Console.In can perform a synchronous console read before returning a Task.
+    // The console reader owns no recording resources and cannot delay the stop request.
+    public async Task RecordUntil(TimeSpan duration, Func<string?> readLine, CancellationToken cancel)
+    {
+        if (!OwnsCapture) throw new InvalidOperationException("Start the capture before recording");
+        try
+        {
+            await Task.Run(readLine).WaitAsync(duration, cancel);
+        }
+        catch (TimeoutException) { }
+        finally { await Finish(); }
+    }
+
+    public static string Package(string folder, params CaptureSession[] sessions)
+    {
+        if (sessions.Any(s => s.OwnsCapture)) throw new IOException("A capture is still running");
+        string path = folder + ".zip";
+        ZipFile.CreateFromDirectory(folder, path, CompressionLevel.Fastest, false);
+        return path;
+    }
+
     public async Task Finish()
     {
         if (!OwnsCapture) { await Cleanup(); return; }
         // Preserve raw ETL and loss information as well as the convenient PCAPNG export.
-        await Pktmon("status", "--buffer-info");
-        await Pktmon("counters");
         var stopped = await Pktmon("stop");
         RequireSuccess(stopped, "Stop this capture");
         OwnsCapture = false;

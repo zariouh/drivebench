@@ -52,6 +52,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
         public bool ButtonProtocol;
         public bool AutomaticControls;
         public bool DisconnectRequested;
+        public bool ClosingOnPc;
+        public readonly TaskCompletionSource ControlEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly RemoteGameButton GameButton = new();
         public FeedbackCadence FeedbackCadence;
         public ulong StatusSequence;
@@ -347,7 +349,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 if (_active is not { } s)
                 {
                     var output = _output.Availability;
-                    string message = _message ?? (output.CanArm ? "Controller ready · Waiting for phone" : output.Reason);
+                    string message = _message ?? (output.CanArm ? "Waiting for phone" : output.Reason);
                     return new(message,
                         false, false, false, 0, 0, 0, 0) { PairingExpiresUs = _pairUntil };
                 }
@@ -453,6 +455,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             lock (_gate)
             {
                 auth.Token.ThrowIfCancellationRequested();
+                if (_shutdown != null) return;
                 if (!ReferenceEquals(serverCertificate, _certificate) || IdentityHealth == ReceiverIdentityHealth.Expired)
                     throw new InvalidDataException("Receiver pairing identity changed or expired");
                 if (_active != null)
@@ -534,7 +537,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                             "suspend" => FlightReason.SUSPEND, _ => FlightReason.NONE });
                     ack = new { type = "ack", epoch = session.Input.Epoch, armed = session.Input.Armed, recovering = session.Input.Recovering, recoveries = session.Input.RecoveryCount,
                         sync, ready = availability.Ready && (session.Input.Armed || availability.CanArm), real = _output.Status.RealDriver, command = session.LastCommand,
-                        terminal, reason = ConnectionReason(session, sync, availability) };
+                        terminal, closeCause = session.ClosingOnPc ? "receiverClosing" : null, reason = ConnectionReason(session, sync, availability) };
                 }
                 controlStage = 5;
                 await ControlFraming.WriteAsync(tls, ack, step.Token);
@@ -585,7 +588,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     Retire(session); _active = null; _output.Disarm(); _message = "Phone disconnected · Reconnect on the phone";
                 }
             }
-            if (session != null) { session.Stop.Cancel(); session.Stop.Dispose(); session.Changed.Dispose(); CryptographicOperations.ZeroMemory(session.InKey); CryptographicOperations.ZeroMemory(session.OutKey); }
+            if (session != null) { session.ControlEnded.TrySetResult(); session.Stop.Cancel(); session.Stop.Dispose(); session.Changed.Dispose(); CryptographicOperations.ZeroMemory(session.InKey); CryptographicOperations.ZeroMemory(session.OutKey); }
         }
     }
     private void ProcessDatagram(byte[] buffer, IPEndPoint endpoint, long receivedUs)
@@ -806,17 +809,30 @@ public sealed class RemoteReceiver : IAsyncDisposable
         }
         catch (OperationCanceledException) { }
     }
-    public async ValueTask DisposeAsync()
+    public ValueTask CloseFromPcAsync() => StopAsync(intentional: true);
+    public ValueTask DisposeAsync() => StopAsync(intentional: false);
+
+    private async ValueTask StopAsync(bool intentional)
     {
         Task shutdown;
-        lock (_gate) shutdown = _shutdown ??= ShutdownAsync();
+        lock (_gate) shutdown = _shutdown ??= ShutdownAsync(intentional);
         try { await shutdown.WaitAsync(TimeSpan.FromSeconds(2)); }
         catch (TimeoutException ex)
         { throw new IOException("Receiver workers are still stopping. Their resources remain owned until they exit.", ex); }
     }
 
-    private async Task ShutdownAsync()
+    private async Task ShutdownAsync(bool intentional)
     {
+        // Called under the session gate. Reject new inputs immediately. The
+        // existing TLS writer owns framing, including the final terminal ACK.
+        if (intentional && _active is { DisconnectRequested: false } s && !s.Input.Faulted)
+        {
+            s.ClosingOnPc = true;
+            s.DisconnectRequested = true;
+            StopInput("Receiver closed on PC. Open it and tap Connect.", terminal: true);
+            try { await s.ControlEnded.Task.WaitAsync(TimeSpan.FromMilliseconds(350)).ConfigureAwait(false); }
+            catch (TimeoutException) { /* Peer unreachable. Retire local resources anyway. */ }
+        }
         _stop.Cancel();
         _feedback.Writer.TryComplete();
         _output.Disarm();

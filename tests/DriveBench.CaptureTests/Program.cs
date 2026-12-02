@@ -17,6 +17,35 @@ Check(!session.OwnsCapture && !runner.Started && runner.Filters.Count==0,"normal
 Check(runner.Calls.Any(c=>c.Contains("etl2pcap")) && runner.Calls.Any(c=>c.Contains("--stats-only")),
     "raw capture gets timestamp export and statistics commands");
 
+foreach (string cause in new[] { "enter", "timeout", "cancel", "read error" })
+{
+    var commands = new FakeCommands();
+    using var temporary = new TempCapture();
+    var recording = new CaptureSession(commands, temporary.Path, name, commands.Inspect);
+    await recording.Start();
+    using var token = new CancellationTokenSource();
+    var releaseReader = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    if (cause == "enter") releaseReader.SetResult("");
+    if (cause == "read error") releaseReader.SetException(new IOException("console closed"));
+    if (cause == "cancel") token.CancelAfter(30);
+    try
+    {
+        await recording.RecordUntil(TimeSpan.FromMilliseconds(cause == "timeout" ? 30 : 1000),
+            () => releaseReader.Task.GetAwaiter().GetResult(), token.Token).WaitAsync(TimeSpan.FromSeconds(3));
+    }
+    catch (OperationCanceledException) when (cause == "cancel") { }
+    catch (IOException) when (cause == "read error") { }
+    finally
+    {
+        releaseReader.TrySetResult("");
+        File.WriteAllText(Path.Combine(temporary.Path, "capture-info.txt"), cause);
+        using var archive = System.IO.Compression.ZipFile.OpenRead(CaptureSession.Package(temporary.Path, recording));
+        Check(archive.GetEntry("capture-info.txt") != null, $"{cause} produces an accessible capture ZIP");
+    }
+    Check(recording.PacketRecords == 1 && !recording.OwnsCapture && commands.Filters.Count == 0 &&
+        commands.Calls.Count(c => c == "pktmon.exe stop") == 1, $"{cause} stops and exports exactly once");
+}
+
 runner=new(){ActiveLogger=true};session=new(runner,"recording",name,runner.Inspect);
 Check(await Refuses(session) && runner.Calls.Count==1,"existing Packet Monitor session is left untouched");
 runner=new();runner.Filters.Add("OtherTool");session=new(runner,"recording",name,runner.Inspect);
@@ -105,6 +134,12 @@ pilot=new(runner,"check",CaptureSession.NewFilterName(true),runner.Inspect);awai
 session=new(runner,"recording",CaptureSession.NewFilterName(false),runner.Inspect);await session.Start();await session.Finish();
 Check(runner.Filters.Count==0 && pilot.PacketRecords==1 && session.PacketRecords==1,"native name truncation model permits both short-name stages and cleanup");
 Console.WriteLine($"{checks} capture orchestration/format checks passed. No Windows native command executed.");
+
+sealed class TempCapture : IDisposable
+{
+    public string Path { get; } = Directory.CreateTempSubdirectory("drivebench-capture-test-").FullName;
+    public void Dispose() { Directory.Delete(Path, true); File.Delete(Path + ".zip"); }
+}
 
 sealed class FakeCommands : ICommandRunner
 {

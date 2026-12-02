@@ -45,7 +45,7 @@ internal static class ReceiverLifecycleChecks
             receiver.Start(IPAddress.Loopback, 0, 0);
             Require(receiver.TryPrepareOutputRecovery(() => slot.Replace(null)), "initial Host can start before pairing");
             receiver.InstallOutput(new FakeOutput());
-            Require(!receiver.View.Connected && receiver.View.Message == "Controller ready · Waiting for phone",
+            Require(!receiver.View.Connected && receiver.View.Message == "Waiting for phone",
                 "successful first Host startup publishes ready instead of interrupted");
         }
 
@@ -75,6 +75,49 @@ internal static class ReceiverLifecycleChecks
             await receiver.DisposeAsync();
         }
 
+        foreach (bool pcClose in new[] { true, false })
+        {
+            var output = new FakeOutput();
+            await using var receiver = new RemoteReceiver(output);
+            receiver.Start(IPAddress.Loopback, 0, 0);
+            var invite = receiver.OpenPairing(IPAddress.Loopback)!.Value;
+            await using var phone = await TestPhone.Connect(receiver, invite.Text.Split("token=")[1], false, automatic: true);
+            phone.AutoActivate = true;
+            await phone.Wait(() => phone.Armed, "automatic activation");
+            phone.Throttle = ushort.MaxValue;
+            await phone.Wait(() => output.Report.Throttle > 0, "driving before close");
+            if (pcClose) await receiver.CloseFromPcAsync();
+            else receiver.StopInput("Output fault", terminal: true);
+            await phone.Wait(() => phone.Terminal, "authenticated terminal acknowledgment");
+            Require(!phone.Armed && output.Report.IsNeutral && phone.TerminalCause == (pcClose ? "receiverClosing" : null),
+                "window close and genuine output faults release controls with distinct authenticated outcomes");
+        }
+
+        var noReply = new FakeOutput();
+        await using (var receiver = new RemoteReceiver(noReply))
+        {
+            receiver.Start(IPAddress.Loopback, 0, 0);
+            var invite = receiver.OpenPairing(IPAddress.Loopback)!.Value;
+            await using var phone = await TestPhone.Connect(receiver, invite.Text.Split("token=")[1], false, automatic: true);
+            phone.AutoActivate = true;
+            await phone.Wait(() => phone.Armed, "activation before silent peer");
+            phone.Throttle = ushort.MaxValue;
+            await phone.Wait(() => noReply.Report.Throttle > 0, "active output before silent peer");
+            var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releasePeer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            phone.BeforeControlReply = () => { waiting.TrySetResult(); return releasePeer.Task; };
+            try
+            {
+                await waiting.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                var closing = receiver.CloseFromPcAsync();
+                Require(noReply.Report.IsNeutral, "disarm precedes any wait for the peer");
+                await closing.AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+                Require(!phone.Terminal && !receiver.View.Connected, "unreachable peer cannot hold shutdown open");
+            }
+            finally { releasePeer.TrySetResult(); }
+        }
+
+        VerifyControllerInitialization();
         await using var host = new HostConnection();
         long first = Stopwatch.GetTimestamp();
         var expected = new PadReport(2300, 34, 57, Start: true);
@@ -127,6 +170,43 @@ internal static class ReceiverLifecycleChecks
             entry.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "SourceRevision")?.Value,
             "diagnostic revision comes from packaged metadata");
         Console.WriteLine("PASS busy-port retry, delayed Receiver shutdown, and XInput readback status");
+    }
+
+    private static void VerifyControllerInitialization()
+    {
+        var enumeration = new ObservedController(0, 0, 0, -3356, -1869, -3255, -848, 1);
+        var visible = enumeration;
+        var cache = default(ObservedController);
+        int writes = 0;
+        void Write(ObservedController report)
+        {
+            if (report != cache) visible = report;
+            cache = report;
+            writes++;
+        }
+        Write(default);
+        Require(visible == enumeration, "unchanged neutral write is skipped by simulated driver cache");
+        int reads = 0;
+        var last = ControllerStartup.Verify(
+            () => reads++ == 0 ? new(VerificationKind.PlayerIndexPending) :
+                ControllerVerification.Read(0, default, _ => (0, visible)),
+            seen => { Require(seen.Observed == visible, "mirror introduces no new external pose"); Write(visible); },
+            () => Write(default), TimeSpan.FromSeconds(1));
+        Require(last.Kind == VerificationKind.Match && visible.Matches(default) && writes == 3,
+            "startup requires a new observed match after correcting the enumeration cache");
+        foreach (var alternative in new[] { enumeration with { Buttons = 16 }, enumeration with { RightY = 0 }, enumeration })
+        {
+            int index = 0;
+            var blocked = ControllerStartup.Verify(() => ControllerVerification.Read(
+                alternative == enumeration ? ++index % 2 : 0, default, _ => (0, alternative)),
+                _ => throw new Exception("unsafe mirror"), () => throw new Exception("unexpected submission"),
+                TimeSpan.FromMilliseconds(65));
+            Require(blocked.Kind == VerificationKind.Mismatch, "unrelated report or changing slot cannot qualify startup");
+        }
+        int corrected = 0;
+        var stuck = ControllerStartup.Verify(() => ControllerVerification.Read(0, default, _ => (0, enumeration)),
+            _ => corrected++, () => { }, TimeSpan.FromMilliseconds(65));
+        Require(corrected == 1 && stuck.Kind == VerificationKind.Mismatch, "unchanged bad readback fails after one attempt");
     }
 
     private static void Require(bool condition, string message)

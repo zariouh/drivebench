@@ -18,7 +18,18 @@ try
     using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(15));
     await pipe.WaitForConnectionAsync(lifetime.Token);
     lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
-    using IBackend backend = args[1] == "vigem" ? new VigemBackend() : new DryRun();
+    if (args[1] == "vigem")
+    {
+        try
+        {
+            string driver = Path.Combine(Environment.SystemDirectory, "drivers", "ViGEmBus.sys");
+            Log($"Neutral initialization output-instance={pipeName} pid={Environment.ProcessId} " +
+                $"ViGEmBus driver file version={FileVersionInfo.GetVersionInfo(driver).FileVersion ?? "unknown"}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        { Log($"Neutral initialization output-instance={pipeName} pid={Environment.ProcessId} driver file version unavailable ({ex.GetType().Name})"); }
+    }
+    using IBackend backend = args[1] == "vigem" ? new VigemBackend(Log) : new DryRun();
     bool preciseMovementWait = Environment.GetEnvironmentVariable("DRIVEBENCH_PRECISE_OUTPUT_WAIT") == "1";
     using var output = new OutputLoop(preciseMovementWait);
     using var progress = HostProgressTrace.TryOpen(pipeName, supervisor: false);
@@ -105,4 +116,5 @@ try
     }
     Log("Neutral submitted; closing device"); return 0;
 }
+catch (ControllerInitializationException ex) { Log(ex.ToString()); Console.Error.WriteLine(ex.Message); return 3; }
 catch (Exception ex) { Log(ex.ToString()); Console.Error.WriteLine(ex.Message); return 1; }
