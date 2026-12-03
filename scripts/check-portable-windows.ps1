@@ -53,6 +53,9 @@ try {
         throw 'Receiver did not load CoreCLR beside the packaged application.'
     }
     Write-Output "::notice::Portable Receiver window appeared after $($timer.ElapsedMilliseconds) ms on this runner."
+    # Retain the OS process handle before closing a process discovered by Get-Process.
+    # Windows can otherwise retire it before the exit code is retrieved.
+    $null = $receiver.Handle
     if (!$receiver.CloseMainWindow()) { throw 'Could not send close to the packaged Receiver window.' }
     if (!$receiver.WaitForExit(15000)) { throw 'The packaged Receiver did not exit within 15 seconds.' }
     if ($receiver.ExitCode -ne 0) {
