@@ -463,6 +463,9 @@ public partial class MainWindow : Window
         _closing = true; _recovery.Stop(); _timer.Stop(); _lifetime.Cancel();
         StartButton.IsEnabled = RestartButton.IsEnabled = NewQrButton.IsEnabled = false;
         var errors = new List<string>();
+        // Cleanup can complete synchronously. Return from WPF's first Closing event
+        // before the second Close, while keeping subsequent close requests guarded.
+        await Task.Yield();
         await _startupCleanup;
         var receiver = _receiver;
         var wifi = _wifiLatency;

@@ -37,6 +37,7 @@ try {
     $launcher = Join-Path $folder 'DriveBench.exe'
     $expectedReceiver = [IO.Path]::GetFullPath((Join-Path $folder 'app/DriveBench.Receiver.exe'))
     $expectedRuntime = [IO.Path]::GetFullPath((Join-Path $folder 'app/coreclr.dll'))
+    $startedAt = Get-Date
     $timer.Restart()
     $starter = Start-Process -FilePath $launcher -WorkingDirectory $scratch -PassThru
     if (!$starter.WaitForExit(15000) -or $starter.ExitCode -ne 0) {
@@ -59,7 +60,14 @@ try {
     if (!$receiver.CloseMainWindow()) { throw 'Could not send close to the packaged Receiver window.' }
     if (!$receiver.WaitForExit(15000)) { throw 'The packaged Receiver did not exit within 15 seconds.' }
     if ($receiver.ExitCode -ne 0) {
-        throw "The packaged Receiver exited with code $($receiver.ExitCode)."
+        $crash = Get-WinEvent -FilterHashtable @{
+            LogName = 'Application'
+            ProviderName = '.NET Runtime'
+            Id = 1026
+            StartTime = $startedAt
+        } -ErrorAction SilentlyContinue | Where-Object Message -Match 'DriveBench[.]Receiver[.]exe' |
+            Select-Object -First 1 -ExpandProperty Message
+        throw "The packaged Receiver exited with code $($receiver.ExitCode). $crash"
     }
 
     dotnet run --project tests/DriveBench.NetworkTests -c Release -- --portable-host ([IO.Path]::GetFullPath((Join-Path $folder 'app/DriveBench.Host.exe')))
