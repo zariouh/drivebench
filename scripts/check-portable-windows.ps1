@@ -52,14 +52,14 @@ try {
     if (!($receiver.Modules | Where-Object FileName -eq $expectedRuntime)) {
         throw 'Receiver did not load CoreCLR beside the packaged application.'
     }
-    Write-Host "Portable Receiver window appeared after $($timer.ElapsedMilliseconds) ms on this runner."
+    Write-Output "::notice::Portable Receiver window appeared after $($timer.ElapsedMilliseconds) ms on this runner."
     if (!$receiver.CloseMainWindow() -or !$receiver.WaitForExit(15000) -or $receiver.ExitCode -ne 0) {
         throw 'Packaged Receiver did not close normally.'
     }
 
     dotnet run --project tests/DriveBench.NetworkTests -c Release -- --portable-host ([IO.Path]::GetFullPath((Join-Path $folder 'app/DriveBench.Host.exe')))
     if ($LASTEXITCODE -ne 0) { throw 'Packaged Host smoke check failed.' }
-    Write-Host "Portable ZIP verified with $($files.Length) files and two root files."
+    Write-Output "::notice::Portable ZIP verified with $($files.Length) files and two root files."
 } finally {
     if ($receiver -and !$receiver.HasExited) { Stop-Process -Id $receiver.Id -Force }
     if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }

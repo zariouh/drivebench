@@ -79,9 +79,14 @@ try {
     try {
         Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object {
             $path = [IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\', '/')
-            $entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $path,
-                [IO.Compression.CompressionLevel]::Optimal)
+            $entry = $zip.CreateEntry($path, [IO.Compression.CompressionLevel]::Optimal)
             $entry.LastWriteTime = [DateTimeOffset]'2000-01-01T00:00:00Z'
+            $source = [IO.File]::OpenRead($_.FullName)
+            try {
+                $destinationStream = $entry.Open()
+                try { $source.CopyTo($destinationStream) }
+                finally { $destinationStream.Dispose() }
+            } finally { $source.Dispose() }
         }
     } finally { $zip.Dispose() }
     $revision | Set-Content -Encoding ascii (Join-Path $releaseRoot 'WINDOWS_SOURCE_COMMIT.txt')
