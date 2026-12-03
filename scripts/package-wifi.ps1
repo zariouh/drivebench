@@ -39,10 +39,11 @@ try {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
     $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'The MSVC x64 build tools are required to build the portable launcher.' }
-    Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
-    Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
-    & cl.exe /nologo /W4 /WX /MT /O2 /utf-8 "/Fo$publishRoot/launcher.obj" "/Fe$stage/DriveBench.exe" tools/windows/Launcher.c /link /SUBSYSTEM:WINDOWS /Brepro user32.lib
-    if ($LASTEXITCODE -ne 0) { throw 'Portable launcher build failed.' }
+    $shell = Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1'
+    & $shell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+    $compilerLog = & cl.exe /nologo /std:c17 /W4 /WX /MT /O2 /utf-8 "/Fo$publishRoot/launcher.obj" "/Fe$stage/DriveBench.exe" tools/windows/Launcher.c /link /SUBSYSTEM:WINDOWS /Brepro user32.lib 2>&1
+    if ($LASTEXITCODE -ne 0) { throw ("Portable launcher build failed. " + ($compilerLog -join ' ')) }
+    $compilerLog | Write-Output
 
     Copy-Item tools/windows/README.txt $stage
     Copy-Item WIFI-GETTING-STARTED.md,WIFI_PROTOCOL.md,ADMISSION-DIAGNOSTICS.md (Join-Path $stage 'docs')

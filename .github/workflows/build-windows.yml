@@ -16,6 +16,26 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
+      - name: Build portable Windows ZIP
+        shell: pwsh
+        run: |
+          try { ./scripts/package-wifi.ps1 }
+          catch {
+            $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error::$message"
+            throw
+          }
+      - name: Verify extracted portable package
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem artifacts/portable -Filter 'DriveBench-Windows-*.zip')
+          if ($archives.Length -ne 1) { throw 'Expected one portable Windows ZIP.' }
+          try { ./scripts/check-portable-windows.ps1 -Zip $archives[0].FullName }
+          catch {
+            $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error::$message"
+            throw
+          }
       - name: Core checks
         run: dotnet run --project tests/DriveBench.Tests -c Release
       - name: Build host
@@ -64,15 +84,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/DriveBench.NetworkTests -c Release -- --host-retirement (Get-Command dotnet).Source (Resolve-Path src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.dll).Path
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build portable Windows ZIP
-        shell: pwsh
-        run: ./scripts/package-wifi.ps1
-      - name: Verify extracted portable package
-        shell: pwsh
-        run: |
-          $archives = @(Get-ChildItem artifacts/portable -Filter 'DriveBench-Windows-*.zip')
-          if ($archives.Length -ne 1) { throw 'Expected one portable Windows ZIP.' }
-          ./scripts/check-portable-windows.ps1 -Zip $archives[0].FullName
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-release
