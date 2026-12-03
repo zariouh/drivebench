@@ -463,6 +463,8 @@ public partial class MainWindow : Window
         _closing = true; _recovery.Stop(); _timer.Stop(); _lifetime.Cancel();
         StartButton.IsEnabled = RestartButton.IsEnabled = NewQrButton.IsEnabled = false;
         var errors = new List<string>();
+        // Let WPF finish this Closing event even when every cleanup task is already done.
+        await Task.Yield();
         await _startupCleanup;
         var receiver = _receiver;
         var wifi = _wifiLatency;
@@ -500,10 +502,6 @@ public partial class MainWindow : Window
         if (errors.Count != 0) Debug.WriteLine(string.Join("\n", errors));
         _controllerGate.Dispose();
         _lifetime.Dispose();
-        _closed = true;
-        // Even an idle close may complete all cleanup synchronously. Let the original
-        // WPF Closing event return before requesting the final close.
-        await Task.Yield();
-        Close();
+        _closed = true; Close();
     }
 }
