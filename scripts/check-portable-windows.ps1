@@ -53,8 +53,10 @@ try {
         throw 'Receiver did not load CoreCLR beside the packaged application.'
     }
     Write-Output "::notice::Portable Receiver window appeared after $($timer.ElapsedMilliseconds) ms on this runner."
-    if (!$receiver.CloseMainWindow() -or !$receiver.WaitForExit(15000) -or $receiver.ExitCode -ne 0) {
-        throw 'Packaged Receiver did not close normally.'
+    if (!$receiver.CloseMainWindow()) { throw 'Could not send close to the packaged Receiver window.' }
+    if (!$receiver.WaitForExit(15000)) { throw 'The packaged Receiver did not exit within 15 seconds.' }
+    if ($receiver.ExitCode -ne 0) {
+        throw "The packaged Receiver exited with code $($receiver.ExitCode)."
     }
 
     dotnet run --project tests/DriveBench.NetworkTests -c Release -- --portable-host ([IO.Path]::GetFullPath((Join-Path $folder 'app/DriveBench.Host.exe')))

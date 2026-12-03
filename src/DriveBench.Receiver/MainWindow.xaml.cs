@@ -500,6 +500,10 @@ public partial class MainWindow : Window
         if (errors.Count != 0) Debug.WriteLine(string.Join("\n", errors));
         _controllerGate.Dispose();
         _lifetime.Dispose();
-        _closed = true; Close();
+        _closed = true;
+        // Even an idle close may complete all cleanup synchronously. Let the original
+        // WPF Closing event return before requesting the final close.
+        await Task.Yield();
+        Close();
     }
 }
