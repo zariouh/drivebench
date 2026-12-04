@@ -59,34 +59,29 @@ public sealed unsafe class NativePipeIo : IDisposable
                     // Suppress IOCP delivery for this operation even when the other direction
                     // uses PipeStream's managed completion port on this same handle.
                     NativeOverlapped operation = new() { EventHandle = _completed.SafeWaitHandle.DangerousGetHandle() | 1 };
-                    uint transferred;
                     bool done = write
-                        ? WriteFile(handle, bytes + offset, (uint)(length - offset), out transferred, &operation)
-                        : ReadFile(handle, bytes + offset, (uint)(length - offset), out transferred, &operation);
+                        ? WriteFile(handle, bytes + offset, (uint)(length - offset), null, &operation)
+                        : ReadFile(handle, bytes + offset, (uint)(length - offset), null, &operation);
                     if (!done)
                     {
                         int error = Marshal.GetLastPInvokeError();
                         if (error != IoPending) throw PipeError(error);
-                        bool drained = false;
                         try
                         {
                             if (WaitHandle.WaitAny(_waits) != 0) _token.ThrowIfCancellationRequested();
-                            done = GetOverlappedResult(handle, &operation, out transferred, wait: true);
-                            error = done ? 0 : Marshal.GetLastPInvokeError();
-                            drained = true;
                         }
-                        finally
+                        catch
                         {
-                            // Cancellation may race successful I/O. Drain either result before
+                            // Cancellation may race success. Await the actual I/O event before
                             // the OVERLAPPED, pinned buffer or retained handle can go out of scope.
-                            if (!drained)
-                            {
-                                CancelIoEx(handle, &operation);
-                                GetOverlappedResult(handle, &operation, out _, wait: true);
-                            }
+                            CancelIoEx(handle, &operation);
+                            _completed.WaitOne();
+                            GetOverlappedResult(handle, &operation, out _, wait: false);
+                            throw;
                         }
-                        if (!done) throw PipeError(error);
                     }
+                    if (!GetOverlappedResult(handle, &operation, out uint transferred, wait: false))
+                        throw PipeError(Marshal.GetLastPInvokeError());
                     if (transferred == 0) throw new EndOfStreamException("Output pipe closed");
                     offset += (int)transferred;
                 }
@@ -102,11 +97,11 @@ public sealed unsafe class NativePipeIo : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ReadFile(nint handle, byte* buffer, uint length, out uint transferred, NativeOverlapped* operation);
+    private static extern bool ReadFile(nint handle, byte* buffer, uint length, uint* transferred, NativeOverlapped* operation);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool WriteFile(nint handle, byte* buffer, uint length, out uint transferred, NativeOverlapped* operation);
+    private static extern bool WriteFile(nint handle, byte* buffer, uint length, uint* transferred, NativeOverlapped* operation);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
