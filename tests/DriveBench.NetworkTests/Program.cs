@@ -21,6 +21,14 @@ if (args is ["--portable-host", var packagedHost])
         using var process = System.Diagnostics.Process.GetProcessById(pid);
         if (!string.Equals(process.MainModule?.FileName, packagedHost, StringComparison.OrdinalIgnoreCase))
             throw new Exception("An unexpected Host executable started");
+        if (verifyCompact)
+        {
+            await WaitForPackaged(() => bridge.CanArm);
+            bridge.Publish(new PadReport(104, 0, 48), MonoClock.Us + InputTiming.SourceHoldUs, 1);
+            await WaitForPackaged(() => bridge.Status.Report.Steering == 104 && bridge.AppliedNetworkSequence == 1);
+            bridge.Disarm();
+            await WaitForPackaged(() => bridge.CanArm && bridge.Status.Report.IsNeutral);
+        }
         if (verifyCompact && Directory.Exists(timingDirectory))
             throw new Exception("Packaged Host wrote latency files while running");
         await bridge.DisposeAsync();
@@ -31,8 +39,10 @@ if (args is ["--portable-host", var packagedHost])
     {
         string timing = Directory.GetFiles(timingDirectory, "drivebench-latency-host-*.csv").Single();
         string[] rows = File.ReadAllLines(timing);
+        string hostVersion = FileVersionInfo.GetVersionInfo(Path.ChangeExtension(packagedHost, ".dll")).ProductVersion!;
         if (rows[0] != "drivebench-latency-minimal-v1,host" ||
-            !rows.Any(row => row.StartsWith("build,0.3.28+", StringComparison.Ordinal) && row.EndsWith(",minimal")) ||
+            !rows.Contains($"build,{hostVersion},minimal") ||
+            !rows.Contains($"ipc_mode,{IpcExecution.Mode}") ||
             !rows.Any(row => row.StartsWith("coverage,HostCompleted,", StringComparison.Ordinal)))
             throw new Exception("Packaged Host did not export completed reports in the expected minimal configuration");
         Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, null);
@@ -50,8 +60,13 @@ if (args is ["--portable-host", var packagedHost])
         catch (IOException error) when (error.Message.Contains("ViGEmBus driver was not found"))
         { Console.WriteLine("PASS packaged Host reports missing ViGEmBus"); }
     }
-    Console.WriteLine("PASS packaged Host loads from the extracted ZIP and retires its process");
+    Console.WriteLine($"PASS packaged Host loads from the extracted ZIP and retires its process (IPC {IpcExecution.Mode})");
     return;
+
+    async Task WaitForPackaged(Func<bool> predicate)
+    {
+        while (!predicate()) await Task.Delay(2, portableDeadline.Token);
+    }
 }
 if (args is ["--compact-diagnostics"]) { await CompactDiagnosticsChecks.Run(); return; }
 if (args is ["--compact-diagnostics-cost", var diagnosticMode]) { await CompactDiagnosticsChecks.Measure(diagnosticMode == "minimal"); return; }

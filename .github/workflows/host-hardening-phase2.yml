@@ -1,0 +1,70 @@
+name: Build and publish Host hardening phase 2
+
+on:
+  push:
+    branches: [improvement/host-hardening-phase2]
+    tags: [host-hardening-phase2-v0.3.29-minimal]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    if: github.ref == 'refs/heads/improvement/host-hardening-phase2' || github.ref == 'refs/tags/host-hardening-phase2-v0.3.29-minimal'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the exact minimal lineage and Windows-only scope
+        shell: bash
+        run: |
+          baseline=cc436d4403a4b2eae17d606515d685821b6874ae
+          test "$GITHUB_SHA" != "$baseline"
+          git merge-base --is-ancestor "$baseline" "$GITHUB_SHA"
+          test -z "$(git rev-list --merges "$baseline..$GITHUB_SHA")"
+          git diff --exit-code "$baseline" "$GITHUB_SHA" -- android .github/workflows/experiment-minimal-diagnostics.yml
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$(git rev-parse refs/remotes/origin/improvement/host-hardening-phase2)" = "$GITHUB_SHA"
+          fi
+
+  windows:
+    needs: source
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      host_hardening: true
+      host_phase2: true
+
+  release:
+    needs: windows
+    if: github.ref == 'refs/tags/host-hardening-phase2-v0.3.29-minimal'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          path: assets
+      - name: Validate and publish the portable Windows candidate
+        working-directory: assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(tr -d '\r' < WINDOWS_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          original=DriveBench-Windows-Receiver-0.3.37-Host-0.3.29-x64.zip
+          bundle=DriveBench-Windows-Receiver-0.3.37-Host-0.3.29-x64-hardening-phase2-minimal.zip
+          mv "$original" "$bundle"
+          sha256sum "$bundle" > SHA256SUMS.txt
+          test "$(unzip -p "$bundle" docs/SOURCE_COMMIT.txt | tr -d '\r')" = "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --latest=false \
+            --title "DriveBench Host 0.3.29 · Minimal hardening phase 2" \
+            --notes "Windows Receiver 0.3.37 and Host 0.3.29 from $GITHUB_SHA. Minimal diagnostics remain enabled. Use the existing Android 0.3.60-minimal APK from the experiment-minimal-diagnostics-v0.3.60 release. See docs/HOST-HARDENING-PHASE2.md inside the archive for USB validation and rollback." \
+            "$bundle" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets |
+            jq -e --arg bundle "$bundle" '.isDraft and .isPrerelease and
+              ([.assets[] | select(.size > 0) | .name] | sort) == ([$bundle, "SHA256SUMS.txt", "WINDOWS_SOURCE_COMMIT.txt"] | sort)'
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

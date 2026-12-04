@@ -70,8 +70,13 @@ try {
         throw "The packaged Receiver exited with code $($receiver.ExitCode). $crash"
     }
 
-    dotnet run --project tests/DriveBench.NetworkTests -c Release -- --portable-host ([IO.Path]::GetFullPath((Join-Path $folder 'app/DriveBench.Host.exe')))
-    if ($LASTEXITCODE -ne 0) { throw 'Packaged Host smoke check failed.' }
+    $modes = if ($env:DRIVEBENCH_PHASE2_TEST -eq '1') { 'async', 'reader', 'writer', 'both' } else { 'async' }
+    foreach ($mode in $modes) {
+        $env:DRIVEBENCH_IPC_MODE = $mode
+        dotnet run --project tests/DriveBench.NetworkTests -c Release -- --portable-host ([IO.Path]::GetFullPath((Join-Path $folder 'app/DriveBench.Host.exe')))
+        if ($LASTEXITCODE -ne 0) { throw "Packaged Host smoke check failed for IPC $mode." }
+    }
+    Remove-Item Env:DRIVEBENCH_IPC_MODE -ErrorAction SilentlyContinue
     Write-Output "::notice::Portable ZIP verified with $($files.Length) files and two root files."
 } finally {
     if ($receiver -and !$receiver.HasExited) { Stop-Process -Id $receiver.Id -Force }

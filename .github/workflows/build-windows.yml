@@ -6,6 +6,9 @@ on:
       host_hardening:
         type: boolean
         default: false
+      host_phase2:
+        type: boolean
+        default: false
   push:
     branches: [main]
   pull_request:
@@ -33,6 +36,7 @@ jobs:
           }
       - name: Verify extracted portable package
         env:
+          DRIVEBENCH_PHASE2_TEST: ${{ inputs.host_phase2 && '1' || '0' }}
           DRIVEBENCH_REQUIRE_COMPACT_PACKAGE: ${{ inputs.host_hardening && '1' || '0' }}
         shell: pwsh
         run: |
@@ -70,6 +74,22 @@ jobs:
             Write-Output "Running $suite"
             dotnet run --project tests/DriveBench.NetworkTests -c Release -- --$suite
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Verify all IPC modes under ordinary load and contention
+        if: inputs.host_phase2
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'drivebench-ipc-phase2.log'
+          foreach ($mode in 'async', 'reader', 'writer', 'both') {
+            Write-Output "Testing IPC mode $mode"
+            dotnet run --project tests/DriveBench.NetworkTests -c Release -- --ipc-phase2 $mode 2>&1 | Tee-Object -FilePath $log
+            $code = $LASTEXITCODE
+            Get-Content $log | Where-Object { $_ -match '^(IPC |PASS |Unhandled exception|.*error [A-Z]+[0-9]+:)' } | ForEach-Object {
+              if ($code -ne 0 -and $_ -match 'exception|error') { Write-Output "::error::$_" }
+              else { Write-Output "::notice::$_" }
+            }
+            if ($code -ne 0) { exit $code }
           }
       - name: Core checks
         run: dotnet run --project tests/DriveBench.Tests -c Release
