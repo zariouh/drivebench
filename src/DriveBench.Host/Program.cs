@@ -32,7 +32,7 @@ try
     }
     using IBackend backend = args[1] == "vigem" ? new VigemBackend(Log) : new DryRun();
     bool preciseMovementWait = Environment.GetEnvironmentVariable("DRIVEBENCH_PRECISE_OUTPUT_WAIT") == "1";
-    using var output = new OutputLoop(preciseMovementWait);
+    using var output = new OutputLoop(preciseMovementWait, latency.Compact);
     using var progress = HostProgressTrace.TryOpen(pipeName, supervisor: false);
     using var completedStatus = HostStatusMailbox.TryOpen(pipeName, supervisor: false);
     using var workerCheckpoint = HostWorkerCheckpoint.TryOpen(pipeName, supervisor: false);
@@ -44,13 +44,13 @@ try
             while (!lifetime.IsCancellationRequested)
             {
                 await pipe.ReadExactlyAsync(bytes, lifetime.Token);
-                long frameAt = progress == null ? 0 : Stopwatch.GetTimestamp();
+                long frameAt = progress != null || latency.Compact ? Stopwatch.GetTimestamp() : 0;
                 progress?.Mark(HostProgressTrace.Point.FrameRead, frameAt);
-                long receivedUs = latency.HasRoom ? LatencyTrace.NowUs : 0;
+                long receivedUs = latency.Compact ? LatencyTrace.ToUs(frameAt) : latency.HasRoom ? LatencyTrace.NowUs : 0;
                 var frame = InputFrame.Decode(bytes);
                 if (frame.GameButtonCommand != GameButtonCommand.None && args.Length != 3)
                     throw new InvalidDataException("Xbox Start/Menu commands require a matching Receiver");
-                bool accepted = output.Accept(frame);
+                bool accepted = output.Accept(frame, frameAt);
                 if (progress != null)
                 {
                     long processedAt = Stopwatch.GetTimestamp();

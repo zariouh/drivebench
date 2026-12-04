@@ -12,6 +12,10 @@ internal sealed class OutputLoop : IDisposable
     private readonly InputLease _lease = new(Stopwatch.Frequency);
     private readonly AutoResetEvent _changed = new(false);
     private readonly MovementWakeTimer? _movementTimer;
+    private readonly bool _captureGaps;
+    private MovementAdmission _admission;
+    private ulong _committedSequence;
+    private readonly record struct MovementAdmission(ulong Sequence, long ReadAt, long AdmittedAt, long PendingSince);
     private Submission? _neutral;
     private readonly GameButtonPulse _gameButton = new(Stopwatch.Frequency);
     private ulong _lastGameButtonCommand, _gameButtonRevision, _authority;
@@ -21,8 +25,65 @@ internal sealed class OutputLoop : IDisposable
 
     private readonly record struct Submission(PadReport Report, ulong Sequence, uint Epoch, LeaseState State, long DeadlineTicks = 0, long GameButtonDeadline = 0);
 
-    public OutputLoop(bool preciseMovementWait = false)
+    private enum ActionKind { Terminate, Wait, NeutralBarrier, ButtonTransition, FreshMovement, Probe }
+    private readonly record struct Decision(ActionKind Kind, Submission Output = default, long Due = 0,
+        HostProgressTrace.WaitReason WaitReason = default, bool PreciseWait = false);
+
+    // Select under the state gate. A barrier remains pending until execution commits it.
+    private Decision Select(long now, long movementAt, long probeAt)
     {
+        bool wasArmed = _lease.State == LeaseState.Armed;
+        PadReport report = _lease.Sample(now);
+        var state = _lease.State;
+        if (state == LeaseState.Disconnected) return new(ActionKind.Terminate);
+        bool armed = state == LeaseState.Armed;
+        ulong sequence = armed ? _lease.CurrentSequence : 0;
+        if (wasArmed && !armed)
+        {
+            _gameButton.Clear();
+            RequireNeutral(new(default, 0, _lease.Epoch, state));
+        }
+
+        long buttonDeadline = _gameButton.Deadline(_submittedGameButton);
+        bool buttonPressed = now < buttonDeadline;
+        if (!buttonPressed) _gameButton.Clear();
+
+        bool fresh = armed && sequence != _lease.LastAppliedSequence;
+        ActionKind kind;
+        Submission output;
+        if (_neutral is { } neutral)
+        {
+            kind = ActionKind.NeutralBarrier;
+            output = neutral;
+            buttonPressed &= neutral.State == LeaseState.Armed;
+        }
+        else if (buttonPressed != _submittedGameButton || now >= movementAt && (fresh || now >= probeAt))
+        {
+            kind = buttonPressed != _submittedGameButton ? ActionKind.ButtonTransition :
+                fresh ? ActionKind.FreshMovement : ActionKind.Probe;
+            output = new(report, sequence, _lease.Epoch, state, _lease.DeadlineTicks);
+        }
+        else
+        {
+            long due = fresh ? Math.Min(movementAt, probeAt) : probeAt;
+            if (buttonPressed) due = Math.Min(due, buttonDeadline);
+            var reason = fresh ? HostProgressTrace.WaitReason.MovementSpacing :
+                armed ? HostProgressTrace.WaitReason.ArmedProbe : HostProgressTrace.WaitReason.IdleProbe;
+            if (armed && _lease.DeadlineTicks <= due)
+            {
+                due = _lease.DeadlineTicks;
+                reason = HostProgressTrace.WaitReason.SourceDeadline;
+            }
+            return new(ActionKind.Wait, Due: due, WaitReason: reason, PreciseWait: fresh && now < movementAt);
+        }
+        _selectedNeutral = output.Report.IsNeutral;
+        if (buttonPressed) output = output with { Report = output.Report with { Start = true }, GameButtonDeadline = buttonDeadline };
+        return new(kind, output);
+    }
+
+    public OutputLoop(bool preciseMovementWait = false, bool captureGaps = false)
+    {
+        _captureGaps = captureGaps;
         if (preciseMovementWait) _movementTimer = MovementWakeTimer.TryCreate();
     }
 
@@ -43,14 +104,16 @@ internal sealed class OutputLoop : IDisposable
 
     public HostStatus Status { get { lock (_gate) return _status; } }
 
-    public bool Accept(InputFrame frame)
+    public bool Accept(InputFrame frame, long readAt = 0)
     {
         lock (_gate)
         {
             if (frame.GameButtonCommand != GameButtonCommand.None) return AcceptGameButton(frame);
             var previousState = _lease.State;
             uint previousEpoch = _lease.Epoch;
-            bool accepted = _lease.Accept(frame, Timestamp());
+            long now = Timestamp();
+            long previousDeadline = _lease.DeadlineTicks;
+            bool accepted = _lease.Accept(frame, now);
             bool transition = previousState != _lease.State || previousEpoch != _lease.Epoch;
             if (transition && _lease.State is LeaseState.Idle or LeaseState.Expired)
             {
@@ -60,6 +123,12 @@ internal sealed class OutputLoop : IDisposable
             else if (accepted && frame.Armed && frame.Report.IsNeutral && !_selectedNeutral && _neutral == null)
                 RequireNeutral(new(default, frame.Sequence, _lease.Epoch, LeaseState.Armed));
 
+            if (_captureGaps && accepted && frame.Armed)
+            {
+                long since = _admission.Sequence != 0 && _admission.Sequence != _committedSequence &&
+                    now < previousDeadline ? _admission.PendingSince : now;
+                _admission = new(frame.Sequence, readAt, now, since);
+            }
             // One pending signal covers every overwritten movement.
             if (transition || (accepted && frame.Armed)) _changed.Set();
             return accepted;
@@ -70,6 +139,7 @@ internal sealed class OutputLoop : IDisposable
     {
         _authority++;
         _neutral = barrier;
+        _admission = default;
     }
 
     private bool AcceptGameButton(InputFrame frame)
@@ -134,6 +204,8 @@ internal sealed class OutputLoop : IDisposable
         long movementAt = 0, probeAt = 0, timerWakeSignals = 0, lastIteration = 0;
         long lastWaitStart = 0, lastWaitDue = 0, lastWaitReturn = 0;
         int lastWake = -1;
+        HostProgressTrace.WaitReason lastWaitReason = default;
+        ulong previousOutputSequence = 0;
         ulong lastTracedSequence = 0;
         ControllerVerification previousVerification = default;
         LeaseState? previousTracedState = null;
@@ -147,11 +219,10 @@ internal sealed class OutputLoop : IDisposable
                 progress.RecordOutput(FlightKind.HOST_ITERATION, iteration, a: lastIteration == 0 ? 0 : ToUs(iteration - lastIteration));
                 lastIteration = iteration;
             }
-            Submission? next;
-            bool barrier;
+            Decision decision;
             ulong authority, buttonRevision;
-            long selectedAt, due, pacedDue = 0, movementEligibleAt = 0;
-            HostProgressTrace.WaitReason waitReason;
+            long selectedAt;
+            MovementAdmission admission;
             long gateEnter = !trace.Compact && trace.HasRoom ? Stopwatch.GetTimestamp() : 0;
 #if DRIVEBENCH_OUTPUT_TEST
             TestBoundary?.Invoke(Boundary.BeforeSelection, 0);
@@ -161,61 +232,25 @@ internal sealed class OutputLoop : IDisposable
             {
                 checkpoint?.Mark(HostWorkerPhase.SelectionGateAcquired);
                 _changed.WaitOne(0);
-                long now = Timestamp();
-                selectedAt = now;
-                progress?.Mark(HostProgressTrace.Point.IterationGateAcquired, now);
-                bool wasArmed = _lease.State == LeaseState.Armed;
-                PadReport report = _lease.Sample(now);
-                var state = _lease.State;
-                if (state == LeaseState.Disconnected) return;
-                bool armed = state == LeaseState.Armed;
-                ulong sequence = armed ? _lease.CurrentSequence : 0;
-                if (wasArmed && !armed)
-                {
-                    _gameButton.Clear();
-                    RequireNeutral(new(default, 0, _lease.Epoch, state));
-                }
-                long gameButtonDeadline = _gameButton.Deadline(_submittedGameButton);
-                bool buttonPressed = now < gameButtonDeadline;
-                if (!buttonPressed) _gameButton.Clear();
-
-                bool fresh = armed && sequence != _lease.LastAppliedSequence;
-                next = _neutral;
-                barrier = next.HasValue;
-                bool neutralBarrier = next is { State: not LeaseState.Armed };
+                selectedAt = Timestamp();
+                decision = Select(selectedAt, movementAt, probeAt);
                 authority = _authority;
                 buttonRevision = _gameButtonRevision;
-                if (next == null && (buttonPressed != _submittedGameButton || now >= movementAt && (fresh || now >= probeAt)))
-                {
-                    next = new(report, sequence, _lease.Epoch, state, _lease.DeadlineTicks);
-                    movementEligibleAt = movementAt;
-                }
-
-                if (next is { } selected)
-                {
-                    _selectedNeutral = selected.Report.IsNeutral;
-                    if (buttonPressed && !neutralBarrier) next = selected with { Report = selected.Report with { Start = true }, GameButtonDeadline = gameButtonDeadline };
-                }
-                due = fresh ? Math.Min(movementAt, probeAt) : probeAt;
-                if (buttonPressed) due = Math.Min(due, gameButtonDeadline);
-                waitReason = fresh ? HostProgressTrace.WaitReason.MovementSpacing :
-                    armed ? HostProgressTrace.WaitReason.ArmedProbe : HostProgressTrace.WaitReason.IdleProbe;
-                if (armed && _lease.DeadlineTicks <= due)
-                {
-                    due = _lease.DeadlineTicks;
-                    waitReason = HostProgressTrace.WaitReason.SourceDeadline;
-                }
-                if (next == null && fresh && now < movementAt) pacedDue = due;
+                admission = _admission;
             }
+            progress?.Mark(HostProgressTrace.Point.IterationGateAcquired, selectedAt);
+            if (decision.Kind == ActionKind.Terminate) return;
 
-            if (next is not { } output)
+            if (decision.Kind == ActionKind.Wait)
             {
+                long due = decision.Due;
+                var waitReason = decision.WaitReason;
                 bool precise = false;
                 long waitStarted = Timestamp();
                 int waitMs = RemainingWaitMs(due, waitStarted);
                 if (waitMs != 0 && progress != null)
                 {
-                    progress.MarkWaitStart(waitStarted, waitReason, waitMs, pacedDue != 0 && PreciseMovementWait);
+                    progress.MarkWaitStart(waitStarted, waitReason, waitMs, decision.PreciseWait && PreciseMovementWait);
                     progress.RecordOutput(FlightKind.HOST_WAIT_START, waitStarted,
                         a: (long)waitReason, b: waitMs * 1000L, c: ToUs(due));
                 }
@@ -227,9 +262,9 @@ internal sealed class OutputLoop : IDisposable
                 // managed path. A suspended worker must not sleep out its old relative timeout.
                 waitStarted = Timestamp();
                 waitMs = RemainingWaitMs(due, waitStarted);
-                if (waitMs != 0 && pacedDue != 0 && _movementTimer != null)
+                if (waitMs != 0 && decision.PreciseWait && _movementTimer != null)
                 {
-                    precise = _movementTimer.Arm(pacedDue, waitStarted);
+                    precise = _movementTimer.Arm(due, waitStarted);
                     waitStarted = Timestamp();
                     waitMs = RemainingWaitMs(due, waitStarted);
                 }
@@ -242,8 +277,9 @@ internal sealed class OutputLoop : IDisposable
                 TestBoundary?.Invoke(Boundary.WaitEntering, due);
 #endif
                 int wake = WaitHandle.WaitAny(precise ? preciseSignals! : signals, waitMs);
-                if (!trace.Compact && trace.HasRoom)
+                if (_captureGaps || !trace.Compact && trace.HasRoom)
                 {
+                    lastWaitReason = waitReason;
                     lastWaitReturn = Stopwatch.GetTimestamp();
                     lastWaitStart = waitStarted;
                     lastWaitDue = due;
@@ -269,6 +305,8 @@ internal sealed class OutputLoop : IDisposable
                 continue;
             }
 
+            var output = decision.Output;
+            bool barrier = decision.Kind == ActionKind.NeutralBarrier;
             token.ThrowIfCancellationRequested();
             bool capture = trace.HasRoom;
             bool traced = capture && !trace.Compact && output.Sequence != 0 && output.Sequence != lastTracedSequence;
@@ -291,13 +329,14 @@ internal sealed class OutputLoop : IDisposable
                 if (output.Report.Start && (buttonRevision != _gameButtonRevision || started >= output.GameButtonDeadline))
                     output = output with { Report = output.Report with { Start = false } };
                 if (barrier) _neutral = null;
+                if (_captureGaps && output.Sequence != 0) _committedSequence = output.Sequence;
             }
+            progress?.Mark(HostProgressTrace.Point.SubmitStarted, started);
             submit(output.Report);
             checkpoint?.Mark(HostWorkerPhase.BackendSubmitReturn);
             if (progress != null)
             {
                 long returned = Stopwatch.GetTimestamp();
-                progress.Mark(HostProgressTrace.Point.SubmitStarted, started);
                 progress.RecordOutput(FlightKind.HOST_SUBMIT_START, started, output.Epoch, output.Sequence,
                     a: ToUs(selectedAt), b: ToUs(output.DeadlineTicks), flags: (int)output.State);
                 progress.Mark(HostProgressTrace.Point.SubmitReturned, returned);
@@ -331,6 +370,7 @@ internal sealed class OutputLoop : IDisposable
                 a: ToUs(completed - reading), flags: matched ? 1 : 0);
             long previousCompletion = probeAt == 0 ? 0 : probeAt - ProbeInterval;
             // Keep movement bursts at the previous nominal maximum. Safety neutral bypasses this.
+            long movementEligibleAt = barrier ? 0 : movementAt;
             movementAt = started + MovementInterval;
             probeAt = completed + ProbeInterval;
             HostStatus status;
@@ -364,6 +404,26 @@ internal sealed class OutputLoop : IDisposable
                 long completedUs = ToUs(completed);
                 long freshRead = previousCompletion != 0 && ToUs(completed - previousCompletion) >= 50_000
                     ? trace.LastHostRead(ToUs(previousCompletion), ToUs(selectedAt)) : 0;
+                if (_captureGaps && previousCompletion != 0 && ToUs(completed - previousCompletion) >= 50_000)
+                {
+                    // The mailbox snapshot belongs to the selected frame only when the sequence
+                    // matches. A neutral barrier or repeat does not prove fresh work was eligible.
+                    bool matching = output.Sequence != 0 && admission.Sequence == output.Sequence;
+                    long eligibleSince = matching && decision.Kind == ActionKind.FreshMovement
+                        ? Math.Max(previousCompletion, Math.Max(admission.PendingSince, movementEligibleAt)) : 0;
+                    trace.Add(new(LatencyTrace.Stage.HostGapAdmission, output.Epoch, output.Sequence, pipeName,
+                        ToUs(selectedAt), ToUs(previousCompletion), matching ? ToUs(admission.ReadAt) : 0,
+                        matching ? ToUs(admission.AdmittedAt) : 0, eligibleSince == 0 ? 0 : ToUs(eligibleSince),
+                        ToUs(movementEligibleAt), ToUs(output.DeadlineTicks), Flags: (int)decision.Kind));
+                    trace.Add(new(LatencyTrace.Stage.HostGapWait, output.Epoch, output.Sequence, pipeName,
+                        ToUs(selectedAt), ToUs(lastWaitDue), ToUs(lastWaitStart), ToUs(lastWaitReturn),
+                        ToUs(completed), ToUs(Timestamp()), unchecked((long)previousOutputSequence),
+                        Flags: ((int)lastWaitReason << 4) | (lastWake == WaitHandle.WaitTimeout ? 4 : lastWake + 1)));
+                }
+                previousOutputSequence = output.Sequence;
+                lastWaitStart = lastWaitDue = lastWaitReturn = 0;
+                lastWake = -1;
+                lastWaitReason = default;
                 trace.Add(new(LatencyTrace.Stage.HostCompleted, 0, output.Sequence, pipeName,
                     ToUs(started), submittedUs, completedUs, ToUs(selectedAt), freshRead,
                     Flags: (int)output.State | ((int)verification.Kind << 8)));
