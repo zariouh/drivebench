@@ -220,6 +220,7 @@ internal static class OutputBoundaryChecks
                 Check(admission[2..6].SequenceEqual(wait[2..6]) &&
                     admission[2..6].SequenceEqual(prior[2..6]) &&
                     admission[2..6].SequenceEqual(selection[2..6]), "gap evidence describes different selections");
+                Check(wait[6] == "0" && wait[7] == "0" && wait[8] == "0", "injected non-wait gap claimed recorded wait activity");
                 foundStatus |= long.Parse(prior[8]) - long.Parse(prior[7]) >= 59_999;
                 foundRecording |= long.Parse(prior[11]) - long.Parse(prior[9]) >= 64_999;
                 foundIteration |= long.Parse(selection[6]) - long.Parse(prior[11]) >= 69_999;

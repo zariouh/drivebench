@@ -37,6 +37,8 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private readonly TaskCompletionSource _failureFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task _cancelCallbacks = Task.CompletedTask, _flightPreservation = Task.CompletedTask;
     internal Action? TestPreserveFailure { get; set; }
+    internal Action<InputFrame>? BeforeIpcWriteForTest { get; set; }
+    internal Action<InputFrame>? AfterIpcWriteForTest { get; set; }
     private bool _ready, _fault, _failureClaimed, _closing, _disposed;
     private string _failureReason = "";
     private uint _epoch = 1;
@@ -289,6 +291,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     FlightRecording.Record(FlightKind.HOST_BRIDGE, FlightRecorder.NowUs, traceSession,
                         value.Epoch, traceNetwork, a: (long)value.Sequence, b: _processId ?? 0,
                         flags: value.Armed ? 1 : 0);
+                    BeforeIpcWriteForTest?.Invoke(value);
                     // A preempted pump may resume with a revoked or expired private copy.
                     lock (_gate)
                     {
@@ -298,6 +301,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     long writeUs = traceFrame ? MonoClock.Us : 0;
                     if (native != null && OperatingSystem.IsWindows()) native.Write(bytes);
                     else await _pipe!.WriteAsync(bytes, _stop.Token);
+                    AfterIpcWriteForTest?.Invoke(value);
                     if (traceFrame)
                         RemoteReceiver.Latency.Add(new(LatencyTrace.Stage.Bridge, traceSession, traceNetwork,
                             _pipeName, unchecked((long)value.Sequence), writeUs, MonoClock.Us, traceAcceptedUs));

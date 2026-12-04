@@ -64,6 +64,8 @@ internal static class IdleIpcChecks
         Ack(host, afterStop.Epoch, default, LeaseState.Idle);
         await AssertQuiet(stream, host, afterStop.Epoch, timeout.Token);
 
+        await CheckUnsubmittedRevocation(host, stream, afterStop.Epoch, timeout.Token);
+
         // Leave the pump parked and the reverse reader pending, exactly as at steady-state idle.
         var interrupted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         host.Interrupted += reason => interrupted.TrySetResult(reason);
@@ -87,6 +89,33 @@ internal static class IdleIpcChecks
         await replacement.DisposeAsync().AsTask().WaitAsync(timeout.Token);
         Check(replacementPipe.WriteCancelled && !replacement.Ready, "shutdown did not cancel the held write");
         Console.WriteLine("PASS current neutral, retries, delayed/duplicate/stale acknowledgments, fresh wake, partial pending write, Stop, parked EOF, replacement and shutdown");
+    }
+
+    private static async Task CheckUnsubmittedRevocation(HostConnection host, TestPipe stream,
+        uint epoch, CancellationToken token)
+    {
+        using var release = new ManualResetEventSlim();
+        var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.BeforeIpcWriteForTest = frame =>
+        {
+            if (!frame.Armed) return;
+            prepared.TrySetResult();
+            release.Wait(token);
+        };
+        try
+        {
+            host.Publish(new PadReport(33, 0, 40), MonoClock.Us + InputTiming.SourceHoldUs, 77);
+            await prepared.Task.WaitAsync(token);
+            host.Disarm();
+        }
+        finally { release.Set(); }
+        InputFrame next = await stream.Next(token);
+        host.BeforeIpcWriteForTest = null;
+        Check(!next.Armed && next.Epoch > epoch && next.Report.IsNeutral,
+            "revoked movement escaped to IPC before the new neutral epoch");
+        Ack(host, next.Epoch, default, LeaseState.Idle);
+        await AssertQuiet(stream, host, next.Epoch, token);
+        Console.WriteLine("PASS pre-write revocation discards the private movement frame before pipe I/O");
     }
 
     public static async Task FailureOrdering()

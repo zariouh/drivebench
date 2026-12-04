@@ -70,6 +70,12 @@ internal static class DedicatedIpcChecks
             bridge.AttachAsync(pipes.Client, stop.Token, instance, new HostStatusMailbox(map, ownsMap: false))
                 .WaitAsync(TimeSpan.FromSeconds(4)).GetAwaiter().GetResult();
             WaitFor(() => bridge.CanArm, "new neutral epoch");
+            using (var process = Process.GetCurrentProcess())
+            {
+                var idleCpu = process.TotalProcessorTime;
+                Thread.Sleep(1000);
+                Console.WriteLine(FormattableString.Invariant($"IPC {mode} idle cpu={(process.TotalProcessorTime-idleCpu).TotalMilliseconds:F0}ms/second"));
+            }
             Measure(1, "warmup", 30);
             Measure(31, "ordinary", 180);
 
@@ -86,15 +92,20 @@ internal static class DedicatedIpcChecks
 
             Volatile.Write(ref target, 500);
             targetSeen.Reset();
-            bool progressedWhileStarved;
+            bool progressedWhileStarved, wroteWhileStarved;
+            using var pipeWrite = new ManualResetEventSlim();
+            bridge.AfterIpcWriteForTest = frame => { if (frame.Report.Steering == 500) pipeWrite.Set(); };
             using (new PoolHold())
             {
                 Publish(500);
                 progressedWhileStarved = targetSeen.Wait(60);
+                wroteWhileStarved = pipeWrite.IsSet || progressedWhileStarved;
             }
-            Check(targetSeen.Wait(1000), "movement failed to reach the controller after pool release");
+            Check(targetSeen.Wait(1000) && pipeWrite.Wait(1000), "movement failed to reach the controller after pool release");
+            bridge.AfterIpcWriteForTest = null;
+            Check(!IpcExecution.DedicatedWriter || wroteWhileStarved, "dedicated writer depended on the blocked managed worker");
             Check(mode != "both" || progressedWhileStarved, "dedicated reader and writer depended on the blocked managed worker");
-            Console.WriteLine($"IPC {mode} pool-hold-output={progressedWhileStarved} publish-to-output-ms={Elapsed(500):F3}");
+            Console.WriteLine($"IPC {mode} pool-hold-write={wroteWhileStarved} pool-hold-output={progressedWhileStarved} publish-to-output-ms={Elapsed(500):F3}");
 
             // Drive the same production pump through a burst and require timely new-epoch
             // neutral plus expiry with no stale reactivation.
@@ -120,6 +131,7 @@ internal static class DedicatedIpcChecks
             catch (OperationCanceledException) { }
         }
 
+        if (mode is "async" or "reader") CheckIndependentReader(IpcExecution.DedicatedReader);
         if (mode == "both")
         {
             CheckBlockedIo(write: false);
@@ -161,6 +173,51 @@ internal static class DedicatedIpcChecks
             double P(double rank) => delays[(int)Math.Ceiling(rank * delays.Length) - 1];
             Console.WriteLine(FormattableString.Invariant(
                 $"IPC {mode} {workload} delivered={delays.Length}/{count} p50={P(.5):F3}ms p95={P(.95):F3}ms p99={P(.99):F3}ms gaps20/30/50={gaps.Count(x => x >= 20)}/{gaps.Count(x => x >= 30)}/{gaps.Count(x => x >= 50)} cpu={processing:F0}ms alloc={allocations}B gc0={collections} rss={rss}B"));
+        }
+    }
+
+    private static void CheckIndependentReader(bool dedicated)
+    {
+        using var pipes = new PipePair();
+        using var stop = new CancellationTokenSource();
+        using var output = new OutputLoop();
+        using var sent = new NativePipeIo(pipes.Client, stop.Token);
+        using var applied = new ManualResetEventSlim();
+        long atOutput = 0;
+        var trace = new LatencyTrace("isolated-host-reader");
+        var worker = output.RunAsync(report =>
+        {
+            if (report.Steering != 81) return;
+            Interlocked.CompareExchange(ref atOutput, Stopwatch.GetTimestamp(), 0);
+            applied.Set();
+        },
+            _ => true, false, trace, pipes.Name, stop.Token);
+        var reader = dedicated
+            ? Task.Factory.StartNew(() => HostFrameReader.ReadDedicated(pipes.Server, output, trace, pipes.Name, true, stop.Token),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
+            : Task.Run(() => HostFrameReader.ReadAsync(pipes.Server, output, trace, pipes.Name, true, stop.Token));
+        try
+        {
+            long now = Stopwatch.GetTimestamp();
+            sent.Write(new InputFrame(1, now, now + Stopwatch.Frequency / 5, 1, false, default).Encode());
+            WaitFor(() => output.Status.Epoch == 1, "reader neutral handshake");
+            bool immediate;
+            long issued;
+            using (new PoolHold())
+            {
+                issued = Stopwatch.GetTimestamp();
+                sent.Write(new InputFrame(2, issued, issued + Stopwatch.Frequency / 5, 1, true, new(81, 0, 17)).Encode());
+                immediate = applied.Wait(60);
+            }
+            Check(applied.Wait(1000), "reader did not apply frame after releasing the pool");
+            Check(!dedicated || immediate, "dedicated Host reader depended on a managed pool worker");
+            Console.WriteLine($"IPC {(dedicated ? "reader" : "async")} isolated-reader-pool-hold-output={immediate} publish-to-output-ms={Stopwatch.GetElapsedTime(issued, Interlocked.Read(ref atOutput)).TotalMilliseconds:F3}");
+        }
+        finally
+        {
+            stop.Cancel();
+            try { Task.WhenAll(worker, reader).WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { }
         }
     }
 

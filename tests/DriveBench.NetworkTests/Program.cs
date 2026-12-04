@@ -437,9 +437,11 @@ Check(!clock.Deadline(Packet(sent:800_000),1_010_000,out _,out var timingReason)
 // Pairing can survive a failed controller without promising a disabled Resume action.
 {
     await using var failedHost=await LoopbackOutputHost.Connect();
+    var interruption = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    failedHost.Bridge.Interrupted += _ => interruption.TrySetResult();
     failedHost.SendStatus=false;
-    await failedHost.Wait(()=>!failedHost.Bridge.Ready,"stopped output watchdog");
-    Check(failedHost.Bridge.Availability.Reason.Contains("stopped progressing"),
+    await interruption.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    Check(!failedHost.Bridge.Ready && failedHost.Bridge.Availability.Reason.Contains("stopped progressing"),
         "output watchdog fault keeps its actionable cause before pairing");
     Check(failedHost.Bridge.WatchdogTiming is { } timing &&
         timing.Contains("completion-age-at-receipt-ms=") && timing.Contains("supervisor-gap-ms="),
