@@ -10,6 +10,9 @@ using DriveBench.Transport;
 
 if (args is ["--portable-host", var packagedHost])
 {
+    bool verifyCompact = Environment.GetEnvironmentVariable("DRIVEBENCH_REQUIRE_COMPACT_PACKAGE") == "1";
+    string timingDirectory = Path.Combine(Path.GetTempPath(), "DriveBench-packaged-timing-" + Guid.NewGuid());
+    if (verifyCompact) Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, timingDirectory);
     using var portableDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
     await using (var bridge = new HostConnection())
     {
@@ -18,8 +21,22 @@ if (args is ["--portable-host", var packagedHost])
         using var process = System.Diagnostics.Process.GetProcessById(pid);
         if (!string.Equals(process.MainModule?.FileName, packagedHost, StringComparison.OrdinalIgnoreCase))
             throw new Exception("An unexpected Host executable started");
+        if (verifyCompact && Directory.Exists(timingDirectory))
+            throw new Exception("Packaged Host wrote latency files while running");
         await bridge.DisposeAsync();
         if (!process.HasExited) throw new Exception("Packaged Host remained after teardown");
+    }
+
+    if (verifyCompact)
+    {
+        string timing = Directory.GetFiles(timingDirectory, "drivebench-latency-host-*.csv").Single();
+        string[] rows = File.ReadAllLines(timing);
+        if (rows[0] != "drivebench-latency-minimal-v1,host" ||
+            !rows.Any(row => row.StartsWith("build,0.3.28+", StringComparison.Ordinal) && row.EndsWith(",minimal")) ||
+            !rows.Any(row => row.StartsWith("coverage,HostCompleted,", StringComparison.Ordinal)))
+            throw new Exception("Packaged Host did not export completed reports in the expected minimal configuration");
+        Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, null);
+        Directory.Delete(timingDirectory, true);
     }
 
     if (!File.Exists(Path.Combine(Environment.SystemDirectory, "drivers", "ViGEmBus.sys")))

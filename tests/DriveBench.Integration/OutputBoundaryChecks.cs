@@ -11,6 +11,7 @@ internal static class OutputBoundaryChecks
         await CheckWait(GameButtonCommand.Pulse);
         await CheckNotification(OutputLoop.Boundary.BeforeSelection);
         await CheckNotification(OutputLoop.Boundary.WaitPrepared);
+        await CheckNotification(OutputLoop.Boundary.WaitEntering);
         await CheckSelection("new epoch");
         await CheckSelection("same epoch disarm");
         await CheckSelection("armed neutral");
@@ -18,6 +19,10 @@ internal static class OutputBoundaryChecks
         await CheckSelection("expiry");
         await CheckSelection("new movement");
         await CheckSelection("cancel press");
+        await CheckSelection("expired press");
+#if DRIVEBENCH_MINIMAL_DIAGNOSTICS
+        await CheckCompactEvidence();
+#endif
     }
 
     private static void Check(bool ok, string message)
@@ -30,13 +35,16 @@ internal static class OutputBoundaryChecks
         private long _now = Stopwatch.GetTimestamp();
         private ulong _sequence;
         internal long Now => Volatile.Read(ref _now);
-        internal OutputLoop Loop { get; } = new();
+        internal OutputLoop Loop { get; }
         internal CancellationTokenSource Stop { get; } = new();
         internal ConcurrentQueue<PadReport> Reports { get; } = new();
         internal void Advance(int ms) => AdvanceTo(Now + ms * Stopwatch.Frequency / 1000);
         internal void AdvanceTo(long ticks) => Volatile.Write(ref _now, ticks);
 
-        internal Scenario() => Loop.TestClock = () => Now;
+        internal Scenario(bool captureGaps = false)
+        {
+            Loop = new(captureGaps: captureGaps) { TestClock = () => Now };
+        }
 
         internal void Send(short steer, bool armed = true, uint epoch = 1, int validMs = 150,
             GameButtonCommand command = GameButtonCommand.None)
@@ -45,11 +53,11 @@ internal static class OutputBoundaryChecks
                 epoch, armed, new(steer, 0, 0), command)), "fixture input was rejected");
         }
 
-        internal Task Start(Action<PadReport> onReport) => Loop.RunAsync(report =>
+        internal Task Start(Action<PadReport> onReport, LatencyTrace? trace = null) => Loop.RunAsync(report =>
         {
             Reports.Enqueue(report);
             onReport(report);
-        }, _ => true, false, new LatencyTrace("test"), "DriveBench-boundary", Stop.Token);
+        }, _ => true, false, trace ?? new LatencyTrace("test"), "DriveBench-boundary", Stop.Token);
 
         internal async Task Done(Task worker)
         {
@@ -128,6 +136,7 @@ internal static class OutputBoundaryChecks
                 case "expiry": s.Advance(150); break;
                 case "new movement": s.Send(22); break;
                 case "cancel press": s.Send(0, false, validMs: 40, command: GameButtonCommand.Cancel); break;
+                case "expired press": s.Advance(50); break;
             }
             invalidated = true;
         };
@@ -139,8 +148,8 @@ internal static class OutputBoundaryChecks
                 initial = false;
                 s.Advance(8);
                 s.Send(11);
-                if (interleaving == "cancel press")
-                    s.Send(0, false, validMs: 80, command: GameButtonCommand.Pulse);
+                if (interleaving is "cancel press" or "expired press")
+                    s.Send(0, false, validMs: 45, command: GameButtonCommand.Pulse);
             }
             else if (invalidated)
             {
@@ -154,11 +163,62 @@ internal static class OutputBoundaryChecks
         if (interleaving is "new epoch" or "same epoch disarm" or "armed neutral")
             Check(reports.Skip(1).SequenceEqual(new PadReport[] { default, new(22, 0, 0) }),
                 $"{interleaving} did not preserve the neutral barrier without submitting revoked movement");
-        else if (interleaving is "new movement" or "cancel press")
+        else if (interleaving is "new movement" or "cancel press" or "expired press")
             Check(reports.Length == 2 && reports[1] == new PadReport(11, 0, 0),
                 $"{interleaving} should preserve the selected analog report without a canceled button press");
         else
             Check(reports.Skip(1).All(r => r.IsNeutral), $"{interleaving} submitted invalid movement");
         Console.WriteLine($"PASS submission boundary handles {interleaving}");
     }
+
+    private static async Task CheckCompactEvidence()
+    {
+        using var s = new Scenario(captureGaps: true);
+        string directory = Path.Combine(Path.GetTempPath(), "DriveBench-gap-" + Guid.NewGuid());
+        var previous = Environment.GetEnvironmentVariable(LatencyTrace.DirectoryVariable);
+        Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, directory);
+        try
+        {
+            var trace = new LatencyTrace("host-gap-check");
+            s.Send(0, false);
+            int produced = 0, advanced = 0;
+            s.Loop.TestBoundary = (phase, _) =>
+            {
+                if (phase == OutputLoop.Boundary.BeforeSelection && produced > advanced)
+                {
+                    advanced = produced;
+                    s.Advance(55);
+                }
+            };
+            await s.Done(s.Start(_ =>
+            {
+                if (++produced == 131) s.Stop.Cancel();
+                else s.Send((short)produced);
+            }, trace));
+            Check(!Directory.Exists(directory), "compact worker wrote files before explicit export");
+            trace.SaveCompact();
+            var rows = File.ReadAllLines(Directory.GetFiles(directory).Single());
+            var admissions = rows.Where(row => row.StartsWith("outlier,HostGapAdmission,")).ToArray();
+            var waits = rows.Where(row => row.StartsWith("outlier,HostGapWait,")).ToArray();
+            Check(admissions.Length == 128 && waits.Length == 128 &&
+                rows.Any(r => r.StartsWith("coverage,HostGapAdmission,130,0,130,2,")),
+                "exceptional Host evidence did not retain its bounded tail");
+            foreach (var (a, w) in admissions.Zip(waits))
+            {
+                string[] admission = a.Split(','), wait = w.Split(',');
+                Check(admission[2..6].SequenceEqual(wait[2..6]), "gap evidence describes different selections");
+                Check(long.Parse(admission[8]) <= long.Parse(admission[9]) &&
+                    long.Parse(admission[9]) <= long.Parse(admission[5]) &&
+                    long.Parse(admission[5]) < long.Parse(admission[11]),
+                    "gap eligibility must lie between admission and selection inside the current deadline");
+            }
+            Console.WriteLine("PASS correlated exceptional Host selections, absolute eligibility, bounded tail and deferred export");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, previous);
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
 }

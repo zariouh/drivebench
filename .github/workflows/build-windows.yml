@@ -2,6 +2,10 @@ name: Build Windows Wi-Fi receiver
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      host_hardening:
+        type: boolean
+        default: false
   push:
     branches: [main]
   pull_request:
@@ -10,7 +14,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      DriveBenchMinimalDiagnostics: ${{ inputs.host_hardening && 'true' || '' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
@@ -26,6 +32,8 @@ jobs:
             throw
           }
       - name: Verify extracted portable package
+        env:
+          DRIVEBENCH_REQUIRE_COMPACT_PACKAGE: ${{ inputs.host_hardening && '1' || '0' }}
         shell: pwsh
         run: |
           $archives = @(Get-ChildItem artifacts/portable -Filter 'DriveBench-Windows-*.zip')
@@ -37,12 +45,24 @@ jobs:
             throw
           }
       - name: Verify compact diagnostics and diagnostic-free watchdog paths
-        if: startsWith(github.ref, 'refs/tags/experiment-minimal-diagnostics-')
+        if: inputs.host_hardening || startsWith(github.ref, 'refs/tags/experiment-minimal-diagnostics-')
         shell: pwsh
         run: |
           dotnet run --project tests/DriveBench.NetworkTests -c Release -- --compact-diagnostics
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/DriveBench.NetworkTests -c Release -- --flight-switches false false
+      - name: Verify Host scheduling and fault isolation
+        if: inputs.host_hardening
+        shell: pwsh
+        run: |
+          foreach ($suite in 'output-boundaries', 'output-loop', 'precise-output-loop') {
+            dotnet run --project tests/DriveBench.Integration -c Release -- --$suite
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($suite in 'fault-ordering', 'ipc-starvation', 'worker-checkpoint') {
+            dotnet run --project tests/DriveBench.NetworkTests -c Release -- --$suite
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Core checks
         run: dotnet run --project tests/DriveBench.Tests -c Release
       - name: Build host
