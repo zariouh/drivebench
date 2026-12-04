@@ -14,7 +14,7 @@ internal sealed class OutputLoop : IDisposable
     private readonly MovementWakeTimer? _movementTimer;
     private Submission? _neutral;
     private readonly GameButtonPulse _gameButton = new(Stopwatch.Frequency);
-    private ulong _lastGameButtonCommand;
+    private ulong _lastGameButtonCommand, _gameButtonRevision, _authority;
     private bool _submittedGameButton;
     private bool _selectedNeutral = true;
     private HostStatus _status;
@@ -24,6 +24,19 @@ internal sealed class OutputLoop : IDisposable
     public OutputLoop(bool preciseMovementWait = false)
     {
         if (preciseMovementWait) _movementTimer = MovementWakeTimer.TryCreate();
+    }
+
+#if DRIVEBENCH_OUTPUT_TEST
+    internal enum Boundary { BeforeSelection, WaitPrepared, WaitEntering, SubmitPrepared }
+    internal Action<Boundary, long>? TestBoundary { get; set; }
+    internal Func<long>? TestClock { get; set; }
+#endif
+    private long Timestamp()
+    {
+#if DRIVEBENCH_OUTPUT_TEST
+        if (TestClock != null) return TestClock();
+#endif
+        return Stopwatch.GetTimestamp();
     }
 
     public bool PreciseMovementWait => _movementTimer != null;
@@ -37,15 +50,15 @@ internal sealed class OutputLoop : IDisposable
             if (frame.GameButtonCommand != GameButtonCommand.None) return AcceptGameButton(frame);
             var previousState = _lease.State;
             uint previousEpoch = _lease.Epoch;
-            bool accepted = _lease.Accept(frame, Stopwatch.GetTimestamp());
+            bool accepted = _lease.Accept(frame, Timestamp());
             bool transition = previousState != _lease.State || previousEpoch != _lease.Epoch;
             if (transition && _lease.State is LeaseState.Idle or LeaseState.Expired)
             {
                 _gameButton.Clear();
-                _neutral = new(default, 0, _lease.Epoch, _lease.State);
+                RequireNeutral(new(default, 0, _lease.Epoch, _lease.State));
             }
-            else if (accepted && frame.Armed && frame.Report.IsNeutral && !_selectedNeutral)
-                _neutral ??= new(default, frame.Sequence, _lease.Epoch, LeaseState.Armed);
+            else if (accepted && frame.Armed && frame.Report.IsNeutral && !_selectedNeutral && _neutral == null)
+                RequireNeutral(new(default, frame.Sequence, _lease.Epoch, LeaseState.Armed));
 
             // One pending signal covers every overwritten movement.
             if (transition || (accepted && frame.Armed)) _changed.Set();
@@ -53,9 +66,15 @@ internal sealed class OutputLoop : IDisposable
         }
     }
 
+    private void RequireNeutral(Submission barrier)
+    {
+        _authority++;
+        _neutral = barrier;
+    }
+
     private bool AcceptGameButton(InputFrame frame)
     {
-        long now = Stopwatch.GetTimestamp();
+        long now = Timestamp();
         if (frame.Sequence <= _lastGameButtonCommand || frame.Epoch != _lease.Epoch || frame.Epoch == 0 ||
             frame.SentTicks > now || frame.SentTicks < 0 || frame.DeadlineTicks <= now ||
             frame.DeadlineTicks - frame.SentTicks > Stopwatch.Frequency / 10) return false;
@@ -64,6 +83,7 @@ internal sealed class OutputLoop : IDisposable
         else if (_lease.State is not (LeaseState.Idle or LeaseState.Armed) ||
             (_lease.State == LeaseState.Armed && now >= _lease.DeadlineTicks) ||
             _submittedGameButton || !_gameButton.Request(now, frame.DeadlineTicks)) return false;
+        _gameButtonRevision++;
         _changed.Set();
         return true;
     }
@@ -73,6 +93,7 @@ internal sealed class OutputLoop : IDisposable
         lock (_gate)
         {
             _lease.Disconnect();
+            _authority++;
             _changed.Set();
         }
     }
@@ -127,15 +148,20 @@ internal sealed class OutputLoop : IDisposable
                 lastIteration = iteration;
             }
             Submission? next;
+            bool barrier;
+            ulong authority, buttonRevision;
             long selectedAt, due, pacedDue = 0, movementEligibleAt = 0;
             HostProgressTrace.WaitReason waitReason;
             long gateEnter = !trace.Compact && trace.HasRoom ? Stopwatch.GetTimestamp() : 0;
+#if DRIVEBENCH_OUTPUT_TEST
+            TestBoundary?.Invoke(Boundary.BeforeSelection, 0);
+#endif
             checkpoint?.Mark(HostWorkerPhase.SelectionGateEnter);
             lock (_gate)
             {
                 checkpoint?.Mark(HostWorkerPhase.SelectionGateAcquired);
                 _changed.WaitOne(0);
-                long now = Stopwatch.GetTimestamp();
+                long now = Timestamp();
                 selectedAt = now;
                 progress?.Mark(HostProgressTrace.Point.IterationGateAcquired, now);
                 bool wasArmed = _lease.State == LeaseState.Armed;
@@ -147,7 +173,7 @@ internal sealed class OutputLoop : IDisposable
                 if (wasArmed && !armed)
                 {
                     _gameButton.Clear();
-                    _neutral = new(default, 0, _lease.Epoch, state);
+                    RequireNeutral(new(default, 0, _lease.Epoch, state));
                 }
                 long gameButtonDeadline = _gameButton.Deadline(_submittedGameButton);
                 bool buttonPressed = now < gameButtonDeadline;
@@ -155,8 +181,10 @@ internal sealed class OutputLoop : IDisposable
 
                 bool fresh = armed && sequence != _lease.LastAppliedSequence;
                 next = _neutral;
+                barrier = next.HasValue;
                 bool neutralBarrier = next is { State: not LeaseState.Armed };
-                _neutral = null;
+                authority = _authority;
+                buttonRevision = _gameButtonRevision;
                 if (next == null && (buttonPressed != _submittedGameButton || now >= movementAt && (fresh || now >= probeAt)))
                 {
                     next = new(report, sequence, _lease.Epoch, state, _lease.DeadlineTicks);
@@ -182,25 +210,37 @@ internal sealed class OutputLoop : IDisposable
 
             if (next is not { } output)
             {
-                long now = Stopwatch.GetTimestamp();
-                if (now >= due)
+                bool precise = false;
+                long waitStarted = Timestamp();
+                int waitMs = RemainingWaitMs(due, waitStarted);
+                if (waitMs != 0 && progress != null)
                 {
-                    checkpoint?.Mark(HostWorkerPhase.WaitSkipped);
-                    continue;
+                    progress.MarkWaitStart(waitStarted, waitReason, waitMs, pacedDue != 0 && PreciseMovementWait);
+                    progress.RecordOutput(FlightKind.HOST_WAIT_START, waitStarted,
+                        a: (long)waitReason, b: waitMs * 1000L, c: ToUs(due));
                 }
-                bool precise = pacedDue != 0 && _movementTimer?.Arm(pacedDue, now) == true;
-                // Recheck the absolute deadline after timer setup or a preemption after selection.
-                long waitStarted = precise ? Stopwatch.GetTimestamp() : now;
-                if (waitStarted >= due)
-                {
-                    checkpoint?.Mark(HostWorkerPhase.WaitSkipped);
-                    continue;
-                }
-                int waitMs = (int)Math.Clamp(Math.Ceiling((due - waitStarted) * (1000d / Stopwatch.Frequency)), 1, 40);
-                progress?.MarkWaitStart(waitStarted, waitReason, waitMs, precise);
-                progress?.RecordOutput(FlightKind.HOST_WAIT_START, waitStarted,
-                    a: (long)waitReason, b: waitMs * 1000L, c: ToUs(due), flags: precise ? 1 : 0);
                 checkpoint?.Mark(HostWorkerPhase.WaitEnter);
+#if DRIVEBENCH_OUTPUT_TEST
+                TestBoundary?.Invoke(Boundary.WaitPrepared, due);
+#endif
+                // Convert the absolute deadline after the last checkpoint, including on the
+                // managed path. A suspended worker must not sleep out its old relative timeout.
+                waitStarted = Timestamp();
+                waitMs = RemainingWaitMs(due, waitStarted);
+                if (waitMs != 0 && pacedDue != 0 && _movementTimer != null)
+                {
+                    precise = _movementTimer.Arm(pacedDue, waitStarted);
+                    waitStarted = Timestamp();
+                    waitMs = RemainingWaitMs(due, waitStarted);
+                }
+                if (waitMs == 0)
+                {
+                    checkpoint?.Mark(HostWorkerPhase.WaitSkipped);
+                    continue;
+                }
+#if DRIVEBENCH_OUTPUT_TEST
+                TestBoundary?.Invoke(Boundary.WaitEntering, due);
+#endif
                 int wake = WaitHandle.WaitAny(precise ? preciseSignals! : signals, waitMs);
                 if (!trace.Compact && trace.HasRoom)
                 {
@@ -232,24 +272,34 @@ internal sealed class OutputLoop : IDisposable
             token.ThrowIfCancellationRequested();
             bool capture = trace.HasRoom;
             bool traced = capture && !trace.Compact && output.Sequence != 0 && output.Sequence != lastTracedSequence;
-            // Sample the original freshness guard after the diagnostic marker.
             checkpoint?.Mark(HostWorkerPhase.BackendSubmitEnter);
-            long started = Stopwatch.GetTimestamp();
-            if (output.Report.Start && started >= output.GameButtonDeadline)
-                output = output with { Report = output.Report with { Start = false } };
-            if (!(output.Report with { Start = false }).IsNeutral && started >= output.DeadlineTicks)
+#if DRIVEBENCH_OUTPUT_TEST
+            TestBoundary?.Invoke(Boundary.SubmitPrepared, output.Report.Steering);
+#endif
+            // Commit the specific selection against safety changes, leaving ordinary mailbox
+            // replacements for the next iteration so continuous input cannot starve the writer.
+            long started;
+            lock (_gate)
             {
-                checkpoint?.Mark(HostWorkerPhase.OutputSkippedExpired);
-                continue;
+                if (token.IsCancellationRequested || authority != _authority) continue;
+                started = Timestamp();
+                if (!barrier && output.State == LeaseState.Armed && started >= output.DeadlineTicks)
+                {
+                    checkpoint?.Mark(HostWorkerPhase.OutputSkippedExpired);
+                    continue;
+                }
+                if (output.Report.Start && (buttonRevision != _gameButtonRevision || started >= output.GameButtonDeadline))
+                    output = output with { Report = output.Report with { Start = false } };
+                if (barrier) _neutral = null;
             }
-            progress?.Mark(HostProgressTrace.Point.SubmitStarted, started);
-            progress?.RecordOutput(FlightKind.HOST_SUBMIT_START, started, output.Epoch, output.Sequence,
-                a: ToUs(selectedAt), b: ToUs(output.DeadlineTicks), flags: (int)output.State);
             submit(output.Report);
             checkpoint?.Mark(HostWorkerPhase.BackendSubmitReturn);
             if (progress != null)
             {
                 long returned = Stopwatch.GetTimestamp();
+                progress.Mark(HostProgressTrace.Point.SubmitStarted, started);
+                progress.RecordOutput(FlightKind.HOST_SUBMIT_START, started, output.Epoch, output.Sequence,
+                    a: ToUs(selectedAt), b: ToUs(output.DeadlineTicks), flags: (int)output.State);
                 progress.Mark(HostProgressTrace.Point.SubmitReturned, returned);
                 progress.RecordOutput(FlightKind.HOST_SUBMIT_END, returned, output.Epoch, output.Sequence,
                     a: ToUs(returned - started));
@@ -266,7 +316,7 @@ internal sealed class OutputLoop : IDisposable
             long verificationStart = observe == null ? 0 : Stopwatch.GetTimestamp();
             var verification = observe?.Invoke(output.Report) ?? default;
             bool matched = observe == null ? readback(output.Report) : verification.Kind == VerificationKind.Match;
-            long completed = Stopwatch.GetTimestamp();
+            long completed = Timestamp();
             if (observe != null)
             {
                 long since = verification.Kind == previousVerification.Kind &&
@@ -345,6 +395,9 @@ internal sealed class OutputLoop : IDisposable
             }
         }
     }
+
+    private static int RemainingWaitMs(long due, long now) => now >= due ? 0 :
+        (int)Math.Clamp(Math.Ceiling((due - now) * (1000d / Stopwatch.Frequency)), 1, 40);
 
     private static long ToUs(long ticks) => (long)(ticks * (1_000_000d / Stopwatch.Frequency));
 

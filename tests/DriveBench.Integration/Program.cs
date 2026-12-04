@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using DriveBench.Core;
 
+if (args is ["--output-boundaries"]) { await OutputBoundaryChecks.Run(); return; }
 if (args is ["--output-loop"]) { await OutputLoopChecks.Run(); return; }
 if (args is ["--precise-output-loop"]) { await OutputLoopChecks.RunPrecise(); return; }
 
