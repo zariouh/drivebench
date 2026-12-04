@@ -19,7 +19,7 @@ public sealed class LatencyTrace
     public static long NowUs => ToUs(Stopwatch.GetTimestamp());
     public static long ToUs(long ticks) => (long)(ticks * (1_000_000d / Stopwatch.Frequency));
 
-    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport, HostGap, HostCompleted, FeedbackCoalesced, SafetyEvent, IngressTotals, HostGapAdmission, HostGapWait, HostGapPreviousWork, HostGapSelectionWork, HostGapPostWake }
+    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport, HostGap, HostCompleted, FeedbackCoalesced, SafetyEvent, IngressTotals, HostGapAdmission, HostGapWait, HostGapPreviousWork, HostGapSelectionWork, HostGapPostWake, FeedbackProcessing, FeedbackOverwrite }
 
     public readonly record struct Sample(Stage Kind, ulong Session, ulong Sequence, string? Pipe,
         long A, long B = 0, long C = 0, long D = 0, long E = 0, long F = 0, long G = 0, int Flags = 0);
@@ -35,7 +35,18 @@ public sealed class LatencyTrace
     private int _reserved, _saved, _compactSaved;
     private long _hostWorkerStarted;
     private string? _hostRuntime;
-    public void HostWorkerStarted(long ticks) => _hostWorkerStarted = ToUs(ticks);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _workers = new();
+    public void RecordWorker(string role)
+    {
+        if (Compact && OperatingSystem.IsWindows()) _workers.TryAdd(role, GetCurrentThreadId());
+    }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern int GetCurrentThreadId();
+    public void HostWorkerStarted(long ticks)
+    {
+        _hostWorkerStarted = ToUs(ticks);
+        RecordWorker("controller-output");
+    }
     public void SetHostRuntime(string description) => _hostRuntime = description;
     private long _lastHostReadUs, _lastHostReadSequence;
     public bool Compact => _compact != null;
@@ -104,6 +115,8 @@ public sealed class LatencyTrace
             var build = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
             writer.WriteLine($"build,{build},minimal");
             writer.WriteLine($"ipc_mode,{IpcExecution.Mode}");
+            writer.WriteLine($"execution_profile,{WindowsExecutionProfile.Metadata(_source)}");
+            foreach (var worker in _workers) writer.WriteLine($"worker,{worker.Key},{worker.Value}");
             if (_hostRuntime != null) writer.WriteLine($"host_runtime,{_hostRuntime}");
             if (_hostWorkerStarted != 0) writer.WriteLine($"host_worker_start,{_hostWorkerStarted}");
             writer.WriteLine($"process,{Environment.ProcessId},{Stopwatch.Frequency},{_startedUs},{NowUs}");

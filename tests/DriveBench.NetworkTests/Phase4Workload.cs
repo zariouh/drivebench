@@ -1,0 +1,190 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using DriveBench.Core;
+using DriveBench.Transport;
+
+internal static class Phase4Workload
+{
+    private const string SuspendVariable = "DOTNET_DefaultDiagnosticPortSuspend";
+
+    internal static async Task Run(string host, string directory, int seconds, string profile, string mode, string collector, int warmup)
+    {
+        if (profile is not ("T0" or "TH" or "TR" or "TB") || mode is not ("async" or "dedicated"))
+            throw new ArgumentException("Unknown execution profile");
+        Directory.CreateDirectory(directory);
+        bool trace = collector != "-";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(seconds + warmup + 90));
+        var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+        if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(typeof(Phase4Workload).Assembly.Location);
+        foreach (string arg in new[] { "--phase4-workload", host, directory, seconds.ToString(CultureInfo.InvariantCulture),
+            trace ? "trace" : "off", warmup.ToString(CultureInfo.InvariantCulture) })
+            start.ArgumentList.Add(arg);
+        start.Environment[WindowsExecutionProfile.HostTieringVariable] = profile is "TH" or "TB" ? "off" : "default";
+        start.Environment.Remove("COMPlus_TieredCompilation");
+        start.Environment.Remove(WindowsExecutionProfile.TieringVariable);
+        if (profile is "TR" or "TB") start.Environment[WindowsExecutionProfile.TieringVariable] = "0";
+        start.Environment[WindowsExecutionProfile.FeedbackVariable] = mode;
+        start.Environment[IpcExecution.EnvironmentVariable] = "both";
+        start.Environment[LatencyTrace.DirectoryVariable] = directory;
+        if (trace) start.Environment[SuspendVariable] = "1";
+
+        long launchedAt = MonoClock.Us;
+        using var child = Process.Start(start) ?? throw new IOException("Could not start the Receiver workload");
+        using var receiverEvents = trace ? StartCollector(collector, child.Id, Path.Combine(directory, "receiver")) : null;
+        string hostId = Path.Combine(directory, "host-pid");
+        using var output = await GetHost();
+        using var hostEvents = trace ? StartCollector(collector, output.Id, Path.Combine(directory, "host")) : null;
+        try
+        {
+            if (trace)
+            {
+                await WaitFile(Path.Combine(directory, "receiver", "runtime-ready"), receiverEvents!, deadline.Token);
+                await WaitFile(Path.Combine(directory, "host", "runtime-ready"), hostEvents!, deadline.Token);
+            }
+            await WaitFile(Path.Combine(directory, "measured-start"), child, deadline.Token);
+            var receiverBegin = Meter(child);
+            var hostBegin = Meter(output);
+            await WaitFile(Path.Combine(directory, "measured-stop"), child, deadline.Token);
+            var receiverEnd = Meter(child);
+            var hostEnd = Meter(output);
+            if (trace)
+            {
+                await Task.WhenAll(StopCollector(receiverEvents!, Path.Combine(directory, "receiver")),
+                    StopCollector(hostEvents!, Path.Combine(directory, "host")));
+            }
+            long retireAt = MonoClock.Us;
+            File.WriteAllText(Path.Combine(directory, "retire"), "");
+            await child.WaitForExitAsync(deadline.Token);
+            if (child.ExitCode != 0 || !output.HasExited) throw new Exception("Receiver or Host failed clean retirement");
+            double windowMs = (receiverEnd.AtUs - receiverBegin.AtUs) / 1000d;
+            File.WriteAllText(Path.Combine(directory, "process-metrics.txt"), string.Create(CultureInfo.InvariantCulture,
+                $"profile={profile} feedback={mode} collector={trace} measurement_ms={windowMs:F1} launch_us={launchedAt} retirement_ms={(MonoClock.Us-retireAt)/1000d:F1} receiver_cpu_ms={receiverEnd.CpuMs-receiverBegin.CpuMs:F1} receiver_rss_bytes={receiverEnd.Rss} host_cpu_ms={hostEnd.CpuMs-hostBegin.CpuMs:F1} host_rss_bytes={hostEnd.Rss}"));
+        }
+        finally
+        {
+            if (!child.HasExited) child.Kill(entireProcessTree: true);
+            if (!output.HasExited) output.Kill();
+            if (receiverEvents is { HasExited: false }) receiverEvents.Kill();
+            if (hostEvents is { HasExited: false }) hostEvents.Kill();
+        }
+
+        async Task<Process> GetHost()
+        {
+            try
+            {
+                await WaitFile(hostId, child, deadline.Token);
+                return Process.GetProcessById(int.Parse(File.ReadAllText(hostId), CultureInfo.InvariantCulture));
+            }
+            catch
+            {
+                if (!child.HasExited) child.Kill(entireProcessTree: true);
+                if (receiverEvents is { HasExited: false }) receiverEvents.Kill();
+                throw;
+            }
+        }
+    }
+
+    internal static async Task Drive(string host, string directory, int seconds, bool trace, int warmup)
+    {
+        long entered = MonoClock.Us;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(seconds + warmup + 70));
+        await using var bridge = new HostConnection();
+        bridge.TestHostStartup = start =>
+        {
+            start.Environment.Remove(SuspendVariable);
+            if (trace) start.Environment[SuspendVariable] = "1";
+        };
+        long launchingHost = MonoClock.Us;
+        var attach = host.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+            ? bridge.StartAsync(Environment.ProcessPath!, false, deadline.Token, host)
+            : bridge.StartAsync(host, false, deadline.Token);
+        int pid = bridge.ProcessId ?? throw new Exception("No production Host started");
+        WriteMarker("host-pid", pid.ToString(CultureInfo.InvariantCulture));
+        await attach;
+        while (!bridge.CanArm) await Task.Delay(5, deadline.Token);
+        long hostReady = MonoClock.Us;
+        await using var receiver = new RemoteReceiver(bridge);
+        receiver.Start(IPAddress.Loopback, 0, 0);
+        long started = MonoClock.Us;
+        await using var phone = await TestPhone.Connect(receiver,
+            receiver.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1], false,
+            buttonVersion: 2, automatic: true, dedicatedInput: true);
+        phone.AutoActivate = true;
+        await phone.Wait(() => receiver.View.Armed && phone.Armed && phone.NeutralFeedback, "automatic driving");
+        phone.Throttle = 23500;
+        using var receiverProcess = Process.GetCurrentProcess();
+        long cpuIdleStart = receiverProcess.TotalProcessorTime.Ticks;
+        // Steady traffic before measurement optionally separates cold and warmed runs.
+        if (warmup > 0) await Task.Delay(TimeSpan.FromSeconds(warmup), deadline.Token);
+        receiverProcess.Refresh();
+        long warmCpu = receiverProcess.TotalProcessorTime.Ticks - cpuIdleStart;
+        var feedback = new ConcurrentQueue<TestPhone.FeedbackObservation>();
+        phone.FeedbackObserved = feedback.Enqueue;
+        ulong begin = phone.SentInputSequence;
+        long allocStart = GC.GetTotalAllocatedBytes(false);
+        int gen0 = GC.CollectionCount(0), gen1 = GC.CollectionCount(1), gen2 = GC.CollectionCount(2);
+        long startUs = MonoClock.Us;
+        WriteMarker("measured-start", startUs.ToString(CultureInfo.InvariantCulture));
+        await Task.Delay(TimeSpan.FromSeconds(seconds), deadline.Token);
+        long stopUs = MonoClock.Us;
+        ulong end = phone.SentInputSequence;
+        var view = receiver.View;
+        long allocEnd = GC.GetTotalAllocatedBytes(false);
+        phone.FeedbackObserved = null;
+        WriteMarker("measured-stop", stopUs.ToString(CultureInfo.InvariantCulture));
+        if (!view.Armed || view.AppliedSequence <= begin || end - begin < (ulong)(seconds * 45))
+            throw new Exception($"Unexpected traffic coverage: armed={view.Armed} applied={view.AppliedSequence} offered={end-begin}");
+        while (!File.Exists(Path.Combine(directory, "retire"))) await Task.Delay(10, deadline.Token);
+        await receiver.CloseFromPcAsync();
+        receiver.SaveCompactTiming();
+        using (var file = File.CreateText(Path.Combine(directory, "peer-feedback.csv")))
+        {
+            file.WriteLine("receipt_us,feedback,input,flags,generated_us,encoded_us");
+            foreach (var sample in feedback)
+                file.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{sample.ReceiptUs + 123456},{sample.Feedback},{sample.Input},{sample.Flags},{sample.ReceiverProducedUs},{sample.ReceiverEncodedUs}"));
+        }
+        File.WriteAllText(Path.Combine(directory, "workload.txt"), string.Create(CultureInfo.InvariantCulture,
+            $"start_us={startUs} stop_us={stopUs} offered={end-begin} warmup_s={warmup} prior_active_cpu_ms={warmCpu/10000d:F1} receiver_setup_ms={(started-entered)/1000d:F1} host_ready_ms={(hostReady-launchingHost)/1000d:F1} receiver_post_host_setup_ms={(started-hostReady)/1000d:F1} receive_allocated_bytes={allocEnd-allocStart} receiver_gc={GC.CollectionCount(0)-gen0}/{GC.CollectionCount(1)-gen1}/{GC.CollectionCount(2)-gen2}"));
+
+        void WriteMarker(string name, string value)
+        {
+            string path = Path.Combine(directory, name);
+            File.WriteAllText(path + ".tmp", value);
+            File.Move(path + ".tmp", path);
+        }
+    }
+
+    private static (long AtUs, double CpuMs, long Rss) Meter(Process process)
+    {
+        process.Refresh();
+        return (MonoClock.Us, process.TotalProcessorTime.TotalMilliseconds, process.WorkingSet64);
+    }
+
+    private static Process StartCollector(string assembly, int pid, string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+        foreach (string arg in new[] { assembly, pid.ToString(CultureInfo.InvariantCulture), directory, "resume" })
+            start.ArgumentList.Add(arg);
+        return Process.Start(start) ?? throw new IOException("Could not start EventPipe collector");
+    }
+
+    private static async Task StopCollector(Process process, string directory)
+    {
+        File.WriteAllText(Path.Combine(directory, "runtime-stop"), "");
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        if (process.ExitCode != 0) throw new IOException($"EventPipe collector failed in {directory}");
+    }
+
+    private static async Task WaitFile(string path, Process process, CancellationToken token)
+    {
+        while (!File.Exists(path))
+        {
+            if (process.HasExited) throw new IOException($"Process {process.Id} stopped while waiting for {Path.GetFileName(path)} (exit {process.ExitCode})");
+            await Task.Delay(5, token);
+        }
+    }
+}

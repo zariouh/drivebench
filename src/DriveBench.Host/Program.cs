@@ -78,7 +78,7 @@ try
         catch (Exception ex) when (ex is IOException or OperationCanceledException) { lifetime.Cancel(); }
     });
     Log($"Started {args[1]} on {Environment.OSVersion}; {RuntimeInformation.OSArchitecture}; " +
-        $"runtime={runtime}; ipc={IpcExecution.Mode}; movement-wait={(output.PreciseMovementWait ? "precise" : preciseMovementWait ? "managed (precise unavailable)" : "managed")}; " +
+        $"execution-profile={WindowsExecutionProfile.Metadata("host")}; runtime={runtime}; ipc={IpcExecution.Mode}; movement-wait={(output.PreciseMovementWait ? "precise" : preciseMovementWait ? "managed (precise unavailable)" : "managed")}; " +
         $"output-instance={pipeName} output-pid={Environment.ProcessId} watchdog-trace={progress != null} shared-status={completedStatus != null} worker-checkpoint={workerCheckpoint != null}");
     try
     {

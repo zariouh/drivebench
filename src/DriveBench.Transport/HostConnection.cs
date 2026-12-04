@@ -137,6 +137,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         _workerCheckpoint = HostWorkerCheckpoint.TryOpen(name, supervisor: true);
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
         EnableHostFlight(start);
+        WindowsExecutionProfile.ConfigureHost(start);
         if (managedAssembly != null) start.ArgumentList.Add(managedAssembly);
         start.ArgumentList.Add(name); start.ArgumentList.Add(real ? "vigem" : "dry-run");
         start.ArgumentList.Add("game-start-v2"); // Older Hosts reject the new launch contract before opening output.
@@ -233,6 +234,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         _status.Epoch == _epoch && _status.State == LeaseState.Idle && _status.Report.IsNeutral;
     private async Task Pump(bool dedicated)
     {
+        if (dedicated) RemoteReceiver.Latency.RecordWorker("ipc-writer");
         try
         {
             byte[] bytes = new byte[InputFrame.Size];

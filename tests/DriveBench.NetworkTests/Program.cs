@@ -8,6 +8,16 @@ using System.Diagnostics;
 using DriveBench.Core;
 using DriveBench.Transport;
 
+if (args is ["--phase4-trial", var trialHost, var trialDir, var trialSeconds, var trialProfile, var trialMode, var trialEvents, var trialPrior])
+{
+    await Phase4Workload.Run(trialHost, trialDir, int.Parse(trialSeconds), trialProfile, trialMode, trialEvents, int.Parse(trialPrior));
+    return;
+}
+if (args is ["--phase4-workload", var workloadHost, var workloadDir, var duration, var traceRuntime, var warmup])
+{
+    await Phase4Workload.Drive(workloadHost, workloadDir, int.Parse(duration), traceRuntime == "trace", int.Parse(warmup));
+    return;
+}
 if (args is ["--host-long", var executable, var folder, var hostSeconds, var hertz, var idle, var warm, var collector, var hostRuntimeMode])
 {
     await HostLongRunChecks.Run(executable, folder, int.Parse(hostSeconds), int.Parse(hertz), int.Parse(idle),
@@ -871,7 +881,7 @@ sealed class TestPhone : IAsyncDisposable
     public void Arm(uint? expectedEpoch = null) { lock (_gate) { _command++; _commandName = "arm"; _requestedEpoch = expectedEpoch ?? _epoch; } }
     public void Stop() { lock (_gate) { _command++; _commandName = "stop"; } }
     public static async Task<TestPhone> Connect(RemoteReceiver receiver, string token, bool resume, bool supportsRecovery=true,
-        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false, IPAddress? target=null)
+        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false, IPAddress? target=null, bool dedicatedInput=false)
     {
         target ??= IPAddress.Loopback;
         var p = new TestPhone();
@@ -915,7 +925,10 @@ sealed class TestPhone : IAsyncDisposable
             p._inputKey = Convert.FromBase64String(welcome.GetProperty("inputKey").GetString()!);
             p._statusKey = Convert.FromBase64String(welcome.GetProperty("statusKey").GetString()!);
             p._udp = new UdpClient(target.AddressFamily); p._udp.Connect(target, welcome.GetProperty("inputPort").GetInt32());
-            p._tasks = [Task.Run(p.Control), Task.Run(p.Send), Task.Run(p.Feedback)]; return p;
+            Task input = dedicatedInput
+                ? Task.Factory.StartNew(p.SendDedicated, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
+                : Task.Run(p.Send);
+            p._tasks = [Task.Run(p.Control), input, Task.Run(p.Feedback)]; return p;
         }
         catch (EndOfStreamException error)
         {
@@ -972,20 +985,51 @@ sealed class TestPhone : IAsyncDisposable
                     timer.Period = TimeSpan.FromTicks(periodUs * 10L);
                 }
                 if (!SendInput) continue;
-                bool armed; uint epoch; lock (_gate) { armed = _armed || _recovering; epoch = _epoch; }
-                long now = MonoClock.Us - 123_456;
-                long sent = now - PacketAgeUs;
-                bool foreground = Buttons && Interactive;
-                long tapAge = Interlocked.Exchange(ref _queuedTapAgeUs, -1);
-                if (tapAge >= 0) _gameTapUs = now - tapAge;
-                Volatile.Write(ref _sentInputSequence, ++sequence);
-                var packet = new InputPacket((ushort)((armed ? 3 : 2) | (foreground ? 64 : 0)), Session, sequence,
-                    sent, sent-SourceAgeUs, epoch, 0, 0, armed ? Throttle : (ushort)0, 0, SourceAgeUs,
-                    Buttons, foreground ? _gameTapUs : 0);
-                await _udp!.SendAsync(packet.Encode(_inputKey), _stop.Token);
+                await _udp!.SendAsync(CreateInput(++sequence), _stop.Token);
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException or ObjectDisposedException) { }
+    }
+    // Independent cadence for Windows engineering trials. Never catch up missed slots in a burst.
+    private void SendDedicated()
+    {
+        using var timer = DriveBench.Host.MovementWakeTimer.TryCreate();
+        long origin = Stopwatch.GetTimestamp();
+        long slot = 0;
+        ulong sequence = 0;
+        try
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                long now = Stopwatch.GetTimestamp();
+                long due = origin + slot * Stopwatch.Frequency / 60;
+                if (now < due)
+                {
+                    if (timer?.Arm(due, now) == true) timer.Handle.WaitOne();
+                    else Thread.Sleep(TimeSpan.FromMilliseconds(Math.Ceiling((due - now) * 1000d / Stopwatch.Frequency)));
+                    continue;
+                }
+                slot = (now - origin) * 60 / Stopwatch.Frequency + 1;
+                if (SendInput) _udp!.Client.Send(CreateInput(++sequence));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException or ObjectDisposedException) { }
+    }
+
+    private byte[] CreateInput(ulong sequence)
+    {
+        bool armed; uint epoch;
+        lock (_gate) { armed = _armed || _recovering; epoch = _epoch; }
+        long now = MonoClock.Us - 123_456;
+        long sent = now - PacketAgeUs;
+        bool foreground = Buttons && Interactive;
+        long tapAge = Interlocked.Exchange(ref _queuedTapAgeUs, -1);
+        if (tapAge >= 0) _gameTapUs = now - tapAge;
+        Volatile.Write(ref _sentInputSequence, sequence);
+        var packet = new InputPacket((ushort)((armed ? 3 : 2) | (foreground ? 64 : 0)), Session, sequence,
+            sent, sent - SourceAgeUs, epoch, 0, 0, armed ? Throttle : (ushort)0, 0, SourceAgeUs,
+            Buttons, foreground ? _gameTapUs : 0);
+        return packet.Encode(_inputKey);
     }
     private async Task Feedback()
     {

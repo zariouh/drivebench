@@ -66,13 +66,18 @@ public sealed class RemoteReceiver : IAsyncDisposable
     {
         SingleReader=true,SingleWriter=true,FullMode=BoundedChannelFullMode.DropOldest,
         AllowSynchronousContinuations=false
-    }, FlightRecording.Enabled ? static dropped => TraceFeedback(FlightKind.FEEDBACK_OVERWRITE, dropped, MonoClock.Us,
-        reason: FlightReason.QUEUE, incident: true) : null);
+    }, static dropped =>
+    {
+        if (Latency.Compact) Latency.Add(new(LatencyTrace.Stage.FeedbackOverwrite, dropped.Session, dropped.Sequence, null, 0));
+        TraceFeedback(FlightKind.FEEDBACK_OVERWRITE, dropped, MonoClock.Us, reason: FlightReason.QUEUE, incident: true);
+    });
 
     [System.Diagnostics.Conditional("DRIVEBENCH_FLIGHT_RECORDER")]
     private static void TraceFeedback(FlightKind kind, Feedback f, long at, long a = 0, long b = 0, long c = 0,
         long d = 0, FlightReason reason = FlightReason.NONE, bool incident = false) =>
         FlightRecording.Record(kind, at, f.Session, f.Epoch, f.InputSequence, f.Sequence, a, b, c, d, f.Flags, reason, incident);
+    private readonly AutoResetEvent? _feedbackWake = WindowsExecutionProfile.DedicatedFeedback ? new(false) : null;
+    internal int FeedbackThreadId { get; private set; }
     private readonly object _gate = new();
     private readonly IOutputOwner _output;
     private readonly CancellationTokenSource _stop = new();
@@ -228,15 +233,20 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 listener.Start(2);
                 udp.ReceiveBufferSize = 16_384;
                 udp.Bind(new IPEndPoint(address, inputPort));
+                if (_feedbackWake != null && !OperatingSystem.IsWindows()) udp.SendTimeout = 50;
                 _usb = usb;
                 _listener = listener;
                 _udp = udp;
                 _ingress = new ReceiveWorker(udp, ProcessDatagram,
-                    reason => StopInput(reason, includeTiming: true, terminal: true), _admissionTrace);
+                    reason => StopInput(reason, includeTiming: true, terminal: true), _admissionTrace, Latency);
                 _ingress.Start();
+                Task feedback = _feedbackWake != null
+                    ? Task.Factory.StartNew(FeedbackLoop, CancellationToken.None, TaskCreationOptions.LongRunning,
+                        TaskScheduler.Default).Unwrap()
+                    : Task.Run(FeedbackLoop);
                 _tasks = usb == null
-                    ? [Task.Run(AcceptLoop), Task.Run(FeedbackLoop), Task.Run(WatchLoop)]
-                    : [Task.Run(AcceptLoop), Task.Run(FeedbackLoop), Task.Run(WatchLoop), Task.Run(() => WatchUsb(usb))];
+                    ? [Task.Run(AcceptLoop), feedback, Task.Run(WatchLoop)]
+                    : [Task.Run(AcceptLoop), feedback, Task.Run(WatchLoop), Task.Run(() => WatchUsb(usb))];
             }
             catch
             {
@@ -755,6 +765,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             if (!_feedback.Writer.TryWrite(feedback))
                 TraceFeedback(FlightKind.FEEDBACK_OVERWRITE, feedback, MonoClock.Us,
                     reason: FlightReason.CANCELLED);
+            else _feedbackWake?.Set();
         }
     }
     private ushort FeedbackFlags(Session s, long now, bool accepted) => (ushort)((s.Input.Armed ? 1 : 0) |
@@ -763,37 +774,69 @@ public sealed class RemoteReceiver : IAsyncDisposable
 
     private async Task FeedbackLoop()
     {
+        bool dedicated = _feedbackWake != null;
+        var stop = _stop.Token;
+        WaitHandle[]? waits = _feedbackWake is { } wake ? [stop.WaitHandle, wake] : null;
+        using var native = dedicated && OperatingSystem.IsWindows() ? new NativeFeedbackSend(_udp!) : null;
+        bool compact = Latency.Compact;
+        if (dedicated)
+        {
+            FeedbackThreadId = Environment.CurrentManagedThreadId;
+            Latency.RecordWorker("udp-feedback");
+        }
         try
         {
-            long lastSendUs=0;
-            await foreach(var queued in _feedback.Reader.ReadAllAsync(_stop.Token))
+            long lastSendUs = 0;
+            while (!stop.IsCancellationRequested)
             {
-                var feedback=queued;
-                long dequeuedAt = FlightRecording.Enabled ? MonoClock.Us : 0;
+                if (!_feedback.Reader.TryRead(out var feedback))
+                {
+                    if (waits != null) WaitHandle.WaitAny(waits);
+                    else if (!await _feedback.Reader.WaitToReadAsync(stop)) break;
+                    continue;
+                }
+                long dequeuedAt = compact || FlightRecording.Enabled ? MonoClock.Us : 0;
                 TraceFeedback(FlightKind.FEEDBACK_DEQUEUE, feedback, dequeuedAt, a: dequeuedAt - feedback.ReceivedUs);
-                if(feedback.Token.IsCancellationRequested) continue;
-                lock(_gate) { if(_active?.Id!=feedback.Session) continue; }
+                if (feedback.Token.IsCancellationRequested) continue;
+                lock (_gate) { if (_active?.Id != feedback.Session) continue; }
+
                 try
                 {
-                    // Paused work is already paced at admission. A second timer can make its
-                    // authenticated echo too old to serve as neutral proof by the time it arrives.
-                    long waitUs=feedback.Paused ? 0 : FeedbackCadence.StatusIntervalUs-(MonoClock.Us-lastSendUs);
-                    long sendDue = FlightRecording.Enabled ? lastSendUs + FeedbackCadence.StatusIntervalUs : 0;
-                    if(waitUs>0) await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(waitUs/1000d)),feedback.Token);
-                    long scheduleAge = FlightRecording.Enabled && waitUs > 0 ? Math.Max(0, MonoClock.Us - sendDue) : 0;
-                    if(_beforeFeedbackSend!=null) await _beforeFeedbackSend(feedback.Token);
-                    feedback.Token.ThrowIfCancellationRequested();
-                    // Prefer the latest waiting status after congestion; never build a backlog.
-                    while(_feedback.Reader.TryRead(out var newer))
+                    // Admission alone paces paused echoes. A queued neutral proof may bypass an armed wait.
+                    long pacingDue = feedback.Paused || lastSendUs == 0 ? 0 : lastSendUs + FeedbackCadence.StatusIntervalUs;
+                    long waitUs = pacingDue - MonoClock.Us;
+                    if (waits == null && waitUs > 0)
+                        await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(waitUs / 1000d)), feedback.Token);
+                    if (_beforeFeedbackSend != null)
                     {
-                        if (Latency.Compact)
-                            Latency.Add(new(LatencyTrace.Stage.FeedbackCoalesced, feedback.Session, feedback.Sequence, null, 0));
-                        TraceFeedback(FlightKind.FEEDBACK_COALESCE, feedback, MonoClock.Us, a: (long)newer.Sequence,
-                            reason: FlightReason.QUEUE, incident: true);
-                        feedback=newer;
-                        TraceFeedback(FlightKind.FEEDBACK_DEQUEUE, feedback, MonoClock.Us);
+                        // The injectable delay is used only by regression tests.
+                        if (dedicated) _beforeFeedbackSend(feedback.Token).GetAwaiter().GetResult();
+                        else await _beforeFeedbackSend(feedback.Token);
                     }
-                    if(feedback.Token.IsCancellationRequested) continue;
+
+                    while (true)
+                    {
+                        stop.ThrowIfCancellationRequested();
+                        feedback.Token.ThrowIfCancellationRequested();
+                        // The channel can retain at most one waiting status.
+                        if (_feedback.Reader.TryRead(out var newer))
+                        {
+                            if (compact)
+                                Latency.Add(new(LatencyTrace.Stage.FeedbackCoalesced, feedback.Session, feedback.Sequence, null, 0));
+                            TraceFeedback(FlightKind.FEEDBACK_COALESCE, feedback, MonoClock.Us, a: (long)newer.Sequence,
+                                reason: FlightReason.QUEUE, incident: true);
+                            feedback = newer;
+                            dequeuedAt = compact || FlightRecording.Enabled ? MonoClock.Us : 0;
+                            TraceFeedback(FlightKind.FEEDBACK_DEQUEUE, feedback, dequeuedAt);
+                        }
+                        pacingDue = feedback.Paused || lastSendUs == 0 ? 0 : lastSendUs + FeedbackCadence.StatusIntervalUs;
+                        waitUs = pacingDue - MonoClock.Us;
+                        if (waits == null || waitUs <= 0) break;
+                        WaitHandle.WaitAny(waits, (int)((waitUs + 999) / 1000));
+                    }
+                    if (feedback.Token.IsCancellationRequested) continue;
+                    long offeredAt = feedback.ReceivedUs;
+                    long scheduleAge = pacingDue == 0 ? 0 : Math.Max(0, MonoClock.Us - pacingDue);
                     byte[] bytes;
                     long feedbackGate = FlightRecording.Enabled ? MonoClock.Us : 0, encoding = feedbackGate;
                     lock(_gate)
@@ -816,13 +859,22 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     TraceFeedback(FlightKind.FEEDBACK_ENCODED, feedback, payloadReady, a: encoding - feedbackGate,
                         b: payloadReady - encoding, c: BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(48)));
                     long priorSend = FlightRecording.Enabled ? lastSendUs : 0;
+                    feedback.Token.ThrowIfCancellationRequested();
                     lastSendUs=MonoClock.Us;
                     TraceFeedback(FlightKind.FEEDBACK_SEND_START, feedback, lastSendUs, a: feedback.DueUs,
                         b: priorSend == 0 ? 0 : lastSendUs - priorSend, c: scheduleAge,
                         d: lastSendUs - feedback.ReceivedUs, reason: scheduleAge > 25_000 ? FlightReason.SCHEDULER_LATE : FlightReason.NONE,
                         incident: scheduleAge > 25_000);
-                    await _udp!.SendToAsync(bytes,SocketFlags.None,feedback.Destination,feedback.Token);
-                    long sent = FlightRecording.Enabled ? MonoClock.Us : 0;
+                    if (OperatingSystem.IsWindows() && native != null)
+                        native.Send(bytes, feedback.Destination, feedback.Token);
+                    else if (dedicated)
+                        _udp!.SendTo(bytes, SocketFlags.None, feedback.Destination);
+                    else
+                        await _udp!.SendToAsync(bytes, SocketFlags.None, feedback.Destination, feedback.Token);
+                    long sent = compact || FlightRecording.Enabled ? MonoClock.Us : 0;
+                    if (compact)
+                        Latency.Add(new(LatencyTrace.Stage.FeedbackProcessing, feedback.Session, feedback.Sequence, null,
+                            offeredAt, dequeuedAt, Math.Max(offeredAt, pacingDue), lastSendUs));
                     if (Latency.HasRoom)
                         Latency.Add(new(LatencyTrace.Stage.FeedbackSent, feedback.Session, feedback.Sequence, null,
                             feedback.ReceivedUs, lastSendUs, sent != 0 ? sent : MonoClock.Us,
@@ -947,6 +999,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             _certificate.Dispose();
             _trust?.Dispose();
             _slots.Dispose();
+            _feedbackWake?.Dispose();
             _stop.Dispose();
         }
     }

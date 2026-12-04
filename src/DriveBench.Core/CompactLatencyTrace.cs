@@ -127,7 +127,8 @@ internal sealed class CompactLatencyTrace
                     break;
                 case LatencyTrace.Stage.HostRead:
                     m[0].Add(sample.A - sample.B);
-                    exceptional = sample.A - sample.B >= 10_000;
+                    if (sample.C != 0) m[1].Add(sample.C - sample.A);
+                    exceptional = sample.A - sample.B >= 10_000 || sample.C != 0 && sample.C - sample.A >= 5_000;
                     break;
                 case LatencyTrace.Stage.HostCompleted:
                     bool active = (sample.Flags & 15) == (int)LeaseState.Armed;
@@ -161,6 +162,14 @@ internal sealed class CompactLatencyTrace
                     lane.Session = sample.Session;
                     lane.PreviousUs = sample.B;
                     break;
+                case LatencyTrace.Stage.FeedbackProcessing:
+                    lane.Session = sample.Session;
+                    m[0].Add(sample.B - sample.A); // generation to worker dequeue
+                    m[1].Add(sample.D - sample.C); // lateness beyond pacing and generation
+                    m[2].Add(sample.C - sample.A); // intentional pacing remainder
+                    exceptional = sample.B - sample.A >= 30_000 || sample.D - sample.C >= 30_000;
+                    break;
+                case LatencyTrace.Stage.FeedbackOverwrite:
                 case LatencyTrace.Stage.FeedbackCoalesced:
                     lane.Session = sample.Session;
                     exceptional = false; // Count ordinary drops without creating a checkpoint or history.

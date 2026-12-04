@@ -23,6 +23,7 @@ internal static class HostFrameReader
     internal static void ReadDedicated(PipeStream pipe, OutputLoop output, LatencyTrace latency,
         string pipeName, bool gameButtonSupported, CancellationToken token, HostProgressTrace? progress = null)
     {
+        latency.RecordWorker("ipc-reader");
         using var reader = new NativePipeIo(pipe, token);
         var bytes = new byte[InputFrame.Size];
         while (!token.IsCancellationRequested)
@@ -54,7 +55,7 @@ internal static class HostFrameReader
         {
             if (latency.Compact && accepted) latency.NoteHostRead(frame.Sequence, receivedUs);
             latency.Add(new(LatencyTrace.Stage.HostRead, 0, frame.Sequence, pipeName, receivedUs,
-                latency.Compact ? LatencyTrace.ToUs(frame.SentTicks) : 0, Flags: accepted ? 1 : 0));
+                latency.Compact ? LatencyTrace.ToUs(frame.SentTicks) : 0, latency.Compact ? LatencyTrace.NowUs : 0, Flags: accepted ? 1 : 0));
         }
     }
 }

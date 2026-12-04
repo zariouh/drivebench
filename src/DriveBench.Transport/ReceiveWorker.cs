@@ -21,6 +21,7 @@ internal sealed class ReceiveWorker
     private readonly Action<byte[], IPEndPoint, long> _process;
     private readonly Action<string> _failed;
     private readonly AdmissionTrace? _trace;
+    private readonly LatencyTrace? _latency;
     private readonly AutoResetEvent _available = new(false);
     private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Thread? _reader, _consumer;
@@ -30,8 +31,8 @@ internal sealed class ReceiveWorker
     private int _running = 1, _remaining = 2;
     private Exception? _failure;
     internal ReceiveWorker(Socket socket, Action<byte[], IPEndPoint, long> process, Action<string> failed,
-        AdmissionTrace? trace = null)
-    { _socket = socket; _process = process; _failed = failed; _trace = trace; }
+        AdmissionTrace? trace = null, LatencyTrace? latency = null)
+    { _socket = socket; _process = process; _failed = failed; _trace = trace; _latency = latency; }
     internal Task Completion => _done.Task;
     internal long Received => Interlocked.Read(ref _received);
     internal long Overflow => Interlocked.Read(ref _overflow);
@@ -84,6 +85,7 @@ internal sealed class ReceiveWorker
     }
     private void Read()
     {
+        _latency?.RecordWorker("udp-ingress");
         byte[] buffer = new byte[256];
         var trace = _trace;
         try
@@ -151,6 +153,7 @@ internal sealed class ReceiveWorker
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void Process()
     {
+        _latency?.RecordWorker("udp-admission");
         byte[] legacy = new byte[InputPacket.Size];
         byte[] buttons = new byte[InputPacket.ButtonSize];
         var trace = _trace;
