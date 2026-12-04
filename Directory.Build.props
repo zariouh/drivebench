@@ -7,6 +7,9 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <Version>0.1.0</Version>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <DriveBenchMinimalDiagnostics Condition="'$(DriveBenchMinimalDiagnostics)' == ''">true</DriveBenchMinimalDiagnostics>
+    <DefineConstants Condition="'$(DriveBenchMinimalDiagnostics)' == 'true'">$(DefineConstants);DRIVEBENCH_MINIMAL_DIAGNOSTICS</DefineConstants>
+    <DriveBenchFlightRecorder Condition="'$(DriveBenchFlightRecorder)' == '' and '$(DriveBenchMinimalDiagnostics)' == 'true'">false</DriveBenchFlightRecorder>
     <DriveBenchFlightRecorder Condition="'$(DriveBenchFlightRecorder)' == ''">true</DriveBenchFlightRecorder>
     <DefineConstants Condition="'$(DriveBenchFlightRecorder)' == 'true'">$(DefineConstants);DRIVEBENCH_FLIGHT_RECORDER</DefineConstants>
     <DriveBenchHostFlightRecorder Condition="'$(DriveBenchHostFlightRecorder)' == ''">false</DriveBenchHostFlightRecorder>
@@ -16,6 +19,8 @@
     <AssemblyMetadata Include="SourceRevision" Value="$(GITHUB_SHA)" />
   </ItemGroup>
   <Target Name="ValidateFlightRecorderOptions" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(DriveBenchMinimalDiagnostics)' == 'true' and ('$(DriveBenchFlightRecorder)' == 'true' or '$(DriveBenchHostFlightRecorder)' == 'true')"
+           Text="Minimal diagnostics cannot run with a detailed flight recorder." />
     <Error Condition="'$(DriveBenchFlightRecorder)' != 'true' and '$(DriveBenchFlightRecorder)' != 'false'"
            Text="DriveBenchFlightRecorder must be true or false." />
     <Error Condition="'$(DriveBenchHostFlightRecorder)' != 'true' and '$(DriveBenchHostFlightRecorder)' != 'false'"

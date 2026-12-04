@@ -8,28 +8,53 @@ namespace DriveBench.Core;
 /// <summary>Opt-in process-local sidecar. Only the background writer touches disk.</summary>
 public sealed class LatencyTrace
 {
+    public const bool MinimalBuild =
+#if DRIVEBENCH_MINIMAL_DIAGNOSTICS
+        true;
+#else
+        false;
+#endif
     public const int Capacity = 196608;
     public const string DirectoryVariable = "DRIVEBENCH_LATENCY_TRACE_DIR";
-    public static long NowUs => (long)(Stopwatch.GetTimestamp() * (1_000_000d / Stopwatch.Frequency));
+    public static long NowUs => ToUs(Stopwatch.GetTimestamp());
+    public static long ToUs(long ticks) => (long)(ticks * (1_000_000d / Stopwatch.Frequency));
 
-    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport, HostGap }
+    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport, HostGap, HostCompleted, FeedbackCoalesced, SafetyEvent, IngressTotals }
 
     public readonly record struct Sample(Stage Kind, ulong Session, ulong Sequence, string? Pipe,
         long A, long B = 0, long C = 0, long D = 0, long E = 0, long F = 0, long G = 0, int Flags = 0);
 
     private struct Slot { public Sample Sample; public int Committed; }
+    private readonly CompactLatencyTrace? _compact;
+    private readonly long _startedUs = NowUs;
     private readonly Slot[]? _slots;
     private readonly string? _path;
     private readonly string _source;
     private readonly Timer? _writer;
     private readonly object _fileGate = new();
-    private int _reserved, _saved;
+    private int _reserved, _saved, _compactSaved;
+    private long _lastHostReadUs, _lastHostReadSequence;
+    public bool Compact => _compact != null;
+    internal bool PeriodicWriterActive => _writer != null;
+    public void NoteHostRead(ulong sequence, long atUs)
+    {
+        Volatile.Write(ref _lastHostReadUs, 0);
+        Volatile.Write(ref _lastHostReadSequence, unchecked((long)sequence));
+        Volatile.Write(ref _lastHostReadUs, atUs);
+    }
+    public long LastHostRead(long after, long through)
+    {
+        long before = Volatile.Read(ref _lastHostReadUs);
+        long sequence = Volatile.Read(ref _lastHostReadSequence);
+        return before > after && before <= through && before == Volatile.Read(ref _lastHostReadUs) ? sequence : 0;
+    }
     private long _savedBytes;
 
-    public LatencyTrace(string source)
+    public LatencyTrace(string source) : this(source, Environment.GetEnvironmentVariable(DirectoryVariable), MinimalBuild) { }
+
+    internal LatencyTrace(string source, string? directory, bool minimal)
     {
         _source = source;
-        string? directory = Environment.GetEnvironmentVariable(DirectoryVariable);
         if (string.IsNullOrWhiteSpace(directory)) return;
         try
         {
@@ -41,20 +66,45 @@ public sealed class LatencyTrace
             Console.Error.WriteLine($"DriveBench latency capture unavailable: {ex.Message}");
             return;
         }
+        if (minimal)
+        {
+            _compact = new CompactLatencyTrace();
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => SaveCompact();
+            return;
+        }
         _slots = new Slot[Capacity];
         _writer = new Timer(_ => Save(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
         AppDomain.CurrentDomain.ProcessExit += (_, _) => { _writer.Dispose(); Save(); };
     }
 
-    public bool HasRoom => _slots != null && Volatile.Read(ref _reserved) < Capacity;
+    public bool HasRoom => Compact || _slots != null && Volatile.Read(ref _reserved) < Capacity;
 
     public void Add(Sample sample)
     {
+        if (_compact is { } compact) { compact.Add(sample); return; }
         if (_slots is not { } slots || Volatile.Read(ref _reserved) >= Capacity) return;
         int index = Interlocked.Increment(ref _reserved) - 1;
         if (index >= Capacity) return;
         slots[index].Sample = sample;
         Volatile.Write(ref slots[index].Committed, 1);
+    }
+
+    public void SaveCompact(string? transport = null)
+    {
+        if (_compact == null || _path == null || Interlocked.Exchange(ref _compactSaved, 1) != 0) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            using var writer = new StreamWriter(_path, append: false, new UTF8Encoding(false), 8192);
+            writer.WriteLine($"drivebench-latency-minimal-v1,{_source}");
+            var build = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            writer.WriteLine($"build,{build},minimal");
+            writer.WriteLine($"process,{Environment.ProcessId},{Stopwatch.Frequency},{_startedUs},{NowUs}");
+            if (transport != null) writer.WriteLine($"transport,{transport.Replace('\r', ' ').Replace('\n', ' ')}");
+            _compact.Write(writer);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { Debug.WriteLine("DriveBench compact timing export failed: " + ex.Message); }
     }
 
     private void Save()

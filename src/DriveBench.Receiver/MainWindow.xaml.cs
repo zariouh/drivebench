@@ -116,7 +116,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        BuildStatus.Text = $"Receiver {RemoteReceiver.Version}";
+        BuildStatus.Text = LatencyTrace.MinimalBuild
+            ? $"Receiver {RemoteReceiver.Version} · Minimal diagnostics experiment" : $"Receiver {RemoteReceiver.Version}";
         if (FlightRecording.Enabled && Environment.GetEnvironmentVariable(AdmissionTrace.EnvironmentVariable) == "1")
         {
             _admissionTrace = new AdmissionTrace();
@@ -381,7 +382,7 @@ public partial class MainWindow : Window
             _reportedAdmissionIncident = true;
             DiagnosticStatus.Text = "Admission delay captured. Export diagnostics after driving.";
         }
-        if(_timingWrite.IsCompleted && _savedReceiveFault != _receiver.ReceiveFaultNumber)
+        if(!LatencyTrace.MinimalBuild && _timingWrite.IsCompleted && _savedReceiveFault != _receiver.ReceiveFaultNumber)
         {
             _savedReceiveFault = _receiver.ReceiveFaultNumber;
             _timingWrite = SaveReceiveTiming(_receiver.ReceiveTimingReport+"\n"+(_wifiLatency?.Report ?? ""));
@@ -484,7 +485,10 @@ public partial class MainWindow : Window
         await CleanupAsync(async () =>
         {
             await _timingWrite;
-            if (receiver != null) await SaveReceiveTiming(receiver.ReceiveTimingReport + "\n" + (wifi?.Report ?? ""));
+            if (receiver == null) return;
+            if (LatencyTrace.MinimalBuild)
+                await Task.Run(receiver.SaveCompactTiming);
+            else await SaveReceiveTiming(receiver.ReceiveTimingReport + "\n" + (wifi?.Report ?? ""));
         }, "Timing report", errors);
         await CleanupAsync(() => _diagnosticsExport, "Diagnostic export", errors);
         if (_flightJournal is { } journal)

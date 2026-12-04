@@ -17,6 +17,8 @@ public interface IOutputOwner
     void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence);
     void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession)
         => Publish(report, absoluteDeadlineUs, networkSequence);
+    void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession, long acceptedUs)
+        => Publish(report, absoluteDeadlineUs, networkSequence, diagnosticSession);
     void PulseGameButton(long untilUs) { }
     void CancelGameButton() { }
     void Disarm();
@@ -35,6 +37,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private string _failureReason = "";
     private uint _epoch = 1;
     private ulong _sequence, _netSequence, _applied, _diagnosticSession;
+    private long _diagnosticAcceptedUs;
     private string? _pipeName;
     private int? _processId;
     internal int? ProcessId => _processId;
@@ -175,11 +178,13 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence)
         => Publish(report, absoluteDeadlineUs, networkSequence, 0);
     public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession)
+        => Publish(report, absoluteDeadlineUs, networkSequence, diagnosticSession, 0);
+    public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession, long acceptedUs)
     {
         lock (_gate)
         {
             if (!_ready || _fault || absoluteDeadlineUs <= MonoClock.Us || _status.Epoch!=_epoch || _status.State is not (LeaseState.Idle or LeaseState.Armed)) return;
-            _report = report; _deadlineUs = absoluteDeadlineUs; _netSequence = networkSequence; _diagnosticSession = diagnosticSession;
+            _report = report; _deadlineUs = absoluteDeadlineUs; _netSequence = networkSequence; _diagnosticSession = diagnosticSession; _diagnosticAcceptedUs = acceptedUs;
         }
         Wake();
     }
@@ -221,6 +226,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             {
                 InputFrame? frame = null; long expiredDeadline=0; long waitUs;
                 ulong traceSession = 0, traceNetwork = 0;
+                long traceAcceptedUs = 0;
                 lock (_gate)
                 {
                     long now = Stopwatch.GetTimestamp();
@@ -243,6 +249,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                             _mapping[_sequence] = _netSequence;
                             traceSession = _diagnosticSession;
                             traceNetwork = _netSequence;
+                            traceAcceptedUs = _diagnosticAcceptedUs;
                         }
                         if (_mapping.Count > 128)
                         {
@@ -277,7 +284,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     await _pipe!.WriteAsync(bytes, _stop.Token);
                     if (traceFrame)
                         RemoteReceiver.Latency.Add(new(LatencyTrace.Stage.Bridge, traceSession, traceNetwork,
-                            _pipeName, unchecked((long)value.Sequence), writeUs, MonoClock.Us));
+                            _pipeName, unchecked((long)value.Sequence), writeUs, MonoClock.Us, traceAcceptedUs));
                     continue; // Re-check time after a possibly delayed pipe write, before waiting.
                 }
                 // Publish and Disarm signal this semaphore. Pipe readers and the completed-output
@@ -429,6 +436,9 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 input: _status.AppliedSequence, a: _processId ?? 0, b: (long)((now - _progress) * (1_000_000d / Stopwatch.Frequency)),
                 c: (long)((now - lastCheck) * (1_000_000d / Stopwatch.Frequency)),
                 flags: _sharedStatusObserved ? 1 : 0, reason: FlightReason.WATCHDOG, incident: true);
+            if (RemoteReceiver.Latency.Compact)
+                RemoteReceiver.Latency.Add(new(LatencyTrace.Stage.SafetyEvent, 0, _status.AppliedSequence, _pipeName,
+                    MonoClock.Us, _processId ?? 0, Flags: 6));
             observedCompletion = _completed;
             lastCompletedState = _status.State;
             hasOutputLease = _deadlineUs != 0;

@@ -36,6 +36,8 @@ if (args is ["--portable-host", var packagedHost])
     Console.WriteLine("PASS packaged Host loads from the extracted ZIP and retires its process");
     return;
 }
+if (args is ["--compact-diagnostics"]) { await CompactDiagnosticsChecks.Run(); return; }
+if (args is ["--compact-diagnostics-cost", var diagnosticMode]) { await CompactDiagnosticsChecks.Measure(diagnosticMode == "minimal"); return; }
 if (args is ["--bridge-sequence-map"]) { await BridgeSequenceMapChecks.Run(); return; }
 if (args is ["--bridge-dry-run", var hostDll]) { await BridgeSequenceMapChecks.RealHost(hostDll); return; }
 if (args is ["--bridge-output-loop"]) { await BridgeSequenceMapChecks.RealHost(); return; }

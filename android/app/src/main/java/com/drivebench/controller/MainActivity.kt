@@ -109,7 +109,7 @@ class MainActivity : Activity() {
             val entered = inputTimeUs()
             val uptime = SystemClock.uptimeMillis()
             val remaining = inputCadence.fallbackDelayMs(uptime)
-            link.freshness.main.mark(FreshnessMark.FALLBACK_ENTER, entered, fallbackDueUptimeMs, uptime, remaining)
+            if (!BuildConfig.MINIMAL_DIAGNOSTICS) link.freshness.main.mark(FreshnessMark.FALLBACK_ENTER, entered, fallbackDueUptimeMs, uptime, remaining)
             if (remaining == 0L) publishInput(PublicationSource.FALLBACK)
             val delay = if (remaining == 0L) InputPublicationCadence.FALLBACK_MS else remaining
             val requested = inputTimeUs()
@@ -119,7 +119,7 @@ class MainActivity : Activity() {
         }
     }
     private fun recordFallbackRequest(requested: Long) {
-        link.freshness.main.mark(FreshnessMark.FALLBACK_QUEUED, requested, fallbackDueUptimeMs)
+        if (!BuildConfig.MINIMAL_DIAGNOSTICS) link.freshness.main.mark(FreshnessMark.FALLBACK_QUEUED, requested, fallbackDueUptimeMs)
     }
 
     private fun publishInput(source: PublicationSource, neutralControls: Boolean = controlCenter != null || connectionHub != null,
@@ -129,10 +129,10 @@ class MainActivity : Activity() {
             return null
         }
         val publicationId = ++nextPublicationId
-        val history = link.freshness.main
-        history.mark(FreshnessMark.PUBLISH_START, inputTimeUs(), publicationId, source.ordinal.toLong(), engine.mode.ordinal.toLong())
+        val history = if (BuildConfig.MINIMAL_DIAGNOSTICS) null else link.freshness.main
+        history?.mark(FreshnessMark.PUBLISH_START, inputTimeUs(), publicationId, source.ordinal.toLong(), engine.mode.ordinal.toLong())
         var published = false
-        Trace.beginSection("DriveBench.input")
+        if (!BuildConfig.MINIMAL_DIAGNOSTICS) Trace.beginSection("DriveBench.input")
         return try {
             val sample = motionInput?.latest?.takeIf { it.timestamp >= maxOf(inputAvailableSinceNs, gyroPoseSinceNs) }
             val now = SystemClock.elapsedRealtimeNanos()
@@ -159,7 +159,7 @@ class MainActivity : Activity() {
             if (latency.active != null && (snapshot?.enabled != true || neutralControls)) latency.clearTouch()
             if (snapshot != null) {
                 link.publish(if (neutralControls) snapshot.copy(controls = Controls()) else snapshot)
-                history.mark(FreshnessMark.PUBLISH_VISIBLE, inputTimeUs(), publicationId, snapshot.producedUs,
+                history?.mark(FreshnessMark.PUBLISH_VISIBLE, inputTimeUs(), publicationId, snapshot.producedUs,
                     snapshot.armGeneration, snapshot.recoveryEpoch, snapshot.disabledReason.ordinal.toLong())
                 published = true
             }
@@ -167,8 +167,8 @@ class MainActivity : Activity() {
             if (render) pad.publishRenderState(snapshot?.controls ?: engine.output())
             snapshot?.controls
         } finally {
-            Trace.endSection()
-            history.mark(FreshnessMark.PUBLISH_END, inputTimeUs(), publicationId, if (published) 1 else 0)
+            if (!BuildConfig.MINIMAL_DIAGNOSTICS) Trace.endSection()
+            history?.mark(FreshnessMark.PUBLISH_END, inputTimeUs(), publicationId, if (published) 1 else 0)
         }
     }
     private val readoutSchedule = CockpitReadoutSchedule(::inputTimeUs, { task, delay -> inputHandler.postDelayed(task, delay) },
@@ -280,7 +280,7 @@ class MainActivity : Activity() {
                 }
             },
             link::suspendStaleTouch, latency,
-            freshness = link.freshness.touch,
+            freshness = if (BuildConfig.MINIMAL_DIAGNOSTICS) null else link.freshness.touch,
             onInputChanged = {
                 if (inputAvailable && link.view.connected) publishInput(PublicationSource.TOUCH, render = false) else null
             }).apply {
@@ -479,7 +479,10 @@ class MainActivity : Activity() {
         val visibility = if (notice == null) View.GONE else View.VISIBLE
         val visibilityChanged = hudMessage.visibility != visibility
         if (visibilityChanged) hudMessage.visibility = visibility
-        latency.active?.warning(resumed && visible && notice?.state == HudState.FEEDBACK_DELAY,
+        if (BuildConfig.MINIMAL_DIAGNOSTICS) {
+            val warning = notice?.takeIf { resumed && visible && it.warning }?.state
+            latency.active?.connectionWarning(warning, link.diagnosticSession, inputTimeUs())
+        } else latency.active?.warning(resumed && visible && notice?.state == HudState.FEEDBACK_DELAY,
             link.diagnosticSession, inputTimeUs())
         if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.rendered(status, notice?.state ?: HudState.HIDDEN,
             gyroReady, resumed, visible, badgeChanged || textChanged || inkChanged || visibilityChanged,
@@ -668,7 +671,7 @@ class MainActivity : Activity() {
         startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "text/csv"
-            putExtra(Intent.EXTRA_TITLE, "drivebench-latency-android.csv")
+            putExtra(Intent.EXTRA_TITLE, if (BuildConfig.MINIMAL_DIAGNOSTICS) "drivebench-latency-android-minimal.csv" else "drivebench-latency-android.csv")
         }, 72)
     }
     private fun showControlCenter() {
@@ -914,7 +917,7 @@ class MainActivity : Activity() {
             captureButton = ControlCenterStyle.button(context, getString(R.string.latency_start), primary = true) {
                 if (latency.active == null) {
                     stoppedLatency = null
-                    latency.start()
+                    latency.start(link.connectionExport().transportReport, link.udpRate.hz)
                 } else stoppedLatency = latency.stop()
                 refreshLatencyButtons()
             }
@@ -1273,7 +1276,7 @@ class MainActivity : Activity() {
             queued.set(false)
             val sample = latest
             val eligible = motionInput === this && inputAvailable && gyro.calibrated && sample != null && sample !== lastGyroSample
-            if (motionInput === this) link.freshness.main.mark(FreshnessMark.GYRO_DELIVERY, entered,
+            if (!BuildConfig.MINIMAL_DIAGNOSTICS && motionInput === this) link.freshness.main.mark(FreshnessMark.GYRO_DELIVERY, entered,
                 (sample?.timestamp ?: 0L) / 1000, if (eligible) 1 else 0, request)
             if (eligible) publishInput(PublicationSource.GYRO)
         }
@@ -1281,9 +1284,9 @@ class MainActivity : Activity() {
         override fun onSensorChanged(event: SensorEvent) {
             val callback = inputTimeUs()
             val timestamp = event.timestamp / 1000
-            history.mark(FreshnessMark.GYRO_CALLBACK, callback, timestamp)
+            if (!BuildConfig.MINIMAL_DIAGNOSTICS) history.mark(FreshnessMark.GYRO_CALLBACK, callback, timestamp)
             val sample = RotationSample.fromSensor(event.values, event.timestamp, latest?.timestamp ?: 0L)
-            latency.active?.event(AndroidLatencyTrace.Event.gyro, link.diagnosticSession, timestamp,
+            if (!BuildConfig.MINIMAL_DIAGNOSTICS) latency.active?.event(AndroidLatencyTrace.Event.gyro, link.diagnosticSession, timestamp,
                 callback, flags = if (sample != null) 1 else 0)
             latest = sample ?: return
             if (BuildConfig.FLIGHT_RECORDER) {
@@ -1294,7 +1297,7 @@ class MainActivity : Activity() {
             if (gyro.calibrated && queued.compareAndSet(false, true)) {
                 requestUs = inputTimeUs()
                 inputHandler.post(deliver)
-                history.mark(FreshnessMark.GYRO_QUEUED, requestUs, event.timestamp / 1000)
+                if (!BuildConfig.MINIMAL_DIAGNOSTICS) history.mark(FreshnessMark.GYRO_QUEUED, requestUs, event.timestamp / 1000)
             }
         }
 

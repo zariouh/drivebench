@@ -97,7 +97,7 @@ public static class FlightRecording
 #else
         false;
 #endif
-    public const string CandidateLabel = Enabled
+    public const string CandidateLabel = LatencyTrace.MinimalBuild ? "Minimal diagnostics experiment" : Enabled
         ? (HostEnabled ? "A — Recorder On" : "Containment — Receiver On / Host Off")
         : (HostEnabled ? "H — Receiver Off / Host On" : "B — Recorder Off");
 

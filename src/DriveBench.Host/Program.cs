@@ -59,8 +59,11 @@ try
                         (accepted ? 1 : 0) | (frame.Armed ? 2 : 0));
                 }
                 if (receivedUs != 0 && frame.Armed)
+                {
+                    if (latency.Compact && accepted) latency.NoteHostRead(frame.Sequence, receivedUs);
                     latency.Add(new(LatencyTrace.Stage.HostRead, 0, frame.Sequence, pipeName, receivedUs,
-                        Flags: accepted ? 1 : 0));
+                        latency.Compact ? LatencyTrace.ToUs(frame.SentTicks) : 0, Flags: accepted ? 1 : 0));
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException)

@@ -100,6 +100,15 @@ public sealed class RemoteReceiver : IAsyncDisposable
     internal string? LastHandshakeFailure { get; private set; }
     internal bool ControlClientsDrained => _slots.CurrentCount == 2;
     public long ReceiveFaultNumber => Interlocked.Read(ref _faultNumber);
+    public void SaveCompactTiming()
+    {
+        if (!Latency.Compact) return;
+        if (_ingress is { } ingress)
+            Latency.Add(new(LatencyTrace.Stage.IngressTotals, 0, 0, null, ingress.Received, ingress.Overflow, ingress.Invalid,
+                _retiredSuspensions, _retiredRecoveries));
+        Latency.SaveCompact(TransportReport);
+    }
+
     public string ReceiveTimingReport
     {
         get { lock (_gate) return $"DriveBench Receiver{Version} receive timing — worker checkpoint, 150 ms watchdog\nLocal processing measurements, not radio-only. Times in microseconds. Maxima cover this receiver lifetime.\n" +
@@ -655,6 +664,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     incident: admitted - receivedUs > 25_000);
                 if (before != s.Input.Epoch)
                 {
+                    if (Latency.Compact)
+                        Latency.Add(new(LatencyTrace.Stage.SafetyEvent, s.Id, packet.Sequence, null, admitted,
+                            before, s.Input.Epoch, Flags: packet.Stop ? 2 : s.Input.Recovering ? 3 : 4));
                     FlightRecording.Record(FlightKind.RECOVERY, admitted, s.Id, s.Input.Epoch, packet.Sequence,
                         a: before, b: deadline, flags: RejectionCode(s.Input.LastRejection),
                         reason: packet.Stop ? FlightReason.STOP : s.Input.Recovering ? FlightReason.SUSPEND : FlightReason.EXPIRED,
@@ -664,6 +676,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     _output.Disarm();Notify(s);
                 }
                 if(!wasArmed && s.Input.Armed) {
+                    if (Latency.Compact)
+                        Latency.Add(new(LatencyTrace.Stage.SafetyEvent, s.Id, packet.Sequence, null, admitted, Flags: 5));
                     FlightRecording.Record(FlightKind.RECOVERY, admitted, s.Id, s.Input.Epoch, packet.Sequence,
                         reason: FlightReason.RECOVERED);
                     FreezeReceive("Automatically recovered from fresh input");Notify(s);
@@ -677,7 +691,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     if (s.Endpoint == null && !packet.Armed && packet.Neutral) s.Endpoint = endpoint;
                     if (s.Endpoint != null && packet.Armed && s.Input.Armed)
                     {
-                        _output.Publish(packet.Report, deadline, packet.Sequence, s.Id);
+                        if (Latency.Compact) _output.Publish(packet.Report, deadline, packet.Sequence, s.Id, admitted);
+                        else _output.Publish(packet.Report, deadline, packet.Sequence, s.Id);
                     }
                     published = MonoClock.Us;
                 }
@@ -702,7 +717,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 }
                 if (tracePacket)
                 {
-                    bool offsetValid = s.Input.Clock.TryGetDiagnosticOffset(admitted, out long lower, out long upper);
+                    long lower = 0, upper = 0;
+                    bool offsetValid = !Latency.Compact && s.Input.Clock.TryGetDiagnosticOffset(admitted, out lower, out upper);
                     Latency.Add(new(LatencyTrace.Stage.Receiver, s.Id, packet.Sequence, null,
                         receivedUs, waiting, entered, decoded, admitted, lower, upper,
                         Flags: (accepted ? 1 : 0) | (offsetValid ? 2 : 0) | (packet.Armed ? 4 : 0) |
@@ -725,6 +741,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
             else
             {
                 decoded=admitted=published=MonoClock.Us;
+                if (Latency.Compact)
+                    Latency.Add(new(LatencyTrace.Stage.SafetyEvent, s?.Id ?? 0, 0, null, receivedUs, waiting, entered, decoded,
+                        Flags: 1)); // Foreign or invalid input at the authentication boundary.
                 FlightRecording.Record(FlightKind.INPUT_ADMISSION, admitted, s?.Id ?? 0, a: waiting - receivedUs,
                     b: entered - waiting, c: decoded - entered, reason: FlightReason.AUTHENTICATION);
             }
@@ -767,6 +786,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     // Prefer the latest waiting status after congestion; never build a backlog.
                     while(_feedback.Reader.TryRead(out var newer))
                     {
+                        if (Latency.Compact)
+                            Latency.Add(new(LatencyTrace.Stage.FeedbackCoalesced, feedback.Session, feedback.Sequence, null, 0));
                         TraceFeedback(FlightKind.FEEDBACK_COALESCE, feedback, MonoClock.Us, a: (long)newer.Sequence,
                             reason: FlightReason.QUEUE, incident: true);
                         feedback=newer;

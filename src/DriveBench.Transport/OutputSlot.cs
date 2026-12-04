@@ -27,6 +27,8 @@ public sealed class OutputSlot : IOutputOwner
     { lock (_gate) _current?.Publish(report,absoluteDeadlineUs,networkSequence); }
     public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession)
     { lock (_gate) _current?.Publish(report, absoluteDeadlineUs, networkSequence, diagnosticSession); }
+    public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession, long acceptedUs)
+    { lock (_gate) _current?.Publish(report, absoluteDeadlineUs, networkSequence, diagnosticSession, acceptedUs); }
     public void PulseGameButton(long untilUs) { lock (_gate) _current?.PulseGameButton(untilUs); }
     public void CancelGameButton() { lock (_gate) _current?.CancelGameButton(); }
     public void Disarm() { lock (_gate) _current?.Disarm(); }

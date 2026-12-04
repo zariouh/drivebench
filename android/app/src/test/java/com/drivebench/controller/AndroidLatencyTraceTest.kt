@@ -8,7 +8,7 @@ import org.junit.Test
 class AndroidLatencyTraceTest {
     @Test fun latestTouchSurvivesAReplacedSnapshotAndNeutralPacketsHaveNoTouch() {
         val recorder = AndroidLatencyTrace()
-        recorder.start()
+        recorder.start(minimal = false)
         val run = recorder.active!!
         recorder.touch(100)
         recorder.touch(120)
@@ -40,7 +40,7 @@ class AndroidLatencyTraceTest {
 
     @Test fun captureIsBoundedAndNewRunClearsOldTouchLineage() {
         val recorder = AndroidLatencyTrace()
-        recorder.start()
+        recorder.start(minimal = false)
         val first = recorder.active!!
         recorder.touch(100)
         val stamp = recorder.publish(first, 110)
@@ -52,7 +52,7 @@ class AndroidLatencyTraceTest {
         recorder.stop()!!.write(csv)
         assertEquals("coverage,1,${AndroidLatencyTrace.CAPACITY + 1},0,${AndroidLatencyTrace.CAPACITY}",
             csv.toString().lineSequence().first { it.startsWith("coverage,") })
-        recorder.start()
+        recorder.start(minimal = false)
         assertEquals(0L, recorder.publish(recorder.active!!, 200).touchPublicationUs)
     }
 }

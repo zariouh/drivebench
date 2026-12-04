@@ -1,4 +1,8 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+val minimalDiagnostics = providers.gradleProperty("drivebenchMinimalDiagnostics").map {
+    require(it == "true" || it == "false") { "drivebenchMinimalDiagnostics must be true or false" }
+    it.toBoolean()
+}.orElse(true).get()
 val flightRecorder = providers.gradleProperty("drivebenchFlightRecorder").map {
     require(it == "true" || it == "false") { "drivebenchFlightRecorder must be true or false" }
     it.toBoolean()
@@ -7,7 +11,8 @@ val wifiLowLatency = providers.gradleProperty("drivebenchWifiLowLatency").map {
     require(it == "true" || it == "false") { "drivebenchWifiLowLatency must be true or false" }
     it.toBoolean()
 }.orElse(true).get()
-val candidateLabel = if (flightRecorder) "Automatic controls · Full Recorder On" else "Automatic controls"
+require(!minimalDiagnostics || !flightRecorder) { "Minimal diagnostics cannot run with the detailed recorder" }
+val candidateLabel = if (minimalDiagnostics) "Minimal diagnostics experiment" else if (flightRecorder) "Automatic controls · Full Recorder On" else "Automatic controls"
 val sourceRevision = providers.environmentVariable("GITHUB_SHA").orNull
     ?.takeIf { it.matches(Regex("[0-9a-f]{40}")) }.orEmpty()
 
@@ -19,10 +24,11 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 63
-        versionName = "0.3.60"
+        versionName = if (minimalDiagnostics) "0.3.60-minimal" else "0.3.60"
         testInstrumentationRunner = "com.drivebench.controller.ConnectionLifecycleSmoke"
         buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")
         manifestPlaceholders["flightRecorderEnabled"] = flightRecorder.toString()
+        buildConfigField("boolean", "MINIMAL_DIAGNOSTICS", minimalDiagnostics.toString())
         buildConfigField("boolean", "FLIGHT_RECORDER", flightRecorder.toString())
         buildConfigField("boolean", "HUD_RECORDER", "false")
         buildConfigField("boolean", "WIFI_LOW_LATENCY", wifiLowLatency.toString())
@@ -45,8 +51,8 @@ android {
     buildTypes {
         getByName("debug") {
             applicationIdSuffix=".preview"
-            buildConfigField("boolean", "HUD_RECORDER", "true")
-            manifestPlaceholders["flightRecorderEnabled"] = "true"
+            buildConfigField("boolean", "HUD_RECORDER", (!minimalDiagnostics).toString())
+            manifestPlaceholders["flightRecorderEnabled"] = (!minimalDiagnostics).toString()
             manifestPlaceholders["appLabel"]="DriveBench Preview $candidateLabel"
         }
         getByName("release") { isMinifyEnabled=false }

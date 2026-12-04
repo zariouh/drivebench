@@ -48,7 +48,8 @@ try {
     Copy-Item tools/windows/README.txt $stage
     Copy-Item WIFI-GETTING-STARTED.md,WIFI_PROTOCOL.md,ADMISSION-DIAGNOSTICS.md (Join-Path $stage 'docs')
     Copy-Item tools/latency/README.md (Join-Path $stage 'docs/LATENCY-CAPTURE.md')
-    Copy-Item tools/latency/Record-DriveBench.cmd,tools/latency/report.py,tools/admission/DriveBenchAdmission.wprp (Join-Path $stage 'tools')
+    Copy-Item tools/latency/Record-DriveBench.cmd,tools/latency/Run-DriveBench-Application-Trace.cmd,tools/latency/report.py,tools/admission/DriveBenchAdmission.wprp (Join-Path $stage 'tools')
+    Copy-Item docs/MINIMAL-DIAGNOSTICS-EXPERIMENT.md (Join-Path $stage 'docs')
     Copy-Item LICENSE,VIGEMCLIENT-LICENSE.txt,QRCODER-LICENSE.txt,LICENSE.dotnet.txt,THIRD-PARTY-NOTICES.dotnet.txt,THIRD-PARTY-NOTICES.md (Join-Path $stage 'licenses')
 
     $revision = git rev-parse HEAD

@@ -129,7 +129,7 @@ internal sealed class OutputLoop : IDisposable
             Submission? next;
             long selectedAt, due, pacedDue = 0, movementEligibleAt = 0;
             HostProgressTrace.WaitReason waitReason;
-            long gateEnter = trace.HasRoom ? Stopwatch.GetTimestamp() : 0;
+            long gateEnter = !trace.Compact && trace.HasRoom ? Stopwatch.GetTimestamp() : 0;
             checkpoint?.Mark(HostWorkerPhase.SelectionGateEnter);
             lock (_gate)
             {
@@ -202,7 +202,7 @@ internal sealed class OutputLoop : IDisposable
                     a: (long)waitReason, b: waitMs * 1000L, c: ToUs(due), flags: precise ? 1 : 0);
                 checkpoint?.Mark(HostWorkerPhase.WaitEnter);
                 int wake = WaitHandle.WaitAny(precise ? preciseSignals! : signals, waitMs);
-                if (trace.HasRoom)
+                if (!trace.Compact && trace.HasRoom)
                 {
                     lastWaitReturn = Stopwatch.GetTimestamp();
                     lastWaitStart = waitStarted;
@@ -231,7 +231,7 @@ internal sealed class OutputLoop : IDisposable
 
             token.ThrowIfCancellationRequested();
             bool capture = trace.HasRoom;
-            bool traced = capture && output.Sequence != 0 && output.Sequence != lastTracedSequence;
+            bool traced = capture && !trace.Compact && output.Sequence != 0 && output.Sequence != lastTracedSequence;
             // Sample the original freshness guard after the diagnostic marker.
             checkpoint?.Mark(HostWorkerPhase.BackendSubmitEnter);
             long started = Stopwatch.GetTimestamp();
@@ -308,6 +308,16 @@ internal sealed class OutputLoop : IDisposable
                 progress.RecordOutput(FlightKind.HOST_COMPLETED, committed, output.Epoch, output.Sequence,
                     a: ToUs(completed), b: previousCompletion == 0 ? 0 : ToUs(completed - previousCompletion),
                     flags: (int)output.State);
+            }
+            if (trace.Compact)
+            {
+                long completedUs = ToUs(completed);
+                long freshRead = previousCompletion != 0 && ToUs(completed - previousCompletion) >= 50_000
+                    ? trace.LastHostRead(ToUs(previousCompletion), ToUs(selectedAt)) : 0;
+                trace.Add(new(LatencyTrace.Stage.HostCompleted, 0, output.Sequence, pipeName,
+                    ToUs(started), submittedUs, completedUs, ToUs(selectedAt), freshRead,
+                    Flags: (int)output.State | ((int)verification.Kind << 8)));
+                continue;
             }
             if (capture && previousCompletion > 0 && ToUs(completed - previousCompletion) >= 50_000)
                 trace.Add(new(LatencyTrace.Stage.HostGap, 0, output.Sequence, pipeName,

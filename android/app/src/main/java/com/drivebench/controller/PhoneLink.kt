@@ -116,7 +116,8 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     fun connectionReport(contactResets: List<ContactReset> = snapshot.contactResets): String {
         val history=pauses.report()
         val contacts="Touch resets (last 8 actual contact clears): "+contactResets.joinToString { "#${it.sequence} ${it.reason} (${it.contacts} contacts)" }
-        val timing="Timing scope: current traffic session; pause history can include earlier sessions\n"+(current?.timing?.report(now()) ?: lastTiming)
+        val timing = if (BuildConfig.MINIMAL_DIAGNOSTICS) "Minimal timing is exported from Control Center after stopping a capture."
+            else "Timing scope: current traffic session; pause history can include earlier sessions\n" + (current?.timing?.report(now()) ?: lastTiming)
         val session=current?.state
         val sessionDiagnostics=session?.let {
             "PC fresh-input recoveries (current session): ${it.acceptedRecoveries}\n${it.neutralProofReport()}\n" +
@@ -187,7 +188,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     }
     fun publish(value: PhoneSnapshot) {
         val run = latency.active
-        snapshot = if (run == null || !run.hasRoom || !value.enabled) value
+        snapshot = if (BuildConfig.MINIMAL_DIAGNOSTICS || run == null || !run.hasRoom || !value.enabled) value
             else value.copy(latencyStamp = latency.publish(run, now()))
         flight?.add(FlightKind.INPUT_PUBLISHED, now(), diagnosticSession, value.recoveryEpoch,
             a=value.producedUs, b=value.steeringUs, c=value.sensorUs, d=value.armGeneration,
@@ -386,7 +387,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     internal fun suspendStaleTouch() {
         val s = current ?: return
         val decision = s.state.suspendStaleTouch(now(), snapshot) ?: return
-        freshness.preserve(s.id, decision, null, s.senderHistory)
+        if (!BuildConfig.MINIMAL_DIAGNOSTICS) freshness.preserve(s.id, decision, null, s.senderHistory)
     }
     fun disconnectAfterRelease() {
         val session = current
@@ -659,7 +660,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 runPacedUdpSender({ udpRate }) send@{ startedNs, dueNs ->
                     val wakeUs = now()
                     if (!s.alive || current !== s) return@send false
-                    val beforeReadUs = now()
+                    val beforeReadUs = if (!BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
                     val p = snapshot
                     val time = now()
                     val wakeLateUs = if (dueNs == 0L) -1L else (startedNs - dueNs) / 1000
@@ -667,7 +668,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                     val nextSequence = sequence + 1
                     var incident: FreshnessDecision? = null
                     try {
-                        s.timing.wake(time, p)
+                        if (!BuildConfig.MINIMAL_DIAGNOSTICS) s.timing.wake(time, p)
                         if (BuildConfig.FLIGHT_RECORDER) {
                             val gap = if(lastDiagnosticWake == 0L) 0 else time-lastDiagnosticWake
                             lastDiagnosticWake = time
@@ -684,11 +685,11 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         incident = s.state.senderFreshness
                         if (plan == null) return@send true
                         plan.disconnect?.let { end(s, it); return@send false }
-                        val encodeStarted = if (run != null) now() else 0L
+                        val encodeStarted = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
                         val wireSnapshot = if (plan.withoutInput) noInteractiveInput else p
                         val bytes = LanWire.input(s.id, ++sequence, plan.epoch, s.inputKey, wireSnapshot, time,
                             plan.armed, plan.stop, plan.suspend, s.buttonProtocol, plan.buttonInteractive, plan.gameTapUs)
-                        val encoded = if (run != null) now() else 0L
+                        val encoded = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
                         if (!s.state.sending(sequence, plan, time)) return@send true
                         if (!s.alive || current !== s) return@send false
                         val start = now()
@@ -701,18 +702,21 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         flight?.add(FlightKind.INPUT_SEND_START, flightSocketAt, s.id, plan.epoch, sequence,
                             a=time, b=flightSocketAt-start, flags=planFlags)
                         val socketCall = if (run != null) now() else 0L
-                        val suspendDecision = plan.freshness?.takeIf { it.socket == null }
+                        val suspendDecision = if (BuildConfig.MINIMAL_DIAGNOSTICS) null else plan.freshness?.takeIf { it.socket == null }
                         if (suspendDecision != null)
                             suspendDecision.socket = FreshnessSocket(sequence, plan.epoch, now())
                         s.udp!!.send(datagram)
                         val submitted = now()
                         submitReturnUs = submitted
                         suspendDecision?.let { it.socket = it.socket?.copy(returnedUs = submitted) }
-                        s.timing.sent(start, submitted)
+                        if (!BuildConfig.MINIMAL_DIAGNOSTICS) s.timing.sent(start, submitted)
                         flight?.add(FlightKind.INPUT_SEND_END, submitted, s.id, plan.epoch, sequence,
                             a=submitted-flightSocketAt, flags=planFlags, reason=FlightReason.ACCEPTED,
                             incident=submitted-flightSocketAt>25_000)
-                        if (run != null && latency.active === run && !plan.withoutInput) {
+                        if (run != null && latency.active === run && BuildConfig.MINIMAL_DIAGNOSTICS) {
+                            run.compact?.sent(s.id, sequence, submitted, wakeLateUs, submitted - socketCall,
+                                plan.armed && !plan.stop && !plan.suspend && !plan.withoutInput)
+                        } else if (run != null && latency.active === run && !plan.withoutInput) {
                             val stamp = p.latencyStamp?.takeIf { it.run === run }
                             val source = minOf(p.producedUs, p.steeringUs, if (p.gyro) p.sensorUs else p.producedUs)
                             run.sent(s.id, sequence, stamp, time, wakeGap, encodeStarted, encoded, socketCall, submitted,
@@ -720,16 +724,17 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         }
                         true
                     } finally {
-                        incident?.let { decision ->
+                        if (!BuildConfig.MINIMAL_DIAGNOSTICS) incident?.let { decision ->
                             freshness.preserve(s.id, decision, FreshnessRead(wakeUs, beforeReadUs, time, wakeLateUs, nextSequence),
                                 s.senderHistory)
                         }
-                        s.senderHistory.mark(FreshnessMark.SENDER, wakeUs, sequence, time, wakeLateUs,
+                        if (!BuildConfig.MINIMAL_DIAGNOSTICS) s.senderHistory.mark(FreshnessMark.SENDER, wakeUs, sequence, time, wakeLateUs,
                             p.publicationId, p.producedUs, p.armGeneration, submitReturnUs)
                     }
                 }
             } catch (error: Exception) {
                 if (s.alive) {
+                    latency.active?.compact?.failed(s.id, sequence, now())
                     flight?.add(FlightKind.INPUT_SEND_END, now(), s.id, s.state.view.epoch, sequence,
                         reason=failureReason(error), incident=true)
                     s.trace.fail(ConnectionStep.UDP_SEND, error)
@@ -745,14 +750,14 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 try {
                     val datagram=DatagramPacket(buffer,buffer.size); s.udp!!.receive(datagram)
                     val run = latency.active
-                    val receipt=if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER || run != null) now() else 0L
+                    val receipt = now() // Preview already stamps the socket boundary even when detailed capture is off.
                     val feedback=LanWire.feedback(buffer.copyOf(datagram.length),s.id,s.statusKey)
                     if(feedback==null) {
                         flight?.add(FlightKind.FEEDBACK_VALIDATED, now(), s.id, s.state.view.epoch,
                             a=receipt, reason=FlightReason.AUTHENTICATION)
                         continue
                     }
-                    val validated=if (BuildConfig.FLIGHT_RECORDER || run != null) now() else 0L
+                    val validated=if (BuildConfig.FLIGHT_RECORDER || run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
                     val epoch=if (BuildConfig.FLIGHT_RECORDER) s.state.view.epoch else 0L
                     if (feedback.sequence<=last || !s.alive || current!==s) {
                         flight?.add(FlightKind.FEEDBACK_RECEIPT, receipt, s.id, epoch, feedback.echoed,
@@ -768,7 +773,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                     val processed=if (BuildConfig.FLIGHT_RECORDER || run != null) now() else 0L
                     run?.event(AndroidLatencyTrace.Event.feedback, s.id, feedback.sequence, receipt,
                         validated, processed, feedback.echoed, feedback.flags)
-                    s.timing.feedback(time,feedback.echoedUs,feedback.receivedUs,feedback.sentUs)
+                    if (!BuildConfig.MINIMAL_DIAGNOSTICS) s.timing.feedback(time,feedback.echoedUs,feedback.receivedUs,feedback.sentUs)
                     flight?.add(FlightKind.FEEDBACK_RECEIPT, receipt, s.id, epoch, feedback.echoed,
                         feedback.sequence, a=feedback.sentUs, b=feedback.receivedUs, c=feedback.echoedUs, flags=feedback.flags)
                     if (BuildConfig.FLIGHT_RECORDER) {
