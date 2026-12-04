@@ -1,0 +1,116 @@
+name: Host Phase 3 long-run runtime experiments
+
+on:
+  push:
+    branches: [improvement/host-hardening-phase3]
+    paths:
+      - .github/workflows/host-phase3-runtime.yml
+      - tools/latency/HostRuntimeEvents.cs
+      - tools/latency/host_runtime_report.py
+      - tests/DriveBench.NetworkTests/HostLongRunChecks.cs
+      - src/DriveBench.Host/OutputLoop.cs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  experiment:
+    if: github.ref == 'refs/heads/improvement/host-hardening-phase3'
+    runs-on: windows-2022
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: cold-pair
+            trials: phase2,optimized
+            idle: 3
+            warm: 0
+            rate: 60
+          - group: late-pair
+            trials: optimized,phase2
+            idle: 35
+            warm: 0
+            rate: 60
+          - group: instrumentation
+            trials: standard,optimized
+            idle: 3
+            warm: 0
+            rate: 60
+          - group: compiler-settings
+            trials: no-tiering,no-pgo
+            idle: 3
+            warm: 0
+            rate: 60
+          - group: faster-cadence
+            trials: phase2
+            idle: 3
+            warm: 0
+            rate: 90
+          - group: warm-activation
+            trials: phase2
+            idle: 3
+            warm: 25
+            rate: 60
+    env:
+      DriveBenchMinimalDiagnostics: 'true'
+      TRIALS: ${{ matrix.trials }}
+      TRIAL_IDLE: ${{ matrix.idle }}
+      TRIAL_WARM: ${{ matrix.warm }}
+      TRIAL_RATE: ${{ matrix.rate }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Prepare the exact Phase 2 package and isolated Host variants
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'host-phase3'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          if ($env:TRIALS.Split(',') -contains 'phase2') {
+            $baseline = Join-Path $root 'phase2.zip'
+            Invoke-WebRequest -Uri 'https://github.com/zariouh/drivebench/releases/download/host-hardening-phase2-v0.3.29-minimal/DriveBench-Windows-Receiver-0.3.37-Host-0.3.29-x64-hardening-phase2-minimal.zip' -OutFile $baseline
+            if ((Get-FileHash $baseline).Hash -ne '4ca7dafa22d984cb58a080ae56e6c2a7d1dc4c8d229d23180da35514824398ac') {
+              throw 'Exact Phase 2 release ZIP hash mismatch'
+            }
+            Expand-Archive $baseline (Join-Path $root 'phase2')
+          }
+          foreach ($name in 'standard', 'optimized') {
+            if (($name -eq 'standard' -and $env:TRIALS -match 'standard|no-tiering|no-pgo') -or
+                ($name -eq 'optimized' -and $env:TRIALS -match 'optimized')) {
+              $optimize = if ($name -eq 'optimized') { 'true' } else { 'false' }
+              dotnet publish src/DriveBench.Host -c Release -r win-x64 --self-contained true "-p:DriveBenchOptimizeHostLoop=$optimize" -o (Join-Path $root "$name/app")
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
+          dotnet build tests/DriveBench.NetworkTests -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build tools/latency/HostRuntimeEvents.cs -c Release -o (Join-Path $root 'collector')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Drive the production Host over named pipes for 185 seconds per trial
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'host-phase3'
+          foreach ($trial in $env:TRIALS.Split(',')) {
+            $binary = if ($trial -like 'no-*') { 'standard' } else { $trial }
+            $folder = Join-Path $root "results/$trial"
+            $hostExe = Join-Path $root "$binary/app/DriveBench.Host.exe"
+            $collector = Join-Path $root 'collector/HostRuntimeEvents.dll'
+            dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll --host-long $hostExe $folder 185 $env:TRIAL_RATE $env:TRIAL_IDLE $env:TRIAL_WARM $collector $trial
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $report = (python tools/latency/host_runtime_report.py $folder) -join "`n"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $report | Set-Content -Encoding utf8 "$folder/report.txt"
+            $message = $report.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::notice title=${trial}::$message"
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: host-phase3-runtime-${{ matrix.group }}
+          path: ${{ runner.temp }}/host-phase3/results
+          retention-days: 14

@@ -37,6 +37,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private readonly TaskCompletionSource _failureFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task _cancelCallbacks = Task.CompletedTask, _flightPreservation = Task.CompletedTask;
     internal Action? TestPreserveFailure { get; set; }
+    internal Action<ProcessStartInfo>? TestHostStartup { get; set; }
     internal Action<InputFrame>? BeforeIpcWriteForTest { get; set; }
     internal Action<InputFrame>? AfterIpcWriteForTest { get; set; }
     private bool _ready, _fault, _failureClaimed, _closing, _disposed;
@@ -139,6 +140,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         if (managedAssembly != null) start.ArgumentList.Add(managedAssembly);
         start.ArgumentList.Add(name); start.ArgumentList.Add(real ? "vigem" : "dry-run");
         start.ArgumentList.Add("game-start-v2"); // Older Hosts reject the new launch contract before opening output.
+        TestHostStartup?.Invoke(start);
         _host = Process.Start(start) ?? throw new IOException("Could not start output host");
         _processId = _host.Id;
         FlightRecording.Record(FlightKind.HOST_STATE, FlightRecorder.NowUs, a: _host.Id, reason: FlightReason.START);

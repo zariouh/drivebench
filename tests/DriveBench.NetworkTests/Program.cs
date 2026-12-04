@@ -8,6 +8,13 @@ using System.Diagnostics;
 using DriveBench.Core;
 using DriveBench.Transport;
 
+if (args is ["--host-long", var executable, var folder, var hostSeconds, var hertz, var idle, var warm, var collector, var hostRuntimeMode])
+{
+    await HostLongRunChecks.Run(executable, folder, int.Parse(hostSeconds), int.Parse(hertz), int.Parse(idle),
+        int.Parse(warm), collector == "-" ? null : collector, hostRuntimeMode);
+    return;
+}
+
 if (args is ["--portable-host", var packagedHost])
 {
     bool verifyCompact = Environment.GetEnvironmentVariable("DRIVEBENCH_REQUIRE_COMPACT_PACKAGE") == "1";

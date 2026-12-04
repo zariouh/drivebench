@@ -33,6 +33,11 @@ try
     using IBackend backend = args[1] == "vigem" ? new VigemBackend(Log) : new DryRun();
     bool preciseMovementWait = Environment.GetEnvironmentVariable("DRIVEBENCH_PRECISE_OUTPUT_WAIT") == "1";
     using var output = new OutputLoop(preciseMovementWait, latency.Compact);
+    string runtime = $"{RuntimeInformation.FrameworkDescription},{OutputLoop.RuntimeProfile}," +
+        $"tiering-env={Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "default"}," +
+        $"pgo-env={Environment.GetEnvironmentVariable("DOTNET_TieredPGO") ?? "default"}," +
+        $"quickjit-loops-env={Environment.GetEnvironmentVariable("DOTNET_TC_QuickJitForLoops") ?? "default"}";
+    latency.SetHostRuntime(runtime);
     using var progress = HostProgressTrace.TryOpen(pipeName, supervisor: false);
     using var completedStatus = HostStatusMailbox.TryOpen(pipeName, supervisor: false);
     using var workerCheckpoint = HostWorkerCheckpoint.TryOpen(pipeName, supervisor: false);
@@ -73,7 +78,7 @@ try
         catch (Exception ex) when (ex is IOException or OperationCanceledException) { lifetime.Cancel(); }
     });
     Log($"Started {args[1]} on {Environment.OSVersion}; {RuntimeInformation.OSArchitecture}; " +
-        $"ipc={IpcExecution.Mode}; movement-wait={(output.PreciseMovementWait ? "precise" : preciseMovementWait ? "managed (precise unavailable)" : "managed")}; " +
+        $"runtime={runtime}; ipc={IpcExecution.Mode}; movement-wait={(output.PreciseMovementWait ? "precise" : preciseMovementWait ? "managed (precise unavailable)" : "managed")}; " +
         $"output-instance={pipeName} output-pid={Environment.ProcessId} watchdog-trace={progress != null} shared-status={completedStatus != null} worker-checkpoint={workerCheckpoint != null}");
     try
     {

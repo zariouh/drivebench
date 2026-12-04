@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using DriveBench.Core;
 
 namespace DriveBench.Host;
@@ -93,7 +94,7 @@ internal sealed class OutputLoop : IDisposable
     }
 
 #if DRIVEBENCH_OUTPUT_TEST
-    internal enum Boundary { BeforeSelection, WaitPrepared, WaitEntering, SubmitPrepared, BeforeStatusGate, AfterStatusGate, AfterCompactRecording }
+    internal enum Boundary { BeforeSelection, WaitPrepared, WaitEntering, SubmitPrepared, BeforeStatusGate, AfterStatusGate, AfterCompactRecording, BeforeWaitReturnCheckpoint, AfterWaitReturnCheckpoint, ContinuingAfterWait }
     internal Action<Boundary, long>? TestBoundary { get; set; }
     internal Func<long>? TestClock { get; set; }
 #endif
@@ -198,6 +199,15 @@ internal sealed class OutputLoop : IDisposable
         },
             token, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
 
+#if DRIVEBENCH_HOST_LOOP_OPTIMIZED
+    internal const string RuntimeProfile = "optimized-loop";
+#else
+    internal const string RuntimeProfile = "standard-loop";
+#endif
+
+#if DRIVEBENCH_HOST_LOOP_OPTIMIZED
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+#endif
     private void Run(Action<PadReport> submit, Func<PadReport, bool> readback,
         bool real, LatencyTrace trace, string pipeName, CancellationToken token, HostProgressTrace? progress,
         HostStatusMailbox? completedStatus, HostWorkerCheckpoint? checkpoint, Func<PadReport, ControllerVerification>? observe)
@@ -209,6 +219,9 @@ internal sealed class OutputLoop : IDisposable
         progress?.RecordOutput(FlightKind.HOST_STATE, Stopwatch.GetTimestamp(), flags: PreciseMovementWait ? 1 : 0);
         long movementAt = 0, probeAt = 0, timerWakeSignals = 0, lastIteration = 0;
         long lastWaitStart = 0, lastWaitDue = 0, lastWaitReturn = 0;
+        long checkpointEnter = 0, checkpointReturn = 0, loopContinue = 0, nextAfterWait = 0;
+        long iterationNumber = 0, waitIteration = 0;
+        if (_captureGaps) trace.HostWorkerStarted(Timestamp());
         int lastWake = -1;
         HostProgressTrace.WaitReason lastWaitReason = default;
         ulong previousOutputSequence = 0;
@@ -222,6 +235,11 @@ internal sealed class OutputLoop : IDisposable
         while (!token.IsCancellationRequested)
         {
             long iterationEntry = _captureGaps ? Timestamp() : 0;
+            if (_captureGaps)
+            {
+                iterationNumber++;
+                if (waitIteration != 0 && nextAfterWait == 0) nextAfterWait = iterationEntry;
+            }
             if (firstIteration == 0) firstIteration = iterationEntry;
             if (progress != null)
             {
@@ -293,6 +311,7 @@ internal sealed class OutputLoop : IDisposable
                         lastWaitDue = due;
                         lastWaitStart = lastWaitReturn = 0;
                         lastWake = 4; // Deadline already elapsed before entering the wait.
+                        checkpointEnter = checkpointReturn = loopContinue = nextAfterWait = waitIteration = 0;
                     }
                     continue;
                 }
@@ -303,12 +322,25 @@ internal sealed class OutputLoop : IDisposable
                 if (_captureGaps || !trace.Compact && trace.HasRoom)
                 {
                     lastWaitReason = waitReason;
-                    lastWaitReturn = Stopwatch.GetTimestamp();
+                    lastWaitReturn = Timestamp();
                     lastWaitStart = waitStarted;
                     lastWaitDue = due;
                     lastWake = wake;
                 }
+                if (_captureGaps)
+                {
+                    checkpointEnter = checkpoint == null ? 0 : Timestamp();
+                    waitIteration = iterationNumber;
+                    nextAfterWait = 0;
+                }
+#if DRIVEBENCH_OUTPUT_TEST
+                TestBoundary?.Invoke(Boundary.BeforeWaitReturnCheckpoint, 0);
+#endif
                 checkpoint?.Mark(HostWorkerPhase.WaitReturn);
+                if (_captureGaps) checkpointReturn = checkpoint == null ? 0 : Timestamp();
+#if DRIVEBENCH_OUTPUT_TEST
+                TestBoundary?.Invoke(Boundary.AfterWaitReturnCheckpoint, 0);
+#endif
                 if (wake == 2) timerWakeSignals++;
                 if (progress != null)
                 {
@@ -325,6 +357,10 @@ internal sealed class OutputLoop : IDisposable
                     progress.Mark(HostProgressTrace.Point.IterationCompleted, returned);
                 }
                 if (wake == 0) return;
+                if (_captureGaps) loopContinue = Timestamp();
+#if DRIVEBENCH_OUTPUT_TEST
+                TestBoundary?.Invoke(Boundary.ContinuingAfterWait, 0);
+#endif
                 continue;
             }
 
@@ -465,10 +501,19 @@ internal sealed class OutputLoop : IDisposable
                         ToUs(selectedAt), ToUs(firstIteration), ToUs(iterationEntry), ToUs(selectionAttempt),
                         ToUs(selectionAcquired), ToUs(commitAttempt), ToUs(commitAcquired)));
                 }
+                if (exceptional || (_captureGaps && lastWaitReturn != 0 &&
+                    nextAfterWait - lastWaitReturn >= Stopwatch.Frequency / 200))
+                {
+                    trace.Add(new(LatencyTrace.Stage.HostGapPostWake, output.Epoch, output.Sequence, pipeName,
+                        ToUs(selectedAt), ToUs(lastWaitReturn), ToUs(checkpointEnter), ToUs(checkpointReturn),
+                        ToUs(loopContinue), ToUs(nextAfterWait), iterationNumber,
+                        Flags: waitIteration == 0 ? 0 : (int)Math.Min(int.MaxValue, iterationNumber - waitIteration)));
+                }
                 previousOutputSequence = output.Sequence;
                 lastWaitStart = lastWaitDue = lastWaitReturn = 0;
                 lastWake = -1;
                 lastWaitReason = default;
+                checkpointEnter = checkpointReturn = loopContinue = nextAfterWait = waitIteration = 0;
                 trace.Add(new(LatencyTrace.Stage.HostCompleted, 0, output.Sequence, pipeName,
                     ToUs(started), submittedUs, completedUs, ToUs(selectedAt), freshRead,
                     Flags: (int)output.State | ((int)verification.Kind << 8)));
