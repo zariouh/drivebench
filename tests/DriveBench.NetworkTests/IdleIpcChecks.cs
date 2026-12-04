@@ -87,6 +87,45 @@ internal static class IdleIpcChecks
         Console.WriteLine("PASS current neutral, retries, delayed/duplicate/stale acknowledgments, fresh wake, partial pending write, Stop, parked EOF, replacement and shutdown");
     }
 
+    public static async Task FailureOrdering()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stream = new TestPipe();
+        await using var host = new HostConnection();
+        var attaching = host.AttachAsync(stream, timeout.Token);
+        var neutral = await stream.Next(timeout.Token);
+        long completed = Ack(host, neutral.Epoch, default, LeaseState.Idle);
+        await attaching;
+        stream.HoldNextWrite();
+        host.Publish(new PadReport(1, 0, 0), MonoClock.Us + InputTiming.SourceHoldUs, 1);
+        InputFrame frame;
+        do { frame = await stream.Next(timeout.Token); } while (!frame.Armed);
+        using var releaseDiagnostics = new ManualResetEventSlim();
+        var collecting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.TestPreserveFailure = () =>
+        {
+            collecting.TrySetResult();
+            releaseDiagnostics.Wait(timeout.Token);
+            throw new IOException("Injected diagnostic failure after retirement");
+        };
+        int interruptions = 0;
+        host.Interrupted += _ => Interlocked.Increment(ref interruptions);
+        try
+        {
+            long now = completed + Stopwatch.Frequency / 5;
+            Check(host.CheckWatchdog(now, completed, completed), "watchdog did not retire stale output");
+            await collecting.Task.WaitAsync(timeout.Token);
+            Check(!host.Ready && interruptions == 1 && stream.Closed, "diagnostics ran before revocation and pipe closure");
+            host.ObserveStatus(new(now + 1, frame.Sequence, neutral.Epoch, frame.Report, LeaseState.Armed, false, true), now + 1);
+            Check(!host.CheckWatchdog(now + 2, completed, now) && !host.Ready && interruptions == 1,
+                "late progress or pipe failure duplicated or reversed retirement");
+            await host.DisposeAsync().AsTask().WaitAsync(timeout.Token);
+            Check(stream.WriteCancelled, "blocked IPC did not cancel while diagnostics were held");
+        }
+        finally { releaseDiagnostics.Set(); }
+        Console.WriteLine("PASS watchdog revokes the owner and closes blocked IPC before diagnostic work; throwing diagnostics cannot hold retirement");
+    }
+
     private static long Ack(HostConnection host, uint epoch, PadReport report, LeaseState state)
     {
         long now = Stopwatch.GetTimestamp();
@@ -114,6 +153,12 @@ internal static class IdleIpcChecks
         private readonly TaskCompletionSource _eof = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private TaskCompletionSource? _hold;
         public bool WriteCancelled { get; private set; }
+        public bool Closed { get; private set; }
+        protected override void Dispose(bool disposing)
+        {
+            Closed = true;
+            base.Dispose(disposing);
+        }
         public bool WriteHeld => Volatile.Read(ref _hold) != null;
         public void HoldNextWrite() => Volatile.Write(ref _hold, new(TaskCreationOptions.RunContinuationsAsynchronously));
         public void ReleaseWrite() => Interlocked.Exchange(ref _hold, null)?.TrySetResult();

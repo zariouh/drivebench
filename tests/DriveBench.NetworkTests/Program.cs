@@ -74,6 +74,7 @@ if (args is ["--idle-ipc-bench", var seconds])
     await StatusDeliveryChecks.MeasureIdleIpc(int.Parse(seconds));
     return;
 }
+if (args is ["--fault-ordering"]) { await IdleIpcChecks.FailureOrdering(); return; }
 if (args is ["--idle-ipc"]) { await IdleIpcChecks.Run(); return; }
 if (args is ["--worker-priority-check"])
 {

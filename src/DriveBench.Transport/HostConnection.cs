@@ -33,7 +33,11 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private readonly SemaphoreSlim _changed = new(0, 1);
     private Process? _host;
     private Task[] _tasks = [];
-    private bool _ready, _fault, _closing, _disposed;
+    private readonly SemaphoreSlim _retirement = new(1);
+    private readonly TaskCompletionSource _failureFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Task _cancelCallbacks = Task.CompletedTask, _flightPreservation = Task.CompletedTask;
+    internal Action? TestPreserveFailure { get; set; }
+    private bool _ready, _fault, _failureClaimed, _closing, _disposed;
     private string _failureReason = "";
     private uint _epoch = 1;
     private ulong _sequence, _netSequence, _applied, _diagnosticSession;
@@ -417,49 +421,56 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 else mailboxOutcome = HostStatusMailbox.ReadOutcome.Invalid;
             }
         }
-        const string reason = "Output host stopped progressing; stopped its process";
-        long observedCompletion;
-        LeaseState lastCompletedState;
-        bool hasOutputLease;
+        const string reason = "Output host stopped progressing; retiring its process";
+        bool ready, hasOutputLease;
+        HostStatus status;
+        long progress, statusReceived, pipeStatusReceived, pipeCompleted;
         lock (_gate)
         {
             if (_fault || _closing) return false;
             if (_ready ? now - _progress <= Stopwatch.Frequency * .150 : now - start <= Stopwatch.Frequency * 10)
                 return false;
-            string timing = _ready
-                ? $"host-completion-age-ms={HostProgressTrace.Ms(now - _progress)} last-status-received-age-ms={HostProgressTrace.Ms(now - _statusReceived)} " +
-                  $"completion-age-at-receipt-ms={HostProgressTrace.Ms(_statusReceived - _progress)} supervisor-gap-ms={HostProgressTrace.Ms(now - lastCheck)}"
-                : $"host-startup-age-ms={HostProgressTrace.Ms(now - start)} supervisor-gap-ms={HostProgressTrace.Ms(now - lastCheck)}";
-            WatchdogTiming = timing + $" {Identity} pipe-status-received-age-ms={(_pipeStatusReceived == 0 ? "missing" : HostProgressTrace.Ms(now - _pipeStatusReceived))}" +
-                $" pipe-completion-age-ms={(_pipeCompleted == 0 ? "missing" : HostProgressTrace.Ms(now - _pipeCompleted))}" + _progressTrace?.Describe(now);
-            FlightRecording.Record(FlightKind.HOST_WATCHDOG, FlightRecorder.NowUs, epoch: _status.Epoch,
-                input: _status.AppliedSequence, a: _processId ?? 0, b: (long)((now - _progress) * (1_000_000d / Stopwatch.Frequency)),
-                c: (long)((now - lastCheck) * (1_000_000d / Stopwatch.Frequency)),
-                flags: _sharedStatusObserved ? 1 : 0, reason: FlightReason.WATCHDOG, incident: true);
-            if (RemoteReceiver.Latency.Compact)
-                RemoteReceiver.Latency.Add(new(LatencyTrace.Stage.SafetyEvent, 0, _status.AppliedSequence, _pipeName,
-                    MonoClock.Us, _processId ?? 0, Flags: 6));
-            observedCompletion = _completed;
-            lastCompletedState = _status.State;
-            hasOutputLease = _deadlineUs != 0;
+            (ready, hasOutputLease, status) = (_ready, _deadlineUs != 0, _status);
+            (progress, statusReceived, pipeStatusReceived, pipeCompleted) =
+                (_progress, _statusReceived, _pipeStatusReceived, _pipeCompleted);
             MarkFailedLocked(reason); // Fresh status cannot arrive between the decision and the fault.
         }
+
+        // Only a bounded shared-memory read precedes the termination request. Retain its
+        // value locally because the process may be gone when the watchdog report is formatted.
+        HostWorkerCheckpoint.Snapshot phase = default;
+        var checkpointResult = HostWorkerCheckpoint.ReadResult.Missing;
+        long checkpointSample = 0;
         try
         {
-            if (mailboxReadAt == 0 && _statusMailbox != null) mailboxReadAt = now;
-            WatchdogTiming += $" final-mailbox={mailboxOutcome} final-mailbox-completion-qpc={mailboxTicks}" +
-                $" final-mailbox-sample-qpc={mailboxReadAt} accepted-completion-qpc={observedCompletion}" +
-                $" host-lease-present={hasOutputLease} last-completed-state={lastCompletedState}" +
-                DescribeWorker(now, observedCompletion);
+            if (_workerCheckpoint != null) checkpointResult = _workerCheckpoint.Read(out phase);
+            checkpointSample = Stopwatch.GetTimestamp();
         }
-        finally { FinishFailure(reason); }
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
+        finally { StopCommunication(kill: true); }
+
+        try
+        {
+            string timing = ready
+                ? $"host-completion-age-ms={HostProgressTrace.Ms(now - progress)} last-status-received-age-ms={HostProgressTrace.Ms(now - statusReceived)} " +
+                  $"completion-age-at-receipt-ms={HostProgressTrace.Ms(statusReceived - progress)} supervisor-gap-ms={HostProgressTrace.Ms(now - lastCheck)}"
+                : $"host-startup-age-ms={HostProgressTrace.Ms(now - start)} supervisor-gap-ms={HostProgressTrace.Ms(now - lastCheck)}";
+            WatchdogTiming = timing + $" {Identity} pipe-status-received-age-ms={(pipeStatusReceived == 0 ? "missing" : HostProgressTrace.Ms(now - pipeStatusReceived))}" +
+                $" pipe-completion-age-ms={(pipeCompleted == 0 ? "missing" : HostProgressTrace.Ms(now - pipeCompleted))}" +
+                $" final-mailbox={mailboxOutcome} final-mailbox-completion-qpc={mailboxTicks}" +
+                $" final-mailbox-sample-qpc={mailboxReadAt} accepted-completion-qpc={status.CompletedTicks}" +
+                $" host-lease-present={hasOutputLease} last-completed-state={status.State}" +
+                DescribeWorker(now, status.CompletedTicks, checkpointResult, phase, checkpointSample);
+        }
+        finally { NotifyFailure(reason, watchdog: true, status, now - progress, now - lastCheck); }
         return true;
     }
-    private string DescribeWorker(long pollTicks, long observedCompletion)
+
+    private string DescribeWorker(long pollTicks, long observedCompletion, HostWorkerCheckpoint.ReadResult result,
+        HostWorkerCheckpoint.Snapshot phase, long sampled)
     {
         if (_workerCheckpoint == null) return " worker-checkpoint=unavailable";
-        var result = _workerCheckpoint.Read(out var phase);
-        long sampled = Stopwatch.GetTimestamp();
         if (result != HostWorkerCheckpoint.ReadResult.Stable) return $" worker-checkpoint={result}";
         if ((_processId is { } pid && phase.ProcessId != pid) || phase.Ticks > sampled)
             return " worker-checkpoint=Invalid";
@@ -472,7 +483,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             $" checkpoint-sample-qpc={sampled} qpc-frequency={Stopwatch.Frequency}";
     }
     private void MarkFailedLocked(string reason)
-    { _fault = true; _failureReason = reason; _ready = false; _report = default; }
+    { _fault = _failureClaimed = true; _failureReason = reason; _ready = false; _report = default; }
     private void Fail(string reason)
     {
         lock (_gate)
@@ -480,48 +491,113 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             if (_fault || _closing) return;
             MarkFailedLocked(reason);
         }
-        FinishFailure(reason);
+        StopCommunication(kill: true);
+        NotifyFailure(reason);
     }
-    private void FinishFailure(string reason)
+
+    private void StopCommunication(bool kill)
     {
-        PreserveFlight(WatchdogTiming == null ? "FAILURE" : "WATCHDOG");
-        FlightRecording.Record(FlightKind.HOST_STATE, FlightRecorder.NowUs,
-            a: _processId ?? 0, reason: FlightReason.END, incident: WatchdogTiming == null);
-        try { _stop.Cancel(); } catch (ObjectDisposedException) { return; }
-        try { _pipe?.Dispose(); } catch { }
-        try { if (_host is { HasExited: false }) _host.Kill(entireProcessTree: true); } catch { }
-        Interrupted?.Invoke(reason);
+        // CancelAsync changes the token state immediately without calling registered callbacks
+        // on this thread. A stuck callback cannot defer the process termination request.
+        lock (_gate)
+        {
+            if (!_stop.IsCancellationRequested) _cancelCallbacks = _stop.CancelAsync();
+        }
+        if (kill)
+        {
+            try { if (_host is { HasExited: false }) _host.Kill(entireProcessTree: true); }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            { /* Retirement has to confirm exit before replacement. It can retry a failed kill. */ }
+        }
+        try { _pipe?.Dispose(); }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
     }
+
+    private void NotifyFailure(string reason, bool watchdog = false, HostStatus status = default,
+        long progressAge = 0, long supervisorGap = 0)
+    {
+        try
+        {
+            QueueFlightPreservation(watchdog ? "WATCHDOG" : "FAILURE", () =>
+            {
+                TestPreserveFailure?.Invoke();
+                if (watchdog)
+                {
+                    FlightRecording.Record(FlightKind.HOST_WATCHDOG, FlightRecorder.NowUs, epoch: status.Epoch,
+                        input: status.AppliedSequence, a: _processId ?? 0, b: LatencyTrace.ToUs(progressAge),
+                        c: LatencyTrace.ToUs(supervisorGap), flags: _sharedStatusObserved ? 1 : 0,
+                        reason: FlightReason.WATCHDOG, incident: true);
+                    if (RemoteReceiver.Latency.Compact)
+                        RemoteReceiver.Latency.Add(new(LatencyTrace.Stage.SafetyEvent, 0, status.AppliedSequence,
+                            _pipeName, MonoClock.Us, _processId ?? 0, Flags: 6));
+                }
+                FlightRecording.Record(FlightKind.HOST_STATE, FlightRecorder.NowUs,
+                    a: _processId ?? 0, reason: FlightReason.END, incident: !watchdog);
+            });
+        }
+        finally
+        {
+            _failureFinished.TrySetResult();
+            Interrupted?.Invoke(reason);
+        }
+    }
+
+    private void QueueFlightPreservation(string reason, Action? record = null)
+    {
+        if (!FlightRecording.Enabled && record == null) return;
+        _flightPreservation = Task.Run(() =>
+        {
+            try
+            {
+                record?.Invoke();
+                PreserveFlight(reason);
+            }
+            catch (Exception ex) { Debug.WriteLine(ex); }
+        });
+    }
+
     public ValueTask DisposeAsync() => DisposeAsync(EnsureProcessStoppedAsync);
 
     internal async ValueTask DisposeAsync(Func<Process, Task> retireProcess)
     {
-        lock (_gate)
+        await _retirement.WaitAsync();
+        try
         {
-            if (_disposed) return;
-            if (!_closing) DisarmLocked();
-            _closing = true;
-            _ready = false;
+            bool failed;
+            lock (_gate)
+            {
+                if (_disposed) return;
+                if (!_closing) DisarmLocked();
+                _closing = true;
+                _ready = false;
+                failed = _failureClaimed;
+            }
+            StopCommunication(kill: false);
+            if (_host is { } process) await retireProcess(process);
+            if (!failed) QueueFlightPreservation("CLOSED");
+            // A running diagnostic or cancellation callback can outlive retirement. Hold its
+            // resources until the task ends, without delaying replacement of an exited process.
+            Task workers = Task.WhenAll(_tasks.Append(_cancelCallbacks));
+            try { await workers.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
+            _ = DisposeWorkerResources(workers, failed);
+            _disposed = true;
         }
-        PreserveFlight("CLOSED");
-        _stop.Cancel(); _pipe?.Dispose();
-        try { await Task.WhenAll(_tasks).WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
-        if (_host is { } process) await retireProcess(process);
-        // The supervisor can still be finishing a callback after the bounded task wait.
-        // Its view stays open until that task has exited.
-        void DisposeWorkerResources()
-        {
-            _statusMailbox?.Dispose();
-            _workerCheckpoint?.Dispose();
-            _progressTrace?.Dispose();
-            _changed.Dispose();
-            _host?.Dispose();
-            _stop.Dispose();
-        }
-        if (_tasks.All(task => task.IsCompleted)) DisposeWorkerResources();
-        else _ = Task.WhenAll(_tasks).ContinueWith(_ => DisposeWorkerResources(), TaskScheduler.Default);
-        lock (_gate) _disposed = true;
+        finally { _retirement.Release(); }
     }
+
+    private async Task DisposeWorkerResources(Task workers, bool failed)
+    {
+        try { await workers; } catch { }
+        if (failed) await _failureFinished.Task;
+        await _flightPreservation;
+        _statusMailbox?.Dispose();
+        _workerCheckpoint?.Dispose();
+        _progressTrace?.Dispose();
+        _changed.Dispose();
+        _host?.Dispose();
+        _stop.Dispose();
+    }
+
     internal static async Task EnsureProcessStoppedAsync(Process process)
     {
         if (process.HasExited) return;
