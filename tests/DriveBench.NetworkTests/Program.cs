@@ -47,6 +47,11 @@ if (args is ["--portable-host", var packagedHost])
         string timing = Directory.GetFiles(timingDirectory, "drivebench-latency-host-*.csv").Single();
         string[] rows = File.ReadAllLines(timing);
         string hostVersion = FileVersionInfo.GetVersionInfo(Path.ChangeExtension(packagedHost, ".dll")).ProductVersion!;
+        string profile = hostVersion.Contains("-optimized-loop+", StringComparison.Ordinal) ? "optimized-loop" : "standard-loop";
+        if (!rows.Any(row => row.StartsWith("host_runtime,.NET ", StringComparison.Ordinal) &&
+            row.Contains($",{profile},", StringComparison.Ordinal)) ||
+            !rows.Any(row => row.StartsWith("host_worker_start,", StringComparison.Ordinal)))
+            throw new Exception("Package did not identify its Host runtime profile and worker start");
         if (rows[0] != "drivebench-latency-minimal-v1,host" ||
             !rows.Contains($"build,{hostVersion},minimal") ||
             !rows.Contains($"ipc_mode,{IpcExecution.Mode}") ||

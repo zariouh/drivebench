@@ -9,6 +9,9 @@ on:
       host_phase2:
         type: boolean
         default: false
+      optimize_host_loop:
+        type: boolean
+        default: false
   push:
     branches: [main]
   pull_request:
@@ -19,6 +22,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 25
     env:
+      DriveBenchOptimizeHostLoop: ${{ inputs.optimize_host_loop && 'true' || 'false' }}
       DriveBenchMinimalDiagnostics: ${{ inputs.host_hardening && 'true' || '' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

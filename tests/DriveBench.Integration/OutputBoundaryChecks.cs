@@ -22,6 +22,7 @@ internal static class OutputBoundaryChecks
         await CheckSelection("expired press");
 #if DRIVEBENCH_MINIMAL_DIAGNOSTICS
         await CheckCompactEvidence();
+        await CheckPostWakeEvidence();
 #endif
     }
 
@@ -53,11 +54,11 @@ internal static class OutputBoundaryChecks
                 epoch, armed, new(steer, 0, 0), command)), "fixture input was rejected");
         }
 
-        internal Task Start(Action<PadReport> onReport, LatencyTrace? trace = null) => Loop.RunAsync(report =>
+        internal Task Start(Action<PadReport> onReport, LatencyTrace? trace = null, HostWorkerCheckpoint? checkpoint = null) => Loop.RunAsync(report =>
         {
             Reports.Enqueue(report);
             onReport(report);
-        }, _ => true, false, trace ?? new LatencyTrace("test"), "DriveBench-boundary", Stop.Token);
+        }, _ => true, false, trace ?? new LatencyTrace("test"), "DriveBench-boundary", Stop.Token, checkpoint: checkpoint);
 
         internal async Task Done(Task worker)
         {
@@ -231,6 +232,56 @@ internal static class OutputBoundaryChecks
             }
             Check(foundStatus && foundRecording && foundIteration, "worker phases did not distinguish injected non-wait delays");
             Console.WriteLine("PASS bounded gap evidence correlates admission, preceding completion work and next selection; injected non-wait delays are distinguishable");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, previous);
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static async Task CheckPostWakeEvidence()
+    {
+        using var s = new Scenario(captureGaps: true);
+        string directory = Path.Combine(Path.GetTempPath(), "DriveBench-post-wake-" + Guid.NewGuid());
+        string instance = "DriveBench-" + Guid.NewGuid().ToString("N");
+        using var supervisor = HostWorkerCheckpoint.TryOpen(instance, supervisor: true);
+        using var worker = HostWorkerCheckpoint.TryOpen(instance, supervisor: false);
+        var previous = Environment.GetEnvironmentVariable(LatencyTrace.DirectoryVariable);
+        Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, directory);
+        try
+        {
+            var trace = new LatencyTrace("post-wake-check");
+            s.Send(0, false);
+            bool supplied = false;
+            s.Loop.TestBoundary = (phase, _) =>
+            {
+                switch (phase)
+                {
+                    case OutputLoop.Boundary.WaitPrepared when !supplied:
+                        supplied = true;
+                        s.Advance(17);
+                        s.Send(39, validMs: 160);
+                        break;
+                    case OutputLoop.Boundary.BeforeWaitReturnCheckpoint: s.Advance(7); break;
+                    case OutputLoop.Boundary.AfterWaitReturnCheckpoint: s.Advance(11); break;
+                    case OutputLoop.Boundary.ContinuingAfterWait: s.Advance(61); break;
+                }
+            };
+            await s.Done(s.Start(report => { if (report.Steering == 39) s.Stop.Cancel(); }, trace, worker));
+            trace.SaveCompact();
+            var rows = File.ReadAllLines(Directory.GetFiles(directory).Single());
+            var wake = rows.Single(r => r.StartsWith("outlier,HostGapPostWake,")).Split(',');
+            var selected = rows.Single(r => r.StartsWith("outlier,HostGapSelectionWork,")).Split(',');
+            Check(wake[2..6].SequenceEqual(selected[2..6]) && wake[10] == selected[7] && wake[12] == "1",
+                "wait did not correlate to the immediate next iteration");
+            long Us(int field) => long.Parse(wake[field]);
+            Check(Math.Abs(Us(10) - Us(9) - 61_000) <= 1 && Math.Abs(Us(9) - Us(6) - 18_000) <= 1,
+                "the wake record moved the injected back-edge delay into wait or selection");
+            Check(worker == null ? Us(7) == 0 && Us(8) == 0 :
+                Math.Abs(Us(8) - Us(7) - 7_000) <= 1 && Math.Abs(Us(9) - Us(8) - 11_000) <= 1,
+                "checkpoint evidence did not distinguish its boundaries or absence");
+            Console.WriteLine("PASS post-wake checkpoint, continuation and following-iteration timestamps");
         }
         finally
         {
