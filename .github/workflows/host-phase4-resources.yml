@@ -1,0 +1,60 @@
+name: Host Phase 4 paired process resource checks
+on:
+  push:
+    branches: [improvement/host-hardening-phase4]
+    paths: [.github/workflows/host-phase4-resources.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  alternation:
+    if: github.ref == 'refs/heads/improvement/host-hardening-phase4'
+    runs-on: windows-2022
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ['T0-async,TR-dedicated', 'TR-dedicated,T0-async']
+    env:
+      DriveBenchMinimalDiagnostics: 'true'
+      DriveBenchOptimizeHostLoop: 'true'
+      ORDER: ${{ matrix.order }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Build both programs with the shipped CLR
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP phase4
+          dotnet publish src/DriveBench.Host -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$dir/host"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish tests/DriveBench.NetworkTests -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$dir/workload"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compare cold launches and process resources under the same load
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP phase4
+          foreach ($variant in $env:ORDER.Split(',')) {
+            $profile, $mode = $variant.Split('-')
+            & "$dir/workload/DriveBench.NetworkTests.exe" --phase4-trial "$dir/host/DriveBench.Host.exe" "$dir/results/$variant" 185 $profile $mode '-' 0 2>&1 | Tee-Object -FilePath "$dir/trial.log"
+            if ($LASTEXITCODE -ne 0) {
+              $code = $LASTEXITCODE
+              $failure = ((Get-Content "$dir/trial.log" | Select-Object -Last 10) -join ' ').Replace('%', '%25')
+              Write-Output "::error title=${variant}::$failure"
+              exit $code
+            }
+            $report = (python tools/latency/phase4_report.py "$dir/results/$variant") -join [Environment]::NewLine
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $report | Set-Content -Encoding utf8 "$dir/results/$variant/report.txt"
+            $properties = $report.Replace('%', '%25').Replace([string][char]13, '%0D').Replace([string][char]10, '%0A')
+            Write-Output "::notice title=${variant}::$properties"
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: phase4-resources-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/phase4/results

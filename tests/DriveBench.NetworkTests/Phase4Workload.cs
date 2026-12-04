@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using DriveBench.Core;
 using DriveBench.Transport;
 
@@ -67,7 +69,7 @@ internal static class Phase4Workload
             if (child.ExitCode != 0 || !output.HasExited) throw new Exception("Receiver or Host failed clean retirement");
             double windowMs = (receiverEnd.AtUs - receiverBegin.AtUs) / 1000d;
             File.WriteAllText(Path.Combine(directory, "process-metrics.txt"), string.Create(CultureInfo.InvariantCulture,
-                $"profile={profile} feedback={mode} collector={trace} measurement_ms={windowMs:F1} launch_us={launchedAt} retirement_ms={(MonoClock.Us-retireAt)/1000d:F1} receiver_cpu_ms={receiverEnd.CpuMs-receiverBegin.CpuMs:F1} receiver_rss_bytes={receiverEnd.Rss} host_cpu_ms={hostEnd.CpuMs-hostBegin.CpuMs:F1} host_rss_bytes={hostEnd.Rss} idle_ms={(receiverIdleEnd.AtUs-receiverIdleBegin.AtUs)/1000d:F1} receiver_idle_cpu_ms={receiverIdleEnd.CpuMs-receiverIdleBegin.CpuMs:F1} host_idle_cpu_ms={hostIdleEnd.CpuMs-hostIdleBegin.CpuMs:F1}"));
+                $"profile={profile} feedback={mode} collector={trace} measurement_ms={windowMs:F1} launch_us={launchedAt} retirement_ms={(MonoClock.Us-retireAt)/1000d:F1} receiver_cpu_ms={receiverEnd.CpuMs-receiverBegin.CpuMs:F1} receiver_rss_bytes={receiverEnd.Rss} host_cpu_ms={hostEnd.CpuMs-hostBegin.CpuMs:F1} host_rss_bytes={hostEnd.Rss} idle_ms={(receiverIdleEnd.AtUs-receiverIdleBegin.AtUs)/1000d:F1} receiver_idle_cpu_ms={receiverIdleEnd.CpuMs-receiverIdleBegin.CpuMs:F1} host_idle_cpu_ms={hostIdleEnd.CpuMs-hostIdleBegin.CpuMs:F1} receiver_cycles={DeltaCycles(receiverBegin.Cycles,receiverEnd.Cycles)} host_cycles={DeltaCycles(hostBegin.Cycles,hostEnd.Cycles)} receiver_idle_cycles={DeltaCycles(receiverIdleBegin.Cycles,receiverIdleEnd.Cycles)} host_idle_cycles={DeltaCycles(hostIdleBegin.Cycles,hostIdleEnd.Cycles)}"));
         }
         finally
         {
@@ -204,11 +206,19 @@ internal static class Phase4Workload
         }
     }
 
-    private static (long AtUs, double CpuMs, long Rss) Meter(Process process)
+    private static (long AtUs, double CpuMs, long Rss, ulong? Cycles) Meter(Process process)
     {
         process.Refresh();
-        return (MonoClock.Us, process.TotalProcessorTime.TotalMilliseconds, process.WorkingSet64);
+        ulong? cycles = OperatingSystem.IsWindows() && QueryProcessCycleTime(process.SafeHandle, out ulong value) ? value : null;
+        return (MonoClock.Us, process.TotalProcessorTime.TotalMilliseconds, process.WorkingSet64, cycles);
     }
+
+    private static string DeltaCycles(ulong? start, ulong? stop) =>
+        start.HasValue && stop >= start ? (stop.Value - start.Value).ToString(CultureInfo.InvariantCulture) : "unavailable";
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryProcessCycleTime(SafeProcessHandle process, out ulong cycles);
 
     private static Process StartCollector(string assembly, int pid, string directory)
     {
