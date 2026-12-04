@@ -189,6 +189,12 @@ internal static class OutputBoundaryChecks
                     advanced = produced;
                     s.Advance(55);
                 }
+                if (phase == OutputLoop.Boundary.BeforeStatusGate && produced == 40)
+                    s.Advance(60);
+                if (phase == OutputLoop.Boundary.AfterStatusGate && produced == 60)
+                    s.Advance(65);
+                if (phase == OutputLoop.Boundary.AfterCompactRecording && produced == 80)
+                    s.Advance(70);
             };
             await s.Done(s.Start(_ =>
             {
@@ -200,19 +206,30 @@ internal static class OutputBoundaryChecks
             var rows = File.ReadAllLines(Directory.GetFiles(directory).Single());
             var admissions = rows.Where(row => row.StartsWith("outlier,HostGapAdmission,")).ToArray();
             var waits = rows.Where(row => row.StartsWith("outlier,HostGapWait,")).ToArray();
-            Check(admissions.Length == 128 && waits.Length == 128 &&
+            var previousWork = rows.Where(row => row.StartsWith("outlier,HostGapPreviousWork,")).ToArray();
+            var selectionWork = rows.Where(row => row.StartsWith("outlier,HostGapSelectionWork,")).ToArray();
+            Check(admissions.Length == 128 && waits.Length == 128 && previousWork.Length == 128 &&
+                selectionWork.Length == 128 &&
                 rows.Any(r => r.StartsWith("coverage,HostGapAdmission,130,0,130,2,")),
                 "exceptional Host evidence did not retain its bounded tail");
-            foreach (var (a, w) in admissions.Zip(waits))
+            bool foundStatus = false, foundRecording = false, foundIteration = false;
+            for (int i = 0; i < admissions.Length; i++)
             {
-                string[] admission = a.Split(','), wait = w.Split(',');
-                Check(admission[2..6].SequenceEqual(wait[2..6]), "gap evidence describes different selections");
+                string[] admission = admissions[i].Split(','), wait = waits[i].Split(',');
+                string[] prior = previousWork[i].Split(','), selection = selectionWork[i].Split(',');
+                Check(admission[2..6].SequenceEqual(wait[2..6]) &&
+                    admission[2..6].SequenceEqual(prior[2..6]) &&
+                    admission[2..6].SequenceEqual(selection[2..6]), "gap evidence describes different selections");
+                foundStatus |= long.Parse(prior[8]) - long.Parse(prior[7]) >= 59_999;
+                foundRecording |= long.Parse(prior[11]) - long.Parse(prior[9]) >= 64_999;
+                foundIteration |= long.Parse(selection[6]) - long.Parse(prior[11]) >= 69_999;
                 Check(long.Parse(admission[8]) <= long.Parse(admission[9]) &&
                     long.Parse(admission[9]) <= long.Parse(admission[5]) &&
                     long.Parse(admission[5]) < long.Parse(admission[11]),
                     "gap eligibility must lie between admission and selection inside the current deadline");
             }
-            Console.WriteLine("PASS correlated exceptional Host selections, absolute eligibility, bounded tail and deferred export");
+            Check(foundStatus && foundRecording && foundIteration, "worker phases did not distinguish injected non-wait delays");
+            Console.WriteLine("PASS bounded gap evidence correlates admission, preceding completion work and next selection; injected non-wait delays are distinguishable");
         }
         finally
         {

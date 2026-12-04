@@ -93,7 +93,7 @@ internal sealed class OutputLoop : IDisposable
     }
 
 #if DRIVEBENCH_OUTPUT_TEST
-    internal enum Boundary { BeforeSelection, WaitPrepared, WaitEntering, SubmitPrepared }
+    internal enum Boundary { BeforeSelection, WaitPrepared, WaitEntering, SubmitPrepared, BeforeStatusGate, AfterStatusGate, AfterCompactRecording }
     internal Action<Boundary, long>? TestBoundary { get; set; }
     internal Func<long>? TestClock { get; set; }
 #endif
@@ -216,8 +216,13 @@ internal sealed class OutputLoop : IDisposable
         ControllerVerification previousVerification = default;
         LeaseState? previousTracedState = null;
         bool previousTracedStart = false;
+        long firstIteration = 0;
+        long prevStatusAttempt = 0, prevStatusAcquired = 0, prevStatusReleased = 0;
+        long prevPublished = 0, prevRecorded = 0;
         while (!token.IsCancellationRequested)
         {
+            long iterationEntry = _captureGaps ? Timestamp() : 0;
+            if (firstIteration == 0) firstIteration = iterationEntry;
             if (progress != null)
             {
                 long iteration = Stopwatch.GetTimestamp();
@@ -234,12 +239,17 @@ internal sealed class OutputLoop : IDisposable
             TestBoundary?.Invoke(Boundary.BeforeSelection, 0);
 #endif
             checkpoint?.Mark(HostWorkerPhase.SelectionGateEnter);
+            long selectionAttempt = _captureGaps ? Timestamp() : 0;
+            long selectionAcquired;
             lock (_gate)
             {
+                selectionAcquired = _captureGaps ? Timestamp() : 0;
                 checkpoint?.Mark(HostWorkerPhase.SelectionGateAcquired);
-                _changed.WaitOne(0);
+                // WaitAny consumes the notification when parking. If a notification is
+                // already redundant it costs one extra iteration, without a gate-held poll.
                 selectedAt = Timestamp();
                 decision = Select(selectedAt, movementAt, probeAt);
+                if (_captureGaps) selectedAt = Timestamp();
                 authority = _authority;
                 buttonRevision = _gameButtonRevision;
                 admission = _admission;
@@ -330,8 +340,11 @@ internal sealed class OutputLoop : IDisposable
             // Commit the specific selection against safety changes, leaving ordinary mailbox
             // replacements for the next iteration so continuous input cannot starve the writer.
             long started;
+            long commitAttempt = _captureGaps ? Timestamp() : 0;
+            long commitAcquired;
             lock (_gate)
             {
+                commitAcquired = _captureGaps ? Timestamp() : 0;
                 if (token.IsCancellationRequested || authority != _authority) continue;
                 started = Timestamp();
                 if (!barrier && output.State == LeaseState.Armed && started >= output.DeadlineTicks)
@@ -388,21 +401,31 @@ internal sealed class OutputLoop : IDisposable
             probeAt = completed + ProbeInterval;
             HostStatus status;
             checkpoint?.Mark(HostWorkerPhase.StatusGateEnter);
+            long statusAttempt = _captureGaps ? Timestamp() : 0;
+#if DRIVEBENCH_OUTPUT_TEST
+            TestBoundary?.Invoke(Boundary.BeforeStatusGate, (long)output.Sequence);
+#endif
+            long statusAcquired;
             lock (_gate)
             {
+                statusAcquired = _captureGaps ? Timestamp() : 0;
                 checkpoint?.Mark(HostWorkerPhase.StatusGateAcquired);
                 _submittedGameButton = output.Report.Start;
                 _lease.Submitted(output.Sequence);
                 _status = status = new(completed, _lease.LastAppliedSequence, output.Epoch, output.Report,
                     output.State, real, matched) { Verification = previousVerification };
             }
+            long statusReleased = _captureGaps ? Timestamp() : 0;
+#if DRIVEBENCH_OUTPUT_TEST
+            TestBoundary?.Invoke(Boundary.AfterStatusGate, (long)output.Sequence);
+#endif
             bool exceptional = _captureGaps && previousCompletion != 0 && completed - previousCompletion >= ExceptionalGap;
             long published = 0;
             if (completedStatus != null)
             {
                 checkpoint?.Mark(HostWorkerPhase.CompletionPublishEnter);
                 completedStatus.Publish(status);
-                if (exceptional) published = Timestamp();
+                if (_captureGaps) published = Timestamp();
                 checkpoint?.Mark(HostWorkerPhase.CompletionPublishReturn, completed);
             }
             else checkpoint?.Mark(HostWorkerPhase.PipeStatusPrepared);
@@ -435,6 +458,12 @@ internal sealed class OutputLoop : IDisposable
                         ToUs(selectedAt), ToUs(lastWaitDue), ToUs(lastWaitStart), ToUs(lastWaitReturn),
                         ToUs(completed), ToUs(published), unchecked((long)previousOutputSequence),
                         Flags: ((int)lastWaitReason << 4) | (lastWake == WaitHandle.WaitTimeout ? 4 : lastWake + 1)));
+                    trace.Add(new(LatencyTrace.Stage.HostGapPreviousWork, output.Epoch, output.Sequence, pipeName,
+                        ToUs(selectedAt), ToUs(previousCompletion), ToUs(prevStatusAttempt), ToUs(prevStatusAcquired),
+                        ToUs(prevStatusReleased), ToUs(prevPublished), ToUs(prevRecorded)));
+                    trace.Add(new(LatencyTrace.Stage.HostGapSelectionWork, output.Epoch, output.Sequence, pipeName,
+                        ToUs(selectedAt), ToUs(firstIteration), ToUs(iterationEntry), ToUs(selectionAttempt),
+                        ToUs(selectionAcquired), ToUs(commitAttempt), ToUs(commitAcquired)));
                 }
                 previousOutputSequence = output.Sequence;
                 lastWaitStart = lastWaitDue = lastWaitReturn = 0;
@@ -443,6 +472,18 @@ internal sealed class OutputLoop : IDisposable
                 trace.Add(new(LatencyTrace.Stage.HostCompleted, 0, output.Sequence, pipeName,
                     ToUs(started), submittedUs, completedUs, ToUs(selectedAt), freshRead,
                     Flags: (int)output.State | ((int)verification.Kind << 8)));
+                if (_captureGaps)
+                {
+                    prevStatusAttempt = statusAttempt;
+                    prevStatusAcquired = statusAcquired;
+                    prevStatusReleased = statusReleased;
+                    prevPublished = published;
+                    prevRecorded = Timestamp();
+                    firstIteration = 0;
+                }
+#if DRIVEBENCH_OUTPUT_TEST
+                TestBoundary?.Invoke(Boundary.AfterCompactRecording, (long)output.Sequence);
+#endif
                 continue;
             }
             if (capture && previousCompletion > 0 && ToUs(completed - previousCompletion) >= 50_000)
