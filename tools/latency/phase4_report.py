@@ -135,9 +135,13 @@ def summary(path):
         active = [s for s in spans if s[3] != "unclassified" and start <= s[1] <= stop]
         selected = sorted(set([s for s in spans if "OSR" in s[4]] + sorted(active, reverse=True)[:5]), reverse=True)
         for duration, begin, end, role, tier, method, thread in selected[:16]:
-            overlap = [str(r[3]) for _, r in wakes if int(r[6]) <= begin <= end <= int(r[10])]
-            result.append(f"compile {process}/{role} tid={thread} {tier} {method} active_s={(begin-start)/1e6:.3f} " +
-                          f"duration_us={duration} contained_post_wake_frames={','.join(overlap) or '-'}")
+            overlap = [(min(b, end) - max(a, begin), stage, seq)
+                       for a, b, stage, seq in recorded_intervals(data, role)
+                       if a and b and max(a, begin) < min(b, end)]
+            matches = ",".join(f"{stage}/{seq}/{us}us"
+                               for us, stage, seq in sorted(overlap, reverse=True)[:5])
+            result.append(f"compile {process}/{role} tid={thread} {tier} {method} active_s={(begin-start)/1e6:.3f} "
+                          f"duration_us={duration} retained_overlap={matches or '-'}")
     peer = [int(r[0]) for r in rows(path / "peer-feedback.csv")[1:] if start <= int(r[0]) <= stop]
     intervals = sorted(b-a for a, b in zip(peer, peer[1:]))
     if intervals:
