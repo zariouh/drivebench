@@ -53,8 +53,10 @@ internal static class IdleIpcChecks
         host.Publish(new(-1500, 9, 0), deadline, 2);
         var pending = await stream.Next(timeout.Token);
         Check(stream.WriteHeld && pending.Armed && pending.Report.Brake == 9, "partial write injection did not engage");
+        var heldBytes = stream.HeldBuffer.ToArray();
         host.Disarm();
         Ack(host, stop.Epoch, default, LeaseState.Idle);
+        Check(stream.HeldBuffer.Span.SequenceEqual(heldBytes), "pending pipe write buffer was mutated");
         Check(!host.CanArm && !stream.Frames.Reader.TryRead(out _), "parallel write or early neutral acknowledgment");
         stream.ReleaseWrite();
         var afterStop = await stream.NextEpoch(stop.Epoch, timeout.Token);
@@ -159,6 +161,7 @@ internal static class IdleIpcChecks
             Closed = true;
             base.Dispose(disposing);
         }
+        public ReadOnlyMemory<byte> HeldBuffer { get; private set; }
         public bool WriteHeld => Volatile.Read(ref _hold) != null;
         public void HoldNextWrite() => Volatile.Write(ref _hold, new(TaskCreationOptions.RunContinuationsAsynchronously));
         public void ReleaseWrite() => Interlocked.Exchange(ref _hold, null)?.TrySetResult();
@@ -178,6 +181,7 @@ internal static class IdleIpcChecks
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token = default)
         {
             var hold = Volatile.Read(ref _hold);
+            if (hold != null) HeldBuffer = buffer;
             Frames.Writer.TryWrite(InputFrame.Decode(buffer.Span));
             if (hold == null) return;
             try { await hold.Task.WaitAsync(token); }

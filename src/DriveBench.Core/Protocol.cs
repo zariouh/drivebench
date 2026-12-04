@@ -26,17 +26,27 @@ public readonly record struct InputFrame(ulong Sequence, long SentTicks, long De
     public const uint Magic = 0x31494244; // DBI1
     public byte[] Encode()
     {
+        byte[] bytes = new byte[Size];
+        Encode(bytes);
+        return bytes;
+    }
+
+    public void Encode(Span<byte> bytes)
+    {
+        if (bytes.Length != Size) throw new ArgumentException("Invalid local frame buffer size", nameof(bytes));
         if (Report.Start) throw new InvalidDataException("Xbox Start/Menu is sent as a separate output command");
-        byte[] b = new byte[Size];
-        BinaryPrimitives.WriteUInt32LittleEndian(b, Magic); b[4] = GameButtonCommand == GameButtonCommand.None ? (byte)1 : (byte)4;
-        b[5] = Armed ? (byte)1 : (byte)0;
-        b[6] = (byte)GameButtonCommand;
-        BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(8), Sequence);
-        BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(16), SentTicks);
-        BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(24), DeadlineTicks);
-        BinaryPrimitives.WriteInt16LittleEndian(b.AsSpan(32), Report.Steering); b[34] = Report.Brake; b[35] = Report.Throttle;
-        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(36), Epoch);
-        return b;
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, Magic);
+        bytes[4] = GameButtonCommand == GameButtonCommand.None ? (byte)1 : (byte)4;
+        bytes[5] = Armed ? (byte)1 : (byte)0;
+        bytes[6] = (byte)GameButtonCommand;
+        bytes[7] = 0;
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[8..], Sequence);
+        BinaryPrimitives.WriteInt64LittleEndian(bytes[16..], SentTicks);
+        BinaryPrimitives.WriteInt64LittleEndian(bytes[24..], DeadlineTicks);
+        BinaryPrimitives.WriteInt16LittleEndian(bytes[32..], Report.Steering);
+        bytes[34] = Report.Brake;
+        bytes[35] = Report.Throttle;
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes[36..], Epoch);
     }
     public static InputFrame Decode(ReadOnlySpan<byte> b)
     {

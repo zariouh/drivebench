@@ -38,34 +38,7 @@ try
     using var workerCheckpoint = HostWorkerCheckpoint.TryOpen(pipeName, supervisor: false);
     var receiver = Task.Run(async () =>
     {
-        byte[] bytes = new byte[InputFrame.Size];
-        try
-        {
-            while (!lifetime.IsCancellationRequested)
-            {
-                await pipe.ReadExactlyAsync(bytes, lifetime.Token);
-                long frameAt = progress != null || latency.Compact ? Stopwatch.GetTimestamp() : 0;
-                progress?.Mark(HostProgressTrace.Point.FrameRead, frameAt);
-                long receivedUs = latency.Compact ? LatencyTrace.ToUs(frameAt) : latency.HasRoom ? LatencyTrace.NowUs : 0;
-                var frame = InputFrame.Decode(bytes);
-                if (frame.GameButtonCommand != GameButtonCommand.None && args.Length != 3)
-                    throw new InvalidDataException("Xbox Start/Menu commands require a matching Receiver");
-                bool accepted = output.Accept(frame, frameAt);
-                if (progress != null)
-                {
-                    long processedAt = Stopwatch.GetTimestamp();
-                    progress.Mark(HostProgressTrace.Point.FrameProcessed, processedAt);
-                    progress.RecordFrame(frameAt, processedAt, frame.Epoch, frame.Sequence, frame.SentTicks,
-                        (accepted ? 1 : 0) | (frame.Armed ? 2 : 0));
-                }
-                if (receivedUs != 0 && frame.Armed)
-                {
-                    if (latency.Compact && accepted) latency.NoteHostRead(frame.Sequence, receivedUs);
-                    latency.Add(new(LatencyTrace.Stage.HostRead, 0, frame.Sequence, pipeName, receivedUs,
-                        latency.Compact ? LatencyTrace.ToUs(frame.SentTicks) : 0, Flags: accepted ? 1 : 0));
-                }
-            }
-        }
+        try { await HostFrameReader.ReadAsync(pipe, output, latency, pipeName, args.Length == 3, lifetime.Token, progress); }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException)
         { output.Disconnect(); lifetime.Cancel(); }
     });
@@ -74,6 +47,7 @@ try
     var feedback = completedStatus != null ? Task.CompletedTask : Task.Run(async () =>
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(40));
+        byte[] bytes = new byte[HostStatus.Size];
         try
         {
             while (await timer.WaitForNextTickAsync(lifetime.Token))
@@ -82,7 +56,8 @@ try
                 if (status.CompletedTicks == 0) continue;
                 progress?.Mark(HostProgressTrace.Point.StatusCarriedCompletion, status.CompletedTicks);
                 progress?.Mark(HostProgressTrace.Point.StatusStarted, Stopwatch.GetTimestamp());
-                await pipe.WriteAsync(status.Encode(), lifetime.Token);
+                status.Encode(bytes);
+                await pipe.WriteAsync(bytes, lifetime.Token);
                 progress?.Mark(HostProgressTrace.Point.StatusCompleted, Stopwatch.GetTimestamp());
             }
         }

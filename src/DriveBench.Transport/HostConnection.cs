@@ -96,7 +96,9 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private GameButtonCommand _gameButtonCommand;
     private long _gameButtonUntilUs;
     private HostStatus _status;
-    private readonly Dictionary<ulong, ulong> _mapping = new();
+    private const int SequenceHistoryCapacity = 128;
+    private readonly Dictionary<ulong, ulong> _mapping = new(SequenceHistoryCapacity);
+    private readonly Queue<ulong> _mappedSequences = new(SequenceHistoryCapacity);
     public event Action<string>? Interrupted;
     public event Action<long>? SourceLeaseExpired;
     public OutputAvailability Availability
@@ -176,7 +178,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private void DisarmLocked()
     {
         if (_epoch == uint.MaxValue) { _fault = true; return; }
-        _epoch++; _report = default; _deadlineUs = 0; _netSequence = _applied = 0; _mapping.Clear();
+        _epoch++; _report = default; _deadlineUs = 0; _netSequence = _applied = 0; _mapping.Clear(); _mappedSequences.Clear();
         _gameButtonCommand = GameButtonCommand.None;
     }
     public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence)
@@ -225,6 +227,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     {
         try
         {
+            byte[] bytes = new byte[InputFrame.Size];
             ulong sentNetwork = 0; uint sentEpoch = 0; long nextNeutralUs = 0;
             while (!_stop.IsCancellationRequested)
             {
@@ -250,18 +253,13 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                         sentEpoch = _epoch; sentNetwork = _netSequence; nextNeutralUs = nowUs + 16_000;
                         if (armed)
                         {
-                            _mapping[_sequence] = _netSequence;
+                            if (_mappedSequences.Count == SequenceHistoryCapacity)
+                                _mapping.Remove(_mappedSequences.Dequeue());
+                            _mappedSequences.Enqueue(_sequence);
+                            _mapping.Add(_sequence, _netSequence);
                             traceSession = _diagnosticSession;
                             traceNetwork = _netSequence;
                             traceAcceptedUs = _diagnosticAcceptedUs;
-                        }
-                        if (_mapping.Count > 128)
-                        {
-                            // Evict the numeric minimum even if the frame counter wraps.
-                            ulong oldest = ulong.MaxValue;
-                            foreach (var entry in _mapping)
-                                if (entry.Key < oldest) oldest = entry.Key;
-                            _mapping.Remove(oldest);
                         }
                     }
                     if (frame == null && _gameButtonCommand != GameButtonCommand.None)
@@ -280,7 +278,8 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 if (frame is { } value)
                 {
                     bool traceFrame = traceSession != 0 && _pipeName != null && RemoteReceiver.Latency.HasRoom;
-                    var bytes = value.Encode();
+                    // Pump is the sole writer and awaits each write before reusing the frame.
+                    value.Encode(bytes);
                     FlightRecording.Record(FlightKind.HOST_BRIDGE, FlightRecorder.NowUs, traceSession,
                         value.Epoch, traceNetwork, a: (long)value.Sequence, b: _processId ?? 0,
                         flags: value.Armed ? 1 : 0);
