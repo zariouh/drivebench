@@ -9,6 +9,9 @@ on:
       host_phase2:
         type: boolean
         default: false
+      host_phase4:
+        type: boolean
+        default: false
       optimize_host_loop:
         type: boolean
         default: false
@@ -40,6 +43,7 @@ jobs:
           }
       - name: Verify extracted portable package
         env:
+          DRIVEBENCH_PHASE4_TEST: ${{ inputs.host_phase4 && '1' || '0' }}
           DRIVEBENCH_PHASE2_TEST: ${{ inputs.host_phase2 && '1' || '0' }}
           DRIVEBENCH_REQUIRE_COMPACT_PACKAGE: ${{ inputs.host_hardening && '1' || '0' }}
         shell: pwsh
@@ -99,6 +103,22 @@ jobs:
             }
             Write-Output "::notice title=IPC ${mode}::$summary"
           }
+      - name: Verify dedicated feedback, contention, and full diagnostics build
+        if: inputs.host_phase4
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          dotnet run --project tests/DriveBench.NetworkTests -c Release -- --phase4-feedback-contention
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:DRIVEBENCH_FEEDBACK_MODE = 'dedicated'
+          foreach ($suite in 'neutral-feedback', 'usb', 'receiver-lifecycle', 'reconnect-lifecycle') {
+            dotnet run --project tests/DriveBench.NetworkTests -c Release -- "--$suite"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Remove-Item Env:DRIVEBENCH_FEEDBACK_MODE
+          dotnet build src/DriveBench.Receiver -c Release -p:DriveBenchMinimalDiagnostics=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build src/DriveBench.Host -c Release -p:DriveBenchMinimalDiagnostics=false
       - name: Core checks
         run: dotnet run --project tests/DriveBench.Tests -c Release
       - name: Build host

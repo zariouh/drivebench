@@ -77,6 +77,29 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Packaged Host smoke check failed for IPC $mode." }
     }
     Remove-Item Env:DRIVEBENCH_IPC_MODE -ErrorAction SilentlyContinue
+    if ($env:DRIVEBENCH_PHASE4_TEST -eq '1') {
+        $env:DRIVEBENCH_IPC_MODE = 'both'
+        $env:DRIVEBENCH_HOST_TIERING = 'default'
+        $env:DRIVEBENCH_RECEIVER_TIERING = 'default'
+        $env:DRIVEBENCH_FEEDBACK_MODE = 'dedicated'
+        & (Join-Path $folder 'tools/Start-DriveBench-Application-Trace.ps1') -DescribeOnly
+        foreach ($profile in 'T0', 'TH', 'TR', 'TB') {
+            $results = Join-Path $scratch $profile
+            dotnet run --project tests/DriveBench.NetworkTests -c Release -- --phase4-trial (Join-Path $folder 'app/DriveBench.Host.exe') $results 4 $profile dedicated '-' 0
+            if ($LASTEXITCODE -ne 0) { throw "Packaged feedback smoke check failed for $profile." }
+            $hostTier = if ($profile -in 'TH', 'TB') { '0' } else { 'default' }
+            $receiverTier = if ($profile -in 'TR', 'TB') { '0' } else { 'default' }
+            foreach ($component in 'host', 'receiver') {
+                $expectedTier = if ($component -eq 'host') { $hostTier } else { $receiverTier }
+                $identity = Get-ChildItem $results -Filter "drivebench-latency-$component-*.csv" |
+                    Get-Content | Where-Object { $_ -like 'execution_profile,*' }
+                if ($identity -notlike "*,tiering-env=$expectedTier,*,feedback=dedicated,ipc=both,*") {
+                    throw "Unexpected packaged $component metadata for $profile. Observed $identity"
+                }
+            }
+        }
+        Remove-Item Env:DRIVEBENCH_IPC_MODE,Env:DRIVEBENCH_HOST_TIERING,Env:DRIVEBENCH_RECEIVER_TIERING,Env:DRIVEBENCH_FEEDBACK_MODE
+    }
     Write-Output "::notice::Portable ZIP verified with $($files.Length) files and two root files."
 } finally {
     if ($receiver -and !$receiver.HasExited) { Stop-Process -Id $receiver.Id -Force }

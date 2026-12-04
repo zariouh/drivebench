@@ -8,6 +8,17 @@ using System.Diagnostics;
 using DriveBench.Core;
 using DriveBench.Transport;
 
+if (args is ["--phase4-feedback-contention"])
+{
+    await DedicatedFeedbackChecks.RunIsolated();
+    return;
+}
+if (args is ["--phase4-feedback-contention-child"])
+{
+    DedicatedFeedbackChecks.Run();
+    return;
+}
+
 if (args is ["--phase4-trial", var trialHost, var trialDir, var trialSeconds, var trialProfile, var trialMode, var trialEvents, var trialPrior])
 {
     await Phase4Workload.Run(trialHost, trialDir, int.Parse(trialSeconds), trialProfile, trialMode, trialEvents, int.Parse(trialPrior));
@@ -881,7 +892,7 @@ sealed class TestPhone : IAsyncDisposable
     public void Arm(uint? expectedEpoch = null) { lock (_gate) { _command++; _commandName = "arm"; _requestedEpoch = expectedEpoch ?? _epoch; } }
     public void Stop() { lock (_gate) { _command++; _commandName = "stop"; } }
     public static async Task<TestPhone> Connect(RemoteReceiver receiver, string token, bool resume, bool supportsRecovery=true,
-        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false, IPAddress? target=null, bool dedicatedInput=false)
+        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false, IPAddress? target=null, bool dedicatedInput=false, bool dedicatedFeedbackReader=false)
     {
         target ??= IPAddress.Loopback;
         var p = new TestPhone();
@@ -928,7 +939,10 @@ sealed class TestPhone : IAsyncDisposable
             Task input = dedicatedInput
                 ? Task.Factory.StartNew(p.SendDedicated, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
                 : Task.Run(p.Send);
-            p._tasks = [Task.Run(p.Control), input, Task.Run(p.Feedback)]; return p;
+            Task feedback = dedicatedFeedbackReader
+                ? Task.Factory.StartNew(p.ReadFeedbackDedicated, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
+                : Task.Run(p.Feedback);
+            p._tasks = [Task.Run(p.Control), input, feedback]; return p;
         }
         catch (EndOfStreamException error)
         {
@@ -1038,35 +1052,45 @@ sealed class TestPhone : IAsyncDisposable
             while (!_stop.IsCancellationRequested)
             {
                 var data = await _udp!.ReceiveAsync(_stop.Token);
-                if (data.Buffer.Length == 80 && Wire.Authentic(data.Buffer, _statusKey, 64))
-                {
-                    NeutralFeedback = true;
-                    ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(data.Buffer.AsSpan(6));
-                    lock (_gate)
-                    {
-                        if (AutoActivate && Interactive && _ready && !_armed && !_recovering &&
-                            _command == _acknowledged && (flags & 63) == 10)
-                        {
-                            _command++;
-                            _commandName = "arm";
-                            _requestedEpoch = _epoch;
-                        }
-                    }
-                    if (FeedbackObserved is { } observe)
-                    {
-                        uint epoch; lock (_gate) epoch = _epoch;
-                        observe(new(Session, epoch, BinaryPrimitives.ReadUInt64LittleEndian(data.Buffer.AsSpan(24)),
-                            BinaryPrimitives.ReadUInt64LittleEndian(data.Buffer.AsSpan(16)),
-                            BinaryPrimitives.ReadInt64LittleEndian(data.Buffer.AsSpan(32)), MonoClock.Us - 123_456,
-                            BinaryPrimitives.ReadUInt16LittleEndian(data.Buffer.AsSpan(6)),
-                            BinaryPrimitives.ReadInt64LittleEndian(data.Buffer.AsSpan(40)),
-                            BinaryPrimitives.ReadInt64LittleEndian(data.Buffer.AsSpan(48))));
-                    }
-                }
+                ObserveFeedback(data.Buffer);
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException) { }
     }
+    private void ReadFeedbackDedicated()
+    {
+        try
+        {
+            var socket = _udp!.Client;
+            var bytes = new byte[128];
+            while (!_stop.IsCancellationRequested) ObserveFeedback(bytes.AsSpan(0, socket.Receive(bytes)));
+        }
+        catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }
+    }
+
+    private void ObserveFeedback(ReadOnlySpan<byte> data)
+    {
+        if (data.Length != 80 || !Wire.Authentic(data, _statusKey, 64)) return;
+        long receipt = MonoClock.Us - 123_456;
+        NeutralFeedback = true;
+        ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(data[6..]);
+        uint epoch;
+        lock (_gate)
+        {
+            if (AutoActivate && Interactive && _ready && !_armed && !_recovering &&
+                _command == _acknowledged && (flags & 63) == 10)
+            {
+                _command++;
+                _commandName = "arm";
+                _requestedEpoch = _epoch;
+            }
+            epoch = _epoch;
+        }
+        FeedbackObserved?.Invoke(new(Session, epoch, BinaryPrimitives.ReadUInt64LittleEndian(data[24..]),
+            BinaryPrimitives.ReadUInt64LittleEndian(data[16..]), BinaryPrimitives.ReadInt64LittleEndian(data[32..]),
+            receipt, flags, BinaryPrimitives.ReadInt64LittleEndian(data[40..]), BinaryPrimitives.ReadInt64LittleEndian(data[48..])));
+    }
+
     public async Task Wait(Func<bool> condition, string name)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
