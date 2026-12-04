@@ -182,6 +182,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/DriveBench.NetworkTests -c Release -- --host-retirement (Get-Command dotnet).Source (Resolve-Path src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.dll).Path
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ('${{ inputs.host_phase4 }}' -eq 'true') {
+            $env:DRIVEBENCH_IPC_MODE = 'both'
+            $env:DRIVEBENCH_FEEDBACK_MODE = 'dedicated'
+            $env:DOTNET_TieredCompilation = '0'
+            $env:DRIVEBENCH_HOST_TIERING = 'default'
+            dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll (Get-Command dotnet).Source (Resolve-Path src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.dll).Path
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-release
