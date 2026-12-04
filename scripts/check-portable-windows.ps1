@@ -38,6 +38,14 @@ try {
     $expectedReceiver = [IO.Path]::GetFullPath((Join-Path $folder 'app/DriveBench.Receiver.exe'))
     $expectedRuntime = [IO.Path]::GetFullPath((Join-Path $folder 'app/coreclr.dll'))
     $startedAt = Get-Date
+    $phase4 = $env:DRIVEBENCH_PHASE4_TEST -eq '1'
+    if ($phase4) {
+        $env:DRIVEBENCH_LATENCY_TRACE_DIR = Join-Path $scratch 'receiver-startup'
+        $env:DRIVEBENCH_IPC_MODE = 'both'
+        $env:DRIVEBENCH_HOST_TIERING = 'default'
+        $env:DRIVEBENCH_FEEDBACK_MODE = 'dedicated'
+        $env:DOTNET_TieredCompilation = '0'
+    }
     $timer.Restart()
     $starter = Start-Process -FilePath $launcher -WorkingDirectory $scratch -PassThru
     if (!$starter.WaitForExit(15000) -or $starter.ExitCode -ne 0) {
@@ -54,6 +62,14 @@ try {
         throw 'Receiver did not load CoreCLR beside the packaged application.'
     }
     Write-Output "::notice::Portable Receiver window appeared after $($timer.ElapsedMilliseconds) ms on this runner."
+    if ($phase4) {
+        $startup = Get-Content -LiteralPath (Join-Path $env:DRIVEBENCH_LATENCY_TRACE_DIR 'receiver-startup.txt') -Raw
+        if ($startup -notlike "process=receiver,runtime=.NET *,tiering-env=0,host-tiering=default,feedback=dedicated,ipc=both,source=$env:GITHUB_SHA*") {
+            throw "Packaged Receiver startup profile mismatch: $startup"
+        }
+        Write-Output "::notice title=Packaged Receiver startup::$($startup.Trim())"
+        Remove-Item Env:DRIVEBENCH_LATENCY_TRACE_DIR,Env:DRIVEBENCH_IPC_MODE,Env:DRIVEBENCH_HOST_TIERING,Env:DRIVEBENCH_FEEDBACK_MODE,Env:DOTNET_TieredCompilation
+    }
     # Retain the OS process handle before closing a process discovered by Get-Process.
     # Windows can otherwise retire it before the exit code is retrieved.
     $null = $receiver.Handle
