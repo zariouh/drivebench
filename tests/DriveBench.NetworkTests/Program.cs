@@ -48,6 +48,8 @@ if (args is ["--portable-host", var packagedHost])
         string[] rows = File.ReadAllLines(timing);
         string hostVersion = FileVersionInfo.GetVersionInfo(Path.ChangeExtension(packagedHost, ".dll")).ProductVersion!;
         string profile = hostVersion.Contains("-optimized-loop+", StringComparison.Ordinal) ? "optimized-loop" : "standard-loop";
+        if (Environment.GetEnvironmentVariable("DriveBenchOptimizeHostLoop") == "true" && profile != "optimized-loop")
+            throw new Exception("The candidate package did not contain the requested optimized Host loop");
         if (!rows.Any(row => row.StartsWith("host_runtime,.NET ", StringComparison.Ordinal) &&
             row.Contains($",{profile},", StringComparison.Ordinal)) ||
             !rows.Any(row => row.StartsWith("host_worker_start,", StringComparison.Ordinal)))

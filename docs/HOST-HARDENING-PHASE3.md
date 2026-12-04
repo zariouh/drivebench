@@ -2,6 +2,10 @@
 
 Receiver 0.3.38 and Host 0.3.30 follow Phase 2 commit `60bce3b195f393c8ee9ee3681aae4353c14cea2a`. Keep the existing Android 0.3.60-minimal APK and Windows pairing profile. Preserve separate extraction folders for Phase 2 and Phase 3.
 
+The Phase 3 release compiles the single long-running `OutputLoop.Run` method with `AggressiveOptimization`. This moves the method's optimization to its first compilation and forgoes dynamic PGO in that method. Tiering and PGO settings elsewhere, the IPC profile choices and the functional watchdog remain available. Engineering trials build the same source with and without the attribute. The comparison uses B in both releases.
+
+The exact Phase 2 Host compiled an OSR body for `OutputLoop.Run` on the output thread. At 90 Hz it began 54.792 seconds into the Windows run. A 60 Hz run with 25 seconds of prior active work reached the same transition at 57.068 seconds after measurement began. This placement supports a work-count trigger. The supplied physical recordings contain no runtime events, so they cannot establish how much of their longer gaps came from compilation.
+
 ## Physical comparison
 
 Run **tools/Run-DriveBench-Application-Trace.cmd** and choose **B**. Use the same USB cable, game, settings, Windows workload and similar armed recording windows. Include at least three minutes of active control, with enough time to capture events after the second minute. The launcher records the runtime profile and IPC mode in the Desktop folder name. Mode A remains available for asynchronous IPC comparison. Close Receiver after the session to flush its compact files. End gameplay before exporting on Android.
