@@ -11,7 +11,22 @@ internal static class IpcSchedulingChecks
         if (!pass) throw new InvalidOperationException(message);
     }
 
-    // Invoke in an isolated process. The test coordinator and device writer do not use the pool.
+    internal static async Task RunIsolated()
+    {
+        var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+        if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(typeof(IpcSchedulingChecks).Assembly.Location);
+        start.ArgumentList.Add("--ipc-starvation-child");
+        using var child = Process.Start(start) ?? throw new IOException("Cannot start IPC contention test");
+        try
+        {
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            Check(child.ExitCode == 0, $"IPC contention test exited with {child.ExitCode}");
+        }
+        finally { if (!child.HasExited) child.Kill(entireProcessTree: true); }
+    }
+
+    // The test coordinator and device writer do not use the pool.
     internal static void Run()
     {
         ThreadPool.GetMinThreads(out int min, out int minIo);
@@ -62,7 +77,7 @@ internal static class IpcSchedulingChecks
     {
         var name = "DriveBench-" + Guid.NewGuid().ToString("N");
         using var server = new NamedPipeServerStream(name, PipeDirection.In, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, inBufferSize: 4096, outBufferSize: 0);
         using var client = new NamedPipeClientStream(".", name, PipeDirection.Out, PipeOptions.CurrentUserOnly);
         var connected = server.WaitForConnectionAsync();
         client.Connect(3000);
@@ -79,8 +94,12 @@ internal static class IpcSchedulingChecks
         {
             using (new PoolHold())
             {
-                Send(1, armed: false);
-                Send(2, armed: true);
+                var write = Task.Factory.StartNew(() =>
+                {
+                    Send(1, armed: false);
+                    Send(2, armed: true);
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                Check(write.Wait(1000), "pipe writes did not complete independently of the managed worker");
                 Check(!applied.Wait(35), "async Host reader progressed while its managed worker was held");
             }
             Check(applied.Wait(1000), "reader did not deliver the fresh frame after the worker was released");

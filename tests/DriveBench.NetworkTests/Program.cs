@@ -92,7 +92,8 @@ if (args is ["--idle-ipc-bench", var seconds])
     return;
 }
 if (args is ["--fault-ordering"]) { await IdleIpcChecks.FailureOrdering(); return; }
-if (args is ["--ipc-starvation"]) { IpcSchedulingChecks.Run(); return; }
+if (args is ["--ipc-starvation"]) { await IpcSchedulingChecks.RunIsolated(); return; }
+if (args is ["--ipc-starvation-child"]) { IpcSchedulingChecks.Run(); return; }
 if (args is ["--idle-ipc"]) { await IdleIpcChecks.Run(); return; }
 if (args is ["--worker-priority-check"])
 {

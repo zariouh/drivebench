@@ -53,13 +53,21 @@ jobs:
           dotnet run --project tests/DriveBench.NetworkTests -c Release -- --flight-switches false false
       - name: Verify Host scheduling and fault isolation
         if: inputs.host_hardening
+        timeout-minutes: 4
         shell: pwsh
         run: |
           foreach ($suite in 'output-boundaries', 'output-loop', 'precise-output-loop') {
+            Write-Output "Running $suite"
             dotnet run --project tests/DriveBench.Integration -c Release -- --$suite
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Verify managed-worker contention and watchdog checkpoints
+        if: inputs.host_hardening
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
           foreach ($suite in 'fault-ordering', 'ipc-starvation', 'worker-checkpoint') {
+            Write-Output "Running $suite"
             dotnet run --project tests/DriveBench.NetworkTests -c Release -- --$suite
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
