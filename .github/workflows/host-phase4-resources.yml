@@ -14,11 +14,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: ['T0-async,TR-dedicated', 'TR-dedicated,T0-async']
+        pair:
+          - {order: 'T0-async,TR-dedicated', seconds: 185, pressure: none}
+          - {order: 'TR-dedicated,T0-async', seconds: 185, pressure: none}
+          - {order: 'T0-async,TR-dedicated', seconds: 90, pressure: cpu}
+          - {order: 'TR-dedicated,T0-async', seconds: 90, pressure: cpu}
     env:
       DriveBenchMinimalDiagnostics: 'true'
       DriveBenchOptimizeHostLoop: 'true'
-      ORDER: ${{ matrix.order }}
+      ORDER: ${{ matrix.pair.order }}
+      TRIAL_SECONDS: ${{ matrix.pair.seconds }}
+      DRIVEBENCH_BENCHMARK_PRESSURE: ${{ matrix.pair.pressure }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -40,7 +46,7 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP phase4
           foreach ($variant in $env:ORDER.Split(',')) {
             $profile, $mode = $variant.Split('-')
-            & "$dir/workload/DriveBench.NetworkTests.exe" --phase4-trial "$dir/host/DriveBench.Host.exe" "$dir/results/$variant" 185 $profile $mode '-' 0 2>&1 | Tee-Object -FilePath "$dir/trial.log"
+            & "$dir/workload/DriveBench.NetworkTests.exe" --phase4-trial "$dir/host/DriveBench.Host.exe" "$dir/results/$variant" $env:TRIAL_SECONDS $profile $mode '-' 0 2>&1 | Tee-Object -FilePath "$dir/trial.log"
             if ($LASTEXITCODE -ne 0) {
               $code = $LASTEXITCODE
               $failure = ((Get-Content "$dir/trial.log" | Select-Object -Last 10) -join ' ').Replace('%', '%25')
