@@ -1,23 +1,42 @@
-name: Inspect Phase 4 Windows regression failure
+name: Diagnose Phase 4 native candidate regression
 on:
   push:
     branches: [improvement/host-hardening-phase4]
     paths: [.github/workflows/host-phase4-check-failure.yml]
 permissions:
-  actions: read
+  contents: read
 jobs:
   inspect:
-    runs-on: ubuntu-24.04
+    runs-on: windows-2022
+    timeout-minutes: 8
     env:
-      GH_TOKEN: ${{ github.token }}
+      DriveBenchMinimalDiagnostics: 'true'
+      DriveBenchOptimizeHostLoop: 'true'
     steps:
-      - name: Collect failure and preceding checks
-        shell: bash
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Compile optimized output and regression fixtures
         run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/145415733411/logs" > "$RUNNER_TEMP/network.log"
-          begin=$(grep -n 'TCP TLS UDP and separate-host checks' "$RUNNER_TEMP/network.log" | tail -1 | cut -d: -f1 || true)
-          tail -n 220 "${RUNNER_TEMP}/network.log" |
-            grep -E 'PASS |Exception|exited|exit code|::error|Unhandled exception|error [A-Z]' |
-            tail -n 30 |
-            while read -r line; do printf '::notice::%s\n' "${line//%/%25}"; done
+          dotnet build src/DriveBench.Host -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build tests/DriveBench.NetworkTests -c Release
+      - name: Run the candidate networking regression with diagnostics
+        env:
+          DRIVEBENCH_IPC_MODE: 'both'
+          DRIVEBENCH_FEEDBACK_MODE: 'dedicated'
+          DOTNET_TieredCompilation: '0'
+          DRIVEBENCH_HOST_TIERING: 'default'
+        run: |
+          $cli = (Get-Command dotnet).Source
+          $hostDll = (Resolve-Path src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.dll).Path
+          $testDll = (Resolve-Path tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll).Path
+          $log = Join-Path $env:RUNNER_TEMP 'net.log'
+          & $cli $testDll $cli $hostDll 2>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          $context = ((Get-Content $log | Select-Object -Last 16) -join [Environment]::NewLine).Replace('%', '%25').Replace([string][char]13, '%0D').Replace([string][char]10, '%0A')
+          Write-Output "::notice title=Native regression tail::$context"
+          exit $code
