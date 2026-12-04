@@ -92,6 +92,17 @@ if (args is ["--idle-ipc-bench", var seconds])
     return;
 }
 if (args is ["--fault-ordering"]) { await IdleIpcChecks.FailureOrdering(); return; }
+if (args is ["--ipc-phase2", var ipcMode])
+{
+    if (OperatingSystem.IsWindows()) await DedicatedIpcChecks.RunIsolated(ipcMode);
+    else Console.WriteLine("Dedicated IPC validation requires Windows");
+    return;
+}
+if (args is ["--ipc-phase2-child", var ipcChildMode] && OperatingSystem.IsWindows())
+{
+    DedicatedIpcChecks.Run(ipcChildMode);
+    return;
+}
 if (args is ["--ipc-starvation"]) { await IpcSchedulingChecks.RunIsolated(); return; }
 if (args is ["--ipc-starvation-child"]) { IpcSchedulingChecks.Run(); return; }
 if (args is ["--idle-ipc"]) { await IdleIpcChecks.Run(); return; }

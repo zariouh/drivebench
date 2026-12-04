@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.Versioning;
 using DriveBench.Core;
 
 namespace DriveBench.Host;
@@ -12,26 +14,47 @@ internal static class HostFrameReader
         while (!token.IsCancellationRequested)
         {
             await pipe.ReadExactlyAsync(bytes, token);
-            long frameAt = progress != null || latency.Compact ? Stopwatch.GetTimestamp() : 0;
-            progress?.Mark(HostProgressTrace.Point.FrameRead, frameAt);
-            long receivedUs = latency.Compact ? LatencyTrace.ToUs(frameAt) : latency.HasRoom ? LatencyTrace.NowUs : 0;
-            var frame = InputFrame.Decode(bytes);
-            if (frame.GameButtonCommand != GameButtonCommand.None && !gameButtonSupported)
-                throw new InvalidDataException("Xbox Start/Menu commands require a matching Receiver");
-            bool accepted = output.Accept(frame, frameAt);
-            if (progress != null)
-            {
-                long processedAt = Stopwatch.GetTimestamp();
-                progress.Mark(HostProgressTrace.Point.FrameProcessed, processedAt);
-                progress.RecordFrame(frameAt, processedAt, frame.Epoch, frame.Sequence, frame.SentTicks,
-                    (accepted ? 1 : 0) | (frame.Armed ? 2 : 0));
-            }
-            if (receivedUs != 0 && frame.Armed)
-            {
-                if (latency.Compact && accepted) latency.NoteHostRead(frame.Sequence, receivedUs);
-                latency.Add(new(LatencyTrace.Stage.HostRead, 0, frame.Sequence, pipeName, receivedUs,
-                    latency.Compact ? LatencyTrace.ToUs(frame.SentTicks) : 0, Flags: accepted ? 1 : 0));
-            }
+            token.ThrowIfCancellationRequested();
+            Process(bytes, output, latency, pipeName, gameButtonSupported, progress);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static void ReadDedicated(PipeStream pipe, OutputLoop output, LatencyTrace latency,
+        string pipeName, bool gameButtonSupported, CancellationToken token, HostProgressTrace? progress = null)
+    {
+        using var reader = new NativePipeIo(pipe, token);
+        var bytes = new byte[InputFrame.Size];
+        while (!token.IsCancellationRequested)
+        {
+            reader.ReadExactly(bytes);
+            token.ThrowIfCancellationRequested();
+            Process(bytes, output, latency, pipeName, gameButtonSupported, progress);
+        }
+    }
+
+    private static void Process(byte[] bytes, OutputLoop output, LatencyTrace latency,
+        string pipeName, bool gameButtonSupported, HostProgressTrace? progress)
+    {
+        long frameAt = progress != null || latency.Compact ? Stopwatch.GetTimestamp() : 0;
+        progress?.Mark(HostProgressTrace.Point.FrameRead, frameAt);
+        long receivedUs = latency.Compact ? LatencyTrace.ToUs(frameAt) : latency.HasRoom ? LatencyTrace.NowUs : 0;
+        var frame = InputFrame.Decode(bytes);
+        if (frame.GameButtonCommand != GameButtonCommand.None && !gameButtonSupported)
+            throw new InvalidDataException("Xbox Start/Menu commands require a matching Receiver");
+        bool accepted = output.Accept(frame, frameAt);
+        if (progress != null)
+        {
+            long processedAt = Stopwatch.GetTimestamp();
+            progress.Mark(HostProgressTrace.Point.FrameProcessed, processedAt);
+            progress.RecordFrame(frameAt, processedAt, frame.Epoch, frame.Sequence, frame.SentTicks,
+                (accepted ? 1 : 0) | (frame.Armed ? 2 : 0));
+        }
+        if (receivedUs != 0 && frame.Armed)
+        {
+            if (latency.Compact && accepted) latency.NoteHostRead(frame.Sequence, receivedUs);
+            latency.Add(new(LatencyTrace.Stage.HostRead, 0, frame.Sequence, pipeName, receivedUs,
+                latency.Compact ? LatencyTrace.ToUs(frame.SentTicks) : 0, Flags: accepted ? 1 : 0));
         }
     }
 }

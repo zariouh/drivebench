@@ -99,6 +99,7 @@ public sealed class LatencyTrace
             writer.WriteLine($"drivebench-latency-minimal-v1,{_source}");
             var build = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
             writer.WriteLine($"build,{build},minimal");
+            writer.WriteLine($"ipc_mode,{IpcExecution.Mode}");
             writer.WriteLine($"process,{Environment.ProcessId},{Stopwatch.Frequency},{_startedUs},{NowUs}");
             if (transport != null) writer.WriteLine($"transport,{transport.Replace('\r', ' ').Replace('\n', ' ')}");
             _compact.Write(writer);

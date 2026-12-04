@@ -36,12 +36,21 @@ try
     using var progress = HostProgressTrace.TryOpen(pipeName, supervisor: false);
     using var completedStatus = HostStatusMailbox.TryOpen(pipeName, supervisor: false);
     using var workerCheckpoint = HostWorkerCheckpoint.TryOpen(pipeName, supervisor: false);
-    var receiver = Task.Run(async () =>
+    async Task ReadFrames()
     {
-        try { await HostFrameReader.ReadAsync(pipe, output, latency, pipeName, args.Length == 3, lifetime.Token, progress); }
-        catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException)
+        try
+        {
+            if (IpcExecution.DedicatedReader && OperatingSystem.IsWindows())
+                HostFrameReader.ReadDedicated(pipe, output, latency, pipeName, args.Length == 3, lifetime.Token, progress);
+            else
+                await HostFrameReader.ReadAsync(pipe, output, latency, pipeName, args.Length == 3, lifetime.Token, progress);
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException or ObjectDisposedException)
         { output.Disconnect(); lifetime.Cancel(); }
-    });
+    }
+    var receiver = IpcExecution.DedicatedReader && OperatingSystem.IsWindows()
+        ? Task.Factory.StartNew(ReadFrames, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()
+        : Task.Run(ReadFrames);
     // Separate feedback writer: a blocked pipe write cannot block the device watchdog.
     // Matched Windows peers read completed reports directly. Older peers retain pipe feedback.
     var feedback = completedStatus != null ? Task.CompletedTask : Task.Run(async () =>
@@ -64,7 +73,7 @@ try
         catch (Exception ex) when (ex is IOException or OperationCanceledException) { lifetime.Cancel(); }
     });
     Log($"Started {args[1]} on {Environment.OSVersion}; {RuntimeInformation.OSArchitecture}; " +
-        $"movement-wait={(output.PreciseMovementWait ? "precise" : preciseMovementWait ? "managed (precise unavailable)" : "managed")}; " +
+        $"ipc={IpcExecution.Mode}; movement-wait={(output.PreciseMovementWait ? "precise" : preciseMovementWait ? "managed (precise unavailable)" : "managed")}; " +
         $"output-instance={pipeName} output-pid={Environment.ProcessId} watchdog-trace={progress != null} shared-status={completedStatus != null} worker-checkpoint={workerCheckpoint != null}");
     try
     {
@@ -90,7 +99,12 @@ try
         finally
         {
             lifetime.Cancel();
-            try { await Task.WhenAll(receiver, feedback).WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
+            try
+            {
+                if (IpcExecution.DedicatedReader && OperatingSystem.IsWindows()) await receiver;
+                await Task.WhenAll(receiver, feedback).WaitAsync(TimeSpan.FromSeconds(1));
+            }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or TimeoutException) { }
         }
     }
     Log("Neutral submitted; closing device"); return 0;

@@ -157,7 +157,11 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         if (progressTrace != null) _progressTrace = progressTrace;
         if (workerCheckpoint != null) _workerCheckpoint = workerCheckpoint;
         _progress = Stopwatch.GetTimestamp();
-        _tasks = [Task.Run(ReadStatus), Task.Run(Pump), Task.Run(Supervise)];
+        bool dedicated = IpcExecution.DedicatedWriter && OperatingSystem.IsWindows() && stream is PipeStream;
+        var pump = dedicated
+            ? Task.Factory.StartNew(() => Pump(true), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()
+            : Task.Run(() => Pump(false));
+        _tasks = [Task.Run(ReadStatus), pump, Task.Run(Supervise)];
         long until = MonoClock.Us + 10_000_000;
         while (!Ready)
         {
@@ -223,19 +227,22 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     }
     private bool NeutralAcknowledgedLocked => _deadlineUs == 0 && _ready && !_fault &&
         _status.Epoch == _epoch && _status.State == LeaseState.Idle && _status.Report.IsNeutral;
-    private async Task Pump()
+    private async Task Pump(bool dedicated)
     {
         try
         {
             byte[] bytes = new byte[InputFrame.Size];
+            using var native = dedicated && OperatingSystem.IsWindows()
+                ? new NativePipeIo((PipeStream)_pipe!, _stop.Token) : null;
             ulong sentNetwork = 0; uint sentEpoch = 0; long nextNeutralUs = 0;
             while (!_stop.IsCancellationRequested)
             {
-                InputFrame? frame = null; long expiredDeadline=0; long waitUs;
+                InputFrame? frame = null; long expiredDeadline=0; long waitUntil;
                 ulong traceSession = 0, traceNetwork = 0;
                 long traceAcceptedUs = 0;
                 lock (_gate)
                 {
+                    if (_fault || _closing) return;
                     long now = Stopwatch.GetTimestamp();
                     long nowUs = MonoClock.Us;
                     if (_deadlineUs != 0 && nowUs >= _deadlineUs)
@@ -271,8 +278,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                         if (deadline > now) frame = new(++_sequence, now, deadline, _epoch, false, default, command);
                     }
                     // While armed, only NEW input can renew the source deadline. No timer resends.
-                    waitUs = neutralAcknowledged ? Timeout.Infinite :
-                        Math.Max(1, (armed ? _deadlineUs : nextNeutralUs) - nowUs);
+                    waitUntil = neutralAcknowledged ? 0 : armed ? _deadlineUs : nextNeutralUs;
                 }
                 if (expiredDeadline != 0) SourceLeaseExpired?.Invoke(expiredDeadline);
                 if (frame is { } value)
@@ -283,8 +289,15 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     FlightRecording.Record(FlightKind.HOST_BRIDGE, FlightRecorder.NowUs, traceSession,
                         value.Epoch, traceNetwork, a: (long)value.Sequence, b: _processId ?? 0,
                         flags: value.Armed ? 1 : 0);
+                    // A preempted pump may resume with a revoked or expired private copy.
+                    lock (_gate)
+                    {
+                        if (_stop.IsCancellationRequested || _fault || value.Epoch != _epoch ||
+                            value.DeadlineTicks <= Stopwatch.GetTimestamp()) continue;
+                    }
                     long writeUs = traceFrame ? MonoClock.Us : 0;
-                    await _pipe!.WriteAsync(bytes, _stop.Token);
+                    if (native != null && OperatingSystem.IsWindows()) native.Write(bytes);
+                    else await _pipe!.WriteAsync(bytes, _stop.Token);
                     if (traceFrame)
                         RemoteReceiver.Latency.Add(new(LatencyTrace.Stage.Bridge, traceSession, traceNetwork,
                             _pipeName, unchecked((long)value.Sequence), writeUs, MonoClock.Us, traceAcceptedUs));
@@ -292,8 +305,15 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 }
                 // Publish and Disarm signal this semaphore. Pipe readers and the completed-output
                 // supervisor remain active while no input frames are needed.
-                if (waitUs == Timeout.Infinite) await _changed.WaitAsync(_stop.Token);
-                else await _changed.WaitAsync(TimeSpan.FromMilliseconds(Math.Ceiling(waitUs / 1000d)), _stop.Token);
+                int waitMs = Timeout.Infinite;
+                if (waitUntil != 0)
+                {
+                    long remaining = waitUntil - MonoClock.Us;
+                    if (remaining <= 0) continue;
+                    waitMs = (int)Math.Min(int.MaxValue, (remaining + 999) / 1000);
+                }
+                if (dedicated) _changed.Wait(waitMs, _stop.Token);
+                else await _changed.WaitAsync(waitMs, _stop.Token);
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
