@@ -49,8 +49,14 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP phase4
           $collector = if ($env:TRIAL_TRACE -eq 'true') { "$dir/collector/HostRuntimeEvents.dll" } else { '-' }
           foreach ($mode in $env:TRIAL_ORDER.Split(',')) {
-            dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll --phase4-trial "$dir/host/DriveBench.Host.exe" "$dir/results/$mode" $env:TRIAL_SECONDS T0 $mode $collector 0
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $log = "$dir/pair-$mode.log"
+            dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll --phase4-trial "$dir/host/DriveBench.Host.exe" "$dir/results/$mode" $env:TRIAL_SECONDS T0 $mode $collector 0 2>&1 | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) {
+              $code = $LASTEXITCODE
+              $failure = ((Get-Content $log | Select-Object -Last 10) -join ' ').Replace('%', '%25')
+              Write-Output "::error title=${mode}::$failure"
+              exit $code
+            }
             $report = (python tools/latency/phase4_report.py "$dir/results/$mode") -join [Environment]::NewLine
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $report | Set-Content -Encoding utf8 "$dir/results/$mode/report.txt"
