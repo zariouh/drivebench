@@ -8,6 +8,7 @@ internal sealed class OutputLoop : IDisposable
 {
     private static readonly long MovementInterval = Stopwatch.Frequency * 8 / 1000;
     private static readonly long ProbeInterval = Stopwatch.Frequency * 40 / 1000;
+    private static readonly long ExceptionalGap = Stopwatch.Frequency / 20;
     private readonly object _gate = new();
     private readonly InputLease _lease = new(Stopwatch.Frequency);
     private readonly AutoResetEvent _changed = new(false);
@@ -66,9 +67,13 @@ internal sealed class OutputLoop : IDisposable
         else
         {
             long due = fresh ? Math.Min(movementAt, probeAt) : probeAt;
-            if (buttonPressed) due = Math.Min(due, buttonDeadline);
             var reason = fresh ? HostProgressTrace.WaitReason.MovementSpacing :
                 armed ? HostProgressTrace.WaitReason.ArmedProbe : HostProgressTrace.WaitReason.IdleProbe;
+            if (buttonPressed && buttonDeadline < due)
+            {
+                due = buttonDeadline;
+                reason = HostProgressTrace.WaitReason.ButtonDeadline;
+            }
             if (armed && _lease.DeadlineTicks <= due)
             {
                 due = _lease.DeadlineTicks;
@@ -125,9 +130,10 @@ internal sealed class OutputLoop : IDisposable
 
             if (_captureGaps && accepted && frame.Armed)
             {
+                long admitted = Timestamp();
                 long since = _admission.Sequence != 0 && _admission.Sequence != _committedSequence &&
-                    now < previousDeadline ? _admission.PendingSince : now;
-                _admission = new(frame.Sequence, readAt, now, since);
+                    admitted < previousDeadline ? _admission.PendingSince : admitted;
+                _admission = new(frame.Sequence, readAt, admitted, since);
             }
             // One pending signal covers every overwritten movement.
             if (transition || (accepted && frame.Armed)) _changed.Set();
@@ -271,6 +277,13 @@ internal sealed class OutputLoop : IDisposable
                 if (waitMs == 0)
                 {
                     checkpoint?.Mark(HostWorkerPhase.WaitSkipped);
+                    if (_captureGaps)
+                    {
+                        lastWaitReason = waitReason;
+                        lastWaitDue = due;
+                        lastWaitStart = lastWaitReturn = 0;
+                        lastWake = 4; // Deadline already elapsed before entering the wait.
+                    }
                     continue;
                 }
 #if DRIVEBENCH_OUTPUT_TEST
@@ -383,10 +396,13 @@ internal sealed class OutputLoop : IDisposable
                 _status = status = new(completed, _lease.LastAppliedSequence, output.Epoch, output.Report,
                     output.State, real, matched) { Verification = previousVerification };
             }
+            bool exceptional = _captureGaps && previousCompletion != 0 && completed - previousCompletion >= ExceptionalGap;
+            long published = 0;
             if (completedStatus != null)
             {
                 checkpoint?.Mark(HostWorkerPhase.CompletionPublishEnter);
                 completedStatus.Publish(status);
+                if (exceptional) published = Timestamp();
                 checkpoint?.Mark(HostWorkerPhase.CompletionPublishReturn, completed);
             }
             else checkpoint?.Mark(HostWorkerPhase.PipeStatusPrepared);
@@ -404,7 +420,7 @@ internal sealed class OutputLoop : IDisposable
                 long completedUs = ToUs(completed);
                 long freshRead = previousCompletion != 0 && ToUs(completed - previousCompletion) >= 50_000
                     ? trace.LastHostRead(ToUs(previousCompletion), ToUs(selectedAt)) : 0;
-                if (_captureGaps && previousCompletion != 0 && ToUs(completed - previousCompletion) >= 50_000)
+                if (exceptional)
                 {
                     // The mailbox snapshot belongs to the selected frame only when the sequence
                     // matches. A neutral barrier or repeat does not prove fresh work was eligible.
@@ -417,7 +433,7 @@ internal sealed class OutputLoop : IDisposable
                         ToUs(movementEligibleAt), ToUs(output.DeadlineTicks), Flags: (int)decision.Kind));
                     trace.Add(new(LatencyTrace.Stage.HostGapWait, output.Epoch, output.Sequence, pipeName,
                         ToUs(selectedAt), ToUs(lastWaitDue), ToUs(lastWaitStart), ToUs(lastWaitReturn),
-                        ToUs(completed), ToUs(Timestamp()), unchecked((long)previousOutputSequence),
+                        ToUs(completed), ToUs(published), unchecked((long)previousOutputSequence),
                         Flags: ((int)lastWaitReason << 4) | (lastWake == WaitHandle.WaitTimeout ? 4 : lastWake + 1)));
                 }
                 previousOutputSequence = output.Sequence;

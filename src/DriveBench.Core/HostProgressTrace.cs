@@ -16,7 +16,7 @@ public sealed class HostProgressTrace : IDisposable
         StatusCarriedCompletion, CompletedReportPublished, FrameProcessed, IterationStarted,
         IterationGateAcquired, WaitStarted, WaitReturned, ReadbackStarted, IterationCompleted
     }
-    public enum WaitReason { None, IdleProbe, ArmedProbe, MovementSpacing, SourceDeadline }
+    public enum WaitReason { None, IdleProbe, ArmedProbe, MovementSpacing, SourceDeadline, ButtonDeadline }
     public enum WakeReason { None, Timeout, InputChanged, PreciseTimer, Cancelled }
     private enum Detail { OutputThreadId, IterationGap, WaitReason, WaitMilliseconds, PreciseWait, WakeReason }
     private static readonly string[] Labels =
