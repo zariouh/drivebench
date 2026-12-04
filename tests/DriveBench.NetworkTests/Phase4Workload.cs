@@ -213,7 +213,7 @@ internal static class Phase4Workload
     private static Process StartCollector(string assembly, int pid, string directory)
     {
         Directory.CreateDirectory(directory);
-        var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet") { UseShellExecute = false };
         foreach (string arg in new[] { assembly, pid.ToString(CultureInfo.InvariantCulture), directory, "resume" })
             start.ArgumentList.Add(arg);
         return Process.Start(start) ?? throw new IOException("Could not start EventPipe collector");

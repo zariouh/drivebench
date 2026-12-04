@@ -25,6 +25,8 @@ jobs:
           - {name: dedicated-both-tier-off, profile: TB, feedback: dedicated, seconds: 600, trace: true, warm: 0}
           - {name: dedicated-repeated, profile: T0, feedback: dedicated, seconds: 900, trace: false, warm: 30}
           - {name: reference-repeated, profile: T0, feedback: async, seconds: 900, trace: false, warm: 30}
+          - {name: receiver-off-dedicated-repeated, profile: TR, feedback: dedicated, seconds: 900, trace: false, warm: 30}
+          - {name: both-off-dedicated-repeated, profile: TB, feedback: dedicated, seconds: 900, trace: false, warm: 30}
           - {name: collector-control, profile: T0, feedback: async, seconds: 600, trace: false, warm: 0}
     env:
       DriveBenchMinimalDiagnostics: 'true'
@@ -46,9 +48,9 @@ jobs:
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP phase4
-          dotnet publish src/DriveBench.Host -c Release -r win-x64 --self-contained true -o "$dir/host"
+          dotnet publish src/DriveBench.Host -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$dir/host"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet build tests/DriveBench.NetworkTests -c Release
+          dotnet publish tests/DriveBench.NetworkTests -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$dir/workload"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:TRIAL_TRACE -eq 'true') {
             dotnet build tools/latency/HostRuntimeEvents.cs -c Release -o "$dir/collector"
@@ -59,13 +61,23 @@ jobs:
         run: |
           $dir = Join-Path $env:RUNNER_TEMP phase4
           $collector = if ($env:TRIAL_TRACE -eq 'true') { "$dir/collector/HostRuntimeEvents.dll" } else { '-' }
-          dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll --phase4-trial "$dir/host/DriveBench.Host.exe" "$dir/results" $env:TRIAL_SECONDS $env:TRIAL_PROFILE $env:TRIAL_FEEDBACK $collector $env:TRIAL_WARM
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$dir/workload/DriveBench.NetworkTests.exe" --phase4-trial "$dir/host/DriveBench.Host.exe" "$dir/results" $env:TRIAL_SECONDS $env:TRIAL_PROFILE $env:TRIAL_FEEDBACK $collector $env:TRIAL_WARM 2>&1 | Tee-Object -FilePath "$dir/trial.log"
+          if ($LASTEXITCODE -ne 0) {
+            $code = $LASTEXITCODE
+            $failure = ((Get-Content "$dir/trial.log" | Select-Object -Last 10) -join ' ').Replace('%', '%25')
+            Write-Output "::error title=${env:TRIAL_NAME}::$failure"
+            exit $code
+          }
           $report = (python tools/latency/phase4_report.py "$dir/results") -join [Environment]::NewLine
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $report | Set-Content -Encoding utf8 "$dir/results/report.txt"
-          $properties = $report.Replace('%', '%25').Replace([string][char]13, '%0D').Replace([string][char]10, '%0A')
-          Write-Output "::notice title=${env:TRIAL_NAME}::$properties"
+          $lines = $report -split '\r?\n'
+          for ($offset = 0; $offset -lt $lines.Length; $offset += 10) {
+            $end = [Math]::Min($offset + 9, $lines.Length - 1)
+            $part = ($lines[$offset..$end] -join [Environment]::NewLine)
+            $properties = $part.Replace('%', '%25').Replace([string][char]13, '%0D').Replace([string][char]10, '%0A')
+            Write-Output "::notice title=${env:TRIAL_NAME}/${offset}::$properties"
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
