@@ -11,10 +11,10 @@ internal class DiscoveryCatalog {
     fun update(ticket: Long, service: String, host: String, port: Int, txt: Map<String, ByteArray?>): Boolean {
         if (ticket != generation || service.length !in 1..255 || port !in 1024..65535 ||
             txt.keys != setOf("id", "pv", "auth", "name")) return false
-        if (Ipv4.number(host) == null || service !in entries && entries.size >= 32) return false
+        if (service !in entries && entries.size >= 32) return false
         val id = txt["id"]?.takeIf { it.size == 64 }?.toString(Charsets.US_ASCII)?.lowercase() ?: return false
         if (!id.matches(Regex("[0-9a-f]{64}"))) return false
-        try { PairInfo.parse("drivebench://pair?v=1&host=$host&port=$port&pin=$id&token=${"A".repeat(43)}") }
+        try { PcEndpoint(host, port).validated(ConnectionTransport.WIFI) }
         catch (_: IllegalArgumentException) { return false }
         val bytes = txt["name"]?.takeIf { it.size <= 192 } ?: return false
         val name = bytes.toString(Charsets.UTF_8).filter { !it.isISOControl() &&

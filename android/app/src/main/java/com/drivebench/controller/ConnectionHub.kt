@@ -304,7 +304,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     private fun details(id:String){
         val pc=link.savedPc(id)?:return
         val endpoint = link.savedPcEndpoints.firstOrNull { it.identity == id }
-        val address = if (endpoint?.compatible == true) "${endpoint.host}:${endpoint.port}" else "Scan the ${link.transport.label} QR"
+        val address = if (endpoint?.compatible == true) PcEndpoint(endpoint.host, endpoint.port).toString() else "Scan the ${link.transport.label} QR"
         val box=modal("Connection details","${link.transport.label} address: $address\nTLS identity: ${pc.pin}\n\nA nickname or discovery advertisement is not authentication. The saved TLS pin is checked on every connection.")
         if(!view.offlinePractice)box.addView(HubV2Style.button(context,"Disconnect / cancel connection"){action(ConnectionMenuAction.DISCONNECT);closeOverlay()})
         box.addView(HubV2Style.button(context,"Troubleshooting report"){help()})
@@ -317,10 +317,10 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     }
     private fun editAddress(id:String){
         val saved=link.savedPc(id)?:return
-        val field=EditText(context).apply{setText(saved.host);setTextColor(HubV2Style.text);setSingleLine();inputType=android.text.InputType.TYPE_CLASS_PHONE}
+        val field=EditText(context).apply{setText(saved.wifiEndpoint?.host.orEmpty());setTextColor(HubV2Style.text);setSingleLine();inputType=android.text.InputType.TYPE_CLASS_PHONE}
         val box=modal("Change saved address","PC identity and credential remain unchanged.");box.addView(field)
         box.addView(HubV2Style.button(context,"Save address",true){
-            try{val address=SavedPairing.address(saved,field.text.toString()).host;closeOverlay();background{link.changeSavedAddress(id,address);emptyMap()}}
+            try{val address=SavedPairing.wifiAddress(saved,field.text.toString()).host;closeOverlay();background{link.changeSavedAddress(id,address);emptyMap()}}
             catch(_:IllegalArgumentException){field.error="Enter a local IPv4 address"}
         })
     }

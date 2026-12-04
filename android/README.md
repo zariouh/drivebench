@@ -8,7 +8,7 @@ Swiping DriveBench out of Recents ends pairing or the Receiver connection, relea
 
 ## USB tethering
 
-Use **Connect → Connection type → USB** with the matching Receiver in USB mode. Choose the **IPv6 link-local** entry on Windows when available. Enable USB tethering on the controller phone and use the Receiver’s USB pairing QR the first time or when the address changes. A saved PC retains its separate addresses and one verified certificate identity. See the [USB setup and compatibility guide](../WIFI-GETTING-STARTED.md#connect-by-usb).
+Use **Connect → Connection type → USB** with the matching Receiver in USB mode. Choose the **IPv6 link-local** entry on Windows when available. Enable USB tethering on the controller phone and scan the Receiver’s USB pairing QR the first time or when its address changes. Android 0.3.60 and later reuse the saved trust when the QR has the same verified Receiver identity, including when switching from Wi-Fi to IPv6 USB. The phone remembers a separate address for each connection type and resolves the IPv6 interface scope on each USB attempt. See the [USB setup and compatibility guide](../WIFI-GETTING-STARTED.md#connect-by-usb).
 
 USB uses scoped IPv6 or verified IPv4 interface binding for both Android sockets and an explicit transport check in TLS. The connection details and diagnostic ZIP report the selected adapter and socket binding. Physical device support depends on the phone’s tethering and kernel and the PC’s USB network driver.
 
@@ -30,7 +30,7 @@ The optional `-PdrivebenchWifiLowLatency=false` Gradle flag remains available fo
 
 ## Exporting an unsuccessful connection attempt
 
-Open **Connect → Connection details → Export Diagnostics** after the attempt. The ZIP's `connection.txt` keeps the most recent unsuccessful pairing or reconnect in this Android process, including its elapsed-realtime timestamp, stage, outcome, exception types and a recognized socket error code when available. A later successful connection preserves that record. The entry also includes recent framework Wi-Fi lock transitions. No invitation text, address, credential or raw exception message is included in this entry. Export before closing the process.
+Open **Connect → Connection details → Export Diagnostics** after the attempt. The ZIP's `connection.txt` keeps the most recent unsuccessful pairing or reconnect in this Android process, including its elapsed-realtime timestamp, stage, outcome, exception types and a recognized socket error code when available. `ENDPOINT_VALIDATION` identifies an invalid connection address and `RECONNECT_AUTH` identifies a failure in the saved-trust exchange. A later successful connection preserves that record. The entry also includes recent framework Wi-Fi lock transitions. No invitation text, address, credential or raw exception message is included in this entry. Export before closing the process.
 
 ## Recording a control interruption
 
@@ -60,7 +60,7 @@ adb shell am instrument -w -e pairing "'$pairing_uri'" \
   com.drivebench.controller.preview.test/com.drivebench.controller.ConnectionLifecycleSmoke
 ```
 
-The runner exercises the actual Activity, service and network connection through first pairing, Home and return, screen off and on, recreation, task removal, disconnected reopen and saved reconnect. The instrumented package is a development test tool. The release workflow still distributes one signed latency-enabled app APK.
+The runner exercises the actual Activity, service and network connection through first pairing, Home and return, screen off and on, recreation, task removal, disconnected reopen and saved reconnect. For a cross-transport test, first connect successfully using the other transport and disconnect. Restart Receiver in the new mode and pass its fresh pairing URI with `-e reuse_saved_trust true`. For the Wi-Fi to USB regression, use an IPv6 USB QR. The runner checks that both saved addresses and the original credentials remain available in encrypted storage after switching. The instrumented package is a development test tool. The release workflow still distributes one signed latency-enabled app APK.
 
 ## Historical build notes
 

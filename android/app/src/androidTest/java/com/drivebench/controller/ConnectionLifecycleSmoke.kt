@@ -37,8 +37,15 @@ class ConnectionLifecycleSmoke : Instrumentation() {
         var cockpit = startActivitySync(intent) as MainActivity
         val link = PhoneConnection.link(targetContext)
         check(!link.connectionActive) { "Start with DriveBench disconnected" }
-        val usb = PairInfo.parse(pairing).usbInvitation
-        link.selectTransport(if (usb) ConnectionTransport.USB else ConnectionTransport.WIFI)
+        val invitation = PairInfo.parse(pairing)
+        val usb = invitation.transport == ConnectionTransport.USB
+        val reuseSavedTrust = args.getString("reuse_saved_trust") == "true"
+        val otherTransport = if (usb) ConnectionTransport.WIFI else ConnectionTransport.USB
+        val priorTrust = PairingVault(targetContext).load().firstOrNull { it.pin == invitation.pin }
+        if (reuseSavedTrust) check(priorTrust?.endpoint(otherTransport) != null) {
+            "First pair this Receiver using its other connection type"
+        }
+        link.selectTransport(invitation.transport)
         val wifiBeforePairing = link.connectionExport().wifiRequest
         // A deliberate invalid paste exercises the Activity -> PhoneLink -> real shared ZIP path before TLS exists.
         runOnMainSync { cockpit.pair("private-invalid-invitation") }
@@ -50,8 +57,13 @@ class ConnectionLifecycleSmoke : Instrumentation() {
                 check("stage=INVITATION" in report && "private-invalid-invitation" !in report)
             }
         } finally { export.delete() }
+        val invalidAddress = pairing.replace(Regex("(?<=host=)[^&]+"), "2001:db8::1")
+        check(invalidAddress != pairing)
+        runOnMainSync { cockpit.pair(invalidAddress) }
+        check(link.connectionExport().lastPairingFailure?.step == ConnectionStep.ENDPOINT_VALIDATION)
+        check(!link.connectionActive)
         // A mismatched test pin fails before the phone sends the real invitation token.
-        val pin = PairInfo.parse(pairing).pin
+        val pin = invitation.pin
         val wrongPin = (if (pin.first() == '0') "1" else "0") + pin.drop(1)
         val untrusted = pairing.replace(Regex("(?i)(?<=pin=)[0-9a-f]{64}"), wrongPin)
         check(untrusted != pairing)
@@ -64,8 +76,16 @@ class ConnectionLifecycleSmoke : Instrumentation() {
         check(failedTls.exceptionTypes.isNotEmpty())
 
         runOnMainSync { cockpit.pair(pairing) }
-        await("Automatic first-pairing activation") { link.view.phase == DrivePhase.DRIVING && serviceRunning() }
+        await("Automatic activation after secure pairing and fresh UDP feedback") {
+            link.view.phase == DrivePhase.DRIVING && serviceRunning()
+        }
         check(link.connectionExport().lastPairingFailure == failedTls)
+        val savedTrust = PairingVault(targetContext).load().single { it.pin == invitation.pin }
+        check(savedTrust.endpoint(invitation.transport) == invitation.endpoint)
+        if (priorTrust != null) {
+            check(savedTrust.credential == priorTrust.credential && savedTrust.device == priorTrust.device)
+            check(savedTrust.endpoint(otherTransport) == priorTrust.endpoint(otherTransport))
+        }
         if (usb) {
             val report = link.connectionExport()
             check("TCP and UDP pinned; Receiver confirmed USB" in report.transportReport)

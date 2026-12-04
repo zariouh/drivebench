@@ -11,18 +11,74 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+private val pairingPin = Regex("[0-9a-fA-F]{64}")
+private val pairingToken = Regex("[A-Za-z0-9_-]{43}")
+
+internal fun requirePairingPin(value: String) = require(pairingPin.matches(value)) { "Invalid Receiver identity" }
+internal fun requirePairingToken(value: String) = require(pairingToken.matches(value)) { "Invalid pairing credential or challenge" }
+
+internal data class TrustedPc(val pin: String, val credential: String, val device: String,
+                              val wifiEndpoint: PcEndpoint? = null, val usbEndpoint: PcEndpoint? = null) {
+    init {
+        requirePairingPin(pin)
+        requirePairingToken(credential)
+        requirePairingToken(device)
+        require(wifiEndpoint != null || usbEndpoint != null)
+        wifiEndpoint?.validated(ConnectionTransport.WIFI)
+        usbEndpoint?.validated(ConnectionTransport.USB)
+    }
+
+    fun endpoint(transport: ConnectionTransport) =
+        if (transport == ConnectionTransport.USB) usbEndpoint else wifiEndpoint
+
+    override fun toString() = "TrustedPc(wifi=$wifiEndpoint, usb=$usbEndpoint, credentials=[protected])"
+}
+
+internal class PairingRequest private constructor(val endpoint: PcEndpoint, val transport: ConnectionTransport,
+                                                  val pin: String, val invitationToken: String, val saved: TrustedPc?) {
+    val resume get() = saved != null
+
+    init { endpoint.validated(transport) }
+
+    fun reconnectProof(type: String, authVersion: Int, nonce: String): String {
+        require(type == "challenge" && authVersion == 2) { "Receiver did not provide a saved-trust challenge" }
+        return SavedPairing.proof(checkNotNull(saved), nonce)
+    }
+
+    /** Called after authentication and welcome validation. Replace only this transport's endpoint. */
+    fun remember(device: String, credential: String): TrustedPc {
+        require(saved == null || device == saved.device) { "Receiver returned another trusted phone identity" }
+        return TrustedPc(pin, saved?.credential ?: credential, device,
+            wifiEndpoint = if (transport == ConnectionTransport.WIFI) endpoint else saved?.wifiEndpoint,
+            usbEndpoint = if (transport == ConnectionTransport.USB) endpoint else saved?.usbEndpoint)
+    }
+
+    companion object {
+        fun invitation(qr: PairInfo, selected: ConnectionTransport, previous: TrustedPc?): PairingRequest {
+            require(qr.transport == selected) { "Pairing QR transport does not match the selected connection" }
+            val saved = previous?.takeIf { it.pin.equals(qr.pin, ignoreCase = true) }
+            return if (saved == null) PairingRequest(qr.endpoint, selected, qr.pin, qr.token, null)
+                else reconnect(saved, qr.endpoint, selected)
+        }
+
+        fun reconnect(saved: TrustedPc, endpoint: PcEndpoint, transport: ConnectionTransport) =
+            PairingRequest(endpoint, transport, saved.pin, "", saved)
+    }
+
+    override fun toString() = "PairingRequest(endpoint=$endpoint, transport=$transport, resume=$resume)"
+}
+
 /** A saved reconnect is bound to the QR-verified receiver pin and a random phone identity. */
 internal object SavedPairing {
-    private val token = Regex("[A-Za-z0-9_-]{43}")
     private val associatedData = "DriveBench paired PC v2".toByteArray(Charsets.UTF_8)
 
-    fun seal(info: PairInfo, key: SecretKey): ByteArray = encrypt(encode(info), key)
-    fun open(encrypted: ByteArray, key: SecretKey): PairInfo {
+    fun seal(info: TrustedPc, key: SecretKey): ByteArray = encrypt(encode(info), key)
+    fun open(encrypted: ByteArray, key: SecretKey): TrustedPc {
         require(encrypted.size <= 4096)
         val plain = decrypt(encrypted, key)
         return try { decode(plain) } finally { plain.fill(0) }
     }
-    fun sealAll(infos: List<PairInfo>, key: SecretKey): ByteArray {
+    fun sealAll(infos: List<TrustedPc>, key: SecretKey): ByteArray {
         require(infos.size in 1..16 && infos.map { it.pin.lowercase() }.distinct().size == infos.size)
         val plain = ByteArrayOutputStream().also { bytes ->
             DataOutputStream(bytes).use { out ->
@@ -35,7 +91,7 @@ internal object SavedPairing {
         }.toByteArray()
         return encrypt(plain, key)
     }
-    fun openAll(encrypted: ByteArray, key: SecretKey): List<PairInfo> {
+    fun openAll(encrypted: ByteArray, key: SecretKey): List<TrustedPc> {
         val plain = decrypt(encrypted, key)
         return try {
             DataInputStream(ByteArrayInputStream(plain)).use { input ->
@@ -69,73 +125,66 @@ internal object SavedPairing {
         cipher.updateAAD(associatedData)
         return cipher.doFinal(encrypted, 12, encrypted.size - 12)
     }
-    fun without(infos: List<PairInfo>, pin: String): List<PairInfo> =
+    fun without(infos: List<TrustedPc>, pin: String): List<TrustedPc> =
         infos.filterNot { it.pin.equals(pin, ignoreCase = true) }
 
-    fun discovered(infos: List<PairInfo>, pc: DiscoveredPc): PairInfo {
+    fun discovered(infos: List<TrustedPc>, pc: DiscoveredPc, transport: ConnectionTransport): PairingRequest {
         val trusted = infos.firstOrNull { it.pin.equals(pc.identity, ignoreCase = true) }
             ?: throw IllegalArgumentException("Pair this PC using its QR first")
         require(pc.compatible)
-        return trusted.copy(host = pc.host, port = pc.port).also(::checked)
+        val endpoint = PcEndpoint(pc.host, pc.port)
+        // Only a USB invitation can replace the USB address. Discovery is Wi-Fi only.
+        if (transport == ConnectionTransport.USB && endpoint != trusted.usbEndpoint)
+            throw EndpointValidationException("Scan a USB QR to update the saved USB address")
+        return PairingRequest.reconnect(trusted, endpoint, transport)
     }
 
-    fun encode(info: PairInfo): ByteArray {
-        require(info.resume && token.matches(info.device) && (info.wifiKnown || info.usbEndpoint != null))
-        checked(info)
-        return ByteArrayOutputStream().also { bytes ->
+    fun encode(info: TrustedPc): ByteArray =
+        ByteArrayOutputStream().also { bytes ->
             DataOutputStream(bytes).use {
-                val hasUsb = info.usbEndpoint != null
-                it.writeInt(if (hasUsb) 4 else 2)
-                it.writeUTF(info.host)
-                it.writeInt(info.port)
+                val usb = info.usbEndpoint
+                val primary = info.wifiEndpoint ?: checkNotNull(usb)
+                // Retain the existing v2/v4 format. The v4 primary is a placeholder for USB-only records.
+                it.writeInt(if (usb == null) 2 else 4)
+                it.writeUTF(primary.host)
+                it.writeInt(primary.port)
                 it.writeUTF(info.pin)
-                it.writeUTF(info.token)
+                it.writeUTF(info.credential)
                 it.writeUTF(info.device)
-                info.usbEndpoint?.let { endpoint ->
-                    it.writeBoolean(info.wifiKnown)
-                    it.writeUTF(endpoint.host)
-                    it.writeInt(endpoint.port)
+                if (usb != null) {
+                    it.writeBoolean(info.wifiEndpoint != null)
+                    it.writeUTF(usb.host)
+                    it.writeInt(usb.port)
                 }
             }
         }.toByteArray()
-    }
 
-    fun decode(bytes: ByteArray): PairInfo {
+    fun decode(bytes: ByteArray): TrustedPc {
         require(bytes.size <= 2048)
         return DataInputStream(ByteArrayInputStream(bytes)).use {
             val version = it.readInt()
             require(version == 2 || version == 4)
-            var info = PairInfo(it.readUTF(), it.readInt(), it.readUTF(), it.readUTF(), true, it.readUTF())
-            if (version == 4) {
-                val wifiKnown = it.readBoolean()
-                val usbEndpoint = PcEndpoint(it.readUTF(), it.readInt())
-                info = info.copy(usbEndpoint = usbEndpoint, wifiKnown = wifiKnown)
-            }
-            require(it.available() == 0 && token.matches(info.device))
-            checked(info)
-            info
+            val primary = PcEndpoint(it.readUTF(), it.readInt())
+            val pin = it.readUTF()
+            val credential = it.readUTF()
+            val device = it.readUTF()
+            val wifiKnown = version == 2 || it.readBoolean()
+            val usb = if (version == 4) PcEndpoint(it.readUTF(), it.readInt()) else null
+            require(it.available() == 0)
+            if (!wifiKnown) primary.validated(ConnectionTransport.USB)
+            TrustedPc(pin, credential, device, primary.takeIf { wifiKnown }, usb)
         }
     }
 
-    fun address(info: PairInfo, address: String): PairInfo {
-        val host = address.trim()
-        require(Ipv4.number(host) != null) { "Enter a local IPv4 address" }
-        return info.copy(host = host).also(::checked)
-    }
+    fun address(info: TrustedPc, address: String): TrustedPc =
+        info.copy(wifiEndpoint = wifiAddress(info, address))
 
-    private fun checked(info: PairInfo) {
-        val link = if (usbLinkLocal(info.host) != null &&
-            (!info.wifiKnown || info.usbEndpoint == PcEndpoint(info.host, info.port))) "&link=usb" else ""
-        PairInfo.parse("drivebench://pair?v=1&host=${info.host}&port=${info.port}&pin=${info.pin}&token=${info.token}$link")
-        info.usbEndpoint?.let {
-            PairInfo.parse("drivebench://pair?v=1&host=${it.host}&port=${it.port}&pin=${info.pin}&token=${info.token}&link=usb")
-        }
-    }
+    fun wifiAddress(info: TrustedPc, address: String) =
+        PcEndpoint(address.trim(), info.wifiEndpoint?.port ?: checkNotNull(info.usbEndpoint).port).validated(ConnectionTransport.WIFI)
 
-    fun proof(info: PairInfo, nonce: String): String {
-        require(info.resume && token.matches(info.device) && token.matches(nonce))
-        checked(info)
-        val key = Base64.getUrlDecoder().decode(info.token)
+    fun proof(info: TrustedPc, nonce: String): String {
+        requirePairingToken(nonce)
+        val key = Base64.getUrlDecoder().decode(info.credential)
         return try {
             val mac = Mac.getInstance("HmacSHA256")
             mac.init(SecretKeySpec(key, "HmacSHA256"))

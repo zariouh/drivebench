@@ -8,7 +8,9 @@ class DiscoveryCatalogTest {
     private val pin = "a".repeat(64)
     private fun attrs(id: String = pin, name: String = "Laptop", pv: String = "1", auth: String = "2") =
         mapOf("id" to id, "name" to name, "pv" to pv, "auth" to auth).mapValues { it.value.toByteArray() }
-    private val info = PairInfo("192.168.1.8", 49174, pin, "A".repeat(43), true, "B".repeat(43))
+    private val wifi = ConnectionTransport.WIFI
+    private val address = PcEndpoint("192.168.1.8", 49174)
+    private val info = TrustedPc(pin, "A".repeat(43), "B".repeat(43), address)
     @Test fun duplicateNamesHaveIndependentStableIdentitiesAndTrustedOrdering() {
         val c = DiscoveryCatalog(); val g = c.reset()
         assertTrue(c.update(g, "one", "192.168.1.8", 49174, attrs(name = "Same name")))
@@ -47,12 +49,12 @@ class DiscoveryCatalogTest {
         val c = DiscoveryCatalog(); val g = c.reset()
         c.update(g, "spoof", "192.168.1.99", 49174, attrs())
         val advertised = c.rows(setOf(pin)).single()
-        val endpoint = SavedPairing.discovered(listOf(info), advertised)
-        assertEquals(info.pin, endpoint.pin); assertEquals(info.token, endpoint.token)
-        assertEquals(SavedPairing.proof(info, "C".repeat(43)), SavedPairing.proof(endpoint, "C".repeat(43)))
+        val endpoint = SavedPairing.discovered(listOf(info), advertised, wifi)
+        assertEquals(info.pin, endpoint.pin); assertEquals(info, endpoint.saved)
+        assertEquals(SavedPairing.proof(info, "C".repeat(43)), endpoint.reconnectProof("challenge", 2, "C".repeat(43)))
         assertFalse(LanWire.certificateMatches(byteArrayOf(1, 2, 3), endpoint.pin))
-        assertThrows(IllegalArgumentException::class.java) { SavedPairing.discovered(listOf(info), advertised.copy(identity = "b".repeat(64))) }
-        assertThrows(IllegalArgumentException::class.java) { SavedPairing.discovered(listOf(info), advertised.copy(compatible = false)) }
+        assertThrows(IllegalArgumentException::class.java) { SavedPairing.discovered(listOf(info), advertised.copy(identity = "b".repeat(64)), wifi) }
+        assertThrows(IllegalArgumentException::class.java) { SavedPairing.discovered(listOf(info), advertised.copy(compatible = false), wifi) }
     }
     @Test fun directoryStaysBoundedAndSanitizesNames() {
         val c = DiscoveryCatalog(); val g = c.reset()
@@ -65,7 +67,7 @@ class DiscoveryCatalogTest {
     @Test fun multiplePcVaultMigratesPhase2AndKeepsIndependentCredentials() {
         val key = SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
         assertEquals(listOf(info), SavedPairing.openAll(SavedPairing.seal(info, key), key))
-        val other = info.copy(pin = "b".repeat(64), token = "D".repeat(43), device = "E".repeat(43))
+        val other = info.copy(pin = "b".repeat(64), credential = "D".repeat(43), device = "E".repeat(43))
         assertEquals(listOf(info, other), SavedPairing.openAll(SavedPairing.sealAll(listOf(info, other), key), key))
         assertThrows(IllegalArgumentException::class.java) { SavedPairing.sealAll(listOf(info, info), key) }
         assertThrows(IllegalArgumentException::class.java) { SavedPairing.sealAll(emptyList(), key) }
@@ -73,11 +75,15 @@ class DiscoveryCatalogTest {
             info.copy(pin = it.toString(16).padStart(64, '0')) }, key) }
     }
     @Test fun manualEndpointSelectionUsesTheChosenPcCredentialWithoutDiscovery() {
-        val second = info.copy(pin = "b".repeat(64), host = "10.0.0.8", token = "D".repeat(43), device = "E".repeat(43))
-        val cached = DiscoveredPc(second.pin, "Saved PC", second.host, second.port, true)
-        assertEquals(second, SavedPairing.discovered(listOf(info, second), cached))
-        assertEquals(second.copy(host = "10.0.0.9"),
-            SavedPairing.discovered(listOf(info, second), cached.copy(host = "10.0.0.9")))
+        val savedAddress = PcEndpoint("10.0.0.8", 49174)
+        val second = info.copy(pin = "b".repeat(64), wifiEndpoint = savedAddress, credential = "D".repeat(43), device = "E".repeat(43))
+        val cached = DiscoveredPc(second.pin, "Saved PC", savedAddress.host, savedAddress.port, true)
+        val request = SavedPairing.discovered(listOf(info, second), cached, wifi)
+        assertEquals(second, request.saved)
+        assertEquals(savedAddress, request.endpoint)
+        val moved = SavedPairing.discovered(listOf(info, second), cached.copy(host = "10.0.0.9"), wifi)
+        assertEquals(second, moved.saved)
+        assertEquals(savedAddress.copy(host = "10.0.0.9"), moved.endpoint)
     }
     @Test fun repeatedDiscoverySessionsRejectRetiredResults() {
         val c = DiscoveryCatalog()
@@ -88,12 +94,12 @@ class DiscoveryCatalogTest {
         }
     }
     @Test fun forgetOnlySelectedPcCaseInsensitiveAndRetainOtherCredentials() {
-        val second = info.copy(pin = "b".repeat(64), token = "C".repeat(43))
+        val second = info.copy(pin = "b".repeat(64), credential = "C".repeat(43))
         val rest = SavedPairing.without(listOf(info, second), pin.uppercase())
         assertEquals(listOf(second), rest)
         assertEquals(listOf(second), SavedPairing.without(rest, pin))
         assertTrue(SavedPairing.without(rest, second.pin).isEmpty())
-        try { SavedPairing.discovered(rest, DiscoveredPc(pin, "Spoof", info.host, info.port, true)); fail() }
+        try { SavedPairing.discovered(rest, DiscoveredPc(pin, "Spoof", address.host, address.port, true), wifi); fail() }
         catch (_: IllegalArgumentException) { }
     }
     @Test fun forgetPersistsWithoutErasingOtherPcAndNeverReaddsRevokedIdentity() {
@@ -102,12 +108,12 @@ class DiscoveryCatalogTest {
         val remaining = SavedPairing.without(SavedPairing.openAll(SavedPairing.sealAll(listOf(info, second), key), key), pin)
         assertEquals(listOf(second), SavedPairing.openAll(SavedPairing.sealAll(remaining, key), key))
         val c = DiscoveryCatalog(); val g = c.reset()
-        c.update(g, "forgotten", info.host, info.port, attrs())
+        c.update(g, "forgotten", address.host, address.port, attrs())
         assertFalse(c.rows(remaining.map { it.pin }.toSet()).single().identity in remaining.map { it.pin })
     }
     @Test fun connectionFailureGuidanceKeepsManualFallbackAndNeverSuggestsBypassingPin() {
         val trace = ConnectionTrace()
-        assertTrue(trace.guidance(ConnectionStep.PC_APPROVAL).contains("revoked"))
+        assertTrue(trace.guidance(ConnectionStep.RECONNECT_AUTH).contains("revoked"))
         assertTrue(trace.guidance(ConnectionStep.TCP_CONNECT).contains("saved address"))
         assertTrue(trace.guidance(ConnectionStep.TLS_HANDSHAKE).contains("new QR"))
         trace.fail(ConnectionStep.TLS_HANDSHAKE, java.io.IOException("test failure"))

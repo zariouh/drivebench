@@ -9,12 +9,10 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.roundToInt
 
-data class PcEndpoint(val host: String, val port: Int)
+internal class PairInfo private constructor(val endpoint: PcEndpoint, val pin: String, val token: String,
+                                            val transport: ConnectionTransport) {
+    override fun toString() = "PairInfo(endpoint=$endpoint, transport=$transport, credentials=[protected])"
 
-data class PairInfo(val host: String, val port: Int, val pin: String, val token: String, val resume: Boolean = false,
-                    val device: String = "", val usbEndpoint: PcEndpoint? = null, val wifiKnown: Boolean = true,
-                    val usbInvitation: Boolean = false) {
-    override fun toString() = "PairInfo(host=$host, port=$port, resume=$resume, credentials=[protected])"
     companion object {
         fun parse(text: String): PairInfo {
             require(text.length <= 1024) { "Pairing text is too long" }
@@ -25,18 +23,14 @@ data class PairInfo(val host: String, val port: Int, val pin: String, val token:
             val fields = pairs.associate { it[0] to it[1] }
             val usb = fields["link"] == "usb"
             require(fields.keys == setOf("v", "host", "port", "pin", "token") + (if (usb) setOf("link") else emptySet()) && fields["v"] == "1")
-            val host = fields.getValue("host")
-            if (!usb || usbLinkLocal(host) == null) {
-                val numeric = Ipv4.number(host)
-                require(numeric != null) { "Use a numeric local address" }
-                val privateAddress = (numeric ushr 24 == 10L || numeric ushr 20 == 0xAC1L ||
-                    numeric ushr 16 == 0xC0A8L)
-                require(privateAddress) { "Use the PC's local IPv4 address" }
-            }
-            val port = fields.getValue("port").toInt(); require(port in 1024..65535)
-            val pin = fields.getValue("pin").lowercase(); require(pin.matches(Regex("[0-9a-f]{64}")))
-            val token = fields.getValue("token"); require(token.matches(Regex("[A-Za-z0-9_-]{43}")) && Base64.getUrlDecoder().decode(token).size == 32)
-            return PairInfo(host, port, pin, token, usbInvitation = usb)
+            val transport = if (usb) ConnectionTransport.USB else ConnectionTransport.WIFI
+            val port = fields.getValue("port").toIntOrNull() ?: throw EndpointValidationException("Use a valid Receiver port")
+            val endpoint = PcEndpoint(fields.getValue("host"), port).validated(transport)
+            val pin = fields.getValue("pin").lowercase()
+            val token = fields.getValue("token")
+            requirePairingPin(pin)
+            requirePairingToken(token)
+            return PairInfo(endpoint, pin, token, transport)
         }
     }
 }

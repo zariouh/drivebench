@@ -14,7 +14,30 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 
-internal enum class ConnectionTransport(val label: String) { WIFI("Wi-Fi"), USB("USB") }
+internal enum class ConnectionTransport(val label: String) {
+    WIFI("Wi-Fi"), USB("USB");
+
+    fun acceptsPeer(link: String): Boolean = when (this) {
+        WIFI -> link.isEmpty() || link == "wifi" // Receivers before USB negotiation omit the field.
+        USB -> link == "usb"
+    }
+}
+
+internal class EndpointValidationException(message: String) : IllegalArgumentException(message)
+
+internal data class PcEndpoint(val host: String, val port: Int) {
+    fun validated(transport: ConnectionTransport): PcEndpoint {
+        if (port !in 1024..65535) throw EndpointValidationException("Use a valid Receiver port")
+        if (transport == ConnectionTransport.USB && usbLinkLocal(host) != null) return this
+        val ip = Ipv4.number(host)
+        if (ip == null || !(ip ushr 24 == 10L || ip ushr 20 == 0xAC1L || ip ushr 16 == 0xC0A8L))
+            throw EndpointValidationException(if (transport == ConnectionTransport.USB)
+                "Use a private IPv4 or unscoped link-local IPv6 USB address" else "Use a private IPv4 Wi-Fi address")
+        return this
+    }
+
+    override fun toString(): String = if (':' in host) "[$host]:$port" else "$host:$port"
+}
 
 /** Accept only numeric, unscoped link-local unicast. Zone identifiers belong to each endpoint. */
 internal fun usbLinkLocal(host: String): Inet6Address? {

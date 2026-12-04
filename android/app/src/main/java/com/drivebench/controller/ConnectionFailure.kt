@@ -8,7 +8,8 @@ enum class ConnectionStep(val label: String) {
     CONTROL_WRITE("Phone control reply"), UDP_SEND("Input send"), UDP_FEEDBACK("Input feedback"),
     CONNECTION_SERVICE("Background connection service"), INVITATION("Pairing invitation"), USB_SELECTION("USB interface selection"), USB_BIND("USB socket binding"),
     USB_LOST("USB interface lost"), USB_TCP_BIND("USB TCP socket binding"),
-    USB_UDP_BIND("USB UDP socket binding"), USB_ROUTING("USB scope verification")
+    USB_UDP_BIND("USB UDP socket binding"), USB_ROUTING("USB scope verification"),
+    ENDPOINT_VALIDATION("Connection address validation"), RECONNECT_AUTH("Saved pairing authentication")
 }
 
 /** Only explicit stage labels and scrubbed exception text enter this report. Never log packets/QRs. */
@@ -30,7 +31,9 @@ class ConnectionTrace {
         failure
     }
     fun guidance(step: ConnectionStep): String = when (step) {
-        ConnectionStep.PC_APPROVAL -> "PC connection was not accepted. Retry; if this phone was revoked, pair again using a new QR."
+        ConnectionStep.PC_APPROVAL -> "PC connection was not accepted. Check Receiver and retry."
+        ConnectionStep.RECONNECT_AUTH -> "Saved pairing was not accepted. Check Receiver and retry. If trust was revoked, forget this PC and pair again."
+        ConnectionStep.ENDPOINT_VALIDATION -> "This address is invalid for the selected connection. Scan a fresh QR from Receiver in the matching mode."
         ConnectionStep.CONNECTION_SERVICE -> "Could not start the connection service · tap Connect to retry"
         ConnectionStep.WIFI_SELECTION, ConnectionStep.WIFI_BIND -> "Wi-Fi connection unavailable. Check both devices are on the same local network, then retry."
         ConnectionStep.USB_SELECTION -> "Connect a USB data cable, enable USB tethering, and open Receiver in USB mode."

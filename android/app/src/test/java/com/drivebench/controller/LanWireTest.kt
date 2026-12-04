@@ -51,7 +51,7 @@ class LanWireTest {
     @Test fun pairingRequiresPrivateAddressFullPinAndRandomToken() {
         val token="A".repeat(43);val pin="ab".repeat(32)
         val text="drivebench://pair?v=1&host=192.168.1.2&port=49174&pin=$pin&token=$token"
-        assertEquals("192.168.1.2",PairInfo.parse(text).host)
+        assertEquals("192.168.1.2",PairInfo.parse(text).endpoint.host)
         for(invalid in listOf(text.replace("192.168.1.2","8.8.8.8"),text+"&v=1",text.replace(pin,"abcd"),text.replace(token,"short"))) {
             try { PairInfo.parse(invalid);fail("Accepted invalid pairing") } catch (_: IllegalArgumentException) { }
         }

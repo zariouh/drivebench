@@ -27,7 +27,7 @@ internal class PairingVault(context: Context) {
         }.generateKey()
     }
 
-    fun load(): List<PairInfo> {
+    fun load(): List<TrustedPc> {
         if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return emptyList()
         val encrypted = file.openRead().use { input ->
             val bytes = ByteArray(32769)
@@ -43,7 +43,7 @@ internal class PairingVault(context: Context) {
         return SavedPairing.openAll(encrypted, key(false))
     }
 
-    fun save(infos: List<PairInfo>) {
+    fun save(infos: List<TrustedPc>) {
         val encrypted = SavedPairing.sealAll(infos, key(true))
         val output = file.startWrite()
         try { output.write(encrypted); file.finishWrite(output) }
