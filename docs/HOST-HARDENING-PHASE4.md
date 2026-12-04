@@ -4,7 +4,7 @@ Receiver 0.3.39 and Host 0.3.31 derive from Phase 3 commit `d0d4852067b36847a457
 
 ## Physical comparison
 
-Extract the ZIP to a separate directory. Open **tools\Run-DriveBench-Application-Trace.cmd**. Choose **B** for dedicated UDP feedback or **A** for the asynchronous comparison. Both choices use dedicated reader and writer IPC and the default .NET tiering configuration in both processes. The launcher shows the selected settings and includes them and the source revision in the Desktop folder name. The ordinary DriveBench executable remains available.
+Extract the ZIP to a separate directory. Open **tools\Run-DriveBench-Application-Trace.cmd**. Choose **B** for the physical-test candidate with dedicated UDP feedback and Receiver tiering disabled. **A** is the comparison with asynchronous feedback and default tiering in both processes. Both choices use dedicated reader and writer IPC, the usual Host tiering settings, and the Phase 3 optimization. The launcher shows the selected settings and includes them and the source revision in the Desktop folder name. The ordinary DriveBench executable remains available.
 
 For a physical comparison, use the same USB connection, game, and settings as usual. Drive for at least three active minutes. Finish gameplay before exporting Android timing, close the Windows Receiver to save the compact timing files, and keep the matching Windows folder and Android export. Note the approximate timing of interruptions you felt. To roll back, close Phase 4 and run your separate Phase 3 extraction in Mode B. Keep the existing pairing and Android APK.
 

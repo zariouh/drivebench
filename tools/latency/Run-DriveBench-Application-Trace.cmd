@@ -2,8 +2,9 @@
 setlocal EnableExtensions
 set "DRIVEBENCH_TOOL_DIR=%~dp0"
 echo.
-echo  B   Dedicated feedback on dedicated IPC
-echo  A   Asynchronous feedback comparison on dedicated IPC
+echo  B   Dedicated feedback, Receiver tiering off [physical-test candidate]
+echo  A   Asynchronous feedback, default tiering [comparison]
+echo  Both profiles use dedicated IPC and default Host tiering.
 echo.
 echo Keep the same Android 0.3.60-minimal app.
 choice /c BA /n /m "Select feedback mode (B/A): "
@@ -15,15 +16,18 @@ set "DRIVEBENCH_HOST_TIERING=default"
 set "DOTNET_TieredCompilation="
 set "COMPlus_TieredCompilation="
 set "DRIVEBENCH_RECEIVER_TIERING=default"
-if /i "%~1"=="TH" set "DRIVEBENCH_HOST_TIERING=off"
-if /i "%~1"=="TR" goto receiver_off
-if /i "%~1"=="TB" (
+set "DRIVEBENCH_TIERING_PROFILE=%~1"
+if "%DRIVEBENCH_TIERING_PROFILE%"=="" (
+    if "%DRIVEBENCH_CHOICE%"=="1" (set "DRIVEBENCH_TIERING_PROFILE=TR") else (set "DRIVEBENCH_TIERING_PROFILE=T0")
+)
+if /i "%DRIVEBENCH_TIERING_PROFILE%"=="TH" set "DRIVEBENCH_HOST_TIERING=off"
+if /i "%DRIVEBENCH_TIERING_PROFILE%"=="TR" goto receiver_off
+if /i "%DRIVEBENCH_TIERING_PROFILE%"=="TB" (
     set "DRIVEBENCH_HOST_TIERING=off"
     goto receiver_off
 )
-if "%~1"=="" goto start
-if /i "%~1"=="T0" goto start
-if /i "%~1"=="TH" goto start
+if /i "%DRIVEBENCH_TIERING_PROFILE%"=="T0" goto start
+if /i "%DRIVEBENCH_TIERING_PROFILE%"=="TH" goto start
 goto failed
 
 :receiver_off
