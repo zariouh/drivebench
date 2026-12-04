@@ -78,8 +78,11 @@ internal static class ReconnectLifecycleChecks
             long previous = host.LocalCompletion;
             await Task.Delay(1000);
             Check(host.Bridge.CanArm && host.LocalCompletion > previous, "healthy idle output failed");
+            var interrupted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            host.Bridge.Interrupted += _ => interrupted.TrySetResult();
             host.SendStatus = false;
-            await host.Wait(() => !host.Bridge.Ready, "unobservable status");
+            await interrupted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(!host.Bridge.Ready, "unobservable status left the owner available");
             long failed = host.LocalCompletion;
             await host.Wait(() => host.LocalCompletion > failed, "host keeps making progress with status gated");
             Check(host.Bridge.WatchdogTiming?.Contains("last-status-received-age-ms=") == true,
@@ -87,8 +90,11 @@ internal static class ReconnectLifecycleChecks
         }
         await using (var host = await LoopbackOutputHost.Connect("DriveBench-stall"))
         {
+            var interrupted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            host.Bridge.Interrupted += _ => interrupted.TrySetResult();
             host.CompleteOutput = false;
-            await host.Wait(() => !host.Bridge.Ready, "stalled output with repeated status");
+            await interrupted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(!host.Bridge.Ready, "stalled output with repeated status left the owner available");
             Check(host.Bridge.WatchdogTiming?.Contains("host-completion-age-ms=") == true,
                 "duplicate completion cannot keep an actually stalled host alive");
         }

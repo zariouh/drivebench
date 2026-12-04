@@ -111,7 +111,18 @@ jobs:
           }
           if ($failed) { exit 1 }
       - name: Verify Host retirement and reconnect
-        run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --reconnect-lifecycle
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "drivebench-reconnect-lifecycle.log"
+          dotnet run --project tests/DriveBench.NetworkTests -c Release -- --reconnect-lifecycle 2>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $failure = ((Get-Content $log | Select-String 'Unhandled exception|error [A-Z]+[0-9]+:|^\s+at ' | Select-Object -First 9).Line -join ' ')
+            $lastCheck = (Get-Content $log | Select-String '^PASS ' | Select-Object -Last 1).Line
+            Write-Output "::error::Receiver reconnect exited with code $code. $failure"
+            if ($lastCheck) { Write-Output "::notice::Reconnect last completed check. $lastCheck" }
+            exit $code
+          }
       - name: TCP TLS UDP and separate-host checks
         shell: pwsh
         run: |
