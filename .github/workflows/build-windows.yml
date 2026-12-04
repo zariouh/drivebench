@@ -85,11 +85,15 @@ jobs:
             Write-Output "Testing IPC mode $mode"
             dotnet run --project tests/DriveBench.NetworkTests -c Release -- --ipc-phase2 $mode 2>&1 | Tee-Object -FilePath $log
             $code = $LASTEXITCODE
-            Get-Content $log | Where-Object { $_ -match '^(IPC |PASS |Unhandled exception|.*error [A-Z]+[0-9]+:)' } | ForEach-Object {
-              if ($code -ne 0 -and $_ -match 'exception|error') { Write-Output "::error::$_" }
-              else { Write-Output "::notice::$_" }
+            $summary = (Get-Content $log | Where-Object {
+              $_ -match '^(IPC |PASS |Unhandled exception|.*error [A-Z]+[0-9]+:)'
+            }) -join "`n"
+            $summary = $summary.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            if ($code -ne 0) {
+              Write-Output "::error title=IPC ${mode}::$summary"
+              exit $code
             }
-            if ($code -ne 0) { exit $code }
+            Write-Output "::notice title=IPC ${mode}::$summary"
           }
       - name: Core checks
         run: dotnet run --project tests/DriveBench.Tests -c Release
