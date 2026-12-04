@@ -15,6 +15,32 @@ METRICS = {
 }
 
 
+WORKERS = (
+    "ReceiveWorker.Read", "ReceiveWorker.Process", "<Pump>", "<FeedbackLoop>", "<WatchLoop>",
+    "<Supervise>", "ProcessDatagram", "InputPacket.Authentic", "Wire.Authentic", "Admission.Admit",
+    "FeedbackCadence.Offer", "NativeFeedbackSend.Send", "HostFrameReader.ReadDedicated",
+    "HostFrameReader.Process", "OutputLoop.Run", "OutputLoop.Accept", "OutputLoop.Select",
+    "NativePipeIo.Transfer", "VigemBackend.Submit", "VigemBackend.Observe",
+    "HostStatusMailbox.Publish", "HostWorkerCheckpoint.Mark", "CompactLatencyTrace.Add",
+)
+
+
+def recorded_intervals(data, role):
+    """Only join intervals measured where this worker would do the work."""
+    points = {
+        "udp-ingress": ("Receiver", lambda r: (int(r[5])-int(r[10]), int(r[5]))),
+        "udp-admission": ("Receiver", lambda r: (int(r[5]), int(r[9]))),
+        "ipc-writer": ("Bridge", lambda r: (int(r[8]), int(r[7]))),
+        "ipc-reader": ("HostRead", lambda r: (int(r[6]), int(r[7]) or int(r[5]))),
+        "controller-output": ("HostGapPostWake", lambda r: (int(r[6]), int(r[10]))),
+        "udp-feedback": ("FeedbackProcessing", lambda r: (int(r[5]), int(r[8]))),
+    }
+    if role not in points:
+        return []
+    stage, bounds = points[role]
+    return [(*bounds(r), stage, r[3]) for r in data if r[:2] == ["outlier", stage]]
+
+
 def rows(filename):
     with filename.open(encoding="utf-8-sig", newline="") as stream:
         return list(csv.reader(stream))
@@ -71,6 +97,7 @@ def summary(path):
         with event_file.open(newline="", encoding="utf-8-sig") as stream:
             events = list(csv.DictReader(stream))
         stats = Counter()
+        method_tiers = {}
         started = {}
         spans = []
         gc_start = None
@@ -95,11 +122,16 @@ def summary(path):
             elif kind == "jit-load":
                 role = workers.get(thread, "unclassified")
                 stats[f"{tier}/{role}"] += 1
+                for name in WORKERS:
+                    if name in method:
+                        method_tiers.setdefault(name, Counter())[tier] += 1
                 begin = started.pop(key, None)
                 if begin is not None and method.startswith("DriveBench."):
                     spans.append((at-begin, begin, at, role, tier, method, thread))
         result.append(process + " " + (path / process / "runtime-coverage.txt").read_text().strip() + " " +
                       " ".join(f"{key}={value}" for key, value in sorted(stats.items())))
+        for method, tiers in sorted(method_tiers.items()):
+            result.append(f"method {process} {method} " + ",".join(f"{tier}={count}" for tier, count in sorted(tiers.items())))
         active = [s for s in spans if s[3] != "unclassified" and start <= s[1] <= stop]
         selected = sorted(set([s for s in spans if "OSR" in s[4]] + sorted(active, reverse=True)[:5]), reverse=True)
         for duration, begin, end, role, tier, method, thread in selected[:16]:

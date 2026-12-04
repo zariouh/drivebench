@@ -1,0 +1,64 @@
+name: Host Phase 4 paired Windows and CPU-pressure checks
+on:
+  push:
+    branches: [improvement/host-hardening-phase4]
+    paths: [.github/workflows/host-phase4-followup.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pair:
+    if: github.ref == 'refs/heads/improvement/host-hardening-phase4'
+    runs-on: windows-2022
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        pair:
+          - {name: ordinary, order: 'async,dedicated', seconds: 185, pressure: none, trace: true}
+          - {name: cpu-pressure, order: 'dedicated,async', seconds: 90, pressure: cpu, trace: false}
+    env:
+      DriveBenchMinimalDiagnostics: 'true'
+      DriveBenchOptimizeHostLoop: 'true'
+      TRIAL_ORDER: ${{ matrix.pair.order }}
+      TRIAL_SECONDS: ${{ matrix.pair.seconds }}
+      TRIAL_TRACE: ${{ matrix.pair.trace }}
+      DRIVEBENCH_BENCHMARK_PRESSURE: ${{ matrix.pair.pressure }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Build the production Host and test workload
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP phase4
+          dotnet publish src/DriveBench.Host -c Release -r win-x64 --self-contained true -o "$dir/host"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build tests/DriveBench.NetworkTests -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:TRIAL_TRACE -eq 'true') {
+            dotnet build tools/latency/HostRuntimeEvents.cs -c Release -o "$dir/collector"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Compare both feedback modes on one runner
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP phase4
+          $collector = if ($env:TRIAL_TRACE -eq 'true') { "$dir/collector/HostRuntimeEvents.dll" } else { '-' }
+          foreach ($mode in $env:TRIAL_ORDER.Split(',')) {
+            dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll --phase4-trial "$dir/host/DriveBench.Host.exe" "$dir/results/$mode" $env:TRIAL_SECONDS T0 $mode $collector 0
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $report = (python tools/latency/phase4_report.py "$dir/results/$mode") -join [Environment]::NewLine
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $report | Set-Content -Encoding utf8 "$dir/results/$mode/report.txt"
+            $properties = $report.Replace('%', '%25').Replace([string][char]13, '%0D').Replace([string][char]10, '%0A')
+            Write-Output "::notice title=${mode}::$properties"
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: phase4-pair-${{ matrix.pair.name }}
+          path: ${{ runner.temp }}/phase4/results

@@ -111,7 +111,7 @@ jobs:
           dotnet run --project tests/DriveBench.NetworkTests -c Release -- --phase4-feedback-contention
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:DRIVEBENCH_FEEDBACK_MODE = 'dedicated'
-          foreach ($suite in 'neutral-feedback', 'usb', 'receiver-lifecycle', 'reconnect-lifecycle') {
+          foreach ($suite in 'neutral-feedback', 'neutral-feedback-ipv6', 'usb', 'receiver-lifecycle', 'reconnect-lifecycle') {
             dotnet run --project tests/DriveBench.NetworkTests -c Release -- "--$suite"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

@@ -44,6 +44,12 @@ internal static class Phase4Workload
                 await WaitFile(Path.Combine(directory, "receiver", "runtime-ready"), receiverEvents!, deadline.Token);
                 await WaitFile(Path.Combine(directory, "host", "runtime-ready"), hostEvents!, deadline.Token);
             }
+            await WaitFile(Path.Combine(directory, "idle-start"), child, deadline.Token);
+            var receiverIdleBegin = Meter(child);
+            var hostIdleBegin = Meter(output);
+            await WaitFile(Path.Combine(directory, "idle-stop"), child, deadline.Token);
+            var receiverIdleEnd = Meter(child);
+            var hostIdleEnd = Meter(output);
             await WaitFile(Path.Combine(directory, "measured-start"), child, deadline.Token);
             var receiverBegin = Meter(child);
             var hostBegin = Meter(output);
@@ -61,7 +67,7 @@ internal static class Phase4Workload
             if (child.ExitCode != 0 || !output.HasExited) throw new Exception("Receiver or Host failed clean retirement");
             double windowMs = (receiverEnd.AtUs - receiverBegin.AtUs) / 1000d;
             File.WriteAllText(Path.Combine(directory, "process-metrics.txt"), string.Create(CultureInfo.InvariantCulture,
-                $"profile={profile} feedback={mode} collector={trace} measurement_ms={windowMs:F1} launch_us={launchedAt} retirement_ms={(MonoClock.Us-retireAt)/1000d:F1} receiver_cpu_ms={receiverEnd.CpuMs-receiverBegin.CpuMs:F1} receiver_rss_bytes={receiverEnd.Rss} host_cpu_ms={hostEnd.CpuMs-hostBegin.CpuMs:F1} host_rss_bytes={hostEnd.Rss}"));
+                $"profile={profile} feedback={mode} collector={trace} measurement_ms={windowMs:F1} launch_us={launchedAt} retirement_ms={(MonoClock.Us-retireAt)/1000d:F1} receiver_cpu_ms={receiverEnd.CpuMs-receiverBegin.CpuMs:F1} receiver_rss_bytes={receiverEnd.Rss} host_cpu_ms={hostEnd.CpuMs-hostBegin.CpuMs:F1} host_rss_bytes={hostEnd.Rss} idle_ms={(receiverIdleEnd.AtUs-receiverIdleBegin.AtUs)/1000d:F1} receiver_idle_cpu_ms={receiverIdleEnd.CpuMs-receiverIdleBegin.CpuMs:F1} host_idle_cpu_ms={hostIdleEnd.CpuMs-hostIdleBegin.CpuMs:F1}"));
         }
         finally
         {
@@ -109,6 +115,9 @@ internal static class Phase4Workload
         await using var receiver = new RemoteReceiver(bridge);
         receiver.Start(IPAddress.Loopback, 0, 0);
         long started = MonoClock.Us;
+        WriteMarker("idle-start", "");
+        await Task.Delay(TimeSpan.FromSeconds(3), deadline.Token);
+        WriteMarker("idle-stop", "");
         await using var phone = await TestPhone.Connect(receiver,
             receiver.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1], false,
             buttonVersion: 2, automatic: true, dedicatedInput: true);
@@ -121,6 +130,8 @@ internal static class Phase4Workload
         if (warmup > 0) await Task.Delay(TimeSpan.FromSeconds(warmup), deadline.Token);
         receiverProcess.Refresh();
         long warmCpu = receiverProcess.TotalProcessorTime.Ticks - cpuIdleStart;
+        using var pressure = Environment.GetEnvironmentVariable("DRIVEBENCH_BENCHMARK_PRESSURE") == "cpu"
+            ? new CpuPressure() : null;
         var feedback = new ConcurrentQueue<TestPhone.FeedbackObservation>();
         phone.FeedbackObserved = feedback.Enqueue;
         ulong begin = phone.SentInputSequence;
@@ -130,6 +141,8 @@ internal static class Phase4Workload
         WriteMarker("measured-start", startUs.ToString(CultureInfo.InvariantCulture));
         await Task.Delay(TimeSpan.FromSeconds(seconds), deadline.Token);
         long stopUs = MonoClock.Us;
+        pressure?.Stop();
+        int gc0 = GC.CollectionCount(0)-gen0, gc1 = GC.CollectionCount(1)-gen1, gc2 = GC.CollectionCount(2)-gen2;
         ulong end = phone.SentInputSequence;
         var view = receiver.View;
         long allocEnd = GC.GetTotalAllocatedBytes(false);
@@ -147,13 +160,46 @@ internal static class Phase4Workload
                 file.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{sample.ReceiptUs + 123456},{sample.Feedback},{sample.Input},{sample.Flags},{sample.ReceiverProducedUs},{sample.ReceiverEncodedUs}"));
         }
         File.WriteAllText(Path.Combine(directory, "workload.txt"), string.Create(CultureInfo.InvariantCulture,
-            $"start_us={startUs} stop_us={stopUs} offered={end-begin} warmup_s={warmup} prior_active_cpu_ms={warmCpu/10000d:F1} receiver_setup_ms={(started-entered)/1000d:F1} host_ready_ms={(hostReady-launchingHost)/1000d:F1} receiver_post_host_setup_ms={(started-hostReady)/1000d:F1} receive_allocated_bytes={allocEnd-allocStart} receiver_gc={GC.CollectionCount(0)-gen0}/{GC.CollectionCount(1)-gen1}/{GC.CollectionCount(2)-gen2}"));
+            $"start_us={startUs} stop_us={stopUs} offered={end-begin} warmup_s={warmup} prior_active_cpu_ms={warmCpu/10000d:F1} receiver_setup_ms={(started-entered)/1000d:F1} host_ready_ms={(hostReady-launchingHost)/1000d:F1} receiver_post_host_setup_ms={(started-hostReady)/1000d:F1} receive_allocated_bytes={allocEnd-allocStart} receiver_gc={gc0}/{gc1}/{gc2} pressure_threads={pressure?.ThreadCount ?? 0}"));
 
         void WriteMarker(string name, string value)
         {
             string path = Path.Combine(directory, name);
             File.WriteAllText(path + ".tmp", value);
             File.Move(path + ".tmp", path);
+        }
+    }
+
+    // Engineering workload only. Keep the induced pressure separate from the normal trials.
+    private sealed class CpuPressure : IDisposable
+    {
+        private readonly Thread[] _threads;
+        private int _stop;
+        internal int ThreadCount => _threads.Length;
+
+        internal CpuPressure()
+        {
+            _threads = Enumerable.Range(0, Math.Clamp(Environment.ProcessorCount, 2, 8))
+                .Select(_ => new Thread(Work) { IsBackground = true, Name = "Phase 4 CPU test" }).ToArray();
+            foreach (var thread in _threads) thread.Start();
+        }
+
+        private void Work()
+        {
+            ulong value = 1;
+            while (Volatile.Read(ref _stop) == 0)
+            {
+                for (int i = 0; i < 2000; i++) value = value * 6364136223846793005UL + 1;
+            }
+            GC.KeepAlive(value);
+        }
+
+        internal void Stop() => Volatile.Write(ref _stop, 1);
+
+        public void Dispose()
+        {
+            Stop();
+            foreach (var thread in _threads) thread.Join();
         }
     }
 

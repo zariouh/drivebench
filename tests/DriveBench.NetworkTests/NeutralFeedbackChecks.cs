@@ -52,8 +52,9 @@ internal static class NeutralFeedbackChecks
         Console.WriteLine("PASS captured burst pattern, independent neutral/status cadence, newest eligible echo, original timestamp, epoch and duplicate guards");
     }
 
-    internal static async Task Run()
+    internal static async Task Run(IPAddress? target = null)
     {
+        target ??= IPAddress.Loopback;
         Policy();
         var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -66,9 +67,9 @@ internal static class NeutralFeedbackChecks
             blocked.TrySetResult();
             return release.Task.WaitAsync(token);
         });
-        receiver.Start(IPAddress.Loopback, 0, 0);
+        receiver.Start(target, 0, 0);
         await using var phone = await TestPhone.Connect(receiver,
-            receiver.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1], false);
+            receiver.OpenPairing(target)!.Value.Text.Split("token=")[1], false, target: target);
         phone.SendPeriodUs = 16_667;
         phone.FeedbackObserved = observations.Enqueue;
         await phone.Wait(() => phone.Ready && receiver.View.Sync && observations.Count >= 4, "initial paused feedback");

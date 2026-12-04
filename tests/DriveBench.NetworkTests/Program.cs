@@ -167,6 +167,7 @@ if (args is ["--worker-priority-bench", var intervals])
     return;
 }
 if (args is ["--neutral-feedback"]) { await NeutralFeedbackChecks.Run(); return; }
+if (args is ["--neutral-feedback-ipv6"]) { await NeutralFeedbackChecks.Run(IPAddress.IPv6Loopback); return; }
 if (args is ["--neutral-feedback-rate"]) { await NeutralFeedbackChecks.MeasureRate(); return; }
 if (args is ["--status-delivery"]) { await StatusDeliveryChecks.Run(); return; }
 if (args is ["--status-delivery-checkpoint-off"]) { await StatusDeliveryChecks.Run(checkpointEnabled: false); return; }
