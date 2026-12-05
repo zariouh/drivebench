@@ -1,0 +1,82 @@
+name: Phase 5 windowed stability and end-to-end Windows measurements
+on:
+  push:
+    branches: [improvement/phase5-stability-responsiveness]
+    paths: [.github/workflows/phase5-instrumented-soak.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  soak:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        trial:
+          - {name: candidate-b-30-windowed, seconds: 1800, activity: active, windows: true, detail: false, runtime: false}
+          - {name: candidate-b-30-ordinary, seconds: 1800, activity: active, windows: false, detail: false, runtime: false}
+          - {name: candidate-idle-30, seconds: 1800, activity: idle, windows: true, detail: false, runtime: false}
+          - {name: candidate-connected-paused-30, seconds: 1800, activity: paused, windows: true, detail: false, runtime: false}
+          - {name: candidate-end-to-end, seconds: 90, activity: active, windows: true, detail: true, runtime: false}
+          - {name: candidate-runtime, seconds: 240, activity: active, windows: false, detail: false, runtime: true}
+    env:
+      DriveBenchMinimalDiagnostics: 'true'
+      DriveBenchOptimizeHostLoop: 'true'
+      DriveBenchSoakWindows: ${{ matrix.trial.windows && 'true' || 'false' }}
+      DRIVEBENCH_SOAK_WINDOWS: ${{ matrix.trial.windows && '1' || '0' }}
+      DRIVEBENCH_SOAK_DETAIL: ${{ matrix.trial.detail && '1' || '0' }}
+      SOAK_NAME: ${{ matrix.trial.name }}
+      SOAK_SECONDS: ${{ matrix.trial.seconds }}
+      SOAK_ACTIVITY: ${{ matrix.trial.activity }}
+      SOAK_RUNTIME: ${{ matrix.trial.runtime && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Prepare the production pipeline and engineering peer
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP phase5
+          dotnet publish src/DriveBench.Host -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$dir/host"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish tests/DriveBench.NetworkTests -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$dir/workload"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:SOAK_RUNTIME -eq 'true') {
+            dotnet build tools/latency/HostRuntimeEvents.cs -c Release -o "$dir/collector"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Exercise candidate with dedicated IPC and feedback
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP phase5
+          $folder = "$dir/results"
+          $collector = if ($env:SOAK_RUNTIME -eq 'true') { "$dir/collector/HostRuntimeEvents.dll" } else { '-' }
+          & "$dir/workload/DriveBench.NetworkTests.exe" --phase5-trial "$dir/host/DriveBench.Host.exe" $folder $env:SOAK_SECONDS $env:SOAK_ACTIVITY $collector 2>&1 | Tee-Object -FilePath "$dir/soak.log"
+          if ($LASTEXITCODE -ne 0) {
+            $exit = $LASTEXITCODE
+            $evidence = ((Get-Content "$dir/soak.log" | Select-Object -Last 10) -join ' ').Replace('%','%25')
+            Write-Output "::error title=${env:SOAK_NAME}::$evidence"
+            exit $exit
+          }
+          $report = @(python tools/latency/phase5_report.py $folder)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report | Set-Content "$folder/report.txt"
+          if (Test-Path "$folder/resources.csv") {
+            $report += Get-Content "$folder/resources.csv"
+          }
+          $lines = $report -match '^(profile|start_us|execution_profile|coverage|queue|fresh-gap|completion-gap|accept-to-write|frame-to-read|generation-to-send|post-wake|pending-eligible|host events_lost|receiver events_lost|compile |window|managed,|same_clock_pipeline|synthetic_|host_read_to_|receiver_|selection_|dry_run_|pipe_write_|detail_coverage|[0-9]+,)'
+          for ($offset = 0; $offset -lt $lines.Length; $offset += 18) {
+            $end = [Math]::Min($offset + 17,$lines.Length - 1)
+            $encoded = ($lines[$offset..$end] -join [Environment]::NewLine).Replace('%','%25').Replace([string][char]13,'%0D').Replace([string][char]10,'%0A')
+            Write-Output "::notice title=${env:SOAK_NAME}/${offset}::$encoded"
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ${{ matrix.trial.name }}
+          path: ${{ runner.temp }}/phase5/results
+          retention-days: 21

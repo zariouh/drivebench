@@ -11,18 +11,19 @@ internal static class Phase4Workload
 {
     private const string SuspendVariable = "DOTNET_DefaultDiagnosticPortSuspend";
 
-    internal static async Task Run(string host, string directory, int seconds, string profile, string mode, string collector, int warmup)
+    internal static async Task Run(string host, string directory, int seconds, string profile, string mode, string collector, int warmup, string activity = "active")
     {
         if (profile is not ("T0" or "TH" or "TR" or "TB") || mode is not ("async" or "dedicated"))
             throw new ArgumentException("Unknown execution profile");
+        if (activity is not ("active" or "paused" or "idle")) throw new ArgumentException("Unknown soak activity");
         Directory.CreateDirectory(directory);
         bool trace = collector != "-";
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(seconds + warmup + 90));
         var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
         if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             start.ArgumentList.Add(typeof(Phase4Workload).Assembly.Location);
-        foreach (string arg in new[] { "--phase4-workload", host, directory, seconds.ToString(CultureInfo.InvariantCulture),
-            trace ? "trace" : "off", warmup.ToString(CultureInfo.InvariantCulture) })
+        foreach (string arg in new[] { "--phase5-worker", host, directory, seconds.ToString(CultureInfo.InvariantCulture),
+            trace ? "trace" : "off", warmup.ToString(CultureInfo.InvariantCulture), activity })
             start.ArgumentList.Add(arg);
         start.Environment[WindowsExecutionProfile.HostTieringVariable] = profile is "TH" or "TB" ? "off" : "default";
         start.Environment.Remove("COMPlus_TieredCompilation");
@@ -34,6 +35,11 @@ internal static class Phase4Workload
         if (trace) start.Environment[SuspendVariable] = "1";
 
         long launchedAt = MonoClock.Us;
+        if (Environment.GetEnvironmentVariable("DRIVEBENCH_SOAK_WINDOWS") == "1")
+        {
+            start.Environment["DRIVEBENCH_SOAK_ORIGIN_US"] = launchedAt.ToString(CultureInfo.InvariantCulture);
+            start.Environment["DRIVEBENCH_SOAK_WINDOW_COUNT"] = Math.Min(seconds / 300 + 2, 13).ToString(CultureInfo.InvariantCulture);
+        }
         using var child = Process.Start(start) ?? throw new IOException("Could not start the Receiver workload");
         using var receiverEvents = trace ? StartCollector(collector, child.Id, Path.Combine(directory, "receiver")) : null;
         string hostId = Path.Combine(directory, "host-pid");
@@ -98,7 +104,7 @@ internal static class Phase4Workload
         }
     }
 
-    internal static async Task Drive(string host, string directory, int seconds, bool trace, int warmup)
+    internal static async Task Drive(string host, string directory, int seconds, bool trace, int warmup, string activity = "active")
     {
         long entered = MonoClock.Us;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(seconds + warmup + 70));
@@ -123,12 +129,16 @@ internal static class Phase4Workload
         WriteMarker("idle-start", "");
         await Task.Delay(TimeSpan.FromSeconds(3), deadline.Token);
         WriteMarker("idle-stop", "");
-        await using var phone = await TestPhone.Connect(receiver,
+        await using var phone = activity == "idle" ? null : await TestPhone.Connect(receiver,
             receiver.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1], false,
             buttonVersion: 2, automatic: true, dedicatedInput: true);
-        phone.AutoActivate = true;
-        await phone.Wait(() => receiver.View.Armed && phone.Armed && phone.NeutralFeedback, "automatic driving");
-        phone.Throttle = 23500;
+        if (phone != null)
+        {
+            phone.AutoActivate = activity == "active";
+            await phone.Wait(() => receiver.View.Sync && phone.Ready && phone.NeutralFeedback &&
+                (activity != "active" || (receiver.View.Armed && phone.Armed)), "soak connection and controls");
+            if (activity == "active") phone.Throttle = 23500;
+        }
         using var receiverProcess = Process.GetCurrentProcess();
         long cpuIdleStart = receiverProcess.TotalProcessorTime.Ticks;
         // Steady traffic before measurement optionally separates cold and warmed runs.
@@ -140,25 +150,69 @@ internal static class Phase4Workload
         var feedback = new ConcurrentQueue<TestPhone.FeedbackObservation>();
         // The compact Receiver recorder supplies the long-run feedback distributions.
         // Retaining an hour of individual peer receipts would pollute the resource test.
-        if (seconds < 1800) phone.FeedbackObserved = feedback.Enqueue;
-        ulong begin = phone.SentInputSequence;
+        if (seconds < 1800 && phone != null) phone.FeedbackObserved = feedback.Enqueue;
+        var inputSamples = new List<(ulong Sequence, long Due, long Encode, long Submit, long Returned)>();
+        if (phone != null && Environment.GetEnvironmentVariable("DRIVEBENCH_SOAK_DETAIL") == "1")
+        {
+            inputSamples.Capacity = 8192;
+            phone.InputObserved = (seq, due, encode, submit, returned) =>
+            {
+                if (inputSamples.Count < inputSamples.Capacity) inputSamples.Add((seq, due, encode, submit, returned));
+            };
+        }
+        ulong begin = phone?.SentInputSequence ?? 0;
         long allocStart = GC.GetTotalAllocatedBytes(false);
         int gen0 = GC.CollectionCount(0), gen1 = GC.CollectionCount(1), gen2 = GC.CollectionCount(2);
         long startUs = MonoClock.Us;
         WriteMarker("measured-start", startUs.ToString(CultureInfo.InvariantCulture));
+#if DRIVEBENCH_SOAK_WINDOWS
+        var counters = new List<string>();
+        SampleCounters();
+        long endUs = startUs + seconds * 1_000_000L;
+        for (long nextUs = Math.Min(endUs, startUs + 300_000_000);; nextUs = Math.Min(endUs, nextUs + 300_000_000))
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(0, nextUs - MonoClock.Us) / 1000d), deadline.Token);
+            SampleCounters();
+            if (nextUs == endUs) break;
+        }
+
+        void SampleCounters()
+        {
+            var state = receiver.SoakCounters();
+            counters.Add(FormattableString.Invariant(
+                $"receiver_counters,{MonoClock.Us},{state.Read},{state.Overflow},{state.Invalid},{state.Suspended},{state.Recovered}"));
+        }
+#else
         await Task.Delay(TimeSpan.FromSeconds(seconds), deadline.Token);
+#endif
         long stopUs = MonoClock.Us;
         pressure?.Stop();
         int gc0 = GC.CollectionCount(0)-gen0, gc1 = GC.CollectionCount(1)-gen1, gc2 = GC.CollectionCount(2)-gen2;
-        ulong end = phone.SentInputSequence;
+        ulong end = phone?.SentInputSequence ?? 0;
         var view = receiver.View;
         long allocEnd = GC.GetTotalAllocatedBytes(false);
-        phone.FeedbackObserved = null;
+        if (phone != null) phone.FeedbackObserved = null;
         WriteMarker("measured-stop", stopUs.ToString(CultureInfo.InvariantCulture));
-        bool validTraffic = view.Armed && view.AppliedSequence > begin && end - begin >= (ulong)(seconds * 45);
+        bool validTraffic = activity switch
+        {
+            "active" => view.Armed && view.AppliedSequence > begin && end - begin >= (ulong)(seconds * 45),
+            "paused" => view.Connected && !view.Armed && bridge.Status.Report.IsNeutral && end - begin >= (ulong)(seconds * 45),
+            _ => !view.Connected && bridge.Ready && bridge.Status.Report.IsNeutral
+        };
         while (!File.Exists(Path.Combine(directory, "retire"))) await Task.Delay(10, deadline.Token);
         await receiver.CloseFromPcAsync();
         receiver.SaveCompactTiming();
+#if DRIVEBENCH_SOAK_WINDOWS
+        File.WriteAllLines(Path.Combine(directory, "receiver-counters.csv"), counters);
+#endif
+        if (phone != null) await phone.Close();
+        if (inputSamples.Count > 0)
+        {
+            using var sampleFile = File.CreateText(Path.Combine(directory, "peer-input.csv"));
+            sampleFile.WriteLine("sequence,due_us,encode_us,submit_us,return_us");
+            foreach (var row in inputSamples)
+                sampleFile.WriteLine(FormattableString.Invariant($"{row.Sequence},{row.Due},{row.Encode},{row.Submit},{row.Returned}"));
+        }
         using (var file = File.CreateText(Path.Combine(directory, "peer-feedback.csv")))
         {
             file.WriteLine("receipt_us,feedback,input,flags,generated_us,encoded_us");
@@ -166,7 +220,7 @@ internal static class Phase4Workload
                 file.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{sample.ReceiptUs + 123456},{sample.Feedback},{sample.Input},{sample.Flags},{sample.ReceiverProducedUs},{sample.ReceiverEncodedUs}"));
         }
         File.WriteAllText(Path.Combine(directory, "workload.txt"), string.Create(CultureInfo.InvariantCulture,
-            $"start_us={startUs} stop_us={stopUs} offered={end-begin} warmup_s={warmup} prior_active_cpu_ms={warmCpu/10000d:F1} receiver_setup_ms={(started-entered)/1000d:F1} host_ready_ms={(hostReady-launchingHost)/1000d:F1} receiver_post_host_setup_ms={(started-hostReady)/1000d:F1} receive_allocated_bytes={allocEnd-allocStart} receiver_gc={gc0}/{gc1}/{gc2} pressure_threads={pressure?.ThreadCount ?? 0} armed_at_end={view.Armed} last_applied={view.AppliedSequence} valid_traffic={validTraffic}"));
+            $"start_us={startUs} stop_us={stopUs} offered={end-begin} warmup_s={warmup} prior_active_cpu_ms={warmCpu/10000d:F1} receiver_setup_ms={(started-entered)/1000d:F1} host_ready_ms={(hostReady-launchingHost)/1000d:F1} receiver_post_host_setup_ms={(started-hostReady)/1000d:F1} receive_allocated_bytes={allocEnd-allocStart} receiver_gc={gc0}/{gc1}/{gc2} pressure_threads={pressure?.ThreadCount ?? 0} activity={activity} armed_at_end={view.Armed} last_applied={view.AppliedSequence} valid_traffic={validTraffic}"));
         if (!validTraffic && pressure == null)
             throw new Exception($"Unexpected traffic coverage: armed={view.Armed} applied={view.AppliedSequence} offered={end-begin}");
 

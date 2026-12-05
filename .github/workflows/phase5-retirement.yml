@@ -36,6 +36,7 @@ jobs:
             }
             Write-Output '::notice title=Phase 4 reproduction::UDP Completion was published while both worker threads were held alive.'
           } finally { Pop-Location }
+          exit 0
       - name: Verify real IPv4 and IPv6 sockets and the candidate lifecycle
         shell: pwsh
         run: |

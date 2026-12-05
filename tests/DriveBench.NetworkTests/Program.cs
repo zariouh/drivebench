@@ -25,6 +25,16 @@ if (args is ["--phase4-feedback-contention-child"])
     return;
 }
 
+if (args is ["--phase5-trial", var soakHost, var soakDir, var soakSeconds, var soakMode, var soakTrace])
+{
+    await Phase4Workload.Run(soakHost, soakDir, int.Parse(soakSeconds), "TR", "dedicated", soakTrace, 0, soakMode);
+    return;
+}
+if (args is ["--phase5-worker", var childHost, var childDir, var childSeconds, var childTrace, var childWarm, var childMode])
+{
+    await Phase4Workload.Drive(childHost, childDir, int.Parse(childSeconds), childTrace == "trace", int.Parse(childWarm), childMode);
+    return;
+}
 if (args is ["--phase4-trial", var trialHost, var trialDir, var trialSeconds, var trialProfile, var trialMode, var trialEvents, var trialPrior])
 {
     await Phase4Workload.Run(trialHost, trialDir, int.Parse(trialSeconds), trialProfile, trialMode, trialEvents, int.Parse(trialPrior));
@@ -881,6 +891,7 @@ sealed class TestPhone : IAsyncDisposable
     public readonly record struct FeedbackObservation(ulong Session, uint Epoch, ulong Input, ulong Feedback,
         long OriginalUs, long ReceiptUs, ushort Flags, long ReceiverProducedUs, long ReceiverEncodedUs);
     public Action<FeedbackObservation>? FeedbackObserved;
+    public Action<ulong,long,long,long,long>? InputObserved;
     public volatile bool NeutralFeedback;
     public volatile bool AutoActivate;
     public volatile bool SendInput = true;
@@ -1031,7 +1042,16 @@ sealed class TestPhone : IAsyncDisposable
                     continue;
                 }
                 slot = (now - origin) * 60 / Stopwatch.Frequency + 1;
-                if (SendInput) _udp!.Client.Send(CreateInput(++sequence));
+                if (!SendInput) continue;
+                if (InputObserved is { } observe)
+                {
+                    long beforeEncode = MonoClock.Us;
+                    var bytes = CreateInput(++sequence);
+                    long submit = MonoClock.Us;
+                    _udp!.Client.Send(bytes);
+                    observe(sequence, LatencyTrace.ToUs(due), beforeEncode, submit, MonoClock.Us);
+                }
+                else _udp!.Client.Send(CreateInput(++sequence));
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException or ObjectDisposedException) { }

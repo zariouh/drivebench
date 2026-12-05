@@ -51,7 +51,8 @@ def summary(path):
     window = dict(item.split("=") for item in result[1].split())
     start, stop = (int(window[key]) for key in ("start_us", "stop_us"))
     for process in ("receiver", "host"):
-        data = rows(next(path.glob(f"drivebench-latency-{process}-*.csv")))
+        data = rows(next(p for p in path.glob(f"drivebench-latency-{process}-*.csv")
+                         if not p.name.endswith((".windows.csv", ".detail.csv"))))
         workers = {row[2]: row[1] for row in data if row[0] == "worker"}
         coverage = {r[1]: r[2:] for r in data if r[0] == "coverage"}
         limits = next(r[1:] for r in data if r[0] == "histogram_upper_bounds_exclusive_us")

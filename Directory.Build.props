@@ -8,6 +8,7 @@
     <Version>0.1.0</Version>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <DriveBenchMinimalDiagnostics Condition="'$(DriveBenchMinimalDiagnostics)' == ''">true</DriveBenchMinimalDiagnostics>
+    <DefineConstants Condition="'$(DriveBenchSoakWindows)' == 'true'">$(DefineConstants);DRIVEBENCH_SOAK_WINDOWS</DefineConstants>
     <DefineConstants Condition="'$(DriveBenchMinimalDiagnostics)' == 'true'">$(DefineConstants);DRIVEBENCH_MINIMAL_DIAGNOSTICS</DefineConstants>
     <DriveBenchFlightRecorder Condition="'$(DriveBenchFlightRecorder)' == '' and '$(DriveBenchMinimalDiagnostics)' == 'true'">false</DriveBenchFlightRecorder>
     <DriveBenchFlightRecorder Condition="'$(DriveBenchFlightRecorder)' == ''">true</DriveBenchFlightRecorder>

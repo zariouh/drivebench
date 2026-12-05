@@ -114,6 +114,17 @@ public sealed class RemoteReceiver : IAsyncDisposable
         Latency.SaveCompact(TransportReport);
     }
 
+#if DRIVEBENCH_SOAK_WINDOWS
+    // Sampled by the engineering workload at interval boundaries only.
+    internal (long Read, long Overflow, long Invalid, long Suspended, long Recovered) SoakCounters()
+    {
+        lock (_gate)
+            return (_ingress?.Received ?? 0, _ingress?.Overflow ?? 0, _ingress?.Invalid ?? 0,
+                _retiredSuspensions + (_active?.Input.SuspensionCount ?? 0),
+                _retiredRecoveries + (_active?.Input.RecoveryCount ?? 0));
+    }
+#endif
+
     public string ReceiveTimingReport
     {
         get { lock (_gate) return $"DriveBench Receiver{Version} receive timing — worker checkpoint, 150 ms watchdog\nLocal processing measurements, not radio-only. Times in microseconds. Maxima cover this receiver lifetime.\n" +

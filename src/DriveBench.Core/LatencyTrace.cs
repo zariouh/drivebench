@@ -26,6 +26,9 @@ public sealed class LatencyTrace
 
     private struct Slot { public Sample Sample; public int Committed; }
     private readonly CompactLatencyTrace? _compact;
+#if DRIVEBENCH_SOAK_WINDOWS
+    private readonly SoakWindowTrace? _soak;
+#endif
     private readonly long _startedUs = NowUs;
     private readonly Slot[]? _slots;
     private readonly string? _path;
@@ -84,6 +87,9 @@ public sealed class LatencyTrace
         if (minimal)
         {
             _compact = new CompactLatencyTrace();
+#if DRIVEBENCH_SOAK_WINDOWS
+            _soak = SoakWindowTrace.Open();
+#endif
             AppDomain.CurrentDomain.ProcessExit += (_, _) => SaveCompact();
             return;
         }
@@ -96,7 +102,14 @@ public sealed class LatencyTrace
 
     public void Add(Sample sample)
     {
-        if (_compact is { } compact) { compact.Add(sample); return; }
+        if (_compact is { } compact)
+        {
+            compact.Add(sample);
+#if DRIVEBENCH_SOAK_WINDOWS
+            _soak?.Record(sample);
+#endif
+            return;
+        }
         if (_slots is not { } slots || Volatile.Read(ref _reserved) >= Capacity) return;
         int index = Interlocked.Increment(ref _reserved) - 1;
         if (index >= Capacity) return;
@@ -122,6 +135,9 @@ public sealed class LatencyTrace
             writer.WriteLine($"process,{Environment.ProcessId},{Stopwatch.Frequency},{_startedUs},{NowUs}");
             if (transport != null) writer.WriteLine($"transport,{transport.Replace('\r', ' ').Replace('\n', ' ')}");
             _compact.Write(writer);
+#if DRIVEBENCH_SOAK_WINDOWS
+            _soak?.Export(_path);
+#endif
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { Debug.WriteLine("DriveBench compact timing export failed: " + ex.Message); }
