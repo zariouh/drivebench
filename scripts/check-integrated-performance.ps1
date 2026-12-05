@@ -91,7 +91,7 @@ function Run-Trial([string] $Name, [bool] $Baseline, [int] $Seconds, [bool] $Pre
     $report = @(python tools/latency/phase4_report.py $out)
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $report | Set-Content "$out/report.txt"
-    $summary = ($report -match '^(profile|start_us|queue:|fresh-gap:|completion-gap:|accept-to-write:|pipe-write:|frame-to-read:|generation-to-worker:|generation-to-send:|send-deadline-late:|post-wake:|backend:|verification:)') -join [Environment]::NewLine
+    $summary = ($report -match '^(profile|start_us|execution_profile|coverage|queue:|fresh-gap:|completion-gap:|accept-to-write:|pipe-write:|frame-to-read:|generation-to-worker:|generation-to-send:|send-deadline-late:|post-wake:|backend-submit:|verification:)') -join [Environment]::NewLine
     $summary = $summary.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
     Write-Output "::notice title=Windows ${Name}::$summary"
 }
