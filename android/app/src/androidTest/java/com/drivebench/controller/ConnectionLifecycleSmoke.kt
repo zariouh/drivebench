@@ -100,12 +100,15 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         val session = link.diagnosticSession
         val hadFrameworkLock = link.connectionReport().lineSequence().lastOrNull { "held=" in it }?.endsWith("held=true") == true
         if (args.getString("network_fixture") == "emulator") {
-            var pressed = false
-            runOnMainSync {
-                val label = targetContext.getString(R.string.cockpit_game_button)
-                pressed = findAction(cockpit.window.decorView, label)?.let { it.isEnabled && it.performClick() } == true
+            check(link.supportsGameButton) { "The Receiver did not negotiate Start/Menu" }
+            await("Start/Menu readiness in the cockpit") {
+                var pressed = false
+                runOnMainSync {
+                    val label = targetContext.getString(R.string.cockpit_game_button)
+                    pressed = findAction(cockpit.window.decorView, label)?.let { it.isEnabled && it.performClick() } == true
+                }
+                pressed
             }
-            check(pressed) { "Start/Menu action is unavailable after activation" }
             // Leave the session interactive for the negotiated pulse. The peer verifies its count.
             SystemClock.sleep(150)
         }
