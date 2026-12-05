@@ -1,9 +1,12 @@
 name: Phase 5 unchanged Windows reference soaks
 on:
-  push:
-    branches: [improvement/phase5-stability-responsiveness]
-    paths: [.github/workflows/phase5-reference-soak.yml]
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Reference test group
+        type: choice
+        options: [soak, warmed]
+        default: soak
 permissions:
   contents: read
 jobs:
@@ -13,20 +16,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        trial:
-          - {name: phase4-b-60, seconds: 3600, profile: TR, feedback: dedicated}
-          - {name: phase4-b-30, seconds: 1800, profile: TR, feedback: dedicated}
-          - {name: phase4-a-30, seconds: 1800, profile: T0, feedback: async}
+        trial: >-
+          ${{ fromJSON(inputs.scope == 'warmed'
+          && '[{"name":"warmed-a-first","seconds":900,"order":"T0-async,TR-dedicated","warm":30},
+               {"name":"warmed-b-first","seconds":900,"order":"TR-dedicated,T0-async","warm":30}]'
+          || '[{"name":"phase4-b-60","seconds":3600,"order":"TR-dedicated","warm":0},
+               {"name":"phase4-b-30","seconds":1800,"order":"TR-dedicated","warm":0},
+               {"name":"phase4-a-30","seconds":1800,"order":"T0-async","warm":0}]') }}
     env:
       DriveBenchMinimalDiagnostics: 'true'
       DriveBenchOptimizeHostLoop: 'true'
       SOAK_NAME: ${{ matrix.trial.name }}
       SOAK_SECONDS: ${{ matrix.trial.seconds }}
-      SOAK_PROFILE: ${{ matrix.trial.profile }}
-      SOAK_FEEDBACK: ${{ matrix.trial.feedback }}
+      SOAK_ORDER: ${{ matrix.trial.order }}
+      SOAK_WARM: ${{ matrix.trial.warm }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
+          # The first soak commit adds the fixture with an unchanged src/ tree.
+          ref: e2e9f07937504a01b70a658aee7565f30ccc68b9
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
@@ -53,22 +61,25 @@ jobs:
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP phase5
-          $folder = "$dir/results"
-          & "$dir/workload/DriveBench.NetworkTests.exe" --phase4-trial "$dir/baseline/app/DriveBench.Host.exe" $folder $env:SOAK_SECONDS $env:SOAK_PROFILE $env:SOAK_FEEDBACK '-' 0 2>&1 | Tee-Object -FilePath "$dir/soak.log"
-          if ($LASTEXITCODE -ne 0) {
-            $exit = $LASTEXITCODE
-            $evidence = ((Get-Content "$dir/soak.log" | Select-Object -Last 10) -join ' ').Replace('%','%25')
-            Write-Output "::error title=${env:SOAK_NAME}::$evidence"
-            exit $exit
+          foreach ($variant in $env:SOAK_ORDER.Split(',')) {
+            $profile, $feedback = $variant.Split('-')
+            $folder = "$dir/results/$variant"
+            & "$dir/workload/DriveBench.NetworkTests.exe" --phase4-trial "$dir/baseline/app/DriveBench.Host.exe" $folder $env:SOAK_SECONDS $profile $feedback '-' $env:SOAK_WARM 2>&1 | Tee-Object -FilePath "$dir/soak.log"
+            if ($LASTEXITCODE -ne 0) {
+              $exit = $LASTEXITCODE
+              $evidence = ((Get-Content "$dir/soak.log" | Select-Object -Last 10) -join ' ').Replace('%','%25')
+              Write-Output "::error title=${env:SOAK_NAME}/$variant::$evidence"
+              exit $exit
+            }
+            $report = @(python tools/latency/phase4_report.py $folder)
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $report | Set-Content "$folder/report.txt"
+            $core = ($report -match '^(profile|start_us|execution_profile|coverage|queue:|fresh-gap:|completion-gap:|accept-to-write:|frame-to-read:|generation-to-send:|post-wake:|pending-eligible:)') -join [Environment]::NewLine
+            $encoded = $core.Replace('%','%25').Replace([string][char]13,'%0D').Replace([string][char]10,'%0A')
+            Write-Output "::notice title=${env:SOAK_NAME}/$variant::$encoded"
+            $resources = ((Get-Content "$folder/resources.csv") -join [Environment]::NewLine).Replace('%','%25').Replace([string][char]13,'%0D').Replace([string][char]10,'%0A')
+            Write-Output "::notice title=Process resources/$variant::$resources"
           }
-          $report = @(python tools/latency/phase4_report.py $folder)
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $report | Set-Content "$folder/report.txt"
-          $core = ($report -match '^(profile|start_us|execution_profile|coverage|queue:|fresh-gap:|completion-gap:|accept-to-write:|frame-to-read:|generation-to-send:|post-wake:|pending-eligible:)') -join [Environment]::NewLine
-          $encoded = $core.Replace('%','%25').Replace([string][char]13,'%0D').Replace([string][char]10,'%0A')
-          Write-Output "::notice title=${env:SOAK_NAME}::$encoded"
-          $resources = ((Get-Content "$folder/resources.csv") -join [Environment]::NewLine).Replace('%','%25').Replace([string][char]13,'%0D').Replace([string][char]10,'%0A')
-          Write-Output "::notice title=Process resources::$resources"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

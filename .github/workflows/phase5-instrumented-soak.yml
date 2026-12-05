@@ -5,12 +5,19 @@ on:
       scope:
         description: Windows test group
         type: choice
-        options: [standard, hour]
+        options: [standard, hour, report]
         default: standard
+      source_run:
+        description: Run ID for report export
+        type: string
+      source_trial:
+        description: Artifact name for report export
+        type: string
 permissions:
   contents: read
 jobs:
   soak:
+    if: inputs.scope != 'report'
     runs-on: windows-2022
     timeout-minutes: 78
     strategy:
@@ -73,7 +80,7 @@ jobs:
           if (Test-Path "$folder/resources.csv") {
             $report += Get-Content "$folder/resources.csv"
           }
-          $lines = $report -match '^(profile|start_us|execution_profile|coverage|queue|fresh-gap|completion-gap|accept-to-write|frame-to-read|generation-to-send|post-wake|pending-eligible|host events_lost|receiver events_lost|compile |window|managed,|same_clock_pipeline|synthetic_|host_read_to_|receiver_|selection_|dry_run_|pipe_write_|detail_coverage|[0-9]+,)'
+          $lines = $report -match '^(profile|start_us|execution_profile|coverage|queue|fresh-gap|completion-gap|accept-to-write|frame-to-read|generation-to-send|post-wake|pending-eligible|host events_lost|receiver events_lost|compile |window|managed,|same_clock_pipeline|synthetic_|host_read_to_|receiver_|selection_|dry_run_|pipe_write_|acceptance_to_|detail_coverage|[0-9]+,)'
           for ($offset = 0; $offset -lt $lines.Length; $offset += 18) {
             $end = [Math]::Min($offset + 17,$lines.Length - 1)
             $encoded = ($lines[$offset..$end] -join [Environment]::NewLine).Replace('%','%25').Replace([string][char]13,'%0D').Replace([string][char]10,'%0A')
@@ -85,3 +92,31 @@ jobs:
           name: ${{ matrix.trial.name }}
           path: ${{ runner.temp }}/phase5/results
           retention-days: 21
+
+  report:
+    if: inputs.scope == 'report' && github.ref == 'refs/heads/improvement/phase5-stability-responsiveness'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run }}
+          name: ${{ inputs.source_trial }}
+          path: soak-results
+      - name: Expose the timing and resource report
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          report = Path("soak-results/report.txt").read_text(encoding="utf-8-sig")
+          timings = report.splitlines()
+          samples = Path("soak-results/resources.csv").read_text(encoding="utf-8-sig").splitlines()
+          fence = chr(96) * 3
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(f"{fence}text\n" + "\n".join(timings + samples) + f"\n{fence}\n")
+          for start in range(0, len(timings + samples), 15):
+              data = "\n".join((timings + samples)[start:start+15])
+              encoded = data.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::notice title=Report/{start}::{encoded}")
