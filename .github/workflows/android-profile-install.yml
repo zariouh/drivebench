@@ -1,0 +1,69 @@
+name: Android Baseline Profile sideload probe
+
+on:
+  push:
+    branches: [improvement/phase5-android-runtime]
+    paths: [.github/workflows/android-profile-install.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - name: Build a disposable non-debuggable package with a small profile
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/art-profile"
+          trap 'tail -12 "$RUNNER_TEMP/art-profile/build.log" > "$RUNNER_TEMP/profile-failure.txt"' ERR
+          cat > android/app/src/main/baseline-prof.txt <<'PROFILE'
+          HSPLcom/drivebench/controller/UdpPacingKt;->runPacedUdpSender(Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;)V
+          HPLcom/drivebench/controller/PhoneLink;->startDatagrams(Lcom/drivebench/controller/PhoneLink$Session;)V
+          PROFILE
+          (
+            cd android
+            sh ./gradlew --no-daemon --console=plain -PdrivebenchMinimalDiagnostics=true -PdrivebenchWifiLowLatency=true assembleRelease
+          ) | tee "$RUNNER_TEMP/art-profile/build.log"
+          apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          unzip -lv "$apk" | grep -E 'assets/dexopt/baseline\.prof' > "$RUNNER_TEMP/art-profile/assets.txt"
+          key="$RUNNER_TEMP/art-profile-test-key.p12"
+          keytool -genkeypair -storetype PKCS12 -keystore "$key" -storepass android -keypass android \
+            -alias lab -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Disposable Android ART CI'
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          "$apksigner" sign --ks "$key" --ks-pass pass:android --key-pass pass:android --ks-key-alias lab \
+            --out "$RUNNER_TEMP/art-profile-local.apk" "$apk"
+          "$apksigner" verify "$RUNNER_TEMP/art-profile-local.apk"
+      - name: Enable KVM for the disposable Android emulator
+        run: |
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          test -w /dev/kvm
+      - name: Check sideload and profile-guided package compilation
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          cores: 2
+          ram-size: 3072M
+          profile: Nexus 6
+          script: bash tools/latency/android-art/profile-sideload.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-art-profile-evidence
+          path: ${{ runner.temp }}/art-profile
+          if-no-files-found: ignore
+          retention-days: 14
