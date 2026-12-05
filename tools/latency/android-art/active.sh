@@ -101,6 +101,14 @@ if [[ $standalone == true ]]; then
   sed 's/^art_chunk=/INSTRUMENTATION_STATUS: art_chunk=/' "$output/normal-logcat.txt" > "$output/instrumentation.txt"
   adb logcat -d --pid="$normal_pid" -v threadtime | grep -Ei 'classloadercontext|dex2oat|odex|oat file' > "$output/classloader.txt" || true
   adb shell dumpsys meminfo "$normal_pid" > "$output/memory.txt"
+  if [[ $train == true ]]; then
+    adb shell am broadcast -a androidx.profileinstaller.action.SAVE_PROFILE \
+      -n "$package/androidx.profileinstaller.ProfileInstallReceiver" > "$output/runtime-profile.txt" || true
+    sleep 2
+    adb shell pm dump-profiles --dump-classes-and-methods "$package" >> "$output/runtime-profile.txt" || true
+    adb shell "grep -E '^[HSP]*Lcom/drivebench/controller/' '/data/misc/profman/$package-primary.prof.txt' | head -600" \
+      >> "$output/runtime-profile.txt" || true
+  fi
 else
   adb shell "am instrument -w -r -e pairing '$invite' -e seconds '$seconds' -e stages '$stages' -e input '$input' -e train_profile '$train' '$runner'" > "$output/instrumentation.txt"
 fi
@@ -122,7 +130,7 @@ if [[ $component == false ]]; then
   touch "$credentials/finish"
   if ! wait "$peer"; then result=failed; fi
 fi
-python3 - "$output" "$stages" "$component" "$train" "$result" <<'PY'
+python3 - "$output" "$stages" "$component" "$train" "$result" "$standalone" <<'PY'
 from base64 import b64decode
 from pathlib import Path
 import sys
@@ -131,7 +139,7 @@ directory = Path(sys.argv[1])
 required = {"trial.txt"} if sys.argv[3] == "true" else {"compact.csv", "trial.txt"}
 if sys.argv[2] == "on":
     required.add("stages.csv")
-optional = {"runtime-profile.txt"} if sys.argv[4] == "true" else set()
+optional = {"runtime-profile.txt"} if sys.argv[4] == "true" and sys.argv[6] == "false" else set()
 if sys.argv[5] == "passed":
     required |= optional
 seen = set()

@@ -12,7 +12,7 @@ Run `Android ART engineering trials` on `improvement/phase5-android-runtime` and
 | `transport-launch` | The authenticated synthetic snapshot publisher with a normal APK launch, comparing the same non-debuggable compiler controls. |
 | `long`, `gyro`, `transport` | Authenticated UDP, feedback and TCP with the actual Receiver transport exercised against an in-memory test output. `long` uses injected touch through Android. `gyro` uses the emulator sensor and touch throttle. `transport` uses a test-owned snapshot publisher. |
 | `lifecycle` | The existing Android instrumentation for pairing, automatic activation, backgrounding and connection retirement against the same peer. |
-| `profile-training` | A bounded package-owned method-profile dump after the timed authenticated touch or gyro workload. Android's ART shell command must support and allow the dump. |
+| `profile-training` / `profile-transport` | A bounded package-owned method-profile dump after authenticated touch, gyro or synthetic snapshot traffic. Android's ART shell command must support and allow the dump. |
 
 The separate `Android Baseline Profile sideload probe` workflow checks packaging and compiler state for a small known profile. The probe APK's temporary signing key is local to that job. Artifacts contain measurements with bounded runtime activity and no test invitation, signing key or APK.
 
