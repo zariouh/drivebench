@@ -77,6 +77,18 @@ if (root / "compact.csv").is_file():
     for row in compact:
         if row[0] == "coverage":
             print(",".join(row))
+    sender = next((row for row in compact if row[:2] == ["coverage", "sender"]), None)
+    if sender and int(sender[3]) > 0 and int(sender[6]) == 0:
+        first, last = map(int, sender[10:12])
+        width = 300_000_000
+        counts = [0] * (1 + (last - first) // width)
+        for row in compact:
+            if row[:3] != ["outlier", "sender", "1"] or int(row[6]) < 50_000:
+                continue
+            timestamp = int(row[5])
+            if first <= timestamp <= last:
+                counts[(timestamp - first) // width] += 1
+        print(f"sender_ge_50ms_5min_windows={counts} armed_span_us={last-first}")
 
 stages = []
 if (root / "stages.csv").is_file():
