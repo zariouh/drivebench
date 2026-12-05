@@ -42,15 +42,27 @@ adb shell getprop | grep -E 'ro\.(build\.(fingerprint|version\.sdk|type)|product
 adb shell pm list packages --apex-only --show-versioncode | grep -i art >> "$output/runtime.txt" || true
 adb install -g -r android/app/build/outputs/apk/debug/app-debug.apk > "$output/install.txt"
 adb install -g -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >> "$output/install.txt"
-if [[ $mode == speed ]]; then
+if [[ $mode == profile || $mode == speed-profile ]]; then
+  unzip -Z1 android/app/build/outputs/apk/debug/app-debug.apk > "$output/apk-files.txt"
+  grep -Fxq 'assets/dexopt/baseline.prof' "$output/apk-files.txt"
+  grep -Fxq 'assets/dexopt/baseline.profm' "$output/apk-files.txt"
+  adb shell pm art dump "$package" > "$output/profile-fresh-install.txt"
+  cp android/app/src/main/baseline-prof.txt "$output/profile-rules.txt"
+  if [[ $mode == speed-profile ]]; then
+    adb shell am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE \
+      -n "$package/androidx.profileinstaller.ProfileInstallReceiver" > "$output/profile-install-command.txt"
+    adb shell am force-stop "$package"
+  fi
+fi
+if [[ $mode == speed || $mode == speed-profile ]]; then
   start=$SECONDS
-  adb shell cmd package compile -f -m speed "$package" > "$output/compile.txt"
+  adb shell cmd package compile -f -m "$mode" "$package" > "$output/compile.txt"
   grep -qi 'success' "$output/compile.txt"
   printf 'compile_seconds=%s\n' "$((SECONDS-start))" >> "$output/compile.txt"
 fi
 adb shell pm art dump "$package" > "$output/compiler-state.txt"
-if [[ $mode == speed ]] && ! grep -Fq '[status=speed]' "$output/compiler-state.txt"; then
-  echo '::error title=ART compiler filter::The package compile command succeeded without applying speed.'
+if [[ $mode == speed || $mode == speed-profile ]] && ! grep -Fq "[status=$mode]" "$output/compiler-state.txt"; then
+  echo "::error title=ART compiler filter::The package compile command succeeded without applying $mode."
   exit 1
 fi
 adb shell am force-stop "$package"
@@ -174,6 +186,16 @@ if not required <= seen:
     raise ValueError(f"Missing instrumented capture {required-seen}")
 PY
 adb shell pm art dump "$package" > "$output/compiler-state-after.txt"
+if [[ $mode == profile ]]; then
+  adb shell pm dump-profiles --dump-classes-and-methods "$package" > "$output/profile-dump-command.txt" || true
+  adb shell "grep -E '^[HSP]*Lcom/drivebench/controller/' '/data/misc/profman/$package-primary.prof.txt' | head -1200" \
+    > "$output/profile-after-launch.txt" || true
+  printf '::notice title=Phase 6 ordinary-profile install::%s; observed stored application rules=%s\n' \
+    "$(grep 'status=' "$output/compiler-state-after.txt" | tr -d '\r')" "$(wc -l < "$output/profile-after-launch.txt")"
+  adb shell am force-stop "$package"
+  adb shell am start -W -n "$package/com.drivebench.controller.MainActivity" > "$output/profile-subsequent-launch.txt"
+  adb shell pm art dump "$package" > "$output/profile-after-relaunch.txt"
+fi
 if [[ $runtime_trace != off ]]; then
   if [[ $standalone == false ]]; then wait "$trace"; fi
   adb pull "$remote" "$output/trace.pftrace" > /dev/null

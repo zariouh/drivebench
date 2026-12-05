@@ -9,10 +9,14 @@ on:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long, gyro, gyro-offline, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch, trace-overhead, trace-window, phase6-trials, phase6-sched, phase6-training]
+        options: [smoke, long, gyro, gyro-offline, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch, trace-overhead, trace-window, phase6-trials, phase6-sched, phase6-training, phase6-profile]
         default: smoke
+      training_run:
+        description: Run containing the representative Android profile used by phase6-profile
+        type: string
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -35,6 +39,9 @@ jobs:
           || inputs.scope == 'phase6-training'
           && '[{"name":"phase6-trained-touch","mode":"default","seconds":180,"stages":"on","nondebuggable":true,"input":"touch","train":true,"runtime":"wide"},
                {"name":"phase6-trained-gyro","mode":"default","seconds":180,"stages":"on","nondebuggable":true,"input":"gyro","train":true,"runtime":"wide"}]'
+          || inputs.scope == 'phase6-profile'
+          && '[{"name":"phase6-sideload-profile","mode":"profile","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch","runtime":"wide"},
+               {"name":"phase6-applied-profile","mode":"speed-profile","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch","runtime":"wide"}]'
           || inputs.scope == '' && github.ref == 'refs/heads/improvement/phase6-android-execution-hardening'
           && '[{"name":"phase6-lifecycle","mode":"default","seconds":45,"stages":"off","nondebuggable":false,"input":"lifecycle"}]'
           || inputs.scope == 'long'
@@ -95,11 +102,27 @@ jobs:
         with:
           global-json-file: global.json
       - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.scope == 'phase6-profile'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.training_run }}
+          pattern: android-art-*trained*
+          path: phase6-training
       - name: Prepare engineering app, test package and real transport peer
         shell: bash
         run: |
           log="$RUNNER_TEMP/prepare-art.log"
           trap 'failure=$(tail -15 "$log" | tr "\n" " "); printf "::error title=Prepare ART fixture::%s\n" "$failure"' ERR
+          if [[ '${{ inputs.scope }}' == phase6-profile ]]; then
+            mapfile -t profiles < <(find phase6-training -name runtime-profile.txt | sort)
+            test "${#profiles[@]}" -gt 0
+            cat "${profiles[@]}" | grep -E '^[HSP]*Lcom/drivebench/controller/' \
+              | grep -Ev '^([HSP]*)Lcom/drivebench/controller/Art(Lab|Runtime|Transport|Component)' \
+              | sort -u > android/app/src/main/baseline-prof.txt
+            grep -Eq 'Lcom/drivebench/controller/(UdpPacingKt|PhoneLink);->' android/app/src/main/baseline-prof.txt
+            echo "::notice title=Phase 6 source profile::$(wc -l < android/app/src/main/baseline-prof.txt) application rules"
+          fi
           dotnet build tests/DriveBench.NetworkTests -c Release 2>&1 | tee "$log"
           (
             cd android
