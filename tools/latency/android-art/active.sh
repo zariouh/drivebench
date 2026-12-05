@@ -24,6 +24,9 @@ adb shell wm size 1080x1920
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell input keyevent KEYCODE_MENU
+# A fresh emulator otherwise displays Android's first-use immersive tutorial over the cockpit.
+# Leave DriveBench's real focus and input-eligibility checks in effect during the trial.
+adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell svc wifi enable
 adb shell cmd wifi status > "$output/wifi.txt"
 adb shell getprop | grep -E 'ro\.(build\.(fingerprint|version\.sdk|type)|product\.cpu\.abi)' > "$output/runtime.txt"
