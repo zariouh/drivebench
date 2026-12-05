@@ -465,7 +465,11 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         val health=SenderHealth.interruption(snapshot,now,feedbackUs)
         if(view.phase==DrivePhase.DRIVING || view.phase==DrivePhase.RECOVERING) {
             // Lifecycle disable takes precedence over stale UI/feedback classification.
-            if(health!=null && !health.recoverable) {
+            // An engine pause published before the grant belongs to the previous generation.
+            // Let the existing generation check and bounded recovery handle it.
+            val oldEnginePause = snapshot.disabledReason == DisabledReason.ENGINE_PAUSED &&
+                snapshot.armGeneration != view.armGeneration
+            if(health!=null && !health.recoverable && !oldEnginePause) {
                 if (view.phase == DrivePhase.DRIVING && now - grantedSince <= 50_000 &&
                     snapshot.armGeneration != view.armGeneration) return@synchronized null
                 return@synchronized SendPlan(view.epoch, false, false, fail(health.message, now))

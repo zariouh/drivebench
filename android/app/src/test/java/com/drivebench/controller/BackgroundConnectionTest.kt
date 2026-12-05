@@ -127,6 +127,41 @@ class BackgroundConnectionTest {
         assertEquals(DrivePhase.DRIVING, r.state.view.phase)
     }
 
+    @Test fun previousGenerationPausedSnapshotCannotTerminateTheNewGrant() {
+        val r = Rig()
+        r.connect()
+        r.neutralEcho(1_001_000)
+        val previous = r.snapshot(1_002_000)
+        r.input(1_002_000, previous)
+        r.ack(1_003_000, 2, armed = true)
+
+        assertNull(r.state.plan(previous, 1_053_000, r.state.lastFeedbackUs))
+        val afterGrace = r.input(1_053_001, previous)
+        assertEquals(DrivePhase.RECOVERING, r.state.view.phase)
+        assertFalse(afterGrace.armed)
+        assertTrue(afterGrace.suspend)
+        assertNull(afterGrace.disconnect)
+        val stillPrevious = r.input(1_080_000, previous)
+        assertFalse(stillPrevious.armed)
+        assertTrue(stillPrevious.suspend)
+        assertNull(stillPrevious.disconnect)
+        r.ack(1_081_000, 3, recovering = true)
+        assertTrue(r.input(1_082_000, previous).suspend)
+        val current = r.snapshot(1_083_000).copy(enabled = true, disabledReason = DisabledReason.NONE)
+        val recovery = r.input(1_083_000, current)
+        assertEquals(3L, recovery.epoch)
+        assertTrue(recovery.armed)
+        assertFalse(recovery.suspend)
+    }
+
+    @Test fun currentGenerationPausedSnapshotStillEndsUnexpectedlyInactiveControls() {
+        val r = Rig()
+        r.drive()
+        val plan = r.state.plan(r.snapshot(1_054_000), 1_054_000, r.state.lastFeedbackUs)!!
+        assertFalse(plan.armed)
+        assertTrue(plan.disconnect!!.contains(PauseCause.INPUT_DISABLED.message))
+    }
+
     @Test fun pendingGyroArmRequiresMeasuredNeutralPoseAndFreshSensor() {
         val r = Rig()
         r.connect()
