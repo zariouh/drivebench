@@ -59,7 +59,7 @@ jobs:
             $result | Write-Output
             if ($code -ne 0) {
               $message = (($result | Select-Object -Last 16) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
-              Write-Output "::error title=$suite::$message"
+              Write-Output "::error title=${suite}::$message"
               exit $code
             }
             if ($suite -eq 'precise-output-loop') {
