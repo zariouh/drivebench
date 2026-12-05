@@ -12,6 +12,7 @@ Run `Android ART engineering trials` on `improvement/phase5-android-runtime` and
 | `transport-launch` | The authenticated synthetic snapshot publisher with a normal APK launch, comparing the same non-debuggable compiler controls. |
 | `trace-overhead` | Matching normal-launch sender helpers with the additional Perfetto session enabled or disabled. The application counters are enabled in both. |
 | `trace-window` | A ten-minute authenticated transport trial with a 64 MiB in-memory Perfetto ring to preserve early runtime slices. |
+| `gyro-offline` | The real cockpit's sensor callbacks and orientation calculations in offline practice with the emulator's virtual sensor. |
 | `long`, `gyro`, `transport` | Authenticated UDP, feedback and TCP with the actual Receiver transport exercised against an in-memory test output. `long` uses injected touch through Android. `gyro` uses the emulator sensor and touch throttle. `transport` uses a test-owned snapshot publisher. |
 | `lifecycle` | The existing Android instrumentation for pairing, automatic activation, backgrounding and connection retirement against the same peer. |
 | `profile-training` / `profile-transport` | A bounded package-owned method-profile dump after authenticated touch, gyro or synthetic snapshot traffic. Android's ART shell command must support and allow the dump. |

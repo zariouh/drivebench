@@ -9,7 +9,7 @@ on:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long, gyro, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch, trace-overhead, trace-window]
+        options: [smoke, long, gyro, gyro-offline, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch, trace-overhead, trace-window]
         default: smoke
 
 permissions:
@@ -34,6 +34,8 @@ jobs:
                {"name":"preview-no-stage-probes","mode":"default","seconds":600,"stages":"off","nondebuggable":false}]'
           || inputs.scope == 'gyro'
           && '[{"name":"gyro-emulator","mode":"default","seconds":120,"stages":"on","nondebuggable":false,"input":"gyro"}]'
+          || inputs.scope == 'gyro-offline'
+          && '[{"name":"gyro-virtual-delivery","mode":"default","seconds":120,"stages":"on","nondebuggable":false,"input":"gyro-offline","runtime":"wide"}]'
           || inputs.scope == 'lifecycle'
           && '[{"name":"emulator-lifecycle","mode":"default","seconds":45,"stages":"off","nondebuggable":false,"input":"lifecycle"}]'
           || inputs.scope == 'profile-training'

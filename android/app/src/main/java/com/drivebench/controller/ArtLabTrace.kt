@@ -58,6 +58,11 @@ internal class ArtLabTrace {
         }
     }
 
+    fun sampleCount(stage: Stage): Long {
+        val lane = lanes[stage.ordinal]
+        return synchronized(lane) { lane.counts.sum() }
+    }
+
     fun write(out: Writer) {
         stopped = true
         out.appendLine("art-lab-v1,elapsed-realtime-us")

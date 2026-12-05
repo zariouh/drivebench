@@ -9,13 +9,13 @@ input=${5:-touch}
 train=${6:-false}
 runtime_trace=${7:-on}
 case $input in
-  touch|gyro|lifecycle|sender-component|gyro-component|transport|sender-launch|transport-launch) ;;
+  touch|gyro|gyro-offline|lifecycle|sender-component|gyro-component|transport|sender-launch|transport-launch) ;;
   *) exit 2 ;;
 esac
 [[ $train == true || $train == false ]]
 [[ $runtime_trace == on || $runtime_trace == off || $runtime_trace == wide ]]
 component=false
-if [[ $input == *-component || $input == sender-launch ]]; then component=true; fi
+if [[ $input == *-component || $input == sender-launch || $input == gyro-offline ]]; then component=true; fi
 standalone=false
 if [[ $input == *-launch ]]; then standalone=true; fi
 package=com.drivebench.controller.preview
@@ -54,7 +54,7 @@ if [[ $mode == speed ]] && ! grep -Fq '[status=speed]' "$output/compiler-state.t
   exit 1
 fi
 adb shell am force-stop "$package"
-if [[ $input == gyro ]]; then adb emu sensor status > "$output/emulator-sensors.txt"; fi
+if [[ $input == gyro || $input == gyro-offline ]]; then adb emu sensor status > "$output/emulator-sensors.txt"; fi
 
 invite=""
 if [[ $component == false ]]; then

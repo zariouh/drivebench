@@ -34,8 +34,9 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
         }
         try {
             val input = args.getString("input")
-            val component = input == "sender-component" || input == "gyro-component"
+            val component = input in listOf("sender-component", "gyro-component", "gyro-offline")
             when {
+                input == "gyro-offline" -> runOfflineGyroTrial()
                 component -> runComponentTrial()
                 input == "transport" -> runTransportTrial()
                 else -> runTrial()
@@ -79,30 +80,9 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
         val capture = if (args.getString("stages") == "off") null else ArtLabTrace()
         val directory = File(targetContext.filesDir, "art-trial").apply { mkdirs() }
         val gyro = args.getString("input") == "gyro"
-        val application = targetContext.applicationContext as Application
-        val activities = CockpitActivityTracker()
-        application.registerActivityLifecycleCallbacks(activities)
-        runOnMainSync { PhoneConnection.mode = if (gyro) DrivingMode.GYRO else DrivingMode.TOUCH }
-        val beforeLaunch = SystemClock.elapsedRealtimeNanos()
-        startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val (cockpit, launchLatencyMs) = launchFocusedCockpit(gyro)
         val launched = SystemClock.elapsedRealtimeNanos()
         val link = PhoneConnection.link(targetContext)
-        val keyguard = targetContext.getSystemService(KeyguardManager::class.java)
-        val power = targetContext.getSystemService(PowerManager::class.java)
-        var focusedCockpit: MainActivity? = null
-        try {
-            await("visible Activity before pairing (locked=${keyguard.isKeyguardLocked}, interactive=${power.isInteractive})") {
-                runOnMainSync { focusedCockpit = activities.resumed?.takeIf { it.hasWindowFocus() } }
-                focusedCockpit != null
-            }
-        } catch (failure: IllegalStateException) {
-            val focus = shellOutput("dumpsys window displays").lineSequence()
-                .filter { "mCurrentFocus" in it || "mFocusedApp" in it }.take(4).joinToString("; ") { it.trim() }
-            error("${failure.message}; resumed=${activities.resumed != null}; $focus")
-        } finally {
-            application.unregisterActivityLifecycleCallbacks(activities)
-        }
-        val cockpit = checkNotNull(focusedCockpit)
         val invitation = checkNotNull(args.getString("pairing"))
         runOnMainSync { cockpit.pair(invitation) }
         val centreLabel = targetContext.getString(R.string.cockpit_recenter)
@@ -152,7 +132,7 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
         if (capture != null) File(directory, "stages.csv").bufferedWriter().use(capture::write)
         File(directory, "trial.txt").bufferedWriter().use { report ->
             report.appendLine("source=${BuildConfig.SOURCE_REVISION} process=${Process.myPid()} start_boottime_us=${start/1000} end_boottime_us=${end/1000}")
-            report.appendLine("launch_to_activity_ms=${(launched-beforeLaunch)/1_000_000} activity_to_armed_ms=${(start-launched)/1_000_000}")
+            report.appendLine("launch_to_activity_ms=$launchLatencyMs activity_to_armed_ms=${(start-launched)/1_000_000}")
             report.appendLine("process_cpu_ms=$cpu frames_injected=$frames armed_at_end=${endView.armed} gyro=$gyro")
             report.appendLine("session_end=${endView.stage}/${endView.phase}/${endView.reason}")
             for (key in after.keys.sorted()) {
@@ -169,6 +149,79 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
             "The measured session ended outside driving: ${endView.stage}/${endView.reason}"
         }
         await("task and transport retirement") { !link.connectionActive }
+    }
+
+    private fun runOfflineGyroTrial() {
+        check(BuildConfig.ART_ENGINEERING && BuildConfig.MINIMAL_DIAGNOSTICS)
+        val seconds = checkNotNull(args.getString("seconds")).toInt()
+        require(seconds in 20..1800)
+        val (cockpit, launchLatencyMs) = launchFocusedCockpit(true)
+        val centreLabel = targetContext.getString(R.string.cockpit_recenter)
+        await("a fresh virtual sensor sample usable for centering") {
+            var calibrated = false
+            runOnMainSync {
+                if (!PhoneConnection.gyro.calibrated)
+                    findView(cockpit.window.decorView) { it.contentDescription == centreLabel }?.performClick()
+                calibrated = PhoneConnection.gyro.calibrated
+            }
+            calibrated
+        }
+        val trace = ArtLabTrace()
+        val before = Debug.getRuntimeStats()
+        val cpu = Process.getElapsedCpuTime()
+        val start = SystemClock.elapsedRealtimeNanos()
+        ArtLabTrace.active = trace
+        try {
+            SystemClock.sleep(seconds * 1_000L)
+        } finally {
+            ArtLabTrace.active = null
+        }
+        val end = SystemClock.elapsedRealtimeNanos()
+        val elapsedCpu = Process.getElapsedCpuTime() - cpu
+        val after = Debug.getRuntimeStats()
+        val samples = trace.sampleCount(ArtLabTrace.Stage.SENSOR_DELIVERY)
+        val calculations = trace.sampleCount(ArtLabTrace.Stage.GYRO_CALCULATION)
+        check(samples > 0 && calculations > 0) { "Missing virtual sensor data: callbacks=$samples calculations=$calculations" }
+        val directory = File(targetContext.filesDir, "art-trial").apply { mkdirs() }
+        File(directory, "stages.csv").bufferedWriter().use(trace::write)
+        File(directory, "trial.txt").bufferedWriter().use { report ->
+            report.appendLine("source=${BuildConfig.SOURCE_REVISION} process=${Process.myPid()} start_boottime_us=${start/1000} end_boottime_us=${end/1000}")
+            report.appendLine("launch_to_activity_ms=$launchLatencyMs")
+            report.appendLine("process_cpu_ms=$elapsedCpu component=gyro-offline samples=$samples calculations=$calculations socket_sends=0")
+            for (name in after.keys.sorted()) {
+                val delta = after[name]?.toLongOrNull()?.let { value -> before[name]?.toLongOrNull()?.let(value::minus) }
+                if (delta != null) report.appendLine("$name=$delta")
+            }
+        }
+        runOnMainSync { cockpit.finishAndRemoveTask() }
+        exportFile(File(directory, "trial.txt"))
+        exportFile(File(directory, "stages.csv"))
+    }
+
+    private fun launchFocusedCockpit(gyro: Boolean): Pair<MainActivity, Long> {
+        val application = targetContext.applicationContext as Application
+        val activities = CockpitActivityTracker()
+        application.registerActivityLifecycleCallbacks(activities)
+        runOnMainSync { PhoneConnection.mode = if (gyro) DrivingMode.GYRO else DrivingMode.TOUCH }
+        val beforeLaunch = SystemClock.elapsedRealtimeNanos()
+        startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val launched = SystemClock.elapsedRealtimeNanos()
+        val keyguard = targetContext.getSystemService(KeyguardManager::class.java)
+        val power = targetContext.getSystemService(PowerManager::class.java)
+        var focusedCockpit: MainActivity? = null
+        try {
+            await("visible Activity before pairing (locked=${keyguard.isKeyguardLocked}, interactive=${power.isInteractive})") {
+                runOnMainSync { focusedCockpit = activities.resumed?.takeIf { it.hasWindowFocus() } }
+                focusedCockpit != null
+            }
+        } catch (failure: IllegalStateException) {
+            val focus = shellOutput("dumpsys window displays").lineSequence()
+                .filter { "mCurrentFocus" in it || "mFocusedApp" in it }.take(4).joinToString("; ") { it.trim() }
+            error("${failure.message}; resumed=${activities.resumed != null}; $focus")
+        } finally {
+            application.unregisterActivityLifecycleCallbacks(activities)
+        }
+        return checkNotNull(focusedCockpit) to (launched-beforeLaunch) / 1_000_000
     }
 
     private class CockpitActivityTracker : Application.ActivityLifecycleCallbacks {
