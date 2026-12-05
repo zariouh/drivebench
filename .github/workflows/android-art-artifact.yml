@@ -41,7 +41,7 @@ jobs:
           while IFS= read -r trace; do
             dir=$(dirname "$trace")
             state=$(grep -E 'status=|FirstInstall|^TotalTime|^ThisTime|^WaitTime|^LaunchState|com\.google\.android\.art|com\.android\.art' \
-              "$dir"/compiler-state.txt "$dir"/startup.txt traces/runtime.txt 2>/dev/null || true)
+              "$dir"/compiler-state.txt "$dir"/startup.txt "$dir"/runtime.txt traces/runtime.txt 2>/dev/null || true)
             report=$(linux-amd64/trace_processor_shell query --quiet --format csv "$trace" "
               SELECT 'all-slices' AS label, count(*) AS count FROM slice;
               SELECT coalesce(p.name, '(no process)') AS process, count(*) AS runtime_count
@@ -50,10 +50,16 @@ jobs:
               WHERE lower(s.name) LIKE '%jit%' OR lower(s.name) LIKE '%gc%'
                 OR lower(s.name) LIKE '%compil%' OR lower(s.name) LIKE '%suspend%'
               GROUP BY p.name ORDER BY runtime_count DESC LIMIT 12;
-              SELECT substr(s.name,1,110) AS slice, t.name AS thread, p.name AS process
+              SELECT substr(s.name,1,145) AS slice, t.tid, t.name AS thread, p.name AS process,
+                s.ts AS trace_ns, round(s.dur/1e6,3) AS wall_ms
               FROM slice s LEFT JOIN thread_track tr ON tr.id=s.track_id
                 LEFT JOIN thread t ON t.utid=tr.utid LEFT JOIN process p ON p.upid=t.upid
-              WHERE s.name LIKE 'JIT compiling%' LIMIT 8;
+              WHERE (s.name LIKE 'JIT compiling%com.drivebench.controller%')
+                OR (p.name LIKE 'com.drivebench.controller%' AND s.name LIKE 'Lock contention on Jit code cache%')
+              ORDER BY s.dur DESC LIMIT 9;
+              SELECT 'app-method-jit' AS label, count(*) AS total,
+                sum(s.name LIKE '%kind=OSR%') AS osr_compilations
+              FROM slice s WHERE s.name LIKE 'JIT compiling%com.drivebench.controller%';
               SELECT name, value FROM stats WHERE severity IN ('data_loss','error') AND value>0 LIMIT 12;
             ")
             {

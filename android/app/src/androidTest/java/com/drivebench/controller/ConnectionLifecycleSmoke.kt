@@ -10,7 +10,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 
 /** Run on a test device using a fresh QR from a reachable Receiver with ready output. */
-class ConnectionLifecycleSmoke : Instrumentation() {
+open class ConnectionLifecycleSmoke : Instrumentation() {
     private lateinit var args: Bundle
 
     override fun onCreate(arguments: Bundle) {

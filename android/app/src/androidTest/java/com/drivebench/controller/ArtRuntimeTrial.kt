@@ -1,7 +1,6 @@
 package com.drivebench.controller
 
 import android.app.Activity
-import android.app.Instrumentation
 import android.content.Intent
 import android.os.Bundle
 import android.os.Debug
@@ -16,16 +15,19 @@ import java.io.File
 import kotlin.math.sin
 
 /** The emulator generates touch input through Android's InputDispatcher and pairs with a real test Receiver. */
-class ArtRuntimeTrial : Instrumentation() {
+class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
     private lateinit var args: Bundle
 
     override fun onCreate(arguments: Bundle) {
-        super.onCreate(arguments)
         args = arguments
-        start()
+        super.onCreate(arguments)
     }
 
     override fun onStart() {
+        if (args.getString("input") == "lifecycle") {
+            super.onStart()
+            return
+        }
         try {
             runTrial()
             finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\nPASS authenticated Android ART trial\n") })

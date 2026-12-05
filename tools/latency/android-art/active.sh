@@ -6,7 +6,7 @@ seconds=$2
 stages=$3
 name=$4
 input=${5:-touch}
-[[ $input == touch || $input == gyro ]]
+[[ $input == touch || $input == gyro || $input == lifecycle ]]
 package=com.drivebench.controller.preview
 runner="$package.test/com.drivebench.controller.ArtRuntimeTrial"
 output="$RUNNER_TEMP/android-art-active/$name"
@@ -42,8 +42,10 @@ if [[ $input == gyro ]]; then adb emu sensor status > "$output/emulator-sensors.
 
 # The pairing invitation is ephemeral and stays outside logs and artifacts.
 credentials=$(mktemp -d "$RUNNER_TEMP/art-peer.XXXXXX")
+peerMode=--android-art-peer
+if [[ $input == lifecycle ]]; then peerMode=--android-art-lifecycle-peer; fi
 DRIVEBENCH_FEEDBACK_MODE=dedicated dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll \
-  --android-art-peer "$credentials/invite" "$credentials/finish" > "$output/peer.txt" 2>&1 &
+  "$peerMode" "$credentials/invite" "$credentials/finish" > "$output/peer.txt" 2>&1 &
 peer=$!
 trap 'kill "$peer" 2>/dev/null || true; rm -r "$credentials"' EXIT
 for ((i=0; i<100; i++)); do
@@ -53,6 +55,15 @@ done
 test -s "$credentials/invite"
 invite=$(cat "$credentials/invite")
 [[ $invite =~ ^drivebench://pair\?v=1\&host=10\.0\.2\.2\&port=[0-9]+\&pin=[a-fA-F0-9]+\&token=[a-zA-Z0-9_-]+$ ]]
+if [[ $input == lifecycle ]]; then
+  adb shell "am instrument -w -r -e pairing '$invite' -e input lifecycle '$runner'" > "$output/instrumentation.txt"
+  result=$(grep -E '(PASS|FAIL) DriveBench runtime connection lifecycle' "$output/instrumentation.txt")
+  printf '::notice title=Android lifecycle::%s\n' "$result"
+  [[ $result == 'PASS DriveBench runtime connection lifecycle' ]]
+  touch "$credentials/finish"
+  wait "$peer"
+  exit 0
+fi
 
 remote="/data/misc/perfetto-traces/drivebench-active.pftrace"
 sed "s/duration_ms: 55000/duration_ms: $(((seconds+15)*1000))/" tools/latency/android-art/runtime.pbtxt \

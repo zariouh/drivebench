@@ -4,7 +4,7 @@ using DriveBench.Transport;
 
 internal static class AndroidArtPeer
 {
-    internal static async Task Run(string invitationFile, string finishFile)
+    internal static async Task Run(string invitationFile, string finishFile, bool requireMovement)
     {
         var output = new FakeOutput();
         using var aes = new AesGcm(RandomNumberGenerator.GetBytes(32), 16);
@@ -25,9 +25,9 @@ internal static class AndroidArtPeer
             if (!output.Report.IsNeutral) nonNeutralSamples++;
             await Task.Delay(50, timeout.Token);
         }
-        if (armedSamples < 20 || nonNeutralSamples == 0)
-            throw new InvalidOperationException($"Missing authenticated test movement. Armed samples={armedSamples}, movement samples={nonNeutralSamples}");
-        Console.WriteLine($"Android ART peer verified authenticated movement. Armed samples={armedSamples}, movement samples={nonNeutralSamples}.");
+        if (armedSamples == 0 || (requireMovement && (armedSamples < 20 || nonNeutralSamples == 0)))
+            throw new InvalidOperationException($"Missing authenticated test input. Armed samples={armedSamples}, movement samples={nonNeutralSamples}");
+        Console.WriteLine($"Android ART peer verified authenticated input. Armed samples={armedSamples}, movement samples={nonNeutralSamples}.");
 
         byte[] Protect(byte[] clear)
         {
