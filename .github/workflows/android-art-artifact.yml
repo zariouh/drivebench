@@ -41,6 +41,18 @@ jobs:
           echo '7deb8c2572c6ae7ec80cd719d388041079827b0c44a1659694d5d88faa4f501e  perfetto.zip' | sha256sum -c
           unzip -q perfetto.zip
           chmod u+x linux-amd64/trace_processor_shell
+          if [[ -f traces/source-rules.txt && -f traces/first-launch-profile.txt ]]; then
+            profile_method_set() {
+              sed -nE 's/^[HSP]*(Lcom\/drivebench\/controller\/.*;->.*)$/\1/p' "$1" | sort -u
+            }
+            profile_method_set traces/source-rules.txt > source-methods.txt
+            profile_method_set traces/first-launch-profile.txt > loaded-methods.txt
+            comm -12 source-methods.txt loaded-methods.txt > matched-methods.txt
+            printf '::notice title=Trained profile method match::source=%s after_sideload_launch=%s matched=%s\n' \
+              "$(wc -l < source-methods.txt)" "$(wc -l < loaded-methods.txt)" "$(wc -l < matched-methods.txt)"
+            grep -E '/(UdpPacingKt;->runPacedUdpSender|PhoneLink;->startDatagrams|LanWire;->(input|feedback)|SessionCoordinator;->(plan|feedback))' matched-methods.txt \
+              | head -10 | while IFS= read -r rule; do printf '::notice title=Verified trained method::%s\n' "$rule"; done
+          fi
           while IFS= read -r diagnostic; do
             detail=$(tail -28 "$diagnostic" | tr -d '\r')
             detail=${detail//$'\n'/%0A}
