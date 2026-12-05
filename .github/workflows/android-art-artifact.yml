@@ -52,12 +52,23 @@ jobs:
           echo '7deb8c2572c6ae7ec80cd719d388041079827b0c44a1659694d5d88faa4f501e  perfetto.zip' | sha256sum -c
           unzip -q perfetto.zip
           chmod u+x linux-amd64/trace_processor_shell
-          if [[ -f traces/source-rules.txt && -f traces/first-launch-profile.txt ]]; then
+          source_rules=traces/source-rules.txt
+          loaded_rules=traces/first-launch-profile.txt
+          if [[ -f traces/profile-rules.txt ]]; then
+            source_rules=traces/profile-rules.txt
+            loaded_rules=traces/profile-after-launch.txt
+            for state in traces/profile-fresh-install.txt traces/compiler-state-after.txt traces/profile-after-relaunch.txt; do
+              if [[ -f "$state" ]]; then
+                printf '::notice title=ART profile %s::%s\n' "$(basename "$state")" "$(grep 'status=' "$state" | tr -d '\r')"
+              fi
+            done
+          fi
+          if [[ -f "$source_rules" && -f "$loaded_rules" ]]; then
             profile_method_set() {
               sed -nE 's/^[HSP]*(Lcom\/drivebench\/controller\/.*;->.*)$/\1/p' "$1" | sort -u
             }
-            profile_method_set traces/source-rules.txt > source-methods.txt
-            profile_method_set traces/first-launch-profile.txt > loaded-methods.txt
+            profile_method_set "$source_rules" > source-methods.txt
+            profile_method_set "$loaded_rules" > loaded-methods.txt
             comm -12 source-methods.txt loaded-methods.txt > matched-methods.txt
             printf '::notice title=Trained profile method match::source=%s after_sideload_launch=%s matched=%s\n' \
               "$(wc -l < source-methods.txt)" "$(wc -l < loaded-methods.txt)" "$(wc -l < matched-methods.txt)"
