@@ -199,13 +199,13 @@ internal sealed class OutputLoop : IDisposable
         },
             token, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
 
-#if DRIVEBENCH_HOST_LOOP_OPTIMIZED
+#if !DRIVEBENCH_HOST_LOOP_STANDARD
     internal const string RuntimeProfile = "optimized-loop";
 #else
     internal const string RuntimeProfile = "standard-loop";
 #endif
 
-#if DRIVEBENCH_HOST_LOOP_OPTIMIZED
+#if !DRIVEBENCH_HOST_LOOP_STANDARD
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
 #endif
     private void Run(Action<PadReport> submit, Func<PadReport, bool> readback,

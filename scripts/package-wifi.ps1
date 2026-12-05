@@ -13,7 +13,9 @@ try {
     New-Item -ItemType Directory -Path $publishRoot | Out-Null
 
     foreach ($component in 'Receiver', 'Host', 'Capture') {
-        dotnet publish "src/DriveBench.$component" -c Release -r win-x64 --self-contained true -o (Join-Path $publishRoot $component)
+        dotnet publish "src/DriveBench.$component" -c Release -r win-x64 --self-contained true -o (Join-Path $publishRoot $component) `
+            -p:RuntimeFrameworkVersion=10.0.14 -p:DriveBenchExecutionLab=false -p:DriveBenchSoakWindows=false `
+            -p:DriveBenchMinimalDiagnostics=true -p:DriveBenchFlightRecorder=false -p:DriveBenchHostFlightRecorder=false
         if ($LASTEXITCODE -ne 0) { throw "$component publish failed." }
     }
     $stage = Join-Path $publishRoot 'stage'
@@ -46,10 +48,8 @@ try {
     $compilerLog | Write-Output
 
     Copy-Item tools/windows/README.txt $stage
-    Copy-Item WIFI-GETTING-STARTED.md,WIFI_PROTOCOL.md,ADMISSION-DIAGNOSTICS.md (Join-Path $stage 'docs')
-    Copy-Item tools/latency/README.md (Join-Path $stage 'docs/LATENCY-CAPTURE.md')
-    Copy-Item tools/latency/Record-DriveBench.cmd,tools/latency/Run-DriveBench-Application-Trace.cmd,tools/latency/Start-DriveBench-Application-Trace.ps1,tools/latency/report.py,tools/admission/DriveBenchAdmission.wprp (Join-Path $stage 'tools')
-    Copy-Item docs/PHASE5-STABILITY.md,docs/HOST-HARDENING-PHASE4.md,docs/HOST-HARDENING-PHASE3.md,docs/HOST-HARDENING-PHASE2.md,docs/HOST-HARDENING.md,docs/MINIMAL-DIAGNOSTICS-EXPERIMENT.md (Join-Path $stage 'docs')
+    Copy-Item WIFI-GETTING-STARTED.md,WIFI_PROTOCOL.md,docs/WINDOWS-ARCHITECTURE.md (Join-Path $stage 'docs')
+    Copy-Item tools/latency/Run-DriveBench-Application-Trace.cmd,tools/latency/Start-DriveBench-Application-Trace.ps1,tools/latency/report.py (Join-Path $stage 'tools')
     Copy-Item LICENSE,VIGEMCLIENT-LICENSE.txt,QRCODER-LICENSE.txt,LICENSE.dotnet.txt,THIRD-PARTY-NOTICES.dotnet.txt,THIRD-PARTY-NOTICES.md (Join-Path $stage 'licenses')
 
     $revision = git rev-parse HEAD

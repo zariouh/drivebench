@@ -26,6 +26,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command, int s
         FAILED(StringCchPrintfW(receiver, ARRAYSIZE(receiver), L"%ls\\DriveBench.Receiver.exe", directory)))
         goto failed;
 
+    // This launcher owns only its process environment. Use the Receiver runtimeconfig.
+    SetEnvironmentVariableW(L"DOTNET_TieredCompilation", NULL);
+    SetEnvironmentVariableW(L"COMPlus_TieredCompilation", NULL);
     if (!CreateProcessW(receiver, NULL, NULL, NULL, FALSE, 0, NULL, directory, &startup, &child))
         goto failed;
 

@@ -1,8 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><PlatformTarget>x64</PlatformTarget><Version>0.3.31</Version></PropertyGroup>
-  <PropertyGroup Condition="'$(DriveBenchOptimizeHostLoop)' == 'true'">
-    <DefineConstants>$(DefineConstants);DRIVEBENCH_HOST_LOOP_OPTIMIZED</DefineConstants>
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><PlatformTarget>x64</PlatformTarget><Version>0.3.32</Version></PropertyGroup>
+  <PropertyGroup Condition="'$(DriveBenchExecutionLab)' != 'true' or '$(DriveBenchOptimizeHostLoop)' != 'false'">
     <InformationalVersion>$(Version)-optimized-loop</InformationalVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(DriveBenchExecutionLab)' == 'true' and '$(DriveBenchOptimizeHostLoop)' == 'false'">
+    <DefineConstants>$(DefineConstants);DRIVEBENCH_HOST_LOOP_STANDARD</DefineConstants>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../DriveBench.Core/DriveBench.Core.csproj"/><PackageReference Include="Nefarius.ViGEm.Client" Version="[1.21.256]"/></ItemGroup>
 </Project>

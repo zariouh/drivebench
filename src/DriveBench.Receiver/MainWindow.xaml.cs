@@ -117,7 +117,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         BuildStatus.Text = LatencyTrace.MinimalBuild
-            ? $"Receiver {RemoteReceiver.Version} · Minimal diagnostics experiment" : $"Receiver {RemoteReceiver.Version}";
+            ? $"Receiver {RemoteReceiver.Version} · Minimal diagnostics" : $"Receiver {RemoteReceiver.Version}";
         if (FlightRecording.Enabled && Environment.GetEnvironmentVariable(AdmissionTrace.EnvironmentVariable) == "1")
         {
             _admissionTrace = new AdmissionTrace();

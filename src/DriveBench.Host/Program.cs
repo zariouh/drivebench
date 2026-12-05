@@ -31,7 +31,10 @@ try
         { Log($"Neutral initialization output-instance={pipeName} pid={Environment.ProcessId} driver file version unavailable ({ex.GetType().Name})"); }
     }
     using IBackend backend = args[1] == "vigem" ? new VigemBackend(Log) : new DryRun();
-    bool preciseMovementWait = Environment.GetEnvironmentVariable("DRIVEBENCH_PRECISE_OUTPUT_WAIT") == "1";
+    bool preciseMovementWait = false;
+#if DRIVEBENCH_EXECUTION_LAB
+    preciseMovementWait = Environment.GetEnvironmentVariable("DRIVEBENCH_PRECISE_OUTPUT_WAIT") == "1";
+#endif
     using var output = new OutputLoop(preciseMovementWait, latency.Compact);
     string runtime = $"{RuntimeInformation.FrameworkDescription},{OutputLoop.RuntimeProfile}," +
         $"tiering-env={Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "default"}," +
@@ -78,7 +81,7 @@ try
         catch (Exception ex) when (ex is IOException or OperationCanceledException) { lifetime.Cancel(); }
     });
     Log($"Started {args[1]} on {Environment.OSVersion}; {RuntimeInformation.OSArchitecture}; " +
-        $"execution-profile={WindowsExecutionProfile.Metadata("host")}; runtime={runtime}; ipc={IpcExecution.Mode}; movement-wait={(output.PreciseMovementWait ? "precise" : preciseMovementWait ? "managed (precise unavailable)" : "managed")}; " +
+        $"execution-profile={WindowsExecutionProfile.Metadata("host", latency.HasRoom)}; runtime={runtime}; ipc={IpcExecution.Mode}; movement-wait={(output.PreciseMovementWait ? "precise" : preciseMovementWait ? "managed (precise unavailable)" : "managed")}; " +
         $"output-instance={pipeName} output-pid={Environment.ProcessId} watchdog-trace={progress != null} shared-status={completedStatus != null} worker-checkpoint={workerCheckpoint != null}");
     try
     {

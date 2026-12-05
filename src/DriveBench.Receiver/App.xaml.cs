@@ -9,14 +9,16 @@ public partial class App : Application
 {
     protected override void OnStartup(StartupEventArgs e)
     {
-        string profile = WindowsExecutionProfile.Metadata("receiver");
+        string? directory = Environment.GetEnvironmentVariable(LatencyTrace.DirectoryVariable);
+        bool recording = !string.IsNullOrWhiteSpace(directory);
+        string profile = WindowsExecutionProfile.Metadata("receiver", recording);
         Trace.WriteLine(profile);
-        if (Environment.GetEnvironmentVariable(LatencyTrace.DirectoryVariable) is { Length: > 0 } directory)
+        if (recording)
         {
             try
             {
-                Directory.CreateDirectory(directory);
-                File.WriteAllText(Path.Combine(directory, "receiver-startup.txt"), profile + Environment.NewLine);
+                Directory.CreateDirectory(directory!);
+                File.WriteAllText(Path.Combine(directory!, "receiver-startup.txt"), profile + Environment.NewLine);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
             { Trace.WriteLine($"DriveBench startup profile export failed ({error.GetType().Name})"); }

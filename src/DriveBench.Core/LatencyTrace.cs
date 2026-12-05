@@ -128,7 +128,7 @@ public sealed class LatencyTrace
             var build = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
             writer.WriteLine($"build,{build},minimal");
             writer.WriteLine($"ipc_mode,{IpcExecution.Mode}");
-            writer.WriteLine($"execution_profile,{WindowsExecutionProfile.Metadata(_source)}");
+            writer.WriteLine($"execution_profile,{WindowsExecutionProfile.Metadata(_source, recording: true)}");
             foreach (var worker in _workers) writer.WriteLine($"worker,{worker.Key},{worker.Value}");
             if (_hostRuntime != null) writer.WriteLine($"host_runtime,{_hostRuntime}");
             if (_hostWorkerStarted != 0) writer.WriteLine($"host_worker_start,{_hostWorkerStarted}");

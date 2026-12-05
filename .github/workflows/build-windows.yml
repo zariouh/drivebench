@@ -1,23 +1,7 @@
-name: Build Windows Wi-Fi receiver
+name: Build and verify Windows Receiver
 on:
   workflow_dispatch:
   workflow_call:
-    inputs:
-      host_hardening:
-        type: boolean
-        default: false
-      host_phase2:
-        type: boolean
-        default: false
-      host_phase4:
-        type: boolean
-        default: false
-      phase5_stability:
-        type: boolean
-        default: false
-      optimize_host_loop:
-        type: boolean
-        default: false
   push:
     branches: [main]
   pull_request:
@@ -27,10 +11,6 @@ jobs:
   build:
     runs-on: windows-2022
     timeout-minutes: 25
-    env:
-      DriveBenchSoakWindows: 'false'
-      DriveBenchOptimizeHostLoop: ${{ inputs.optimize_host_loop && 'true' || 'false' }}
-      DriveBenchMinimalDiagnostics: ${{ inputs.host_hardening && 'true' || '' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
@@ -45,30 +25,30 @@ jobs:
             Write-Output "::error::$message"
             throw
           }
+      - name: Build engineering CLR collector
+        run: dotnet build tools/latency/HostRuntimeEvents.cs -c Release -o artifacts/runtime-collector
       - name: Verify extracted portable package
-        env:
-          DRIVEBENCH_PHASE4_TEST: ${{ inputs.host_phase4 && '1' || '0' }}
-          DRIVEBENCH_PHASE2_TEST: ${{ inputs.host_phase2 && '1' || '0' }}
-          DRIVEBENCH_REQUIRE_COMPACT_PACKAGE: ${{ inputs.host_hardening && '1' || '0' }}
         shell: pwsh
         run: |
           $archives = @(Get-ChildItem artifacts/portable -Filter 'DriveBench-Windows-*.zip')
           if ($archives.Length -ne 1) { throw 'Expected one portable Windows ZIP.' }
-          try { ./scripts/check-portable-windows.ps1 -Zip $archives[0].FullName }
+          try {
+            ./scripts/check-portable-windows.ps1 -Zip $archives[0].FullName `
+              -Collector (Resolve-Path artifacts/runtime-collector/HostRuntimeEvents.dll).Path `
+              -Evidence (Join-Path $PWD 'artifacts/startup-evidence')
+          }
           catch {
             $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
             Write-Output "::error::$message"
             throw
           }
       - name: Verify compact diagnostics and diagnostic-free watchdog paths
-        if: inputs.host_hardening || startsWith(github.ref, 'refs/tags/experiment-minimal-diagnostics-')
         shell: pwsh
         run: |
           dotnet run --project tests/DriveBench.NetworkTests -c Release -- --compact-diagnostics
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/DriveBench.NetworkTests -c Release -- --flight-switches false false
       - name: Verify Host scheduling and fault isolation
-        if: inputs.host_hardening
         timeout-minutes: 4
         shell: pwsh
         run: |
@@ -78,7 +58,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Verify managed-worker contention and watchdog checkpoints
-        if: inputs.host_hardening
         timeout-minutes: 4
         shell: pwsh
         run: |
@@ -87,48 +66,29 @@ jobs:
             dotnet run --project tests/DriveBench.NetworkTests -c Release -- --$suite
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - name: Verify all IPC modes under ordinary load and contention
-        if: inputs.host_phase2
-        timeout-minutes: 8
+      - name: Verify dedicated IPC and feedback under managed-worker contention
         shell: pwsh
         run: |
-          $log = Join-Path $env:RUNNER_TEMP 'drivebench-ipc-phase2.log'
-          foreach ($mode in 'async', 'reader', 'writer', 'both') {
-            Write-Output "Testing IPC mode $mode"
-            dotnet run --project tests/DriveBench.NetworkTests -c Release -- --ipc-phase2 $mode 2>&1 | Tee-Object -FilePath $log
-            $code = $LASTEXITCODE
-            $summary = (Get-Content $log | Where-Object {
-              $_ -match '^(IPC |PASS |Unhandled exception|.*error [A-Z]+[0-9]+:)'
-            }) -join "`n"
-            $summary = $summary.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-            if ($code -ne 0) {
-              Write-Output "::error title=IPC ${mode}::$summary"
-              exit $code
-            }
-            Write-Output "::notice title=IPC ${mode}::$summary"
-          }
-      - name: Verify dedicated feedback, contention, and full diagnostics build
-        if: inputs.host_phase4
-        timeout-minutes: 8
-        shell: pwsh
-        run: |
-          $log = Join-Path $env:RUNNER_TEMP 'phase4-contention.log'
-          dotnet run --project tests/DriveBench.NetworkTests -c Release -- --phase4-feedback-contention 2>&1 | Tee-Object -FilePath $log
+          $env:DRIVEBENCH_IPC_MODE = 'async'
+          $env:DRIVEBENCH_FEEDBACK_MODE = 'async'
+          dotnet run --project tests/DriveBench.NetworkTests -c Release -- --phase4-feedback-contention-child
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Content $log | Where-Object { $_ -like 'PASS mode=*' } | ForEach-Object {
-            Write-Output "::notice title=Native feedback contention::$_"
-          }
-          $env:DRIVEBENCH_FEEDBACK_MODE = 'dedicated'
-          foreach ($suite in 'neutral-feedback', 'neutral-feedback-ipv6', 'usb', 'receiver-lifecycle', 'reconnect-lifecycle') {
-            dotnet run --project tests/DriveBench.NetworkTests -c Release -- "--$suite"
+          dotnet run --project tests/DriveBench.NetworkTests -c Release -- --ipc-phase2 both
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify isolated laboratory comparison paths
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $lab = Join-Path $env:RUNNER_TEMP 'drivebench-lab'
+          dotnet build tests/DriveBench.NetworkTests -c Release --artifacts-path "$lab/obj" -o "$lab/out" -p:DriveBenchExecutionLab=true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($mode in 'async', 'reader', 'writer', 'both') {
+            dotnet "$lab/out/DriveBench.NetworkTests.dll" --ipc-phase2 $mode
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          Remove-Item Env:DRIVEBENCH_FEEDBACK_MODE
-          dotnet build src/DriveBench.Receiver -c Release -p:DriveBenchMinimalDiagnostics=false
+          dotnet "$lab/out/DriveBench.NetworkTests.dll" --phase4-feedback-contention
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet build src/DriveBench.Host -c Release -p:DriveBenchMinimalDiagnostics=false
       - name: Verify full UDP thread retirement in the candidate
-        if: inputs.phase5_stability
         shell: pwsh
         run: |
           $trace = Join-Path $env:RUNNER_TEMP 'udp-retirement-candidate.log'
@@ -194,21 +154,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/DriveBench.NetworkTests -c Release -- --host-retirement (Get-Command dotnet).Source (Resolve-Path src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.dll).Path
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ('${{ inputs.host_phase4 }}' -eq 'true') {
-            $env:DRIVEBENCH_IPC_MODE = 'both'
-            $env:DRIVEBENCH_FEEDBACK_MODE = 'dedicated'
-            $env:DOTNET_TieredCompilation = '0'
-            $env:DRIVEBENCH_HOST_TIERING = 'default'
-            $trace = Join-Path $env:RUNNER_TEMP 'native-network-regression.log'
-            dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll (Get-Command dotnet).Source (Resolve-Path src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.dll).Path 2>&1 | Tee-Object -FilePath $trace
-            if ($LASTEXITCODE -ne 0) {
-              $exit = $LASTEXITCODE
-              $failure = ((Get-Content $trace | Select-Object -Last 12) -join ' ').Replace('%','%25')
-              Write-Output "::error title=Combined native network regression::$failure"
-              exit $exit
-            }
-          }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-startup-evidence
+          path: artifacts/startup-evidence
+          if-no-files-found: warn
+          retention-days: 21
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-release

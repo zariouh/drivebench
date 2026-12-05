@@ -33,9 +33,6 @@ jobs:
   windows:
     needs: source
     uses: ./.github/workflows/build-windows.yml
-    with:
-      host_hardening: true
-      host_phase2: true
 
   release:
     needs: windows

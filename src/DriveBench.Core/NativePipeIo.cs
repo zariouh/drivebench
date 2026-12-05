@@ -8,6 +8,7 @@ namespace DriveBench.Core;
 public static class IpcExecution
 {
     public const string EnvironmentVariable = "DRIVEBENCH_IPC_MODE";
+#if DRIVEBENCH_EXECUTION_LAB
     public static string Mode => Environment.GetEnvironmentVariable(EnvironmentVariable) switch
     {
         "reader" => "reader",
@@ -15,6 +16,9 @@ public static class IpcExecution
         "both" => "both",
         _ => "async"
     };
+#else
+    public static string Mode => OperatingSystem.IsWindows() ? "both" : "async";
+#endif
 
     public static bool DedicatedReader => Mode is "reader" or "both";
     public static bool DedicatedWriter => Mode is "writer" or "both";
