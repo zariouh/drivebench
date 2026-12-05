@@ -117,7 +117,9 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
             File(directory, "compact.csv").bufferedWriter().use { checkNotNull(latency.stop()).write(it) }
             File(directory, "stages.csv").bufferedWriter().use(trace::write)
             for (name in listOf("compact.csv", "trial.txt", "stages.csv")) exportFile(File(directory, name))
-            check(endView.armed) { "The transport ended outside driving: ${endView.stage}/${endView.reason}" }
+            check(endView.armed && endView.phase == DrivePhase.DRIVING) {
+                "The transport ended outside driving: ${endView.stage}/${endView.reason}"
+            }
         } finally {
             runOnMainSync {
                 link.detachUi(owner)
@@ -217,19 +219,21 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
         File(directory, "trial.txt").bufferedWriter().use { report ->
             report.appendLine("source=${BuildConfig.SOURCE_REVISION} process=${Process.myPid()} start_boottime_us=${start/1000} end_boottime_us=${end/1000}")
             report.appendLine("launch_to_activity_ms=${(launched-beforeLaunch)/1_000_000} activity_to_armed_ms=${(start-launched)/1_000_000}")
-            report.appendLine("process_cpu_ms=$cpu frames_injected=$frames armed_at_end=${link.view.armed} gyro=$gyro")
+            report.appendLine("process_cpu_ms=$cpu frames_injected=$frames armed_at_end=${endView.armed} gyro=$gyro")
             report.appendLine("session_end=${endView.stage}/${endView.phase}/${endView.reason}")
             for (key in after.keys.sorted()) {
                 val delta = after[key]?.toLongOrNull()?.let { value -> before[key]?.toLongOrNull()?.let(value::minus) }
                 if (delta != null) report.appendLine("$key=$delta")
             }
         }
-        if (endView.armed && args.getString("train_profile") == "true") collectRuntimeProfile(directory)
+        if (args.getString("train_profile") == "true") collectRuntimeProfile(directory)
         runOnMainSync { cockpit.finishAndRemoveTask() }
         exportFile(File(directory, "compact.csv"))
         exportFile(File(directory, "trial.txt"))
         if (capture != null) exportFile(File(directory, "stages.csv"))
-        check(endView.armed) { "The measured session ended outside driving: ${endView.stage}/${endView.reason}" }
+        check(endView.armed && endView.phase == DrivePhase.DRIVING) {
+            "The measured session ended outside driving: ${endView.stage}/${endView.reason}"
+        }
         await("task and transport retirement") { !link.connectionActive }
     }
 
