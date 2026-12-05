@@ -45,12 +45,14 @@ jobs:
       - name: Prepare engineering app, test package and real transport peer
         shell: bash
         run: |
-          dotnet build tests/DriveBench.NetworkTests -c Release
+          log="$RUNNER_TEMP/prepare-art.log"
+          trap 'failure=$(tail -15 "$log" | tr "\n" " "); printf "::error title=Prepare ART fixture::%s\n" "$failure"' ERR
+          dotnet build tests/DriveBench.NetworkTests -c Release 2>&1 | tee "$log"
           (
             cd android
-            sh ./gradlew --no-daemon -PdrivebenchMinimalDiagnostics=true -PdrivebenchWifiLowLatency=true \
+            sh ./gradlew --no-daemon --console=plain -PdrivebenchMinimalDiagnostics=true -PdrivebenchWifiLowLatency=true \
               -PdrivebenchArtEngineering=true assembleDebug assembleDebugAndroidTest
-          )
+          ) 2>&1 | tee -a "$log"
           mkdir -p "$RUNNER_TEMP/art-tools"
           cd "$RUNNER_TEMP/art-tools"
           curl -fsSLo perfetto.zip --retry 3 https://github.com/google/perfetto/releases/download/v59.1/linux-amd64.zip

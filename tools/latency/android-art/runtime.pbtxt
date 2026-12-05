@@ -6,7 +6,16 @@ data_sources {
       atrace_categories: "dalvik"
       atrace_categories: "am"
       atrace_apps: "com.drivebench.controller.preview"
+      ftrace_events: "task/task_newtask"
+      ftrace_events: "task/task_rename"
+      ftrace_events: "sched/sched_process_exit"
     }
+  }
+}
+data_sources {
+  config {
+    name: "linux.process_stats"
+    process_stats_config { scan_all_processes_on_start: true record_thread_names: true }
   }
 }
 duration_ms: 55000

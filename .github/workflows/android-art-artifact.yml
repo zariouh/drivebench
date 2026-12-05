@@ -1,6 +1,9 @@
 name: Inspect Android ART trace artifacts
 
 on:
+  push:
+    branches: [improvement/phase5-android-runtime]
+    paths: [.github/workflows/android-art-artifact.yml]
   workflow_dispatch:
     inputs:
       source_run:
@@ -25,8 +28,8 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.source_run }}
-          name: ${{ inputs.artifact }}
+          run-id: ${{ inputs.source_run || '47527850666' }}
+          name: ${{ inputs.artifact || 'android-art-exact-apk' }}
           path: traces
       - name: Query recorded activity and process attribution
         shell: bash
