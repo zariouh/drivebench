@@ -1,14 +1,10 @@
 package com.drivebench.controller
 
 import android.app.Activity
-import android.app.Application
-import android.app.KeyguardManager
-import android.content.Intent
 import android.os.Bundle
 import android.os.Debug
 import android.os.ParcelFileDescriptor
 import android.os.Process
-import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Base64
 import android.view.InputDevice
@@ -97,6 +93,7 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
             val failed = link.connectionExport().lastPairingFailure
             "Activation timed out: stage=${link.view.stage}, connected=${link.view.connected}, " +
                 "sync=${link.view.sync}, phase=${link.view.phase}, gyroReady=${PhoneConnection.gyro.calibrated}, " +
+                "reason=${link.view.reason}, preparation=${link.cockpitConnection().activationBlock()}, " +
                 "pairingFailure=${failed?.step}/${failed?.outcome}, errors=${failed?.exceptionTypes}"
         }
         waitForIdleSync()
@@ -196,45 +193,6 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
         runOnMainSync { cockpit.finishAndRemoveTask() }
         exportFile(File(directory, "trial.txt"))
         exportFile(File(directory, "stages.csv"))
-    }
-
-    private fun launchFocusedCockpit(gyro: Boolean): Pair<MainActivity, Long> {
-        val application = targetContext.applicationContext as Application
-        val activities = CockpitActivityTracker()
-        application.registerActivityLifecycleCallbacks(activities)
-        runOnMainSync { PhoneConnection.mode = if (gyro) DrivingMode.GYRO else DrivingMode.TOUCH }
-        val beforeLaunch = SystemClock.elapsedRealtimeNanos()
-        startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        val launched = SystemClock.elapsedRealtimeNanos()
-        val keyguard = targetContext.getSystemService(KeyguardManager::class.java)
-        val power = targetContext.getSystemService(PowerManager::class.java)
-        var focusedCockpit: MainActivity? = null
-        try {
-            await("visible Activity before pairing (locked=${keyguard.isKeyguardLocked}, interactive=${power.isInteractive})") {
-                runOnMainSync { focusedCockpit = activities.resumed?.takeIf { it.hasWindowFocus() } }
-                focusedCockpit != null
-            }
-        } catch (failure: IllegalStateException) {
-            val focus = shellOutput("dumpsys window displays").lineSequence()
-                .filter { "mCurrentFocus" in it || "mFocusedApp" in it }.take(4).joinToString("; ") { it.trim() }
-            error("${failure.message}; resumed=${activities.resumed != null}; $focus")
-        } finally {
-            application.unregisterActivityLifecycleCallbacks(activities)
-        }
-        return checkNotNull(focusedCockpit) to (launched-beforeLaunch) / 1_000_000
-    }
-
-    private class CockpitActivityTracker : Application.ActivityLifecycleCallbacks {
-        @Volatile var resumed: MainActivity? = null
-            private set
-
-        override fun onActivityResumed(activity: Activity) { if (activity is MainActivity) resumed = activity }
-        override fun onActivityPaused(activity: Activity) { if (resumed === activity) resumed = null }
-        override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
-        override fun onActivityStarted(activity: Activity) = Unit
-        override fun onActivityStopped(activity: Activity) = Unit
-        override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
-        override fun onActivityDestroyed(activity: Activity) = Unit
     }
 
     private fun shellOutput(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(

@@ -91,7 +91,7 @@ jobs:
           cat SHA256SUMS.txt
           restoration="$RUNNER_TEMP/drivebench-phase6-restoration"
           mkdir -p "$restoration"
-          git worktree add --detach "$RUNNER_TEMP/drivebench-original" 0d229f47452db7ad9de986060f62de3e39f9c75d
+          git -C "$GITHUB_WORKSPACE" worktree add --detach "$RUNNER_TEMP/drivebench-original" 0d229f47452db7ad9de986060f62de3e39f9c75d
           cat > "$RUNNER_TEMP/drivebench-restoration.gradle" <<'GRADLE'
           gradle.beforeProject { project ->
               project.pluginManager.withPlugin('com.android.application') {

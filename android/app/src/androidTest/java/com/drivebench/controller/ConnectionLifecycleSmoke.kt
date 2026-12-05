@@ -3,15 +3,21 @@ package com.drivebench.controller
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.Instrumentation
+import android.app.Application
+import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Bundle
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
 
 /** Run on a test device using a fresh QR from a reachable Receiver with ready output. */
 open class ConnectionLifecycleSmoke : Instrumentation() {
     private lateinit var args: Bundle
+    private var observedLink: PhoneLink? = null
 
     override fun onCreate(arguments: Bundle) {
         super.onCreate(arguments)
@@ -33,9 +39,9 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
     private fun exercise(pairing: String) {
         if (Build.VERSION.SDK_INT >= 33)
             shell("pm grant ${targetContext.packageName} android.permission.POST_NOTIFICATIONS")
-        val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        var cockpit = startActivitySync(intent) as MainActivity
+        var cockpit = launchFocusedCockpit(gyro = false).first
         val link = PhoneConnection.link(targetContext)
+        observedLink = link
         check(!link.connectionActive) { "Start with DriveBench disconnected" }
         val invitation = PairInfo.parse(pairing)
         val usb = invitation.transport == ConnectionTransport.USB
@@ -93,6 +99,11 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         }
         val session = link.diagnosticSession
         val hadFrameworkLock = link.connectionReport().lineSequence().lastOrNull { "held=" in it }?.endsWith("held=true") == true
+        if (args.getString("network_fixture") == "emulator") runOnMainSync {
+            val label = targetContext.getString(R.string.cockpit_game_button)
+            val button = checkNotNull(findAction(cockpit.window.decorView, label)) { "Missing negotiated Start/Menu action" }
+            check(button.isEnabled && button.performClick()) { "Start/Menu action is unavailable after activation" }
+        }
 
         shell("input keyevent KEYCODE_HOME")
         await("Home releases controls without disconnecting") { sameReleasedConnection(link, session) }
@@ -122,7 +133,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             "released (" in it && it.endsWith("held=false")
         }) { "Task removal did not release the framework Wi-Fi request" }
 
-        cockpit = startActivitySync(intent) as MainActivity
+        cockpit = launchFocusedCockpit(gyro = false).first
         waitForIdleSync()
         check(link.view.offlinePractice && !link.connectionActive && link.canReconnect) {
             "Reopened cockpit must be disconnected with pairing still available"
@@ -133,6 +144,26 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         }
         runOnMainSync { cockpit.finishAndRemoveTask() }
         await("Second task removal retires the service and transport") { !link.connectionActive && !serviceRunning() }
+        if (args.getString("network_fixture") == "emulator") {
+            cockpit = launchFocusedCockpit(gyro = false).first
+            runOnMainSync { cockpit.reconnectSavedPc() }
+            await("Reconnect before Wi-Fi interruption") { link.view.phase == DrivePhase.DRIVING && serviceRunning() }
+            try {
+                shell("svc wifi disable")
+                await("Wi-Fi removal retires the service and releases controls") { !link.connectionActive && !serviceRunning() }
+                check(PairingVault(targetContext).load().single { it.pin == invitation.pin } == savedTrust)
+            } finally {
+                shell("svc wifi enable")
+            }
+            runOnMainSync { cockpit.finishAndRemoveTask() }
+        }
+    }
+
+    private fun findAction(view: View, label: String): View? {
+        if (view.contentDescription == label) return view
+        if (view is ViewGroup) for (index in 0 until view.childCount)
+            findAction(view.getChildAt(index), label)?.let { return it }
+        return null
     }
 
     @Suppress("DEPRECATION") // Android exposes the calling app's own services on API 26+.
@@ -143,9 +174,51 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
     private fun sameReleasedConnection(link: PhoneLink, session: Long) =
         link.diagnosticSession == session && link.view.phase == DrivePhase.PAUSED && link.view.releaseConfirmed && serviceRunning()
 
-    private fun shell(command: String) {
-        ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+    private fun shell(command: String) { shellOutput(command) }
+
+    private fun shellOutput(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
+        uiAutomation.executeShellCommand(command)
+    ).bufferedReader().use { it.readText() }
+
+    protected fun launchFocusedCockpit(gyro: Boolean): Pair<MainActivity, Long> {
+        val application = targetContext.applicationContext as Application
+        val activities = CockpitActivityTracker()
+        application.registerActivityLifecycleCallbacks(activities)
+        runOnMainSync { PhoneConnection.mode = if (gyro) DrivingMode.GYRO else DrivingMode.TOUCH }
+        val beforeLaunch = SystemClock.elapsedRealtimeNanos()
+        startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val launched = SystemClock.elapsedRealtimeNanos()
+        val keyguard = targetContext.getSystemService(KeyguardManager::class.java)
+        val power = targetContext.getSystemService(PowerManager::class.java)
+        var focusedCockpit: MainActivity? = null
+        try {
+            await("visible Activity before pairing (locked=${keyguard.isKeyguardLocked}, interactive=${power.isInteractive})") {
+                runOnMainSync { focusedCockpit = activities.resumed?.takeIf { it.hasWindowFocus() } }
+                focusedCockpit != null
+            }
+        } catch (failure: IllegalStateException) {
+            val focus = shellOutput("dumpsys window displays").lineSequence()
+                .filter { "mCurrentFocus" in it || "mFocusedApp" in it }.take(4).joinToString("; ") { it.trim() }
+            error("${failure.message}; resumed=${activities.resumed != null}; $focus")
+        } finally {
+            application.unregisterActivityLifecycleCallbacks(activities)
+        }
+        return checkNotNull(focusedCockpit) to (launched-beforeLaunch) / 1_000_000
     }
+
+    private class CockpitActivityTracker : Application.ActivityLifecycleCallbacks {
+        @Volatile var resumed: MainActivity? = null
+            private set
+
+        override fun onActivityResumed(activity: Activity) { if (activity is MainActivity) resumed = activity }
+        override fun onActivityPaused(activity: Activity) { if (resumed === activity) resumed = null }
+        override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) = Unit
+    }
+
 
     private fun await(label: String, done: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 15_000
@@ -153,6 +226,9 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             if (done()) return
             SystemClock.sleep(50)
         }
-        error("$label timed out")
+        val link = observedLink
+        val status = link?.cockpitConnection()
+        error("$label timed out (stage=${status?.view?.stage}, phase=${status?.view?.phase}, " +
+            "reason=${status?.view?.reason}, preparation=${status?.activationBlock()}, service=${serviceRunning()})")
     }
 }

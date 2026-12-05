@@ -19,15 +19,24 @@ internal static class AndroidArtPeer
         File.Move(invitationFile + ".pending", invitationFile);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(40));
         int armedSamples = 0, nonNeutralSamples = 0;
+        (bool Connected, bool Armed, bool Sync, bool Recovering) previous = default;
+        int reportedTransitions = 0;
         while (!File.Exists(finishFile))
         {
-            if (receiver.View.Armed) armedSamples++;
+            var view = receiver.View;
+            var current = (view.Connected, view.Armed, view.Sync, view.Recovering);
+            if (!requireMovement && current != previous && reportedTransitions++ < 32)
+                Console.WriteLine($"Receiver transition: connected={view.Connected}, armed={view.Armed}, sync={view.Sync}, recovering={view.Recovering}, epoch={view.Epoch}");
+            previous = current;
+            if (view.Armed) armedSamples++;
             if (!output.Report.IsNeutral) nonNeutralSamples++;
             await Task.Delay(50, timeout.Token);
         }
         if (armedSamples == 0 || (requireMovement && (armedSamples < 20 || nonNeutralSamples == 0)))
             throw new InvalidOperationException($"Missing authenticated test input. Armed samples={armedSamples}, movement samples={nonNeutralSamples}");
-        Console.WriteLine($"Android ART peer verified authenticated input. Armed samples={armedSamples}, movement samples={nonNeutralSamples}.");
+        if (!requireMovement && (output.GameButtonPulses != 1 || receiver.View.Armed))
+            throw new InvalidOperationException($"Expected a single Start/Menu pulse and retired controls. Pulses={output.GameButtonPulses}, armed={receiver.View.Armed}");
+        Console.WriteLine($"Android ART peer verified authenticated input. Armed samples={armedSamples}, movement samples={nonNeutralSamples}, Start/Menu pulses={output.GameButtonPulses}.");
 
         byte[] Protect(byte[] clear)
         {
