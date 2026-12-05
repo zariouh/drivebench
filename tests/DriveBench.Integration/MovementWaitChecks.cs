@@ -118,6 +118,9 @@ internal static class MovementWaitChecks
                     if (++waits != 2) return;
                     if (scenario == "new input") Send(12, validMs: 150);
                     if (scenario == "cancel") stop.Cancel();
+                    // Hold the writer past the already armed deadline. WaitAny can then
+                    // distinguish the pending timer signal from an expiring managed timeout.
+                    if (scenario is "native expiry" or "late wake") Thread.Sleep(25);
                 }
                 if (phase != OutputLoop.Boundary.WaitReturned) return;
                 if (value == 0) cancelledInWait = true;
@@ -182,10 +185,12 @@ internal static class MovementWaitChecks
                     Check(cancelledInWait && reports.SequenceEqual(new short[] { 0 }), "cancellation did not interrupt the native wait");
                     break;
                 case "late wake":
-                    Check(nativeWake && reports.SequenceEqual(new short[] { 0, 0 }), "late native wake submitted expired movement");
+                    Check(nativeWake && reports.SequenceEqual(new short[] { 0, 0 }),
+                        $"late wake failed: native={nativeWake}, managedTimeout={managedTimeout}, profile={loop.MovementWaitProfile}, reports={string.Join(',', reports)}");
                     break;
                 default:
-                    Check(nativeWake && reports.SequenceEqual(new short[] { 0, 11 }), "the output loop did not use a native timer wake");
+                    Check(nativeWake && reports.SequenceEqual(new short[] { 0, 11 }),
+                        $"native wake failed: native={nativeWake}, managedTimeout={managedTimeout}, profile={loop.MovementWaitProfile}, reports={string.Join(',', reports)}");
                     break;
             }
         }
