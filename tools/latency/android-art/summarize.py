@@ -96,7 +96,8 @@ if runtime_file.is_file():
         _, bounds = lines(bounds_path.name)
         start, end = (int(t) * 1000 for t in trial_span.groups())
         low, high = map(int, bounds)
-        print(f"trace_covers_measured_window={low <= start <= end <= high} start_gap_us={(start-low)//1000} end_gap_us={(high-end)//1000}")
+        print(f"trace_event_bounds_span_measurement={low <= start <= end <= high} "
+              f"first_event_to_start_us={(start-low)//1000} end_to_last_event_us={(high-end)//1000}")
     kinds = Counter(
         "osr-labelled" if re.search(r"\bosr\b|on.stack.replacement", e["name"], re.I)
         else "jit-labelled" if "jit" in e["name"].lower()

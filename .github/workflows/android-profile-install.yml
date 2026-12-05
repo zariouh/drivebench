@@ -5,8 +5,17 @@ on:
     branches: [improvement/phase5-android-runtime]
     paths: [.github/workflows/android-profile-install.yml]
   workflow_dispatch:
+    inputs:
+      training_run:
+        description: Optional engineering run with an authenticated app runtime profile
+        type: string
+      training_artifact:
+        description: Name of the training profile artifact
+        type: string
+        default: android-art-trained-transport
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -22,6 +31,13 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.training_run != ''
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.training_run }}
+          name: ${{ inputs.training_artifact }}
+          path: trained-profile
       - name: Build a disposable non-debuggable package with a small profile
         shell: bash
         run: |
@@ -31,6 +47,13 @@ jobs:
           HSPLcom/drivebench/controller/UdpPacingKt;->runPacedUdpSender(Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;)V
           HPLcom/drivebench/controller/PhoneLink;->startDatagrams(Lcom/drivebench/controller/PhoneLink$Session;)V
           PROFILE
+          if [[ -f trained-profile/runtime-profile.txt ]]; then
+            grep -E '^[HSP]*Lcom/drivebench/controller/' trained-profile/runtime-profile.txt \
+              | grep -Ev '^([HSP]*)Lcom/drivebench/controller/Art(Lab|Runtime|Transport|Component)' \
+              | sort -u > android/app/src/main/baseline-prof.txt
+            grep -Eq 'Lcom/drivebench/controller/(UdpPacingKt|PhoneLink);->' android/app/src/main/baseline-prof.txt
+          fi
+          cp android/app/src/main/baseline-prof.txt "$RUNNER_TEMP/art-profile/source-rules.txt"
           (
             cd android
             sh ./gradlew --no-daemon --console=plain -PdrivebenchMinimalDiagnostics=true -PdrivebenchWifiLowLatency=true assembleRelease
