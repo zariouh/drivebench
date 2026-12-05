@@ -32,8 +32,16 @@ def buckets(rows, header):
                 if goal <= 0:
                     percentiles.append(candidates[i])
                     break
+        total = sum(counts)
         tail = f" over_threshold={row[4]} overwritten={row[5]}" if detailed else ""
-        print(f"{name} n={sum(counts)} p50/p95/p99_us={'/'.join(percentiles)} max_us={maximum}{tail}")
+        if name in ("sender-armed-gap", "COMPONENT_SLOT_GAP", "SENSOR_SAMPLE_GAP", "feedback-gap"):
+            thresholds = (75_000, 100_000) if name == "feedback-gap" else (20_000, 30_000, 50_000)
+            for threshold in thresholds:
+                if str(threshold) not in bounds:
+                    continue
+                exceptional = sum(counts[bounds.index(str(threshold)):])
+                tail += f" ge_{threshold}_us={exceptional} ({1_000 * exceptional / total:.3f}/1000)"
+        print(f"{name} n={total} p50/p95/p99_us={'/'.join(percentiles)} max_us={maximum}{tail}")
 
 
 trial = (root / "trial.txt").read_text()

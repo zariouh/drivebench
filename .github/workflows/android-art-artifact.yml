@@ -49,7 +49,7 @@ jobs:
           while IFS= read -r trace; do
             dir=$(dirname "$trace")
             if [[ -f "$dir/trial.txt" && -f "$dir/clocks.csv" ]]; then
-              followup=$(python3 tools/latency/android-art/summarize.py "$dir" | grep -E '^((osr_compile|same_thread)_overlap|trace_overlaps|app_compile|runtime_profile)' || true)
+              followup=$(python3 tools/latency/android-art/summarize.py "$dir" | grep -E '^((osr_compile|same_thread)_overlap|trace_overlaps|app_compile|runtime_profile|sender-armed-gap|feedback-gap|COMPONENT_SLOT_GAP)' || true)
               followup=${followup//%/%25}
               followup=${followup//$'\n'/%0A}
               printf '::notice title=Attributed ART overlaps::%s\n' "$followup"
