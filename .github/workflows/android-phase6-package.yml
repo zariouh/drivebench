@@ -1,6 +1,9 @@
 name: Phase 6 Android packaging and upgrade
 
 on:
+  push:
+    branches: [improvement/phase6-android-execution-hardening]
+    paths: [.github/workflows/android-phase6-package.yml, tools/latency/android-art/phase6-upgrade.sh]
   workflow_dispatch:
     inputs:
       publish:

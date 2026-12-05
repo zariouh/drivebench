@@ -13,7 +13,7 @@ case $input in
   *) exit 2 ;;
 esac
 [[ $train == true || $train == false ]]
-[[ $runtime_trace == on || $runtime_trace == off || $runtime_trace == wide ]]
+[[ $runtime_trace == on || $runtime_trace == off || $runtime_trace == wide || $runtime_trace == sched ]]
 component=false
 if [[ $input == *-component || $input == sender-launch || $input == gyro-offline ]]; then component=true; fi
 standalone=false
@@ -89,9 +89,14 @@ if [[ $runtime_trace != off ]]; then
   allowance=15
   if [[ $component == false ]]; then allowance=30; fi
   buffer_kb=8192
-  if [[ $runtime_trace == wide ]]; then buffer_kb=65536; fi
-  sed -e "s/size_kb: 8192/size_kb: $buffer_kb/" -e "s/duration_ms: 55000/duration_ms: $(((seconds+allowance)*1000))/" tools/latency/android-art/runtime.pbtxt \
+  if [[ $runtime_trace == wide ]]; then buffer_kb=131072; fi
+  if [[ $runtime_trace == sched ]]; then buffer_kb=262144; fi
+  sed -e "s/size_kb: 8192/size_kb: $buffer_kb/" -e "s/duration_ms: 55000/duration_ms: $(((seconds+allowance)*1000))/" \
+      tools/latency/android-art/runtime.pbtxt \
       > "$output/perfetto.pbtxt"
+  if [[ $runtime_trace == sched ]]; then
+    sed -i '/atrace_categories: "am"/d; /ftrace_config {/a\      ftrace_events: "sched/sched_switch"\n      ftrace_events: "sched/sched_waking"\n      drain_period_ms: 100\n      buffer_size_kb: 4096' "$output/perfetto.pbtxt"
+  fi
   adb shell "echo \$\$; exec perfetto --txt -c - -o '$remote'" < "$output/perfetto.pbtxt" > "$output/perfetto.txt" 2>&1 &
   trace=$!
   sleep 2
@@ -192,6 +197,10 @@ if [[ $runtime_trace != off ]]; then
     FROM clock_snapshot GROUP BY clock_id, clock_name;
   " > "$output/clocks.csv"
   "$processor" query --quiet --format csv "$output/trace.pftrace" 'SELECT start_ts, end_ts FROM trace_bounds;' > "$output/trace-bounds.csv"
+  if [[ $runtime_trace == sched ]]; then
+    sed "s/@APP_PID/$pid/g" tools/latency/android-art/cache-locks.sql > "$output/cache-lock-query.sql"
+    "$processor" query --quiet --format csv -f "$output/cache-lock-query.sql" "$output/trace.pftrace" > "$output/jit-cache-locks.csv"
+  fi
 fi
 python3 tools/latency/android-art/summarize.py "$output" > "$output/report.txt"
 {

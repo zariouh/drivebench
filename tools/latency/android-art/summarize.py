@@ -35,7 +35,7 @@ def buckets(rows, header):
         total = sum(counts)
         tail = f" over_threshold={row[4]} overwritten={row[5]}" if detailed else ""
         if name in ("sender-armed-gap", "COMPONENT_SLOT_GAP", "SENSOR_SAMPLE_GAP", "feedback-gap"):
-            thresholds = (75_000, 100_000) if name == "feedback-gap" else (20_000, 30_000, 50_000)
+            thresholds = (75_000, 100_000) if name == "feedback-gap" else (20_000, 30_000, 50_000, 100_000)
             for threshold in thresholds:
                 if str(threshold) not in bounds:
                     continue
@@ -150,3 +150,11 @@ if runtime_file.is_file():
             for stage, length, tid, event in sorted(matches, key=lambda row: -row[1])[:12]:
                 print(f"{label}_overlap stage={stage} elapsed_us={length} app_tid={tid} runtime_tid={event['tid']} "
                       f"runtime_ts_ns={event['ts']} runtime_dur_ns={event['dur']} {event['name'].split(' from ', 1)[0]}")
+
+locks_file = root / "jit-cache-locks.csv"
+if locks_file.is_file():
+    with locks_file.open(newline="") as stream:
+        locks = list(csv.DictReader(stream))
+    print(f"jit_cache_lock_waits={len(locks)} ge_5ms={sum(float(r['wait_ms']) >= 5 for r in locks)}")
+    for record in locks[:8]:
+        print("jit_cache_wait " + " ".join(f"{key}={value}" for key, value in record.items()))

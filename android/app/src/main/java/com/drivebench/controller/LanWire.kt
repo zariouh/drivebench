@@ -54,8 +54,11 @@ object LanWire {
     }
     fun sign(bytes: ByteArray, prefix: Int, key: ByteArray) {
         require(key.size == 32 && bytes.size == prefix + 16)
+        val start = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
         val mac = Mac.getInstance("HmacSHA256"); mac.init(SecretKeySpec(key, "HmacSHA256"))
+        if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.INPUT_MAC_SETUP, start)
         mac.update(bytes, 0, prefix); mac.doFinal().copyInto(bytes, prefix, 0, 16)
+        if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.INPUT_AUTHENTICATION, start)
     }
     fun authentic(bytes: ByteArray, prefix: Int, key: ByteArray): Boolean {
         if (key.size != 32 || bytes.size != prefix + 16) return false

@@ -2,14 +2,14 @@ name: Android ART engineering trials
 
 on:
   push:
-    branches: [improvement/phase5-android-runtime]
+    branches: [improvement/phase5-android-runtime, improvement/phase6-android-execution-hardening]
     paths: [.github/workflows/android-art-lab.yml]
   workflow_dispatch:
     inputs:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long, gyro, gyro-offline, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch, trace-overhead, trace-window]
+        options: [smoke, long, gyro, gyro-offline, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch, trace-overhead, trace-window, phase6-trials, phase6-sched, phase6-training]
         default: smoke
 
 permissions:
@@ -23,7 +23,21 @@ jobs:
       fail-fast: false
       matrix:
         trial: >-
-          ${{ fromJSON(inputs.scope == 'long'
+          ${{ fromJSON(inputs.scope == 'phase6-trials'
+          && '[{"name":"phase6-default-1","mode":"default","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch","runtime":"wide"},
+               {"name":"phase6-speed-1","mode":"speed","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch","runtime":"wide"},
+               {"name":"phase6-speed-2","mode":"speed","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch","runtime":"wide"},
+               {"name":"phase6-default-2","mode":"default","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch","runtime":"wide"},
+               {"name":"phase6-default-30","mode":"default","seconds":1800,"stages":"on","nondebuggable":true,"input":"transport-launch","runtime":"wide"}]'
+          || inputs.scope == 'phase6-sched'
+          && '[{"name":"phase6-sched-preview","mode":"default","seconds":300,"stages":"on","nondebuggable":false,"input":"touch","runtime":"sched"},
+               {"name":"phase6-sched-default","mode":"default","seconds":300,"stages":"on","nondebuggable":true,"input":"transport-launch","runtime":"sched"}]'
+          || inputs.scope == 'phase6-training'
+          && '[{"name":"phase6-trained-touch","mode":"default","seconds":180,"stages":"on","nondebuggable":true,"input":"touch","train":true,"runtime":"wide"},
+               {"name":"phase6-trained-gyro","mode":"default","seconds":180,"stages":"on","nondebuggable":true,"input":"gyro","train":true,"runtime":"wide"}]'
+          || inputs.scope == '' && github.ref == 'refs/heads/improvement/phase6-android-execution-hardening'
+          && '[{"name":"phase6-lifecycle","mode":"default","seconds":45,"stages":"off","nondebuggable":false,"input":"lifecycle"}]'
+          || inputs.scope == 'long'
           && '[{"name":"preview-default-1","mode":"default","seconds":600,"stages":"on","nondebuggable":false},
                {"name":"preview-default-2","mode":"default","seconds":600,"stages":"on","nondebuggable":false},
                {"name":"aot-default-1","mode":"default","seconds":600,"stages":"on","nondebuggable":true},
@@ -123,7 +137,7 @@ jobs:
           retention-days: 14
 
   exact-apk:
-    if: inputs.scope == '' || inputs.scope == 'smoke'
+    if: inputs.scope == 'smoke' || (inputs.scope == '' && github.ref == 'refs/heads/improvement/phase5-android-runtime')
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     steps:
