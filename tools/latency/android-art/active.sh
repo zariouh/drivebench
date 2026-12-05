@@ -182,7 +182,8 @@ if [[ $runtime_trace == on ]]; then
         OR lower(s.name) LIKE '%compile%' OR lower(s.name) LIKE '%osr%')
     ORDER BY s.ts;" > "$output/runtime-slices.csv"
   "$processor" query --quiet --format csv "$output/trace.pftrace" "
-    SELECT name, idx, value FROM stats WHERE severity IN ('error','data_loss') AND value>0;
+    SELECT name, idx, value FROM stats WHERE value>0 AND
+      (severity IN ('error','data_loss') OR name LIKE '%overwrit%');
   " > "$output/trace-loss.csv"
   "$processor" query --quiet --format csv "$output/trace.pftrace" "
     SELECT clock_id, clock_name, min(ts) AS first_ts, max(ts) AS last_ts

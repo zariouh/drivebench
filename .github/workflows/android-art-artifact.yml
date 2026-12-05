@@ -68,6 +68,12 @@ jobs:
             fi
             state=$(grep -E 'status=|FirstInstall|^TotalTime|^ThisTime|^WaitTime|^LaunchState|com\.google\.android\.art|com\.android\.art' \
               "$dir"/compiler-state.txt "$dir"/startup.txt "$dir"/runtime.txt traces/runtime.txt 2>/dev/null || true)
+            coverage=$(linux-amd64/trace_processor_shell query --quiet --format csv "$trace" '
+              SELECT start_ts, end_ts FROM trace_bounds;
+              SELECT name, idx, value FROM stats WHERE value>0 AND
+                (name LIKE "%overwrit%" OR severity IN ("data_loss", "error"));')
+            coverage=${coverage//$'\n'/%0A}
+            printf '::notice title=Trace storage coverage %s::%s\n' "$dir" "$coverage"
             report=$(linux-amd64/trace_processor_shell query --quiet --format csv "$trace" "
               SELECT 'all-slices' AS label, count(*) AS count FROM slice;
               SELECT coalesce(p.name, '(no process)') AS process, count(*) AS runtime_count
