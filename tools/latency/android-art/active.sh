@@ -6,7 +6,9 @@ seconds=$2
 stages=$3
 name=$4
 input=${5:-touch}
-[[ $input == touch || $input == gyro || $input == lifecycle ]]
+[[ $input == touch || $input == gyro || $input == lifecycle || $input == sender-component || $input == gyro-component ]]
+component=false
+if [[ $input == *-component ]]; then component=true; fi
 package=com.drivebench.controller.preview
 runner="$package.test/com.drivebench.controller.ArtRuntimeTrial"
 output="$RUNNER_TEMP/android-art-active/$name"
@@ -42,21 +44,24 @@ fi
 adb shell am force-stop "$package"
 if [[ $input == gyro ]]; then adb emu sensor status > "$output/emulator-sensors.txt"; fi
 
-# The pairing invitation is ephemeral and stays outside logs and artifacts.
-credentials=$(mktemp -d "$RUNNER_TEMP/art-peer.XXXXXX")
-peerMode=--android-art-peer
-if [[ $input == lifecycle ]]; then peerMode=--android-art-lifecycle-peer; fi
-DRIVEBENCH_FEEDBACK_MODE=dedicated dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll \
-  "$peerMode" "$credentials/invite" "$credentials/finish" > "$output/peer.txt" 2>&1 &
-peer=$!
-trap 'kill "$peer" 2>/dev/null || true; rm -r "$credentials"' EXIT
-for ((i=0; i<100; i++)); do
-  [[ -s $credentials/invite ]] && break
-  sleep .1
-done
-test -s "$credentials/invite"
-invite=$(cat "$credentials/invite")
-[[ $invite =~ ^drivebench://pair\?v=1\&host=10\.0\.2\.2\&port=[0-9]+\&pin=[a-fA-F0-9]+\&token=[a-zA-Z0-9_-]+$ ]]
+invite=""
+if [[ $component == false ]]; then
+  # The pairing invitation is ephemeral and stays outside logs and artifacts.
+  credentials=$(mktemp -d "$RUNNER_TEMP/art-peer.XXXXXX")
+  peerMode=--android-art-peer
+  if [[ $input == lifecycle ]]; then peerMode=--android-art-lifecycle-peer; fi
+  DRIVEBENCH_FEEDBACK_MODE=dedicated dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll \
+    "$peerMode" "$credentials/invite" "$credentials/finish" > "$output/peer.txt" 2>&1 &
+  peer=$!
+  trap 'kill "$peer" 2>/dev/null || true; rm -r "$credentials"' EXIT
+  for ((i=0; i<100; i++)); do
+    [[ -s $credentials/invite ]] && break
+    sleep .1
+  done
+  test -s "$credentials/invite"
+  invite=$(cat "$credentials/invite")
+  [[ $invite =~ ^drivebench://pair\?v=1\&host=10\.0\.2\.2\&port=[0-9]+\&pin=[a-fA-F0-9]+\&token=[a-zA-Z0-9_-]+$ ]]
+fi
 if [[ $input == lifecycle ]]; then
   adb shell "am instrument -w -r -e pairing '$invite' -e input lifecycle '$runner'" > "$output/instrumentation.txt"
   result=$(grep -E '(PASS|FAIL) DriveBench runtime connection lifecycle' "$output/instrumentation.txt")
@@ -74,7 +79,7 @@ adb shell perfetto --txt -c - -o "$remote" < "$output/perfetto.pbtxt" > "$output
 trace=$!
 sleep 2
 adb shell "am instrument -w -r -e pairing '$invite' -e seconds '$seconds' -e stages '$stages' -e input '$input' '$runner'" > "$output/instrumentation.txt"
-grep -q 'PASS authenticated Android ART trial' "$output/instrumentation.txt" || {
+grep -Eq 'PASS (authenticated Android ART|Android ART component) trial' "$output/instrumentation.txt" || {
   detail=$(grep 'FAIL Android ART trial' "$output/instrumentation.txt" | head -1)
   printf '::error title=Authenticated trial failed::%s\n' "${detail:-instrumentation terminated before verifying the session}"
   adb logcat -d -t 320 -s ActivityManager ActivityTaskManager AndroidRuntime > "$output/activity-errors.txt" || true
@@ -84,15 +89,17 @@ grep -q 'PASS authenticated Android ART trial' "$output/instrumentation.txt" || 
   printf '::notice title=Test emulator window focus::%s\n' "$windows"
   exit 1
 }
-touch "$credentials/finish"
-wait "$peer"
-python3 - "$output" "$stages" <<'PY'
+if [[ $component == false ]]; then
+  touch "$credentials/finish"
+  wait "$peer"
+fi
+python3 - "$output" "$stages" "$component" <<'PY'
 from base64 import b64decode
 from pathlib import Path
 import sys
 
 directory = Path(sys.argv[1])
-required = {"compact.csv", "trial.txt"}
+required = {"trial.txt"} if sys.argv[3] == "true" else {"compact.csv", "trial.txt"}
 if sys.argv[2] == "on":
     required.add("stages.csv")
 seen = set()

@@ -9,7 +9,7 @@ on:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long, gyro, lifecycle]
+        options: [smoke, long, gyro, lifecycle, components]
         default: smoke
 
 permissions:
@@ -36,6 +36,11 @@ jobs:
           && '[{"name":"gyro-emulator","mode":"default","seconds":120,"stages":"on","nondebuggable":false,"input":"gyro"}]'
           || inputs.scope == 'lifecycle'
           && '[{"name":"emulator-lifecycle","mode":"default","seconds":45,"stages":"off","nondebuggable":false,"input":"lifecycle"}]'
+          || inputs.scope == 'components'
+          && '[{"name":"sender-preview","mode":"default","seconds":600,"stages":"on","nondebuggable":false,"input":"sender-component"},
+               {"name":"sender-nondebuggable","mode":"default","seconds":600,"stages":"on","nondebuggable":true,"input":"sender-component"},
+               {"name":"sender-speed","mode":"speed","seconds":600,"stages":"on","nondebuggable":true,"input":"sender-component"},
+               {"name":"gyro-component","mode":"default","seconds":600,"stages":"on","nondebuggable":false,"input":"gyro-component"}]'
           || '[{"name":"active-smoke","mode":"default","seconds":45,"stages":"on","nondebuggable":false},
                {"name":"speed-smoke","mode":"speed","seconds":45,"stages":"on","nondebuggable":true}]') }}
     env:
@@ -94,7 +99,7 @@ jobs:
           retention-days: 14
 
   exact-apk:
-    if: inputs.scope != 'long' && inputs.scope != 'gyro' && inputs.scope != 'lifecycle'
+    if: inputs.scope != 'long' && inputs.scope != 'gyro' && inputs.scope != 'lifecycle' && inputs.scope != 'components'
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     steps:

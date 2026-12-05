@@ -41,11 +41,12 @@ for line in trial.splitlines():
     if re.match(r"(source|launch_to|process_cpu|art\.gc\.)", line):
         print(line)
 
-compact = lines("compact.csv")
-buckets(compact, next(i for i, row in enumerate(compact) if row[0] == "histogram_upper_bounds_exclusive_us"))
-for row in compact:
-    if row[0] == "coverage":
-        print(",".join(row))
+if (root / "compact.csv").is_file():
+    compact = lines("compact.csv")
+    buckets(compact, next(i for i, row in enumerate(compact) if row[0] == "histogram_upper_bounds_exclusive_us"))
+    for row in compact:
+        if row[0] == "coverage":
+            print(",".join(row))
 
 stages = []
 if (root / "stages.csv").is_file():
