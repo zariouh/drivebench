@@ -115,7 +115,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         }
 
         // Exercise the established driving-to-Home transition, independently of recovery from an input stall.
-        await("Active controls before Home") { link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING }
+        await("Fresh active controls before Home") { freshDriving(link, session) }
         recordLifecycleBoundary("before Home", link)
         systemKey(KeyEvent.KEYCODE_HOME)
         recordLifecycleBoundary("Home command completed", link)
@@ -130,7 +130,9 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING && serviceRunning()
         }
 
+        await("Fresh active controls before screen-off") { freshDriving(link, session) }
         systemKey(KeyEvent.KEYCODE_SLEEP)
+        recordLifecycleBoundary("screen-off key injected", link)
         try {
             await("Screen-off releases controls without disconnecting") { sameReleasedConnection(link, session) }
         } finally {
@@ -186,6 +188,15 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
 
     private fun sameReleasedConnection(link: PhoneLink, session: Long) =
         link.diagnosticSession == session && link.view.phase == DrivePhase.PAUSED && link.view.releaseConfirmed && serviceRunning()
+
+    private fun freshDriving(link: PhoneLink, session: Long): Boolean {
+        val state = link.view
+        val snapshot = link.snapshot
+        val now = SystemClock.elapsedRealtimeNanos() / 1_000
+        return link.diagnosticSession == session && state.phase == DrivePhase.DRIVING &&
+            state.epoch == snapshot.recoveryEpoch && state.armGeneration == snapshot.armGeneration &&
+            SenderHealth.interruption(snapshot, now, 0) == null
+    }
 
     private fun recordLifecycleBoundary(boundary: String, link: PhoneLink) {
         val state = link.view
