@@ -53,6 +53,9 @@ android {
             java.srcDir("src/artEngineering/java")
         }
         sourceSets.getByName("androidTest").java.srcDir("src/artEngineeringTest/java")
+        sourceSets.getByName("release").java.srcDir("src/ordinaryArtStub/java")
+    } else {
+        sourceSets.getByName("main").java.srcDir("src/ordinaryArtStub/java")
     }
     signingConfigs.getByName("debug") {
         System.getenv("DRIVEBENCH_PREVIEW_KEYSTORE")?.let {

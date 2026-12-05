@@ -90,6 +90,7 @@ jobs:
                {"name":"speed-smoke","mode":"speed","seconds":45,"stages":"on","nondebuggable":true}]') }}
     env:
       ART_NONDEBUGGABLE: ${{ matrix.trial.nondebuggable }}
+      ART_SCOPE: ${{ inputs.scope }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -114,7 +115,7 @@ jobs:
         run: |
           log="$RUNNER_TEMP/prepare-art.log"
           trap 'failure=$(tail -15 "$log" | tr "\n" " "); printf "::error title=Prepare ART fixture::%s\n" "$failure"' ERR
-          if [[ '${{ inputs.scope }}' == phase6-profile ]]; then
+          if [[ "$ART_SCOPE" == phase6-profile ]]; then
             mapfile -t profiles < <(find phase6-training -name runtime-profile.txt | sort)
             test "${#profiles[@]}" -gt 0
             cat "${profiles[@]}" | grep -E '^[HSP]*Lcom/drivebench/controller/' \

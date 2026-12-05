@@ -78,6 +78,8 @@ jobs:
           ! grep -q 'application-debuggable' <<< "$badging"
           manifest="$("$sdk/aapt" dump xmltree "$apk" AndroidManifest.xml)"
           ! grep -E 'ArtLabActivity|<instrumentation|android:testOnly|E: instrumentation' <<< "$manifest"
+          unzip -p "$apk" 'classes*.dex' > "$RUNNER_TEMP/phase6-dex.bin"
+          ! grep -aE 'art-lab-v1|Lcom/drivebench/controller/ArtLabActivity;' "$RUNNER_TEMP/phase6-dex.bin" >/dev/null
           flags=app/build/generated/source/buildConfig/previewRelease/com/drivebench/controller/BuildConfig.java
           grep -Fq 'MINIMAL_DIAGNOSTICS = true;' "$flags"
           grep -Fq 'WIFI_LOW_LATENCY = true;' "$flags"
