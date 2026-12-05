@@ -9,7 +9,7 @@ on:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long, gyro, lifecycle, components]
+        options: [smoke, long, gyro, lifecycle, components, profile-training]
         default: smoke
 
 permissions:
@@ -36,6 +36,9 @@ jobs:
           && '[{"name":"gyro-emulator","mode":"default","seconds":120,"stages":"on","nondebuggable":false,"input":"gyro"}]'
           || inputs.scope == 'lifecycle'
           && '[{"name":"emulator-lifecycle","mode":"default","seconds":45,"stages":"off","nondebuggable":false,"input":"lifecycle"}]'
+          || inputs.scope == 'profile-training'
+          && '[{"name":"trained-touch","mode":"default","seconds":600,"stages":"on","nondebuggable":true,"input":"touch","train":true},
+               {"name":"trained-gyro","mode":"default","seconds":120,"stages":"on","nondebuggable":true,"input":"gyro","train":true}]'
           || inputs.scope == 'components'
           && '[{"name":"sender-preview","mode":"default","seconds":600,"stages":"on","nondebuggable":false,"input":"sender-component"},
                {"name":"sender-nondebuggable","mode":"default","seconds":600,"stages":"on","nondebuggable":true,"input":"sender-component"},
@@ -89,7 +92,7 @@ jobs:
           ram-size: 3072M
           profile: Nexus 6
           disable-animations: false
-          script: bash tools/latency/android-art/active.sh ${{ matrix.trial.mode }} ${{ matrix.trial.seconds }} ${{ matrix.trial.stages }} ${{ matrix.trial.name }} ${{ matrix.trial.input || 'touch' }}
+          script: bash tools/latency/android-art/active.sh ${{ matrix.trial.mode }} ${{ matrix.trial.seconds }} ${{ matrix.trial.stages }} ${{ matrix.trial.name }} ${{ matrix.trial.input || 'touch' }} ${{ matrix.trial.train || false }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -99,7 +102,7 @@ jobs:
           retention-days: 14
 
   exact-apk:
-    if: inputs.scope != 'long' && inputs.scope != 'gyro' && inputs.scope != 'lifecycle' && inputs.scope != 'components'
+    if: inputs.scope != 'long' && inputs.scope != 'gyro' && inputs.scope != 'lifecycle' && inputs.scope != 'components' && inputs.scope != 'profile-training'
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     steps:

@@ -41,6 +41,20 @@ for line in trial.splitlines():
     if re.match(r"(source|launch_to|process_cpu|art\.gc\.)", line):
         print(line)
 
+if (root / "runtime-profile.txt").is_file():
+    profile = (root / "runtime-profile.txt").read_text().splitlines()
+    rules = [line for line in profile if re.match(r"[HSP]*Lcom/drivebench/controller/", line)]
+    saved = any("Profile saved to" in line for line in profile)
+    print(f"runtime_profile_dump_saved={saved} selected_rules={len(rules)} method_rules={sum('->' in rule for rule in rules)}")
+    for method in ("UdpPacingKt", "PhoneLink", "LanWire", "MainActivity", "ControllerView", "GyroSteering", "SessionCoordinator"):
+        print(f"runtime_profile_{method}={sum('/' + method in rule and '->' in rule for rule in rules)} method_rules")
+
+for path in ("compiler-state.txt", "compile.txt"):
+    if (root / path).is_file():
+        for line in (root / path).read_text().splitlines():
+            if "status=" in line or line.startswith("compile_seconds="):
+                print(line.strip())
+
 if (root / "compact.csv").is_file():
     compact = lines("compact.csv")
     buckets(compact, next(i for i, row in enumerate(compact) if row[0] == "histogram_upper_bounds_exclusive_us"))
@@ -67,6 +81,12 @@ if runtime_file.is_file():
         else "gc-or-other" for e in events
     )
     print(f"runtime_slice_counts={dict(kinds)} trace_error_or_loss_rows={len(loss)} boottime_snapshot={'boottime' in clock}")
+    app_compiles = [e for e in events if e["name"].startswith("JIT compiling ") and "com.drivebench.controller." in e["name"]]
+    app_kinds = Counter((re.findall(r"\(kind=([^)]*)\)", e["name"]) or ["unlabelled"])[0] for e in app_compiles)
+    suspension = [int(e["dur"]) / 1000 for e in events if "Mutator threads suspended" in e["name"]]
+    print(f"app_method_compilations={dict(app_kinds)} longest_observed_mutator_suspension_us={max(suspension, default=None)}")
+    for e in sorted(app_compiles, key=lambda event: int(event["dur"]), reverse=True)[:8]:
+        print(f"app_compile tid={e['tid']} ts_ns={e['ts']} dur_ns={e['dur']} {e['name'].split(' from ', 1)[0]}")
     for event in [e for e in events if re.search(r"jit|osr|compile", e["name"], re.I)][:6]:
         print(f"runtime_example tid={event['tid']} thread={event['thread']} pid={event['pid']} ts_ns={event['ts']} dur_ns={event['dur']} {event['name']}")
     if "boottime" in clock and not loss:

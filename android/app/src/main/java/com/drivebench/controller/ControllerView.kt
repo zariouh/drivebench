@@ -262,7 +262,7 @@ class ControllerView internal constructor(
         val elapsedBeforeUs=SystemClock.elapsedRealtimeNanos()/1000
         val uptime = SystemClock.uptimeMillis()
         if (BuildConfig.ART_ENGINEERING && artStart > 0)
-            ArtLabTrace.active?.add(ArtLabTrace.Stage.TOUCH_EVENT_AGE, artStart, (uptime - event.eventTime) * 1_000)
+            ArtLabTrace.active?.add(ArtLabTrace.Stage.TOUCH_EVENT_AGE, elapsedBeforeUs, (uptime - event.eventTime) * 1_000)
         val positionsAreFresh=if(isPosition || action==TouchAction.POINTER_UP)
             dispatchProgress.position(event.eventTime,uptime,elapsedBeforeUs) else true
         freshness?.mark(FreshnessMark.TOUCH, callbackUs, event.eventTime, uptime - event.eventTime,

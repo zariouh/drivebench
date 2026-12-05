@@ -1,10 +1,12 @@
 package com.drivebench.controller
 
 import android.app.Activity
+import android.app.Application
 import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Bundle
 import android.os.Debug
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.PowerManager
 import android.os.SystemClock
@@ -106,18 +108,30 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
         val capture = if (args.getString("stages") == "off") null else ArtLabTrace()
         val directory = File(targetContext.filesDir, "art-trial").apply { mkdirs() }
         val gyro = args.getString("input") == "gyro"
+        val application = targetContext.applicationContext as Application
+        val activities = CockpitActivityTracker()
+        application.registerActivityLifecycleCallbacks(activities)
         runOnMainSync { PhoneConnection.mode = if (gyro) DrivingMode.GYRO else DrivingMode.TOUCH }
         val beforeLaunch = SystemClock.elapsedRealtimeNanos()
-        val cockpit = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         val launched = SystemClock.elapsedRealtimeNanos()
         val link = PhoneConnection.link(targetContext)
         val keyguard = targetContext.getSystemService(KeyguardManager::class.java)
         val power = targetContext.getSystemService(PowerManager::class.java)
-        await("visible Activity before pairing (locked=${keyguard.isKeyguardLocked}, interactive=${power.isInteractive})") {
-            var focused = false
-            runOnMainSync { focused = cockpit.hasWindowFocus() }
-            focused
+        var focusedCockpit: MainActivity? = null
+        try {
+            await("visible Activity before pairing (locked=${keyguard.isKeyguardLocked}, interactive=${power.isInteractive})") {
+                runOnMainSync { focusedCockpit = activities.resumed?.takeIf { it.hasWindowFocus() } }
+                focusedCockpit != null
+            }
+        } catch (failure: IllegalStateException) {
+            val focus = shellOutput("dumpsys window displays").lineSequence()
+                .filter { "mCurrentFocus" in it || "mFocusedApp" in it }.take(4).joinToString("; ") { it.trim() }
+            error("${failure.message}; resumed=${activities.resumed != null}; $focus")
+        } finally {
+            application.unregisterActivityLifecycleCallbacks(activities)
         }
+        val cockpit = checkNotNull(focusedCockpit)
         val invitation = checkNotNull(args.getString("pairing"))
         runOnMainSync { cockpit.pair(invitation) }
         val centreLabel = targetContext.getString(R.string.cockpit_recenter)
@@ -174,11 +188,42 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
             }
         }
         check(link.view.armed) { "The measured session ended outside driving: ${link.view.stage}" }
+        if (args.getString("train_profile") == "true") collectRuntimeProfile(directory)
         runOnMainSync { cockpit.finishAndRemoveTask() }
         await("task and transport retirement") { !link.connectionActive }
         exportFile(File(directory, "compact.csv"))
         exportFile(File(directory, "trial.txt"))
         if (capture != null) exportFile(File(directory, "stages.csv"))
+    }
+
+    private class CockpitActivityTracker : Application.ActivityLifecycleCallbacks {
+        @Volatile var resumed: MainActivity? = null
+            private set
+
+        override fun onActivityResumed(activity: Activity) { if (activity is MainActivity) resumed = activity }
+        override fun onActivityPaused(activity: Activity) { if (resumed === activity) resumed = null }
+        override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) = Unit
+    }
+
+    private fun shellOutput(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
+        uiAutomation.executeShellCommand(command)
+    ).bufferedReader().use { it.readText() }
+
+    private fun collectRuntimeProfile(directory: File) {
+        val packageName = targetContext.packageName
+        val save = shellOutput("am broadcast -a androidx.profileinstaller.action.SAVE_PROFILE " +
+            "-n $packageName/androidx.profileinstaller.ProfileInstallReceiver")
+        SystemClock.sleep(2_000)
+        val dump = shellOutput("pm dump-profiles --dump-classes-and-methods $packageName")
+        val profile = shellOutput("grep -E '^[HSP]*Lcom/drivebench/controller/' " +
+            "/data/misc/profman/$packageName-primary.prof.txt | head -600")
+        val report = File(directory, "runtime-profile.txt")
+        report.writeText(save + dump + profile)
+        exportFile(report)
     }
 
     // Bounded, post-run export also works when Android prohibits run-as for the AOT target.

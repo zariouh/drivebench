@@ -6,7 +6,9 @@ seconds=$2
 stages=$3
 name=$4
 input=${5:-touch}
+train=${6:-false}
 [[ $input == touch || $input == gyro || $input == lifecycle || $input == sender-component || $input == gyro-component ]]
+[[ $train == true || $train == false ]]
 component=false
 if [[ $input == *-component ]]; then component=true; fi
 package=com.drivebench.controller.preview
@@ -81,7 +83,7 @@ sed "s/duration_ms: 55000/duration_ms: $(((seconds+15)*1000))/" tools/latency/an
 adb shell perfetto --txt -c - -o "$remote" < "$output/perfetto.pbtxt" > "$output/perfetto.txt" 2>&1 &
 trace=$!
 sleep 2
-adb shell "am instrument -w -r -e pairing '$invite' -e seconds '$seconds' -e stages '$stages' -e input '$input' '$runner'" > "$output/instrumentation.txt"
+adb shell "am instrument -w -r -e pairing '$invite' -e seconds '$seconds' -e stages '$stages' -e input '$input' -e train_profile '$train' '$runner'" > "$output/instrumentation.txt"
 grep -Eq 'PASS (authenticated Android ART|Android ART component) trial' "$output/instrumentation.txt" || {
   detail=$(grep 'FAIL Android ART trial' "$output/instrumentation.txt" | head -1)
   printf '::error title=Authenticated trial failed::%s\n' "${detail:-instrumentation terminated before verifying the session}"
@@ -96,7 +98,7 @@ if [[ $component == false ]]; then
   touch "$credentials/finish"
   wait "$peer"
 fi
-python3 - "$output" "$stages" "$component" <<'PY'
+python3 - "$output" "$stages" "$component" "$train" <<'PY'
 from base64 import b64decode
 from pathlib import Path
 import sys
@@ -105,6 +107,8 @@ directory = Path(sys.argv[1])
 required = {"trial.txt"} if sys.argv[3] == "true" else {"compact.csv", "trial.txt"}
 if sys.argv[2] == "on":
     required.add("stages.csv")
+if sys.argv[4] == "true":
+    required.add("runtime-profile.txt")
 seen = set()
 prefix = "INSTRUMENTATION_STATUS: art_chunk="
 for line in (directory / "instrumentation.txt").read_text().splitlines():

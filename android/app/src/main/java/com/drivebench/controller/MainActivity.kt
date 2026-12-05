@@ -1298,7 +1298,7 @@ class MainActivity : Activity() {
                 ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.SENSOR_CALLBACK, callback)
                 if (sample != null && ArtLabTrace.active != null) {
                     if (previousArtSensorUs != 0L)
-                        ArtLabTrace.active?.add(ArtLabTrace.Stage.SENSOR_SAMPLE_GAP, callback, timestamp - previousArtSensorUs)
+                        ArtLabTrace.active?.add(ArtLabTrace.Stage.SENSOR_SAMPLE_GAP, timestamp, timestamp - previousArtSensorUs)
                     previousArtSensorUs = timestamp
                 }
             }
