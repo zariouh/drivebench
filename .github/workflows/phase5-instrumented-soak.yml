@@ -111,12 +111,14 @@ jobs:
           import os
           from pathlib import Path
           report = Path("soak-results/report.txt").read_text(encoding="utf-8-sig")
-          timings = report.splitlines()
-          samples = Path("soak-results/resources.csv").read_text(encoding="utf-8-sig").splitlines()
+          lines = report.splitlines()
+          resources = Path("soak-results/resources.csv")
+          if resources.is_file():
+              lines.extend(resources.read_text(encoding="utf-8-sig").splitlines())
           fence = chr(96) * 3
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write(f"{fence}text\n" + "\n".join(timings + samples) + f"\n{fence}\n")
-          for start in range(0, len(timings + samples), 15):
-              data = "\n".join((timings + samples)[start:start+15])
+              summary.write(f"{fence}text\n" + "\n".join(lines) + f"\n{fence}\n")
+          for start in range(0, len(lines), 15):
+              data = "\n".join(lines[start:start+15])
               encoded = data.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
               print(f"::notice title=Report/{start}::{encoded}")
