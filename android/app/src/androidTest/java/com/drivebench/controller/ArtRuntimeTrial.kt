@@ -103,11 +103,12 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
             val end = SystemClock.elapsedRealtimeNanos()
             val cpu = Process.getElapsedCpuTime() - cpuStart
             val after = Debug.getRuntimeStats()
-            check(link.view.armed) { "The transport ended outside driving: ${link.view.stage}" }
+            val endView = link.view
             File(directory, "trial.txt").bufferedWriter().use { report ->
                 report.appendLine("source=${BuildConfig.SOURCE_REVISION} process=${Process.myPid()} start_boottime_us=${start/1000} end_boottime_us=${end/1000}")
                 report.appendLine("process_cpu_ms=$cpu component=transport samples=$samples authenticated_udp=true")
                 report.appendLine("launch_to_arm_ms=${(start-launch)/1_000_000}")
+                report.appendLine("session_end=${endView.stage}/${endView.phase}/${endView.reason}")
                 for (name in after.keys.sorted()) {
                     val change = after[name]?.toLongOrNull()?.let { value -> before[name]?.toLongOrNull()?.let(value::minus) }
                     if (change != null) report.appendLine("$name=$change")
@@ -115,6 +116,8 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
             }
             File(directory, "compact.csv").bufferedWriter().use { checkNotNull(latency.stop()).write(it) }
             File(directory, "stages.csv").bufferedWriter().use(trace::write)
+            for (name in listOf("compact.csv", "trial.txt", "stages.csv")) exportFile(File(directory, name))
+            check(endView.armed) { "The transport ended outside driving: ${endView.stage}/${endView.reason}" }
         } finally {
             runOnMainSync {
                 link.detachUi(owner)
@@ -122,7 +125,6 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
             }
         }
         await("transport retirement") { !link.connectionActive }
-        for (name in listOf("compact.csv", "trial.txt", "stages.csv")) exportFile(File(directory, name))
     }
 
     // Runs actual helpers on ART without opening a connection or transmitting prepared bytes.
@@ -254,6 +256,7 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
         val end = SystemClock.elapsedRealtimeNanos()
         val cpu = Process.getElapsedCpuTime() - cpuStart
         val after = Debug.getRuntimeStats()
+        val endView = link.view
         var timing: AndroidLatencyTrace.Run? = null
         runOnMainSync { timing = PhoneConnection.latency.stop() }
         File(directory, "compact.csv").bufferedWriter().use { checkNotNull(timing).write(it) }
@@ -262,18 +265,19 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
             report.appendLine("source=${BuildConfig.SOURCE_REVISION} process=${Process.myPid()} start_boottime_us=${start/1000} end_boottime_us=${end/1000}")
             report.appendLine("launch_to_activity_ms=${(launched-beforeLaunch)/1_000_000} activity_to_armed_ms=${(start-launched)/1_000_000}")
             report.appendLine("process_cpu_ms=$cpu frames_injected=$frames armed_at_end=${link.view.armed} gyro=$gyro")
+            report.appendLine("session_end=${endView.stage}/${endView.phase}/${endView.reason}")
             for (key in after.keys.sorted()) {
                 val delta = after[key]?.toLongOrNull()?.let { value -> before[key]?.toLongOrNull()?.let(value::minus) }
                 if (delta != null) report.appendLine("$key=$delta")
             }
         }
-        check(link.view.armed) { "The measured session ended outside driving: ${link.view.stage}" }
-        if (args.getString("train_profile") == "true") collectRuntimeProfile(directory)
+        if (endView.armed && args.getString("train_profile") == "true") collectRuntimeProfile(directory)
         runOnMainSync { cockpit.finishAndRemoveTask() }
-        await("task and transport retirement") { !link.connectionActive }
         exportFile(File(directory, "compact.csv"))
         exportFile(File(directory, "trial.txt"))
         if (capture != null) exportFile(File(directory, "stages.csv"))
+        check(endView.armed) { "The measured session ended outside driving: ${endView.stage}/${endView.reason}" }
+        await("task and transport retirement") { !link.connectionActive }
     }
 
     private class CockpitActivityTracker : Application.ActivityLifecycleCallbacks {

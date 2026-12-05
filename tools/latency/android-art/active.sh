@@ -80,25 +80,29 @@ fi
 remote="/data/misc/perfetto-traces/drivebench-active.pftrace"
 sed "s/duration_ms: 55000/duration_ms: $(((seconds+15)*1000))/" tools/latency/android-art/runtime.pbtxt \
     > "$output/perfetto.pbtxt"
-adb shell perfetto --txt -c - -o "$remote" < "$output/perfetto.pbtxt" > "$output/perfetto.txt" 2>&1 &
+adb shell "echo \$\$; exec perfetto --txt -c - -o '$remote'" < "$output/perfetto.pbtxt" > "$output/perfetto.txt" 2>&1 &
 trace=$!
 sleep 2
 adb shell "am instrument -w -r -e pairing '$invite' -e seconds '$seconds' -e stages '$stages' -e input '$input' -e train_profile '$train' '$runner'" > "$output/instrumentation.txt"
-grep -Eq 'PASS (authenticated Android ART|Android ART component) trial' "$output/instrumentation.txt" || {
-  detail=$(grep 'FAIL Android ART trial' "$output/instrumentation.txt" | head -1)
+result=passed
+if ! grep -Eq 'PASS (authenticated Android ART|Android ART component) trial' "$output/instrumentation.txt"; then
+  result=failed
+  detail=$(grep 'FAIL Android ART trial' "$output/instrumentation.txt" | head -1 || true)
   printf '::error title=Authenticated trial failed::%s\n' "${detail:-instrumentation terminated before verifying the session}"
   adb logcat -d -t 320 -s ActivityManager ActivityTaskManager AndroidRuntime > "$output/activity-errors.txt" || true
   windows=$(adb shell dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp' | tr -d '\r' | head -4 || true)
   printf '%s\n' "$windows" > "$output/activity-focus.txt"
   windows=${windows//$'\n'/'%0A'}
   printf '::notice title=Test emulator window focus::%s\n' "$windows"
-  exit 1
-}
+  grep -q '^INSTRUMENTATION_STATUS: art_chunk=trial.txt:' "$output/instrumentation.txt" || exit 1
+  trace_pid=$(head -1 "$output/perfetto.txt" | tr -d '\r')
+  if [[ $trace_pid =~ ^[0-9]+$ ]]; then adb shell kill -INT "$trace_pid" || true; fi
+fi
 if [[ $component == false ]]; then
   touch "$credentials/finish"
-  wait "$peer"
+  if ! wait "$peer"; then result=failed; fi
 fi
-python3 - "$output" "$stages" "$component" "$train" <<'PY'
+python3 - "$output" "$stages" "$component" "$train" "$result" <<'PY'
 from base64 import b64decode
 from pathlib import Path
 import sys
@@ -107,19 +111,20 @@ directory = Path(sys.argv[1])
 required = {"trial.txt"} if sys.argv[3] == "true" else {"compact.csv", "trial.txt"}
 if sys.argv[2] == "on":
     required.add("stages.csv")
-if sys.argv[4] == "true":
-    required.add("runtime-profile.txt")
+optional = {"runtime-profile.txt"} if sys.argv[4] == "true" else set()
+if sys.argv[5] == "passed":
+    required |= optional
 seen = set()
 prefix = "INSTRUMENTATION_STATUS: art_chunk="
 for line in (directory / "instrumentation.txt").read_text().splitlines():
     if line.startswith(prefix):
         name, body = line.removeprefix(prefix).split(":", 1)
-        if name not in required:
+        if name not in required | optional:
             raise ValueError(f"Unexpected trial output {name}")
         with (directory / name).open("ab" if name in seen else "wb") as out:
             out.write(b64decode(body, validate=True))
         seen.add(name)
-if seen != required:
+if not required <= seen:
     raise ValueError(f"Missing instrumented capture {required-seen}")
 PY
 wait "$trace"
@@ -157,3 +162,4 @@ for ((i=0;i<${#lines[@]};i+=10)); do
   evidence=${evidence//$'\n'/'%0A'}
   printf '::notice title=Android ART %s %s::%s\n' "$name" "$i" "$evidence"
 done
+[[ $result == passed ]]

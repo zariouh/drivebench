@@ -38,7 +38,7 @@ def buckets(rows, header):
 
 trial = (root / "trial.txt").read_text()
 for line in trial.splitlines():
-    if re.match(r"(source|launch_to|process_cpu|art\.gc\.)", line):
+    if re.match(r"(source|launch_to|process_cpu|session_end|art\.gc\.)", line):
         print(line)
 
 if (root / "runtime-profile.txt").is_file():
