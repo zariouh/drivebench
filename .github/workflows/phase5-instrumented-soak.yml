@@ -5,7 +5,7 @@ on:
       scope:
         description: Windows test group
         type: choice
-        options: [standard, hour, report, diagnostic-cost]
+        options: [standard, hour, report, diagnostic-cost, handles]
         default: standard
       source_run:
         description: Run ID for report export
@@ -17,7 +17,7 @@ permissions:
   contents: read
 jobs:
   soak:
-    if: inputs.scope == 'standard' || inputs.scope == 'hour'
+    if: contains(fromJSON('["standard","hour","handles"]'), inputs.scope)
     runs-on: windows-2022
     timeout-minutes: 78
     strategy:
@@ -26,6 +26,8 @@ jobs:
         trial: >-
           ${{ fromJSON(inputs.scope == 'hour'
           && '[{"name":"candidate-b-60-windowed","seconds":3600,"activity":"active","windows":true,"detail":false,"runtime":false}]'
+          || inputs.scope == 'handles'
+          && '[{"name":"candidate-handles-30","seconds":1800,"activity":"active","windows":false,"detail":false,"runtime":false}]'
           || '[{"name":"candidate-b-30-windowed","seconds":1800,"activity":"active","windows":true,"detail":false,"runtime":false},
                {"name":"candidate-b-30-ordinary","seconds":1800,"activity":"active","windows":false,"detail":false,"runtime":false},
                {"name":"candidate-idle-30","seconds":1800,"activity":"idle","windows":true,"detail":false,"runtime":false},
@@ -38,6 +40,7 @@ jobs:
       DriveBenchSoakWindows: ${{ matrix.trial.windows && 'true' || 'false' }}
       DRIVEBENCH_SOAK_WINDOWS: ${{ matrix.trial.windows && '1' || '0' }}
       DRIVEBENCH_SOAK_DETAIL: ${{ matrix.trial.detail && '1' || '0' }}
+      DRIVEBENCH_SOAK_HANDLE_TYPES: ${{ inputs.scope == 'handles' && '1' || '0' }}
       SOAK_NAME: ${{ matrix.trial.name }}
       SOAK_SECONDS: ${{ matrix.trial.seconds }}
       SOAK_ACTIVITY: ${{ matrix.trial.activity }}
@@ -80,7 +83,14 @@ jobs:
           if (Test-Path "$folder/resources.csv") {
             $report += Get-Content "$folder/resources.csv"
           }
-          $lines = $report -match '^(profile|start_us|execution_profile|coverage|queue|fresh-gap|completion-gap|accept-to-write|frame-to-read|generation-to-send|post-wake|pending-eligible|host events_lost|receiver events_lost|compile |window|managed,|same_clock_pipeline|synthetic_|host_read_to_|receiver_|selection_|dry_run_|pipe_write_|acceptance_to_|detail_coverage|[0-9]+,)'
+          if (Test-Path "$folder/handle-types.csv") {
+            $groups = Import-Csv "$folder/handle-types.csv" | Group-Object process, object_type
+            foreach ($group in $groups | Sort-Object Name) {
+              $series = $group.Group.handles -join '/'
+              $report += "handle_type=$($group.Name) counts=$series"
+            }
+          }
+          $lines = $report -match '^(profile|start_us|execution_profile|coverage|queue|fresh-gap|completion-gap|accept-to-write|frame-to-read|generation-to-send|post-wake|pending-eligible|host events_lost|receiver events_lost|compile |window|managed,|same_clock_pipeline|synthetic_|host_read_to_|receiver_|selection_|dry_run_|pipe_write_|acceptance_to_|detail_coverage|handle_type=|[0-9]+,)'
           for ($offset = 0; $offset -lt $lines.Length; $offset += 18) {
             $end = [Math]::Min($offset + 17,$lines.Length - 1)
             $encoded = ($lines[$offset..$end] -join [Environment]::NewLine).Replace('%','%25').Replace([string][char]13,'%0D').Replace([string][char]10,'%0A')

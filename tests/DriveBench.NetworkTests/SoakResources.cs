@@ -11,6 +11,9 @@ internal static class SoakResources
         {
             "pc_us,process,cpu_ms,working_set_bytes,private_bytes,threads,handles"
         };
+        var handleTypes = OperatingSystem.IsWindows() &&
+            Environment.GetEnvironmentVariable("DRIVEBENCH_SOAK_HANDLE_TYPES") == "1"
+            ? new List<string> { "pc_us,process,object_type,handles" } : null;
         string stop = Path.Combine(directory, "measured-stop");
         long next = 0;
         while (true)
@@ -29,12 +32,18 @@ internal static class SoakResources
             await Task.Delay(TimeSpan.FromSeconds(1), token);
         }
         File.WriteAllLines(Path.Combine(directory, "resources.csv"), rows);
+        if (handleTypes != null)
+            File.WriteAllLines(Path.Combine(directory, "handle-types.csv"), handleTypes);
 
         void Sample(Process process, string role)
         {
             process.Refresh();
+            long at = MonoClock.Us;
             rows.Add(string.Create(CultureInfo.InvariantCulture,
-                $"{MonoClock.Us},{role},{process.TotalProcessorTime.TotalMilliseconds:F3},{process.WorkingSet64},{process.PrivateMemorySize64},{process.Threads.Count},{process.HandleCount}"));
+                $"{at},{role},{process.TotalProcessorTime.TotalMilliseconds:F3},{process.WorkingSet64},{process.PrivateMemorySize64},{process.Threads.Count},{process.HandleCount}"));
+            if (handleTypes != null)
+                foreach (var (name, count) in WindowsSoakHandles.Count(process))
+                    handleTypes.Add(FormattableString.Invariant($"{at},{role},{name},{count}"));
         }
     }
 }
