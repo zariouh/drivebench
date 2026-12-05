@@ -11,7 +11,8 @@ serial=$(adb get-serialno)
 printf '%s\n' "$serial" > "$output/adb-serial.txt"
 [[ $serial == emulator-* || $(adb shell getprop ro.boot.qemu | tr -d '\r') == 1 ]]
 processor=$(find "$tools" -name trace_processor_shell -type f -print -quit)
-test -x "$processor"
+test -f "$processor"
+chmod u+x "$processor"
 
 adb shell getprop | grep -E 'ro\.(build\.(fingerprint|version\.sdk|type)|product\.cpu\.abi)' > "$output/runtime.txt"
 adb shell pm list packages --apex-only --show-versioncode | grep -i 'art' >> "$output/runtime.txt" || true
@@ -51,7 +52,7 @@ for mode in default speed; do
   adb shell cat "/proc/$pid/status" | grep -E '^(Name|Threads|VmRSS):' > "$trial/process.txt" || true
   adb logcat -d --pid="$pid" -v threadtime > "$trial/logcat.txt"
 
-  "$processor" "$trial/trace.pftrace" -Q "
+  "$processor" query --quiet --format csv "$trial/trace.pftrace" "
     SELECT s.name, count(*) AS events, max(s.dur)/1e6 AS max_ms,
       max(t.name) AS example_thread
     FROM slice s JOIN thread_track tr ON tr.id=s.track_id

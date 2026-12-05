@@ -13,7 +13,8 @@ mkdir -p "$output"
 trap 'echo "::error title=Active ART fixture::Line ${LINENO} failed in $name"' ERR
 [[ $(adb get-serialno) == emulator-* || $(adb shell getprop ro.boot.qemu | tr -d '\r') == 1 ]]
 processor=$(find "$tools" -name trace_processor_shell -type f -print -quit)
-test -x "$processor"
+test -f "$processor"
+chmod u+x "$processor"
 
 adb shell wm size 1080x1920
 adb shell wm dismiss-keyguard
@@ -69,7 +70,7 @@ adb pull "$remote" "$output/trace.pftrace" > /dev/null
 adb shell rm "$remote"
 adb shell pm art dump "$package" > "$output/compiler-state-after.txt"
 
-"$processor" "$output/trace.pftrace" -Q "
+"$processor" query --quiet --format csv "$output/trace.pftrace" "
   SELECT s.name, t.tid, t.name AS thread, p.pid, s.ts, s.dur
   FROM slice s JOIN thread_track tr ON tr.id=s.track_id
     JOIN thread t ON t.utid=tr.utid JOIN process p ON p.upid=t.upid
@@ -77,10 +78,10 @@ adb shell pm art dump "$package" > "$output/compiler-state-after.txt"
       OR lower(s.name) LIKE '%gc%' OR lower(s.name) LIKE '%suspend%'
       OR lower(s.name) LIKE '%compile%' OR lower(s.name) LIKE '%osr%')
   ORDER BY s.ts;" > "$output/runtime-slices.csv"
-"$processor" "$output/trace.pftrace" -Q "
+"$processor" query --quiet --format csv "$output/trace.pftrace" "
   SELECT name, idx, value FROM stats WHERE severity IN ('error','data_loss') AND value>0;
 " > "$output/trace-loss.csv"
-"$processor" "$output/trace.pftrace" -Q "
+"$processor" query --quiet --format csv "$output/trace.pftrace" "
   SELECT clock_id, clock_name, min(ts) AS first_ts, max(ts) AS last_ts
   FROM clock_snapshot GROUP BY clock_id, clock_name;
 " > "$output/clocks.csv"
