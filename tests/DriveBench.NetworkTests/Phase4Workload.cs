@@ -55,7 +55,10 @@ internal static class Phase4Workload
             await WaitFile(Path.Combine(directory, "measured-start"), child, deadline.Token);
             var receiverBegin = Meter(child);
             var hostBegin = Meter(output);
-            await WaitFile(Path.Combine(directory, "measured-stop"), child, deadline.Token);
+            if (seconds >= 300)
+                await SoakResources.SampleUntilStopped(directory, child, output, deadline.Token);
+            else
+                await WaitFile(Path.Combine(directory, "measured-stop"), child, deadline.Token);
             var receiverEnd = Meter(child);
             var hostEnd = Meter(output);
             if (trace)
@@ -135,7 +138,9 @@ internal static class Phase4Workload
         using var pressure = Environment.GetEnvironmentVariable("DRIVEBENCH_BENCHMARK_PRESSURE") == "cpu"
             ? new CpuPressure() : null;
         var feedback = new ConcurrentQueue<TestPhone.FeedbackObservation>();
-        phone.FeedbackObserved = feedback.Enqueue;
+        // The compact Receiver recorder supplies the long-run feedback distributions.
+        // Retaining an hour of individual peer receipts would pollute the resource test.
+        if (seconds < 1800) phone.FeedbackObserved = feedback.Enqueue;
         ulong begin = phone.SentInputSequence;
         long allocStart = GC.GetTotalAllocatedBytes(false);
         int gen0 = GC.CollectionCount(0), gen1 = GC.CollectionCount(1), gen2 = GC.CollectionCount(2);

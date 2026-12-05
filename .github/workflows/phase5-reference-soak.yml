@@ -1,0 +1,77 @@
+name: Phase 5 unchanged Windows reference soaks
+on:
+  push:
+    branches: [improvement/phase5-stability-responsiveness]
+    paths: [.github/workflows/phase5-reference-soak.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  soak:
+    runs-on: windows-2022
+    timeout-minutes: 78
+    strategy:
+      fail-fast: false
+      matrix:
+        trial:
+          - {name: phase4-b-60, seconds: 3600, profile: TR, feedback: dedicated}
+          - {name: phase4-b-30, seconds: 1800, profile: TR, feedback: dedicated}
+          - {name: phase4-a-30, seconds: 1800, profile: T0, feedback: async}
+    env:
+      DriveBenchMinimalDiagnostics: 'true'
+      DriveBenchOptimizeHostLoop: 'true'
+      SOAK_NAME: ${{ matrix.trial.name }}
+      SOAK_SECONDS: ${{ matrix.trial.seconds }}
+      SOAK_PROFILE: ${{ matrix.trial.profile }}
+      SOAK_FEEDBACK: ${{ matrix.trial.feedback }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Verify the published baseline and prepare the workload
+        shell: pwsh
+        run: |
+          git diff --exit-code d0d4852067b36847a457962f51cba261ca4d8829 28cb456a417c26e53ea833b5eb87c95bff4676ec -- android
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code 28cb456a417c26e53ea833b5eb87c95bff4676ec HEAD -- src
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dir = Join-Path $env:RUNNER_TEMP phase5
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $zip = Join-Path $dir phase4.zip
+          $url = 'https://github.com/zariouh/drivebench/releases/download/host-hardening-phase4-v0.3.31-minimal/DriveBench-Windows-Receiver-0.3.39-Host-0.3.31-x64-hardening-phase4-minimal.zip'
+          Invoke-WebRequest $url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '687b3b9ecbd83e87b67b5d9103091b03893b17c524a87619fe796672dadc2285') { throw 'Published Phase 4 ZIP checksum mismatch' }
+          Expand-Archive $zip "$dir/baseline"
+          if ((Get-Content "$dir/baseline/docs/SOURCE_COMMIT.txt" -Raw).Trim() -ne '28cb456a417c26e53ea833b5eb87c95bff4676ec') { throw 'Published Phase 4 source mismatch' }
+          dotnet publish tests/DriveBench.NetworkTests -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$dir/workload"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run sustained authenticated 60 Hz traffic over the production pipeline
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP phase5
+          $folder = "$dir/results"
+          & "$dir/workload/DriveBench.NetworkTests.exe" --phase4-trial "$dir/baseline/app/DriveBench.Host.exe" $folder $env:SOAK_SECONDS $env:SOAK_PROFILE $env:SOAK_FEEDBACK '-' 0 2>&1 | Tee-Object -FilePath "$dir/soak.log"
+          if ($LASTEXITCODE -ne 0) {
+            $exit = $LASTEXITCODE
+            $evidence = ((Get-Content "$dir/soak.log" | Select-Object -Last 10) -join ' ').Replace('%','%25')
+            Write-Output "::error title=${env:SOAK_NAME}::$evidence"
+            exit $exit
+          }
+          $report = @(python tools/latency/phase4_report.py $folder)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report | Set-Content "$folder/report.txt"
+          $core = ($report -match '^(profile|start_us|execution_profile|coverage|queue:|fresh-gap:|completion-gap:|accept-to-write:|frame-to-read:|generation-to-send:|post-wake:|pending-eligible:)') -join [Environment]::NewLine
+          $encoded = $core.Replace('%','%25').Replace([string][char]13,'%0D').Replace([string][char]10,'%0A')
+          Write-Output "::notice title=${env:SOAK_NAME}::$encoded"
+          $resources = ((Get-Content "$folder/resources.csv") -join [Environment]::NewLine).Replace('%','%25').Replace([string][char]13,'%0D').Replace([string][char]10,'%0A')
+          Write-Output "::notice title=Process resources::$resources"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ${{ matrix.trial.name }}
+          path: ${{ runner.temp }}/phase5/results
+          retention-days: 21
