@@ -1,0 +1,186 @@
+name: Phase 6 Android packaging and upgrade
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified Phase 6 Android prerelease
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/improvement/phase6-android-execution-hardening'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - name: Check branch and run Android regressions
+        shell: bash
+        run: |
+          git merge-base --is-ancestor fa5347b237385430eafe4d0bbb7bc5ffab4110df HEAD
+          cd android
+          sh ./gradlew --no-daemon -PdrivebenchWifiLowLatency=true -PdrivebenchMinimalDiagnostics=true \
+            -PdrivebenchPhase6=true testPreviewReleaseUnitTest lintPreviewRelease
+          python3 - <<'PY'
+          import glob
+          from xml.etree import ElementTree
+          suites = [ElementTree.parse(f).getroot() for f in glob.glob('app/build/test-results/testPreviewReleaseUnitTest/TEST-*.xml')]
+          counts = {name: sum(int(suite.attrib[name]) for suite in suites) for name in ('tests', 'failures', 'errors', 'skipped')}
+          assert counts['tests'] > 0 and counts['failures'] == counts['errors'] == 0
+          print(f'::notice title=Phase 6 JVM regressions::{len(suites)} suites, {counts}')
+          PY
+      - name: Build and verify the Preview-signed non-debuggable APK
+        working-directory: android
+        shell: bash
+        env:
+          DRIVEBENCH_PREVIEW_KEYSTORE_B64: ${{ secrets.DRIVEBENCH_PREVIEW_KEYSTORE_B64 }}
+          DRIVEBENCH_PREVIEW_STORE_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_STORE_PASSWORD }}
+          DRIVEBENCH_PREVIEW_KEY_ALIAS: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_ALIAS }}
+          DRIVEBENCH_PREVIEW_KEY_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_PASSWORD }}
+        run: |
+          for key in DRIVEBENCH_PREVIEW_KEYSTORE_B64 DRIVEBENCH_PREVIEW_STORE_PASSWORD DRIVEBENCH_PREVIEW_KEY_ALIAS DRIVEBENCH_PREVIEW_KEY_PASSWORD; do
+            if [[ -z "${!key}" ]]; then
+              echo "::error::Missing Actions secret $key for the published Preview signing identity"
+              exit 1
+            fi
+          done
+          umask 077
+          export DRIVEBENCH_PREVIEW_KEYSTORE="$(mktemp "$RUNNER_TEMP/drivebench.XXXXXXXX")"
+          trap 'rm -f "$DRIVEBENCH_PREVIEW_KEYSTORE"' EXIT
+          printf '%s' "$DRIVEBENCH_PREVIEW_KEYSTORE_B64" | base64 --decode > "$DRIVEBENCH_PREVIEW_KEYSTORE"
+          unset DRIVEBENCH_PREVIEW_KEYSTORE_B64
+          sh ./gradlew --no-daemon -PdrivebenchPhase6=true -PdrivebenchMinimalDiagnostics=true -PdrivebenchWifiLowLatency=true assemblePreviewRelease
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          output="$RUNNER_TEMP/drivebench-phase6"
+          mkdir -p "$output"
+          apk="$output/DriveBench-Android-0.3.61-phase6.apk"
+          cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$apk"
+          certs="$("$sdk/apksigner" verify --print-certs "$apk")"
+          mapfile -t signers < <(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' <<< "$certs")
+          [[ ${#signers[@]} == 1 && ${signers[0]} == dc53ee70c0f322e8417a77c34e0dae4dcaf72806c34fa607e7742d30120f2c6c ]]
+          badging="$("$sdk/aapt" dump badging "$apk")"
+          grep -Fq "package: name='com.drivebench.controller.preview' versionCode='64' versionName='0.3.61-phase6'" <<< "$badging"
+          ! grep -q 'application-debuggable' <<< "$badging"
+          manifest="$("$sdk/aapt" dump xmltree "$apk" AndroidManifest.xml)"
+          ! grep -E 'ArtLabActivity|<instrumentation|android:testOnly|E: instrumentation' <<< "$manifest"
+          flags=app/build/generated/source/buildConfig/previewRelease/com/drivebench/controller/BuildConfig.java
+          grep -Fq 'MINIMAL_DIAGNOSTICS = true;' "$flags"
+          grep -Fq 'WIFI_LOW_LATENCY = true;' "$flags"
+          grep -Fq 'ART_ENGINEERING = false;' "$flags"
+          grep -Fq 'FLIGHT_RECORDER = false;' "$flags"
+          grep -Fq "SOURCE_REVISION = \"$GITHUB_SHA\";" "$flags"
+          cd "$output"
+          sha256sum "${apk##*/}" > SHA256SUMS.txt
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt
+          printf '::notice title=Candidate identity::%s, Preview certificate, version code 64, non-debuggable, minimal recording, Wi-Fi low latency, %s bytes\n' "$GITHUB_SHA" "$(stat -c %s "$apk")"
+          cat SHA256SUMS.txt
+          restoration="$RUNNER_TEMP/drivebench-phase6-restoration"
+          mkdir -p "$restoration"
+          git worktree add --detach "$RUNNER_TEMP/drivebench-original" 0d229f47452db7ad9de986060f62de3e39f9c75d
+          cat > "$RUNNER_TEMP/drivebench-restoration.gradle" <<'GRADLE'
+          gradle.beforeProject { project ->
+              project.pluginManager.withPlugin('com.android.application') {
+                  project.androidComponents.finalizeDsl { android ->
+                      android.defaultConfig.versionCode = 65
+                      android.defaultConfig.versionName = '0.3.60-minimal-restore'
+                  }
+              }
+          }
+          GRADLE
+          cd "$RUNNER_TEMP/drivebench-original/android"
+          GITHUB_SHA=0d229f47452db7ad9de986060f62de3e39f9c75d sh ./gradlew --no-daemon \
+            -I "$RUNNER_TEMP/drivebench-restoration.gradle" -PdrivebenchMinimalDiagnostics=true -PdrivebenchWifiLowLatency=true assembleDebug
+          restore_apk="$restoration/DriveBench-Android-0.3.60-minimal-restore.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$restore_apk"
+          restore_certs="$("$sdk/apksigner" verify --print-certs "$restore_apk")"
+          mapfile -t restore_signers < <(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' <<< "$restore_certs")
+          [[ ${#restore_signers[@]} == 1 && ${restore_signers[0]} == "${signers[0]}" ]]
+          restore_badging="$("$sdk/aapt" dump badging "$restore_apk")"
+          grep -Fq "package: name='com.drivebench.controller.preview' versionCode='65' versionName='0.3.60-minimal-restore'" <<< "$restore_badging"
+          cd "$restoration"
+          sha256sum "${restore_apk##*/}" > SHA256SUMS.txt
+          printf '%s\n' 0d229f47452db7ad9de986060f62de3e39f9c75d > SOURCE_COMMIT.txt
+      - name: Prepare isolated APK upgrade verification
+        shell: bash
+        run: |
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          curl -fsSLo "$RUNNER_TEMP/drivebench-reference.apk" --retry 3 https://github.com/zariouh/drivebench/releases/download/experiment-minimal-diagnostics-v0.3.60/DriveBench-Android-0.3.60-minimal-preview.apk
+          echo "064a6f3f73960cec97da8912ce79258dd67c00c04fabe57033b1df7a06179ce4  $RUNNER_TEMP/drivebench-reference.apk" | sha256sum -c
+      - name: Verify the actual signed update on Android API 35
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: Nexus 6
+          script: bash tools/latency/android-art/phase6-upgrade.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: drivebench-phase6-verified-android
+          path: ${{ runner.temp }}/drivebench-phase6
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: drivebench-phase6-signed-restoration
+          path: ${{ runner.temp }}/drivebench-phase6-restoration
+          if-no-files-found: error
+          retention-days: 90
+
+  publish:
+    needs: package
+    if: inputs.publish && github.ref == 'refs/heads/improvement/phase6-android-execution-hardening'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: drivebench-phase6-verified-android
+          path: assets
+      - name: Publish the isolated Android candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd assets
+          test "$(cat SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          sha256sum -c SHA256SUMS.txt
+          tag=android-phase6-v0.3.61
+          api="repos/$GH_REPO/git/ref/tags/$tag"
+          if gh api "$api" >/dev/null 2>&1; then
+            echo '::error::The Phase 6 release tag already exists'
+            exit 1
+          fi
+          {
+            cat <<NOTES
+          Phase 6 Android candidate for direct USB validation with the existing Windows Phase 5 B package (Receiver 0.3.40 and Host 0.3.31). Install over the existing signed Preview APK. The candidate uses normal ART compilation, minimal latency recording, and Wi-Fi low latency. It has no engineering activities.
+
+          Source: $GITHUB_SHA
+          Workflow: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          Android version: 0.3.61-phase6 (64)
+          Application ID: com.drivebench.controller.preview
+          Rollback: the signed restoration APK (version code 65) is in the workflow's drivebench-phase6-signed-restoration artifact. Install it over version 64 to keep pairing and settings. The original version code 63 APK cannot be installed over version 64 by the normal installer.
+          NOTES
+            printf '\nSHA-256\n\n'
+            cat SHA256SUMS.txt
+          } > notes.md
+          gh release create "$tag" DriveBench-Android-0.3.61-phase6.apk --target "$GITHUB_SHA" \
+            --title 'DriveBench Android 0.3.61 Phase 6' --notes-file notes.md --prerelease --latest=false
+          test "$(gh api "$api" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh release view "$tag" --json assets --jq '.assets | length')" = 1
