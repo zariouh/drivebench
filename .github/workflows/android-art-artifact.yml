@@ -2,7 +2,7 @@ name: Inspect Android ART trace artifacts
 
 on:
   push:
-    branches: [improvement/phase5-android-runtime]
+    branches: [improvement/phase5-android-runtime, improvement/phase6-android-execution-hardening]
     paths: [.github/workflows/android-art-artifact.yml]
   workflow_dispatch:
     inputs:
@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   inspect:
-    if: github.ref == 'refs/heads/improvement/phase5-android-runtime'
+    if: github.ref == 'refs/heads/improvement/phase5-android-runtime' || (github.ref == 'refs/heads/improvement/phase6-android-execution-hardening' && github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -37,6 +37,17 @@ jobs:
       - name: Query recorded activity and process attribution
         shell: bash
         run: |
+          if [[ -f traces/instrumentation.txt && ! -f traces/trace.pftrace ]]; then
+            for file in traces/instrumentation.txt traces/peer.txt traces/install.txt; do
+              [[ -f "$file" ]] || continue
+              detail=$(grep -E '^(PASS|FAIL|Success|Error|INSTRUMENTATION_(STATUS|RESULT|CODE)|lifecycle|peer)' "$file" \
+                | grep -vE 'art_chunk|drivebench://|token=' | tail -18 | cut -c1-420 | tr -d '\r' || true)
+              detail=${detail//%/%25}
+              detail=${detail//$'\n'/%0A}
+              printf '::notice title=Android fixture %s::%s\n' "$(basename "$file")" "$detail"
+            done
+            exit 0
+          fi
           curl -fsSLo perfetto.zip --retry 3 https://github.com/google/perfetto/releases/download/v59.1/linux-amd64.zip
           echo '7deb8c2572c6ae7ec80cd719d388041079827b0c44a1659694d5d88faa4f501e  perfetto.zip' | sha256sum -c
           unzip -q perfetto.zip
