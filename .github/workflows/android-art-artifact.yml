@@ -25,6 +25,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           github-token: ${{ github.token }}
@@ -45,6 +48,12 @@ jobs:
           done < <(find traces -type f -name 'activity-errors.txt' | sort)
           while IFS= read -r trace; do
             dir=$(dirname "$trace")
+            if [[ -f "$dir/trial.txt" && -f "$dir/clocks.csv" ]]; then
+              followup=$(python3 tools/latency/android-art/summarize.py "$dir" | grep -E '^((osr_compile|same_thread)_overlap|trace_overlaps|app_compile|runtime_profile)' || true)
+              followup=${followup//%/%25}
+              followup=${followup//$'\n'/%0A}
+              printf '::notice title=Attributed ART overlaps::%s\n' "$followup"
+            fi
             state=$(grep -E 'status=|FirstInstall|^TotalTime|^ThisTime|^WaitTime|^LaunchState|com\.google\.android\.art|com\.android\.art' \
               "$dir"/compiler-state.txt "$dir"/startup.txt "$dir"/runtime.txt traces/runtime.txt 2>/dev/null || true)
             report=$(linux-amd64/trace_processor_shell query --quiet --format csv "$trace" "
@@ -65,6 +74,9 @@ jobs:
               SELECT 'app-method-jit' AS label, count(*) AS total,
                 sum(s.name LIKE '%kind=OSR%') AS osr_compilations
               FROM slice s WHERE s.name LIKE 'JIT compiling%com.drivebench.controller%';
+              SELECT substr(name,1,instr(name,' from ')-1) AS compiled_method, ts,
+                  round(dur/1e6,3) AS wall_ms FROM slice
+              WHERE name LIKE 'JIT compiling%com.drivebench.controller%kind=OSR%' ORDER BY ts LIMIT 12;
               SELECT name, value FROM stats WHERE severity IN ('data_loss','error') AND value>0 LIMIT 12;
             ")
             {

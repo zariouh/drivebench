@@ -113,3 +113,10 @@ if runtime_file.is_file():
         print(f"trace_overlaps={len(spans)} same_tid={sum(tid == e['tid'] for _, _, tid, e in spans)}")
         for stage, length, tid, e in sorted(spans, key=lambda row: -row[1])[:6]:
             print(f"overlap stage={stage} elapsed_us={length} app_tid={tid} runtime_tid={e['tid']} {e['name']}")
+        for label, matches in (
+            ("same_thread", [span for span in spans if span[2] == span[3]["tid"]]),
+            ("osr_compile", [span for span in spans if "(kind=osr)" in span[3]["name"].lower()]),
+        ):
+            for stage, length, tid, event in sorted(matches, key=lambda row: -row[1])[:12]:
+                print(f"{label}_overlap stage={stage} elapsed_us={length} app_tid={tid} runtime_tid={event['tid']} "
+                      f"runtime_ts_ns={event['ts']} runtime_dur_ns={event['dur']} {event['name'].split(' from ', 1)[0]}")
