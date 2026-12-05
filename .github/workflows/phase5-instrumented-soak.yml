@@ -1,25 +1,30 @@
 name: Phase 5 windowed stability and end-to-end Windows measurements
 on:
-  push:
-    branches: [improvement/phase5-stability-responsiveness]
-    paths: [.github/workflows/phase5-instrumented-soak.yml]
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Windows test group
+        type: choice
+        options: [standard, hour]
+        default: standard
 permissions:
   contents: read
 jobs:
   soak:
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 78
     strategy:
       fail-fast: false
       matrix:
-        trial:
-          - {name: candidate-b-30-windowed, seconds: 1800, activity: active, windows: true, detail: false, runtime: false}
-          - {name: candidate-b-30-ordinary, seconds: 1800, activity: active, windows: false, detail: false, runtime: false}
-          - {name: candidate-idle-30, seconds: 1800, activity: idle, windows: true, detail: false, runtime: false}
-          - {name: candidate-connected-paused-30, seconds: 1800, activity: paused, windows: true, detail: false, runtime: false}
-          - {name: candidate-end-to-end, seconds: 90, activity: active, windows: true, detail: true, runtime: false}
-          - {name: candidate-runtime, seconds: 240, activity: active, windows: false, detail: false, runtime: true}
+        trial: >-
+          ${{ fromJSON(inputs.scope == 'hour'
+          && '[{"name":"candidate-b-60-windowed","seconds":3600,"activity":"active","windows":true,"detail":false,"runtime":false}]'
+          || '[{"name":"candidate-b-30-windowed","seconds":1800,"activity":"active","windows":true,"detail":false,"runtime":false},
+               {"name":"candidate-b-30-ordinary","seconds":1800,"activity":"active","windows":false,"detail":false,"runtime":false},
+               {"name":"candidate-idle-30","seconds":1800,"activity":"idle","windows":true,"detail":false,"runtime":false},
+               {"name":"candidate-connected-paused-30","seconds":1800,"activity":"paused","windows":true,"detail":false,"runtime":false},
+               {"name":"candidate-end-to-end","seconds":90,"activity":"active","windows":true,"detail":true,"runtime":false},
+               {"name":"candidate-runtime","seconds":240,"activity":"active","windows":false,"detail":false,"runtime":true}]') }}
     env:
       DriveBenchMinimalDiagnostics: 'true'
       DriveBenchOptimizeHostLoop: 'true'

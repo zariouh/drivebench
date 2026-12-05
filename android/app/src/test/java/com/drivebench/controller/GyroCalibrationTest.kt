@@ -79,6 +79,75 @@ class GyroCalibrationTest {
         assertEquals(0f, feed(0.0, 28_816), 0f)
     }
 
+    @Test fun nominalSixtyHertzStepReversalAndReturnCrossTheirExpectedSamples() {
+        val gyro = GyroSteering()
+        assertTrue(gyro.center(RotationSample(twist(0.0), base), base))
+        gyro.sample(RotationSample(twist(0.0), base), base)
+        var sample = 0L
+        fun update(angle: Double): Float {
+            val at = base + (++sample) * period
+            return gyro.sample(RotationSample(twist(angle), at), at)
+        }
+        val step = List(12) { -update(30.0) }
+        assertEquals(0, step.indexOfFirst { it >= .5f })
+        assertEquals(2, step.indexOfFirst { it >= .9f })
+        assertTrue(step.zipWithNext().all { (previous, next) -> previous <= next && next <= 1f })
+        val reverse = List(12) { update(-30.0) }
+        assertTrue(reverse.first() > 0f)
+        assertEquals(3, reverse.indexOfFirst { it >= .9f })
+        assertTrue(reverse.zipWithNext().all { (previous, next) -> previous <= next && next <= 1f })
+        val firstReturn = update(0.0)
+        assertTrue(gyro.measuredNeutral)
+        assertTrue(firstReturn > .4f)
+        assertTrue(update(0.0) > .1f)
+        assertTrue(update(0.0) < .1f)
+    }
+
+    @Test fun sampledFilterPhaseAgreesWithTwentyMillisecondModel() {
+        for (frequency in listOf(1, 2, 5)) {
+            val gyro = GyroSteering()
+            assertTrue(gyro.center(RotationSample(twist(0.0), base), base))
+            var sine = 0.0
+            var cosine = 0.0
+            val sampleAngle = 2 * Math.PI * frequency / 60
+            for (i in 1..360) {
+                val phase = sampleAngle * i
+                val at = base + i * period
+                // The offset keeps the whole wave outside the dead zone and away from saturation.
+                val signal = -gyro.sample(RotationSample(twist(14 + 4 * sin(phase)), at), at) - scale(14.0)
+                if (i > 120) {
+                    sine += signal * sin(phase)
+                    cosine += signal * cos(phase)
+                }
+            }
+            val observed = kotlin.math.atan2(-cosine, sine)
+            val decay = kotlin.math.exp(-period / 20_000_000.0)
+            val expected = kotlin.math.atan2(decay * sin(sampleAngle), 1 - decay * cos(sampleAngle))
+            assertEquals(expected, observed, .00001)
+        }
+    }
+
+    @Test fun syntheticSixtyMinuteGripAndTurnDoNotAccumulateCenterBias() {
+        val gyro = GyroSteering()
+        val grip = Quaternion(.2, .4, -.5, .8).normalized()!!
+        assertTrue(gyro.center(RotationSample(grip, base), base, 1))
+        val slightTurn = combine(grip, twist(14.0))
+        var output = 0f
+        for (i in 1..216_000) {
+            val at = base + i * period
+            val moving = i > 108_000
+            output = gyro.sample(RotationSample(if (moving) slightTurn else grip, at), at)
+            if (!moving) assertEquals(0f, output, 0f)
+        }
+        assertEquals(-scale(14.0), output, .000001f)
+        repeat(20) { i ->
+            val at = base + (216_001 + i) * period
+            output = gyro.sample(RotationSample(grip, at), at)
+        }
+        assertTrue(gyro.calibrated && gyro.measuredNeutral)
+        assertEquals(0f, output, .000001f)
+    }
+
     private fun scale(angle: Double) = ((angle - 1.2) / (30.0 - 1.2)).toFloat()
 
     @Test fun twentyMillisecondFilterMatchesStepReversalReturnAndIrregularDelivery() {
