@@ -60,7 +60,8 @@ try {
     $stale = @{ DRIVEBENCH_IPC_MODE = 'async'; DRIVEBENCH_FEEDBACK_MODE = 'async'; DRIVEBENCH_HOST_TIERING = 'off'
         DRIVEBENCH_RECEIVER_TIERING = 'default'; DRIVEBENCH_TIERING_PROFILE = 'T0'; DRIVEBENCH_PRECISE_OUTPUT_WAIT = '1' }
 
-    function Verify-Receiver([string] $Name, [string] $Executable, [hashtable] $Overrides, [bool] $Tiered, [bool] $Record) {
+    function Verify-Receiver([string] $Name, [string] $Executable, [hashtable] $Overrides, [bool] $Tiered, [bool] $Record,
+        [bool] $Observe = $true) {
         $capture = Join-Path $Evidence $Name
         New-Item -ItemType Directory -Path $capture | Out-Null
         $timing = Join-Path $capture 'compact'
@@ -71,7 +72,7 @@ try {
         foreach ($entry in $Overrides.GetEnumerator()) { $start.Environment[$entry.Key] = $entry.Value }
         if ($Record) { $start.Environment['DRIVEBENCH_LATENCY_TRACE_DIR'] = $timing }
         # Engineering observer only. Compilation policy is left to the binary and these explicit test overrides.
-        $start.Environment['DOTNET_DefaultDiagnosticPortSuspend'] = '1'
+        if ($Observe) { $start.Environment['DOTNET_DefaultDiagnosticPortSuspend'] = '1' }
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $opened = [Diagnostics.Process]::Start($start)
         $receiver = $null
@@ -87,13 +88,15 @@ try {
             } else { $receiver = $opened }
             if (!$receiver) { throw "No Receiver for $Name." }
 
-            $attach = [Diagnostics.ProcessStartInfo]::new((Get-Command dotnet).Source)
-            $attach.UseShellExecute = $false
-            foreach ($arg in $Collector, "$($receiver.Id)", $capture, 'resume') { $attach.ArgumentList.Add($arg) }
-            $null = $attach.Environment.Remove('DOTNET_DefaultDiagnosticPortSuspend')
-            $observer = [Diagnostics.Process]::Start($attach)
+            if ($Observe) {
+                $attach = [Diagnostics.ProcessStartInfo]::new((Get-Command dotnet).Source)
+                $attach.UseShellExecute = $false
+                foreach ($arg in $Collector, "$($receiver.Id)", $capture, 'resume') { $attach.ArgumentList.Add($arg) }
+                $null = $attach.Environment.Remove('DOTNET_DefaultDiagnosticPortSuspend')
+                $observer = [Diagnostics.Process]::Start($attach)
+            }
             do {
-                if ($receiver.HasExited -or $observer.HasExited) { throw "Receiver or EventPipe exited early for $Name." }
+                if ($receiver.HasExited -or ($observer -and $observer.HasExited)) { throw "Receiver or EventPipe exited early for $Name." }
                 Start-Sleep -Milliseconds 100
                 $receiver.Refresh()
             } while ($receiver.MainWindowHandle -eq 0 -and $timer.Elapsed.TotalSeconds -lt 30)
@@ -110,18 +113,22 @@ try {
                 }
             } elseif (Test-Path -LiteralPath $timing) { throw "Unexpected recording for $Name." }
 
-            New-Item -ItemType File (Join-Path $capture 'runtime-stop') | Out-Null
-            if (!$observer.WaitForExit(15000) -or $observer.ExitCode -ne 0) { throw "EventPipe failed for $Name." }
-            if ((Get-Content -LiteralPath (Join-Path $capture 'runtime-coverage.txt') -Raw).Trim() -ne 'events_lost=0') {
-                throw "Incomplete CLR trace for $Name."
+            if ($Observe) {
+                New-Item -ItemType File (Join-Path $capture 'runtime-stop') | Out-Null
+                if (!$observer.WaitForExit(15000) -or $observer.ExitCode -ne 0) { throw "EventPipe failed for $Name." }
+                if ((Get-Content -LiteralPath (Join-Path $capture 'runtime-coverage.txt') -Raw).Trim() -ne 'events_lost=0') {
+                    throw "Incomplete CLR trace for $Name."
+                }
+                $events = Import-Csv (Join-Path $capture 'runtime-events.csv')
+                $jit = @($events | Where-Object { $_.event -eq 'jit-load' -and $_.method -like 'DriveBench.Receiver.*' })
+                $tieredJit = @($jit | Where-Object tier -Match 'QuickJit|Tier0|Tier1')
+                if ($jit.Count -eq 0 -or (($tieredJit.Count -gt 0) -ne $Tiered)) {
+                    throw "Unexpected CLR compilation tier for ${Name}: $($jit.tier -join ', ')"
+                }
+                Write-Output "::notice title=Portable Receiver ${Name}::bundled CLR, app JIT tiers $($jit.tier | Sort-Object -Unique), recording=$Record"
+            } else {
+                Write-Output "::notice title=Portable Receiver ${Name}::normal launch and bundled CLR, window ready after $($timer.ElapsedMilliseconds) ms"
             }
-            $events = Import-Csv (Join-Path $capture 'runtime-events.csv')
-            $jit = @($events | Where-Object { $_.event -eq 'jit-load' -and $_.method -like 'DriveBench.Receiver.*' })
-            $tieredJit = @($jit | Where-Object tier -Match 'QuickJit|Tier0|Tier1')
-            if ($jit.Count -eq 0 -or (($tieredJit.Count -gt 0) -ne $Tiered)) {
-                throw "Unexpected CLR compilation tier for ${Name}: $($jit.tier -join ', ')"
-            }
-            Write-Output "::notice title=Portable Receiver ${Name}::bundled CLR, app JIT tiers $($jit.tier | Sort-Object -Unique), recording=$Record"
             $null = $receiver.Handle
             if (!$receiver.CloseMainWindow() -or !$receiver.WaitForExit(15000) -or $receiver.ExitCode -ne 0) {
                 throw "The packaged Receiver failed orderly shutdown for $Name."
@@ -133,6 +140,8 @@ try {
         }
     }
 
+    Verify-Receiver root-normal $launcher @{} $false $false $false
+    Verify-Receiver direct-normal $expectedReceiver @{} $false $false $false
     Verify-Receiver root-clean $launcher @{} $false $false
     Verify-Receiver root-stale $launcher ($stale + @{ DOTNET_TieredCompilation = '1'; COMPlus_TieredCompilation = '1' }) $false $true
     Verify-Receiver direct-clean $expectedReceiver @{} $false $false

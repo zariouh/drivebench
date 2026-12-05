@@ -25,13 +25,23 @@ if ((Get-Content "$root/Integrated Windows/docs/SOURCE_COMMIT.txt" -Raw).Trim() 
 
 git worktree add --detach "$root/reference-source" $baselineCommit
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$candidateCommit = $env:GITHUB_SHA
+$env:GITHUB_SHA = $baselineCommit
 Push-Location "$root/reference-source"
 try {
     dotnet publish tests/DriveBench.NetworkTests -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$root/reference-workload"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-} finally { Pop-Location }
+} finally {
+    Pop-Location
+    $env:GITHUB_SHA = $candidateCommit
+}
 dotnet publish tests/DriveBench.NetworkTests -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -p:DriveBenchReceiverWorkload=true -o "$root/integrated-workload"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# Use the exact shipped traffic-processing assemblies in both workload processes.
+foreach ($assembly in 'DriveBench.Core.dll', 'DriveBench.Transport.dll') {
+    Copy-Item -LiteralPath "$root/Phase 5/app/$assembly" -Destination "$root/reference-workload/$assembly" -Force
+    Copy-Item -LiteralPath "$root/Integrated Windows/app/$assembly" -Destination "$root/integrated-workload/$assembly" -Force
+}
 
 $collector = '-'
 if ($Group -eq 'runtime') {
