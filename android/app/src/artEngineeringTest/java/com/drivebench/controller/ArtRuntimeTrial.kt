@@ -110,12 +110,13 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
         val x = origin[0] + geometry[0] * (if (gyro) .75f else .25f)
         val y = origin[1] + geometry[1] * .53f
         val amplitude = if (gyro) geometry[1] * .18f else geometry[0] * .04f
+        val pedalX = if (!gyro && args.getString("train_profile") == "true") origin[0] + geometry[0] * .75f else null
         val before = Debug.getRuntimeStats()
         val start = SystemClock.elapsedRealtimeNanos()
         val cpuStart = Process.getElapsedCpuTime()
         ArtLabTrace.active = capture
         val frames = try {
-            drive(seconds, x, y, amplitude, gyro)
+            drive(seconds, x, y, amplitude, gyro, pedalX)
         } finally {
             ArtLabTrace.active = null
         }
@@ -142,6 +143,11 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
         exportFile(File(directory, "compact.csv"))
         exportFile(File(directory, "trial.txt"))
         if (capture != null) exportFile(File(directory, "stages.csv"))
+        if (gyro && capture != null) {
+            val sensor = capture.sampleCount(ArtLabTrace.Stage.SENSOR_DELIVERY)
+            val publication = capture.sampleCount(ArtLabTrace.Stage.GYRO_SAMPLE_TO_PUBLICATION)
+            check(sensor > 0 && publication > 0) { "Missing authenticated gyro coverage: sensor=$sensor publication=$publication" }
+        }
         check(endView.armed && endView.phase == DrivePhase.DRIVING) {
             "The measured session ended outside driving: ${endView.stage}/${endView.reason}"
         }
@@ -223,26 +229,43 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
         }
     }
 
-    private fun drive(seconds: Int, x: Float, y: Float, amplitude: Float, gyro: Boolean): Int {
+    private fun drive(seconds: Int, x: Float, y: Float, amplitude: Float, gyro: Boolean, pedalX: Float?): Int {
         val start = SystemClock.uptimeMillis()
         val end = start + seconds * 1_000L
         var frames = 0
         var due = start
         var down = 0L
+        val pointers = Array(2) { index -> MotionEvent.PointerProperties().apply {
+            id = index
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        } }
+        val positions = Array(2) { MotionEvent.PointerCoords().apply { pressure = 1f; size = .2f } }
         fun inject(action: Int, offset: Float = 0f) {
-            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
-                if (gyro) x else x + offset, if (gyro) y - offset.coerceAtLeast(0f) else y, 0)
-            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            val now = SystemClock.uptimeMillis()
+            positions[0].x = if (gyro) x else x + offset
+            positions[0].y = if (gyro) y - offset.coerceAtLeast(0f) else y
+            positions[1].x = pedalX ?: x
+            positions[1].y = y - 2 * offset.coerceAtLeast(0f)
+            val pointerCount = if (pedalX == null || action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) 1 else 2
+            val batched = pedalX != null && action == MotionEvent.ACTION_MOVE
+            val event = MotionEvent.obtain(down, if (batched) now - 2 else now, action, pointerCount,
+                pointers, positions, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            if (batched) event.addBatch(now, positions, 0)
             try { sendPointerSync(event) } finally { event.recycle() }
             frames++
+        }
+        fun release() {
+            if (pedalX != null) inject(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT))
+            inject(MotionEvent.ACTION_UP)
         }
         try {
             while (SystemClock.uptimeMillis() < end) {
                 val at = SystemClock.uptimeMillis()
                 if (down == 0L || at - down >= 4_000L) {
-                    if (down != 0L) inject(MotionEvent.ACTION_UP)
+                    if (down != 0L) release()
                     down = SystemClock.uptimeMillis()
                     inject(MotionEvent.ACTION_DOWN)
+                    if (pedalX != null) inject(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT))
                 } else {
                     inject(MotionEvent.ACTION_MOVE, amplitude * sin((at - down) * .004).toFloat())
                 }
@@ -250,7 +273,7 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
                 SystemClock.sleep((due - SystemClock.uptimeMillis()).coerceAtLeast(0))
             }
         } finally {
-            if (down != 0L) inject(MotionEvent.ACTION_UP)
+            if (down != 0L) release()
         }
         return frames
     }
