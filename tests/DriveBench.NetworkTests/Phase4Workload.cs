@@ -31,7 +31,10 @@ internal static class Phase4Workload
         if (profile is "TR" or "TB") start.Environment[WindowsExecutionProfile.TieringVariable] = "0";
         start.Environment[WindowsExecutionProfile.FeedbackVariable] = mode;
         start.Environment[IpcExecution.EnvironmentVariable] = "both";
-        start.Environment[LatencyTrace.DirectoryVariable] = directory;
+        if (Environment.GetEnvironmentVariable("DRIVEBENCH_SOAK_NO_COMPACT") == "1")
+            start.Environment.Remove(LatencyTrace.DirectoryVariable);
+        else
+            start.Environment[LatencyTrace.DirectoryVariable] = directory;
         if (trace) start.Environment[SuspendVariable] = "1";
 
         long launchedAt = MonoClock.Us;

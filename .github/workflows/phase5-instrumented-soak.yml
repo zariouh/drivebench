@@ -5,7 +5,7 @@ on:
       scope:
         description: Windows test group
         type: choice
-        options: [standard, hour, report]
+        options: [standard, hour, report, diagnostic-cost]
         default: standard
       source_run:
         description: Run ID for report export
@@ -17,7 +17,7 @@ permissions:
   contents: read
 jobs:
   soak:
-    if: inputs.scope != 'report'
+    if: inputs.scope == 'standard' || inputs.scope == 'hour'
     runs-on: windows-2022
     timeout-minutes: 78
     strategy:
@@ -91,6 +91,49 @@ jobs:
         with:
           name: ${{ matrix.trial.name }}
           path: ${{ runner.temp }}/phase5/results
+          retention-days: 21
+
+  diagnostic-cost:
+    if: inputs.scope == 'diagnostic-cost'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      DriveBenchMinimalDiagnostics: 'true'
+      DriveBenchOptimizeHostLoop: 'true'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Compare compact recording enabled and disabled on the same runner
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP phase5-cost
+          dotnet publish src/DriveBench.Host -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$dir/host"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish tests/DriveBench.NetworkTests -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$dir/workload"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($trial in 'compact-1', 'off-1', 'off-2', 'compact-2') {
+            $folder = "$dir/results/$trial"
+            $off = $trial.StartsWith('off-')
+            $env:DRIVEBENCH_SOAK_NO_COMPACT = if ($off) { '1' } else { '0' }
+            & "$dir/workload/DriveBench.NetworkTests.exe" --phase5-trial "$dir/host/DriveBench.Host.exe" $folder 185 active '-'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $csv = @(Get-ChildItem $folder -Filter 'drivebench-latency-*.csv')
+            if ($csv.Length -ne $(if ($off) { 0 } else { 2 })) { throw "Unexpected recording file count" }
+            $bytes = ($csv | Measure-Object -Property Length -Sum).Sum
+            $lines = @("compact_files=$($csv.Length) compact_bytes=$bytes") +
+              @(Get-Content "$folder/process-metrics.txt", "$folder/workload.txt")
+            $encoded = ($lines -join [Environment]::NewLine).Replace('%','%25').Replace([string][char]13,'%0D').Replace([string][char]10,'%0A')
+            Write-Output "::notice title=${trial}::$encoded"
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: phase5-diagnostic-cost
+          path: ${{ runner.temp }}/phase5-cost/results
           retention-days: 21
 
   report:
