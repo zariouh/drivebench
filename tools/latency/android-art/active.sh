@@ -9,7 +9,7 @@ input=${5:-touch}
 train=${6:-false}
 runtime_trace=${7:-on}
 case $input in
-  touch|gyro|gyro-offline|lifecycle|sender-component|gyro-component|transport|sender-launch|transport-launch) ;;
+  touch|gyro|gyro-offline|lifecycle|sender-component|gyro-component|transport|sender-launch|transport-launch|profile-touch|profile-gyro) ;;
   *) exit 2 ;;
 esac
 [[ $train == true || $train == false ]]
@@ -127,6 +127,40 @@ if [[ $input == lifecycle ]]; then
   if ! wait "$peer"; then cat "$output/peer.txt"; exit 1; fi
   cat "$output/peer.txt"
   [[ $result == 'PASS DriveBench runtime connection lifecycle' ]]
+  exit 0
+fi
+if [[ $input == profile-* ]]; then
+  cockpit=${input#profile-}
+  adb shell "am start -W -n '$package/com.drivebench.controller.ArtLabActivity' --ei seconds '$seconds' --es pairing '$invite' --es cockpit '$cockpit'" > "$output/normal-launch.txt"
+  pid=$(adb shell pidof "$package" | tr -d '\r')
+  [[ $pid =~ ^[0-9]+$ ]]
+  for ((i=0; i<28; i++)); do
+    adb logcat -d --pid="$pid" -v raw -s DriveBenchArtTrial > "$output/normal-logcat.txt"
+    grep -Eq 'Cockpit profile armed|FAIL Android ART' "$output/normal-logcat.txt" && break
+    sleep 1
+  done
+  if ! grep -q 'Cockpit profile armed' "$output/normal-logcat.txt"; then
+    cat "$output/normal-logcat.txt"
+    exit 1
+  fi
+  # The emulator cockpit is landscape at 1920x1080. Send a gesture to the steering or pedal half.
+  if [[ $cockpit == gyro ]]; then coordinates='1450 720 1450 500'; else coordinates='470 620 720 620'; fi
+  adb shell "end=\$((\$(date +%s) + $seconds)); while [ \$(date +%s) -lt \$end ]; do input touchscreen swipe $coordinates 900; done" > "$output/gestures.txt"
+  adb logcat -d --pid="$pid" -v raw -s DriveBenchArtTrial > "$output/normal-logcat.txt"
+  cat "$output/normal-logcat.txt"
+  grep -Fxq 'PASS authenticated Android ART cockpit profile' "$output/normal-logcat.txt"
+  touch "$credentials/finish"
+  if ! wait "$peer"; then cat "$output/peer.txt"; exit 1; fi
+  cat "$output/peer.txt"
+  adb shell am broadcast -a androidx.profileinstaller.action.SAVE_PROFILE \
+    -n "$package/androidx.profileinstaller.ProfileInstallReceiver" > "$output/profile-save.txt"
+  sleep 2
+  adb shell pm dump-profiles --dump-classes-and-methods "$package" > "$output/profile-dump.txt"
+  adb shell "grep -E '^[HSP]*Lcom/drivebench/controller/' '/data/misc/profman/$package-primary.prof.txt'" > "$output/runtime-profile.txt"
+  regex='(UdpPacingKt|PhoneLink|LanWire|MainActivity|ControllerView|GyroSteering|SessionCoordinator);->'
+  printf '::notice title=ART normal cockpit profile::mode=%s rules=%s targeted methods=%s\n' "$cockpit" \
+    "$(wc -l < "$output/runtime-profile.txt")" "$(grep -Ec "$regex" "$output/runtime-profile.txt")"
+  grep -E "$regex" "$output/runtime-profile.txt" > "$output/cockpit-methods.txt"
   exit 0
 fi
 

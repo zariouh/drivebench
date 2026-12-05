@@ -1,7 +1,10 @@
 package com.drivebench.controller
 
 import android.app.Activity
+import android.app.Application
+import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import android.view.WindowManager
@@ -20,6 +23,11 @@ class ArtLabActivity : Activity() {
         if (state != null) return
         val seconds = intent.getIntExtra("seconds", 120)
         val invitation = intent.getStringExtra("pairing")
+        val cockpitMode = intent.getStringExtra("cockpit")
+        if (cockpitMode != null && invitation != null) {
+            trainCockpit(invitation, if (cockpitMode == "gyro") DrivingMode.GYRO else DrivingMode.TOUCH, seconds)
+            return
+        }
         val directory = File(filesDir, "art-standalone").apply { mkdirs() }
         Thread({
             try {
@@ -57,6 +65,59 @@ class ArtLabActivity : Activity() {
                 Log.e(TAG, "FAIL Android ART trial: ${failure.javaClass.simpleName}: ${failure.message}")
             }
         }, "DriveBenchArtTrial").start()
+    }
+
+    private fun trainCockpit(invitation: String, mode: DrivingMode, seconds: Int) {
+        val tracker = CockpitTracker()
+        application.registerActivityLifecycleCallbacks(tracker)
+        PhoneConnection.mode = mode
+        startActivity(Intent(this, MainActivity::class.java))
+        Thread({
+            val link = PhoneConnection.link(applicationContext)
+            try {
+                var paired = false
+                val deadline = SystemClock.elapsedRealtime() + 20_000
+                while (SystemClock.elapsedRealtime() < deadline && link.view.phase != DrivePhase.DRIVING) {
+                    val dispatch = FutureTask(Runnable {
+                        val cockpit = tracker.resumed?.takeIf { it.hasWindowFocus() } ?: return@Runnable
+                        if (!paired) {
+                            cockpit.pair(invitation)
+                            paired = true
+                        } else if (mode == DrivingMode.GYRO && link.view.connected && !PhoneConnection.gyro.calibrated) {
+                            val label = cockpit.getString(R.string.cockpit_recenter)
+                            val matches = ArrayList<android.view.View>(1)
+                            cockpit.window.decorView.findViewsWithText(matches, label, android.view.View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                            matches.firstOrNull { it.contentDescription == label }?.performClick()
+                        }
+                    }, Unit)
+                    runOnUiThread(dispatch)
+                    dispatch.get(5, TimeUnit.SECONDS)
+                    SystemClock.sleep(100)
+                }
+                check(link.view.phase == DrivePhase.DRIVING) { "Cockpit did not arm: ${link.view.stage}/${link.view.reason}" }
+                // The shell delivers ordinary touchscreen events to the visible Activity.
+                Log.i(TAG, "Cockpit profile armed $mode")
+                SystemClock.sleep(seconds * 1_000L)
+                check(link.view.phase == DrivePhase.DRIVING) { "Cockpit left driving: ${link.view.stage}/${link.view.reason}" }
+                Log.i(TAG, "PASS authenticated Android ART cockpit profile")
+            } catch (failure: Exception) {
+                Log.e(TAG, "FAIL Android ART trial: ${failure.javaClass.simpleName}: ${failure.message}")
+            } finally {
+                application.unregisterActivityLifecycleCallbacks(tracker)
+            }
+        }, "DriveBenchArtProfile").start()
+    }
+
+    private class CockpitTracker : Application.ActivityLifecycleCallbacks {
+        @Volatile var resumed: MainActivity? = null
+            private set
+        override fun onActivityResumed(activity: Activity) { if (activity is MainActivity) resumed = activity }
+        override fun onActivityPaused(activity: Activity) { if (resumed === activity) resumed = null }
+        override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) = Unit
     }
 
     private companion object { const val TAG = "DriveBenchArtTrial" }

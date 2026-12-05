@@ -9,7 +9,7 @@ on:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long, gyro, gyro-offline, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch, trace-overhead, trace-window, phase6-trials, phase6-sched, phase6-training, phase6-profile, phase6-contended]
+        options: [smoke, long, gyro, gyro-offline, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch, trace-overhead, trace-window, phase6-trials, phase6-sched, phase6-training, phase6-profile, phase6-contended, phase6-cockpit-profile]
         default: smoke
       training_run:
         description: Run containing the representative Android profile used by phase6-profile
@@ -42,6 +42,9 @@ jobs:
           || inputs.scope == 'phase6-training'
           && '[{"name":"phase6-trained-touch","mode":"default","seconds":180,"stages":"on","nondebuggable":true,"input":"touch","train":true,"runtime":"wide"},
                {"name":"phase6-trained-gyro","mode":"default","seconds":180,"stages":"on","nondebuggable":true,"input":"gyro","train":true,"runtime":"wide"}]'
+          || inputs.scope == 'phase6-cockpit-profile'
+          && '[{"name":"phase6-trained-cockpit-touch","mode":"default","seconds":150,"stages":"off","nondebuggable":true,"input":"profile-touch","train":true,"runtime":"off"},
+               {"name":"phase6-trained-cockpit-gyro","mode":"default","seconds":150,"stages":"off","nondebuggable":true,"input":"profile-gyro","train":true,"runtime":"off"}]'
           || inputs.scope == 'phase6-profile'
           && '[{"name":"phase6-sideload-profile","mode":"profile","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch","runtime":"wide"},
                {"name":"phase6-applied-profile","mode":"speed-profile","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch","runtime":"wide"}]'
