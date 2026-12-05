@@ -29,7 +29,12 @@ processor=$(find "$tools" -name trace_processor_shell -type f -print -quit)
 test -f "$processor"
 chmod u+x "$processor"
 
-adb shell wm size 1080x1920
+if [[ $input == lifecycle ]]; then
+  # The lifecycle device verifies real Activity events, not renderer performance.
+  adb shell wm size 720x1280
+else
+  adb shell wm size 1080x1920
+fi
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell input keyevent KEYCODE_MENU
