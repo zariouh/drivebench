@@ -95,6 +95,18 @@ if [[ $component == false ]]; then
   test -s "$credentials/invite"
   invite=$(cat "$credentials/invite")
   [[ $invite =~ ^drivebench://pair\?v=1\&host=10\.0\.2\.2\&port=[0-9]+\&pin=[a-fA-F0-9]+\&token=[a-zA-Z0-9_-]+$ ]]
+  # Wait for the disposable guest's Wi-Fi interface to acquire IPv4 before any pairing attempt.
+  # A failure here describes the test environment and never consumes the invitation.
+  wifi_address=false
+  for ((i=0; i<20; i++)); do
+    adb shell ip -4 addr show wlan0 > "$output/wifi-address.txt" 2>&1 || true
+    if grep -Eq '[[:space:]]inet[[:space:]]+[0-9]' "$output/wifi-address.txt"; then wifi_address=true; break; fi
+    sleep .5
+  done
+  if [[ $wifi_address != true ]]; then
+    printf '::error title=Android emulator network::The Wi-Fi interface did not acquire IPv4 before pairing.\n'
+    exit 1
+  fi
 fi
 if [[ ${ART_SCOPE:-} == phase6-contended ]]; then
   # One normal-priority CPU consumer on the disposable two-core guest, with no affinity changes.
@@ -146,7 +158,11 @@ if [[ $input == profile-* ]]; then
   # The emulator cockpit is landscape at 1920x1080. Send a gesture to the steering or pedal half.
   if [[ $cockpit == gyro ]]; then coordinates='1450 720 1450 500'; else coordinates='470 620 720 620'; fi
   adb shell "end=\$((\$(date +%s) + $seconds)); while [ \$(date +%s) -lt \$end ]; do input touchscreen swipe $coordinates 900; done" > "$output/gestures.txt"
-  adb logcat -d --pid="$pid" -v raw -s DriveBenchArtTrial > "$output/normal-logcat.txt"
+  for ((i=0; i<5; i++)); do
+    adb logcat -d --pid="$pid" -v raw -s DriveBenchArtTrial > "$output/normal-logcat.txt"
+    grep -Eq 'PASS authenticated Android ART cockpit profile|FAIL Android ART' "$output/normal-logcat.txt" && break
+    sleep 1
+  done
   cat "$output/normal-logcat.txt"
   grep -Fxq 'PASS authenticated Android ART cockpit profile' "$output/normal-logcat.txt"
   touch "$credentials/finish"
