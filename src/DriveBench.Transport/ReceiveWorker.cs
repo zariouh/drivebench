@@ -55,6 +55,8 @@ internal sealed class ReceiveWorker
         }
         catch
         {
+            _reader = null;
+            if (!consumerStarted) _consumer = null;
             Stop();
             if (!consumerStarted) Finished();
             Finished(); // No reader will signal completion.
@@ -205,7 +207,16 @@ internal sealed class ReceiveWorker
     }
     private void Finished()
     {
-        if (Interlocked.Decrement(ref _remaining)!=0) return;
+        if (Interlocked.Decrement(ref _remaining) != 0) return;
+        // The last worker cannot join itself. Retire both actual threads from
+        // a short-lived reaper, including when the managed pool is saturated.
+        new Thread(CompleteRetirement) { IsBackground = true, Name = "DriveBench UDP retirement" }.Start();
+    }
+
+    private void CompleteRetirement()
+    {
+        _reader?.Join();
+        _consumer?.Join();
         _available.Dispose();
         _done.TrySetResult();
     }

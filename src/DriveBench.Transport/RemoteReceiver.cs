@@ -933,8 +933,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
             _stop.Cancel();
             _feedback.Writer.TryComplete();
             _listener?.Stop();
-            _udp?.Dispose();
             _ingress?.Stop();
+            _udp?.Dispose();
         }
     }
 

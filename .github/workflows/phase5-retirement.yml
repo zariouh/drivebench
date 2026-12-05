@@ -1,0 +1,53 @@
+name: Phase 5 native UDP retirement reproduction and verification
+on:
+  push:
+    branches: [improvement/phase5-stability-responsiveness]
+    paths: [.github/workflows/phase5-retirement.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  retirement:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    env:
+      DriveBenchMinimalDiagnostics: 'true'
+      DriveBenchOptimizeHostLoop: 'true'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Reproduce early completion on Phase 4 with only the test epilogue hook
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'early-completion'
+          git worktree add --detach $baseline 829026d9ad7ad2e2be3d9d7ab7a1d3ee2e83b4a5
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location $baseline
+          try {
+            $trace = Join-Path $env:RUNNER_TEMP 'early.log'
+            dotnet run --project tests/DriveBench.NetworkTests -c Release -- --udp-retirement 2>&1 | Tee-Object -FilePath $trace
+            if ($LASTEXITCODE -eq 0 -or !(Select-String -LiteralPath $trace -SimpleMatch 'UDP Completion was published while both worker threads were held alive.')) {
+              throw 'The expected Phase 4 completion race was not reproduced.'
+            }
+            Write-Output '::notice title=Phase 4 reproduction::UDP Completion was published while both worker threads were held alive.'
+          } finally { Pop-Location }
+      - name: Verify real IPv4 and IPv6 sockets and the candidate lifecycle
+        shell: pwsh
+        run: |
+          $trace = Join-Path $env:RUNNER_TEMP 'retirement.log'
+          dotnet run --project tests/DriveBench.NetworkTests -c Release -- --udp-retirement 2>&1 | Tee-Object -FilePath $trace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content $trace | Where-Object { $_ -like 'PASS UDP*' } | ForEach-Object { Write-Output "::notice::$_" }
+          $env:DRIVEBENCH_IPC_MODE = 'both'
+          $env:DRIVEBENCH_FEEDBACK_MODE = 'dedicated'
+          $env:DRIVEBENCH_HOST_TIERING = 'default'
+          $env:DOTNET_TieredCompilation = '0'
+          foreach ($suite in 'neutral-feedback', 'neutral-feedback-ipv6', 'usb', 'reconnect-lifecycle', 'receiver-lifecycle') {
+            dotnet run --project tests/DriveBench.NetworkTests -c Release -- "--$suite"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
