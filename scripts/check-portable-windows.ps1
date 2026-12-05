@@ -153,8 +153,10 @@ try {
     $env:DOTNET_TieredCompilation = '0'
     $env:COMPlus_TieredCompilation = '0'
     $env:DRIVEBENCH_REQUIRE_COMPACT_PACKAGE = '1'
-    dotnet run --project tests/DriveBench.NetworkTests -c Release -- --portable-host (Join-Path $app 'DriveBench.Host.exe')
+    $outputLog = Join-Path $Evidence 'host-check.log'
+    dotnet run --project tests/DriveBench.NetworkTests -c Release -- --portable-host (Join-Path $app 'DriveBench.Host.exe') 2>&1 | Tee-Object -FilePath $outputLog
     if ($LASTEXITCODE -ne 0) { throw 'Packaged Host failed with inherited experimental settings.' }
+    Get-Content $outputLog | Where-Object { $_ -like 'PASS packaged Host high-resolution timer*' } | ForEach-Object { Write-Output "::notice::$_" }
     Write-Output "::notice::Portable ZIP verified with $($files.Length) files and two root files."
 } finally {
     if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
