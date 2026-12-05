@@ -91,7 +91,7 @@ function Run-Trial([string] $Name, [bool] $Baseline, [int] $Seconds, [bool] $Pre
     $report = @(python tools/latency/phase4_report.py $out)
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $report | Set-Content "$out/report.txt"
-    $summary = ($report -match '^(profile|start_us|execution_profile|coverage|queue:|fresh-gap:|completion-gap:|accept-to-write:|pipe-write:|frame-to-read:|generation-to-worker:|generation-to-send:|send-deadline-late:|post-wake:|backend-submit:|verification:)') -join [Environment]::NewLine
+    $summary = ($report -match '^(profile|start_us|execution_profile|coverage|receiver_ingress_total|armed_admission_category|queue:|fresh-gap:|completion-gap:|accept-to-write:|pipe-write:|frame-to-read:|generation-to-worker:|generation-to-send:|send-deadline-late:|post-wake:|backend-submit:|verification:)') -join [Environment]::NewLine
     $summary = $summary.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
     Write-Output "::notice title=Windows ${Name}::$summary"
 }
@@ -124,9 +124,12 @@ switch ($Group) {
         if ($outputLoop.Count -ne 1 -or $outputLoop[0].tier -ne 'Optimized') {
             throw "Unexpected packaged Host Run method loads: $($outputLoop.tier -join ', ')"
         }
-        if (!($hostRows | Where-Object { $_.event -like 'tiered-*' -and $_.tier -match 'QuickJit' }) -or
-            !($hostRows | Where-Object { $_.event -eq 'jit-load' -and $_.method -like 'DriveBench.Host.*' -and $_.tier -match 'QuickJit|Tier0|Tier1' })) {
-            throw 'The normal packaged Host did not demonstrate active tiering outside Run.'
+        # Some EventPipe sessions omit the settings event. Use positive method-load evidence for both tiers.
+        $hostLoads = @($hostRows | Where-Object { $_.event -eq 'jit-load' -and $_.method -like 'DriveBench.Host.*' })
+        $quickLoads = @($hostLoads | Where-Object tier -Match '^QuickJit')
+        $tierOneLoads = @($hostLoads | Where-Object tier -Match '^OptimizedTier1')
+        if ($quickLoads.Count -eq 0 -or $tierOneLoads.Count -eq 0) {
+            throw "Packaged Host method tier evidence is incomplete: quick=$($quickLoads.Count), tier1=$($tierOneLoads.Count)."
         }
         if (!($receiverRows | Where-Object { $_.event -eq 'jit-load' -and $_.method -like 'DriveBench.Transport.*' -and $_.tier -eq 'Optimized' }) -or
             ($receiverRows | Where-Object { $_.event -eq 'jit-load' -and $_.method -like 'DriveBench.Transport.*' -and $_.tier -match 'QuickJit|Tier0|Tier1' })) {
@@ -136,6 +139,6 @@ switch ($Group) {
             !($receiverRows | Where-Object method -like 'DriveBench.Core.NativeFeedbackSend.*')) {
             throw 'Dedicated pipe reader or native feedback code was absent from the CLR trace.'
         }
-        Write-Output '::notice::Host compiled OutputLoop.Run once with upfront optimization. Host tiering and Receiver transport upfront compilation were observed.'
+        Write-Output "::notice::Host compiled OutputLoop.Run once with upfront optimization. Other Host methods recorded $($quickLoads.Count) quick and $($tierOneLoads.Count) tier-1 loads. Receiver transport compiled upfront."
     }
 }

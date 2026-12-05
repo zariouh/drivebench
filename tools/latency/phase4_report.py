@@ -85,6 +85,12 @@ def summary(path):
             total = sent + coalesced + overwritten
             result.append(f"feedback sent={sent} replaced_by_worker={coalesced} replaced_in_channel={overwritten} " +
                           f"replacement_pct={(coalesced+overwritten)/max(1,total)*100:.2f}")
+            for row in data:
+                if row[:2] == ["category", "ReceiverArmed"]:
+                    result.append(f"armed_admission_category code={row[2]} count={row[3]}")
+                elif row[:2] == ["outlier", "IngressTotals"]:
+                    result.append(f"receiver_ingress_total read={row[5]} overflow={row[6]} "
+                                  f"invalid={row[7]} suspended={row[8]} recovered={row[9]}")
         gaps = [(int(r[5])-int(r[9]), r) for r in data if r[:2] == ["outlier", "HostGapAdmission"] and int(r[9]) > 0]
         wakes = [(int(r[10])-int(r[6]), r) for r in data if r[:2] == ["outlier", "HostGapPostWake"] and int(r[6]) and int(r[10])]
         for name, incidents in (("pending-eligible", gaps), ("post-wake", wakes)):
