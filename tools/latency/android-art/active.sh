@@ -7,7 +7,7 @@ stages=$3
 name=$4
 input=${5:-touch}
 train=${6:-false}
-[[ $input == touch || $input == gyro || $input == lifecycle || $input == sender-component || $input == gyro-component ]]
+[[ $input == touch || $input == gyro || $input == lifecycle || $input == sender-component || $input == gyro-component || $input == transport ]]
 [[ $train == true || $train == false ]]
 component=false
 if [[ $input == *-component ]]; then component=true; fi

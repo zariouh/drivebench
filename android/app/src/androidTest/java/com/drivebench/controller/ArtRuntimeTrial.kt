@@ -33,8 +33,13 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
             return
         }
         try {
-            val component = args.getString("input")?.endsWith("-component") == true
-            if (component) runComponentTrial() else runTrial()
+            val input = args.getString("input")
+            val component = input == "sender-component" || input == "gyro-component"
+            when {
+                component -> runComponentTrial()
+                input == "transport" -> runTransportTrial()
+                else -> runTrial()
+            }
             finish(Activity.RESULT_OK, Bundle().apply {
                 putString("stream", if (component) "\nPASS Android ART component trial\n" else "\nPASS authenticated Android ART trial\n")
             })
@@ -43,6 +48,81 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
                 putString("stream", "\nFAIL Android ART trial: ${failure.javaClass.simpleName}: ${failure.message}\n")
             })
         }
+    }
+
+    /** Exercise the actual transport with a synthetic, test-owned input publisher. */
+    private fun runTransportTrial() {
+        check(BuildConfig.ART_ENGINEERING && BuildConfig.MINIMAL_DIAGNOSTICS && BuildConfig.WIFI_LOW_LATENCY)
+        val seconds = checkNotNull(args.getString("seconds")).toInt()
+        require(seconds in 20..1800)
+        val directory = File(targetContext.filesDir, "art-trial").apply { mkdirs() }
+        val latency = AndroidLatencyTrace()
+        val trace = ArtLabTrace()
+        val link = PhoneLink(targetContext, latency)
+        val owner = Any()
+        val invitation = link.parseInvitation(checkNotNull(args.getString("pairing")))
+        val launch = SystemClock.elapsedRealtimeNanos()
+        runOnMainSync {
+            link.attachUi(owner) {}
+            link.setInteractive(owner, true)
+            link.selectTransport(invitation.transport)
+            link.connectInvitation(invitation)
+        }
+        var samples = 0L
+        fun publish(controls: Controls) {
+            val now = SystemClock.elapsedRealtimeNanos() / 1_000
+            val view = link.view
+            link.publish(PhoneSnapshot(controls = controls, producedUs = now, steeringUs = now,
+                enabled = true, armGeneration = view.armGeneration, recoveryEpoch = view.epoch, publicationId = ++samples))
+        }
+        try {
+            val activation = SystemClock.uptimeMillis() + 20_000
+            while (link.view.phase != DrivePhase.DRIVING && SystemClock.uptimeMillis() < activation) {
+                publish(Controls())
+                SystemClock.sleep(16)
+            }
+            check(link.view.phase == DrivePhase.DRIVING) {
+                val failed = link.connectionExport().lastPairingFailure
+                "Transport activation timed out: stage=${link.view.stage}, connected=${link.view.connected}, " +
+                    "sync=${link.view.sync}, phase=${link.view.phase}, pairingFailure=${failed?.step}/${failed?.outcome}"
+            }
+            samples = 0
+            latency.start("API 35 emulator; test-owned neutral and synthetic input", UdpRate.BASELINE.hz, minimal = true)
+            val before = Debug.getRuntimeStats()
+            val cpuStart = Process.getElapsedCpuTime()
+            val start = SystemClock.elapsedRealtimeNanos()
+            ArtLabTrace.active = trace
+            try {
+                while (SystemClock.elapsedRealtimeNanos() - start < seconds * 1_000_000_000L) {
+                    publish(Controls((sin(samples * .043) * .65).toFloat()))
+                    SystemClock.sleep(16)
+                }
+            } finally {
+                ArtLabTrace.active = null
+            }
+            val end = SystemClock.elapsedRealtimeNanos()
+            val cpu = Process.getElapsedCpuTime() - cpuStart
+            val after = Debug.getRuntimeStats()
+            check(link.view.armed) { "The transport ended outside driving: ${link.view.stage}" }
+            File(directory, "trial.txt").bufferedWriter().use { report ->
+                report.appendLine("source=${BuildConfig.SOURCE_REVISION} process=${Process.myPid()} start_boottime_us=${start/1000} end_boottime_us=${end/1000}")
+                report.appendLine("process_cpu_ms=$cpu component=transport samples=$samples authenticated_udp=true")
+                report.appendLine("launch_to_arm_ms=${(start-launch)/1_000_000}")
+                for (name in after.keys.sorted()) {
+                    val change = after[name]?.toLongOrNull()?.let { value -> before[name]?.toLongOrNull()?.let(value::minus) }
+                    if (change != null) report.appendLine("$name=$change")
+                }
+            }
+            File(directory, "compact.csv").bufferedWriter().use { checkNotNull(latency.stop()).write(it) }
+            File(directory, "stages.csv").bufferedWriter().use(trace::write)
+        } finally {
+            runOnMainSync {
+                link.detachUi(owner)
+                link.disconnect()
+            }
+        }
+        await("transport retirement") { !link.connectionActive }
+        for (name in listOf("compact.csv", "trial.txt", "stages.csv")) exportFile(File(directory, name))
     }
 
     // Runs actual helpers on ART without opening a connection or transmitting prepared bytes.

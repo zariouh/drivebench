@@ -9,7 +9,7 @@ on:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long, gyro, lifecycle, components, profile-training]
+        options: [smoke, long, gyro, lifecycle, components, profile-training, transport]
         default: smoke
 
 permissions:
@@ -39,6 +39,10 @@ jobs:
           || inputs.scope == 'profile-training'
           && '[{"name":"trained-touch","mode":"default","seconds":600,"stages":"on","nondebuggable":true,"input":"touch","train":true},
                {"name":"trained-gyro","mode":"default","seconds":120,"stages":"on","nondebuggable":true,"input":"gyro","train":true}]'
+          || inputs.scope == 'transport'
+          && '[{"name":"transport-default","mode":"default","seconds":600,"stages":"on","nondebuggable":true,"input":"transport"},
+               {"name":"transport-speed","mode":"speed","seconds":600,"stages":"on","nondebuggable":true,"input":"transport"},
+               {"name":"transport-preview-30","mode":"default","seconds":1800,"stages":"on","nondebuggable":false,"input":"transport"}]'
           || inputs.scope == 'components'
           && '[{"name":"sender-preview","mode":"default","seconds":600,"stages":"on","nondebuggable":false,"input":"sender-component"},
                {"name":"sender-nondebuggable","mode":"default","seconds":600,"stages":"on","nondebuggable":true,"input":"sender-component"},
@@ -102,7 +106,7 @@ jobs:
           retention-days: 14
 
   exact-apk:
-    if: inputs.scope != 'long' && inputs.scope != 'gyro' && inputs.scope != 'lifecycle' && inputs.scope != 'components' && inputs.scope != 'profile-training'
+    if: inputs.scope == '' || inputs.scope == 'smoke'
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     steps:
