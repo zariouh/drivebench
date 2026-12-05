@@ -1,10 +1,12 @@
 package com.drivebench.controller
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Bundle
 import android.os.Debug
 import android.os.Process
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Base64
 import android.view.InputDevice
@@ -50,7 +52,9 @@ class ArtRuntimeTrial : ConnectionLifecycleSmoke() {
         val cockpit = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val launched = SystemClock.elapsedRealtimeNanos()
         val link = PhoneConnection.link(targetContext)
-        await("visible Activity before pairing") {
+        val keyguard = targetContext.getSystemService(KeyguardManager::class.java)
+        val power = targetContext.getSystemService(PowerManager::class.java)
+        await("visible Activity before pairing (locked=${keyguard.isKeyguardLocked}, interactive=${power.isInteractive})") {
             var focused = false
             runOnMainSync { focused = cockpit.hasWindowFocus() }
             focused

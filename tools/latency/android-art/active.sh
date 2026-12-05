@@ -19,7 +19,9 @@ test -f "$processor"
 chmod u+x "$processor"
 
 adb shell wm size 1080x1920
+adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
+adb shell input keyevent KEYCODE_MENU
 adb shell svc wifi enable
 adb shell cmd wifi status > "$output/wifi.txt"
 adb shell getprop | grep -E 'ro\.(build\.(fingerprint|version\.sdk|type)|product\.cpu\.abi)' > "$output/runtime.txt"
@@ -76,6 +78,10 @@ grep -q 'PASS authenticated Android ART trial' "$output/instrumentation.txt" || 
   detail=$(grep 'FAIL Android ART trial' "$output/instrumentation.txt" | head -1)
   printf '::error title=Authenticated trial failed::%s\n' "${detail:-instrumentation terminated before verifying the session}"
   adb logcat -d -t 320 -s ActivityManager ActivityTaskManager AndroidRuntime > "$output/activity-errors.txt" || true
+  windows=$(adb shell dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp' | tr -d '\r' | head -4 || true)
+  printf '%s\n' "$windows" > "$output/activity-focus.txt"
+  windows=${windows//$'\n'/'%0A'}
+  printf '::notice title=Test emulator window focus::%s\n' "$windows"
   exit 1
 }
 touch "$credentials/finish"

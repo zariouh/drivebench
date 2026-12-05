@@ -38,6 +38,11 @@ jobs:
           echo '7deb8c2572c6ae7ec80cd719d388041079827b0c44a1659694d5d88faa4f501e  perfetto.zip' | sha256sum -c
           unzip -q perfetto.zip
           chmod u+x linux-amd64/trace_processor_shell
+          while IFS= read -r diagnostic; do
+            detail=$(tail -28 "$diagnostic" | tr -d '\r')
+            detail=${detail//$'\n'/%0A}
+            printf '::notice title=Emulator Activity diagnostics::%s\n' "$detail"
+          done < <(find traces -type f -name 'activity-errors.txt' | sort)
           while IFS= read -r trace; do
             dir=$(dirname "$trace")
             state=$(grep -E 'status=|FirstInstall|^TotalTime|^ThisTime|^WaitTime|^LaunchState|com\.google\.android\.art|com\.android\.art' \
