@@ -9,7 +9,7 @@ on:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long, gyro, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch]
+        options: [smoke, long, gyro, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch, trace-overhead]
         default: smoke
 
 permissions:
@@ -58,6 +58,9 @@ jobs:
           || inputs.scope == 'transport-launch'
           && '[{"name":"normal-transport-default","mode":"default","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch"},
                {"name":"normal-transport-speed","mode":"speed","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch"}]'
+          || inputs.scope == 'trace-overhead'
+          && '[{"name":"normal-trace-on","mode":"default","seconds":150,"stages":"on","nondebuggable":true,"input":"sender-launch","runtime":"on"},
+               {"name":"normal-trace-off","mode":"default","seconds":150,"stages":"on","nondebuggable":true,"input":"sender-launch","runtime":"off"}]'
           || '[{"name":"active-smoke","mode":"default","seconds":45,"stages":"on","nondebuggable":false},
                {"name":"speed-smoke","mode":"speed","seconds":45,"stages":"on","nondebuggable":true}]') }}
     env:
@@ -106,7 +109,7 @@ jobs:
           ram-size: 3072M
           profile: Nexus 6
           disable-animations: false
-          script: bash tools/latency/android-art/active.sh ${{ matrix.trial.mode }} ${{ matrix.trial.seconds }} ${{ matrix.trial.stages }} ${{ matrix.trial.name }} ${{ matrix.trial.input || 'touch' }} ${{ matrix.trial.train || false }}
+          script: bash tools/latency/android-art/active.sh ${{ matrix.trial.mode }} ${{ matrix.trial.seconds }} ${{ matrix.trial.stages }} ${{ matrix.trial.name }} ${{ matrix.trial.input || 'touch' }} ${{ matrix.trial.train || false }} ${{ matrix.trial.runtime || 'on' }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

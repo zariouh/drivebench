@@ -7,11 +7,13 @@ stages=$3
 name=$4
 input=${5:-touch}
 train=${6:-false}
+runtime_trace=${7:-on}
 case $input in
   touch|gyro|lifecycle|sender-component|gyro-component|transport|sender-launch|transport-launch) ;;
   *) exit 2 ;;
 esac
 [[ $train == true || $train == false ]]
+[[ $runtime_trace == on || $runtime_trace == off ]]
 component=false
 if [[ $input == *-component || $input == sender-launch ]]; then component=true; fi
 standalone=false
@@ -83,21 +85,27 @@ if [[ $input == lifecycle ]]; then
 fi
 
 remote="/data/misc/perfetto-traces/drivebench-active.pftrace"
-allowance=15
-if [[ $component == false ]]; then allowance=30; fi
-sed "s/duration_ms: 55000/duration_ms: $(((seconds+allowance)*1000))/" tools/latency/android-art/runtime.pbtxt \
-    > "$output/perfetto.pbtxt"
-adb shell "echo \$\$; exec perfetto --txt -c - -o '$remote'" < "$output/perfetto.pbtxt" > "$output/perfetto.txt" 2>&1 &
-trace=$!
-sleep 2
+if [[ $runtime_trace == on ]]; then
+  allowance=15
+  if [[ $component == false ]]; then allowance=30; fi
+  sed "s/duration_ms: 55000/duration_ms: $(((seconds+allowance)*1000))/" tools/latency/android-art/runtime.pbtxt \
+      > "$output/perfetto.pbtxt"
+  adb shell "echo \$\$; exec perfetto --txt -c - -o '$remote'" < "$output/perfetto.pbtxt" > "$output/perfetto.txt" 2>&1 &
+  trace=$!
+  sleep 2
+fi
 if [[ $standalone == true ]]; then
   extra=""
   if [[ $component == false ]]; then extra="--es pairing '$invite'"; fi
   adb shell "am start -W -n '$package/com.drivebench.controller.ArtLabActivity' --ei seconds '$seconds' $extra" > "$output/normal-launch.txt"
   normal_pid=$(adb shell pidof "$package" | tr -d '\r')
   [[ $normal_pid =~ ^[0-9]+$ ]]
-  wait "$trace"
-  adb logcat -d --pid="$normal_pid" -v raw -s DriveBenchArtTrial > "$output/normal-logcat.txt"
+  if [[ $runtime_trace == on ]]; then wait "$trace"; else sleep "$seconds"; fi
+  for ((i=0; i<15; i++)); do
+    adb logcat -d --pid="$normal_pid" -v raw -s DriveBenchArtTrial > "$output/normal-logcat.txt"
+    grep -Eq '(PASS|FAIL) .*Android ART' "$output/normal-logcat.txt" && break
+    sleep 1
+  done
   sed 's/^art_chunk=/INSTRUMENTATION_STATUS: art_chunk=/' "$output/normal-logcat.txt" > "$output/instrumentation.txt"
   adb logcat -d --pid="$normal_pid" -v threadtime | grep -Ei 'classloadercontext|dex2oat|odex|oat file' > "$output/classloader.txt" || true
   adb shell dumpsys meminfo "$normal_pid" > "$output/memory.txt"
@@ -123,8 +131,10 @@ if ! grep -Eq 'PASS (authenticated Android ART|Android ART component) trial' "$o
   windows=${windows//$'\n'/'%0A'}
   printf '::notice title=Test emulator window focus::%s\n' "$windows"
   grep -q '^INSTRUMENTATION_STATUS: art_chunk=trial.txt:' "$output/instrumentation.txt" || exit 1
-  trace_pid=$(head -1 "$output/perfetto.txt" | tr -d '\r')
-  if [[ $trace_pid =~ ^[0-9]+$ ]]; then adb shell kill -INT "$trace_pid" || true; fi
+  if [[ $runtime_trace == on ]]; then
+    trace_pid=$(head -1 "$output/perfetto.txt" | tr -d '\r')
+    if [[ $trace_pid =~ ^[0-9]+$ ]]; then adb shell kill -INT "$trace_pid" || true; fi
+  fi
 fi
 if [[ $component == false ]]; then
   touch "$credentials/finish"
@@ -155,29 +165,31 @@ for line in (directory / "instrumentation.txt").read_text().splitlines():
 if not required <= seen:
     raise ValueError(f"Missing instrumented capture {required-seen}")
 PY
-if [[ $standalone == false ]]; then wait "$trace"; fi
-adb pull "$remote" "$output/trace.pftrace" > /dev/null
-adb shell rm "$remote"
 adb shell pm art dump "$package" > "$output/compiler-state-after.txt"
-pid=$(sed -n 's/^.* process=\([0-9]*\) start_boottime_us=.*/\1/p' "$output/trial.txt")
-[[ $pid =~ ^[0-9]+$ ]]
+if [[ $runtime_trace == on ]]; then
+  if [[ $standalone == false ]]; then wait "$trace"; fi
+  adb pull "$remote" "$output/trace.pftrace" > /dev/null
+  adb shell rm "$remote"
+  pid=$(sed -n 's/^.* process=\([0-9]*\) start_boottime_us=.*/\1/p' "$output/trial.txt")
+  [[ $pid =~ ^[0-9]+$ ]]
 
-"$processor" query --quiet --format csv "$output/trace.pftrace" "
-  SELECT s.name, t.tid, t.name AS thread, p.pid, s.ts, s.dur
-  FROM slice s JOIN thread_track tr ON tr.id=s.track_id
-    JOIN thread t ON t.utid=tr.utid JOIN process p ON p.upid=t.upid
-  WHERE p.pid=$pid AND s.dur>=0 AND (lower(s.name) LIKE '%jit%'
-      OR lower(s.name) LIKE '%gc%' OR lower(s.name) LIKE '%suspend%'
-      OR lower(s.name) LIKE '%compile%' OR lower(s.name) LIKE '%osr%')
-  ORDER BY s.ts;" > "$output/runtime-slices.csv"
-"$processor" query --quiet --format csv "$output/trace.pftrace" "
-  SELECT name, idx, value FROM stats WHERE severity IN ('error','data_loss') AND value>0;
-" > "$output/trace-loss.csv"
-"$processor" query --quiet --format csv "$output/trace.pftrace" "
-  SELECT clock_id, clock_name, min(ts) AS first_ts, max(ts) AS last_ts
-  FROM clock_snapshot GROUP BY clock_id, clock_name;
-" > "$output/clocks.csv"
-"$processor" query --quiet --format csv "$output/trace.pftrace" 'SELECT start_ts, end_ts FROM trace_bounds;' > "$output/trace-bounds.csv"
+  "$processor" query --quiet --format csv "$output/trace.pftrace" "
+    SELECT s.name, t.tid, t.name AS thread, p.pid, s.ts, s.dur
+    FROM slice s JOIN thread_track tr ON tr.id=s.track_id
+      JOIN thread t ON t.utid=tr.utid JOIN process p ON p.upid=t.upid
+    WHERE p.pid=$pid AND s.dur>=0 AND (lower(s.name) LIKE '%jit%'
+        OR lower(s.name) LIKE '%gc%' OR lower(s.name) LIKE '%suspend%'
+        OR lower(s.name) LIKE '%compile%' OR lower(s.name) LIKE '%osr%')
+    ORDER BY s.ts;" > "$output/runtime-slices.csv"
+  "$processor" query --quiet --format csv "$output/trace.pftrace" "
+    SELECT name, idx, value FROM stats WHERE severity IN ('error','data_loss') AND value>0;
+  " > "$output/trace-loss.csv"
+  "$processor" query --quiet --format csv "$output/trace.pftrace" "
+    SELECT clock_id, clock_name, min(ts) AS first_ts, max(ts) AS last_ts
+    FROM clock_snapshot GROUP BY clock_id, clock_name;
+  " > "$output/clocks.csv"
+  "$processor" query --quiet --format csv "$output/trace.pftrace" 'SELECT start_ts, end_ts FROM trace_bounds;' > "$output/trace-bounds.csv"
+fi
 python3 tools/latency/android-art/summarize.py "$output" > "$output/report.txt"
 {
   printf '\n## %s\n\n```text\n' "$name"
