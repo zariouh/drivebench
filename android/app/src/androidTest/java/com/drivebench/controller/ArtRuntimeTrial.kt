@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Debug
 import android.os.Process
 import android.os.SystemClock
+import android.util.Base64
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
@@ -91,6 +92,20 @@ class ArtRuntimeTrial : Instrumentation() {
         check(link.view.armed) { "The measured session ended outside driving: ${link.view.stage}" }
         runOnMainSync { cockpit.finishAndRemoveTask() }
         await("task and transport retirement") { !link.connectionActive }
+        exportFile(File(directory, "compact.csv"))
+        exportFile(File(directory, "trial.txt"))
+        if (capture != null) exportFile(File(directory, "stages.csv"))
+    }
+
+    // Bounded, post-run export also works when Android prohibits run-as for the AOT target.
+    private fun exportFile(file: File) = file.inputStream().use { input ->
+        val chunk = ByteArray(4096)
+        while (true) {
+            val count = input.read(chunk)
+            if (count < 0) break
+            val encoded = Base64.encodeToString(chunk, 0, count, Base64.NO_WRAP)
+            sendStatus(0, Bundle().apply { putString("art_chunk", "${file.name}:$encoded") })
+        }
     }
 
     private fun drive(seconds: Int, x: Float, y: Float, amplitude: Float): Int {

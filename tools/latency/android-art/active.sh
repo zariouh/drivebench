@@ -31,6 +31,10 @@ if [[ $mode == speed ]]; then
   printf 'compile_seconds=%s\n' "$((SECONDS-start))" >> "$output/compile.txt"
 fi
 adb shell pm art dump "$package" > "$output/compiler-state.txt"
+if [[ $mode == speed ]] && ! grep -Fq '[status=speed]' "$output/compiler-state.txt"; then
+  echo '::error title=ART compiler filter::The package compile command succeeded without applying speed.'
+  exit 1
+fi
 adb shell am force-stop "$package"
 
 # The pairing invitation is ephemeral and stays outside logs and artifacts.
@@ -61,20 +65,40 @@ grep -q 'PASS authenticated Android ART trial' "$output/instrumentation.txt" || 
 }
 touch "$credentials/finish"
 wait "$peer"
-for evidence in compact.csv trial.txt; do
-  adb exec-out run-as "$package" cat "files/art-trial/$evidence" > "$output/$evidence"
-done
-if [[ $stages == on ]]; then adb exec-out run-as "$package" cat files/art-trial/stages.csv > "$output/stages.csv"; fi
+python3 - "$output" "$stages" <<'PY'
+from base64 import b64decode
+from pathlib import Path
+import sys
+
+directory = Path(sys.argv[1])
+required = {"compact.csv", "trial.txt"}
+if sys.argv[2] == "on":
+    required.add("stages.csv")
+seen = set()
+prefix = "INSTRUMENTATION_STATUS: art_chunk="
+for line in (directory / "instrumentation.txt").read_text().splitlines():
+    if line.startswith(prefix):
+        name, body = line.removeprefix(prefix).split(":", 1)
+        if name not in required:
+            raise ValueError(f"Unexpected trial output {name}")
+        with (directory / name).open("ab" if name in seen else "wb") as out:
+            out.write(b64decode(body, validate=True))
+        seen.add(name)
+if seen != required:
+    raise ValueError(f"Missing instrumented capture {required-seen}")
+PY
 wait "$trace"
 adb pull "$remote" "$output/trace.pftrace" > /dev/null
 adb shell rm "$remote"
 adb shell pm art dump "$package" > "$output/compiler-state-after.txt"
+pid=$(sed -n 's/^.* process=\([0-9]*\) start_boottime_us=.*/\1/p' "$output/trial.txt")
+[[ $pid =~ ^[0-9]+$ ]]
 
 "$processor" query --quiet --format csv "$output/trace.pftrace" "
   SELECT s.name, t.tid, t.name AS thread, p.pid, s.ts, s.dur
   FROM slice s JOIN thread_track tr ON tr.id=s.track_id
     JOIN thread t ON t.utid=tr.utid JOIN process p ON p.upid=t.upid
-  WHERE p.name='$package' AND s.dur>=0 AND (lower(s.name) LIKE '%jit%'
+  WHERE p.pid=$pid AND s.dur>=0 AND (lower(s.name) LIKE '%jit%'
       OR lower(s.name) LIKE '%gc%' OR lower(s.name) LIKE '%suspend%'
       OR lower(s.name) LIKE '%compile%' OR lower(s.name) LIKE '%osr%')
   ORDER BY s.ts;" > "$output/runtime-slices.csv"

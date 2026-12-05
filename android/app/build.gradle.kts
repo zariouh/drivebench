@@ -12,6 +12,7 @@ val wifiLowLatency = providers.gradleProperty("drivebenchWifiLowLatency").map {
     it.toBoolean()
 }.orElse(true).get()
 val artEngineering = providers.gradleProperty("drivebenchArtEngineering").map { it == "true" }.orElse(false).get()
+val artNonDebuggable = artEngineering && providers.gradleProperty("drivebenchArtNonDebuggable").orNull == "true"
 require(!minimalDiagnostics || !flightRecorder) { "Minimal diagnostics cannot run with the detailed recorder" }
 val candidateLabel = if (minimalDiagnostics) "Minimal diagnostics experiment" else if (flightRecorder) "Automatic controls · Full Recorder On" else "Automatic controls"
 val sourceRevision = providers.environmentVariable("GITHUB_SHA").orNull
@@ -53,6 +54,7 @@ android {
     defaultConfig { manifestPlaceholders["appLabel"]="DriveBench" }
     buildTypes {
         getByName("debug") {
+            isDebuggable = !artNonDebuggable
             buildConfigField("boolean", "ART_ENGINEERING", artEngineering.toString())
             applicationIdSuffix=".preview"
             buildConfigField("boolean", "HUD_RECORDER", (!minimalDiagnostics).toString())

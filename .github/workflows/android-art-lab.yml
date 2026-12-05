@@ -24,13 +24,18 @@ jobs:
       matrix:
         trial: >-
           ${{ fromJSON(inputs.scope == 'long'
-          && '[{"name":"default-1","mode":"default","seconds":600,"stages":"on"},
-               {"name":"default-2","mode":"default","seconds":600,"stages":"on"},
-               {"name":"speed-1","mode":"speed","seconds":600,"stages":"on"},
-               {"name":"speed-2","mode":"speed","seconds":600,"stages":"on"},
-               {"name":"default-30","mode":"default","seconds":1800,"stages":"on"},
-               {"name":"default-no-stage-probes","mode":"default","seconds":600,"stages":"off"}]'
-          || '[{"name":"active-smoke","mode":"default","seconds":45,"stages":"on"}]') }}
+          && '[{"name":"preview-default-1","mode":"default","seconds":600,"stages":"on","nondebuggable":false},
+               {"name":"preview-default-2","mode":"default","seconds":600,"stages":"on","nondebuggable":false},
+               {"name":"aot-default-1","mode":"default","seconds":600,"stages":"on","nondebuggable":true},
+               {"name":"aot-default-2","mode":"default","seconds":600,"stages":"on","nondebuggable":true},
+               {"name":"aot-speed-1","mode":"speed","seconds":600,"stages":"on","nondebuggable":true},
+               {"name":"aot-speed-2","mode":"speed","seconds":600,"stages":"on","nondebuggable":true},
+               {"name":"preview-default-30","mode":"default","seconds":1800,"stages":"on","nondebuggable":false},
+               {"name":"preview-no-stage-probes","mode":"default","seconds":600,"stages":"off","nondebuggable":false}]'
+          || '[{"name":"active-smoke","mode":"default","seconds":45,"stages":"on","nondebuggable":false},
+               {"name":"speed-smoke","mode":"speed","seconds":45,"stages":"on","nondebuggable":true}]') }}
+    env:
+      ART_NONDEBUGGABLE: ${{ matrix.trial.nondebuggable }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -42,6 +47,7 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
           global-json-file: global.json
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
       - name: Prepare engineering app, test package and real transport peer
         shell: bash
         run: |
@@ -51,7 +57,7 @@ jobs:
           (
             cd android
             sh ./gradlew --no-daemon --console=plain -PdrivebenchMinimalDiagnostics=true -PdrivebenchWifiLowLatency=true \
-              -PdrivebenchArtEngineering=true assembleDebug assembleDebugAndroidTest
+              -PdrivebenchArtEngineering=true -PdrivebenchArtNonDebuggable="$ART_NONDEBUGGABLE" assembleDebug assembleDebugAndroidTest
           ) 2>&1 | tee -a "$log"
           mkdir -p "$RUNNER_TEMP/art-tools"
           cd "$RUNNER_TEMP/art-tools"
