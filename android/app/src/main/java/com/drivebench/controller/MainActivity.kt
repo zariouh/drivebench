@@ -128,6 +128,7 @@ class MainActivity : Activity() {
             if (render) pad.publishRenderState()
             return null
         }
+        val artPublish = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
         val publicationId = ++nextPublicationId
         val history = if (BuildConfig.MINIMAL_DIAGNOSTICS) null else link.freshness.main
         history?.mark(FreshnessMark.PUBLISH_START, inputTimeUs(), publicationId, source.ordinal.toLong(), engine.mode.ordinal.toLong())
@@ -142,7 +143,9 @@ class MainActivity : Activity() {
                 now - sample.timestamp in 0..50_000_000L &&
                 (sample !== lastGyroSample || now - lastGyroEvaluationNs >= InputPublicationCadence.FALLBACK_MS * 1_000_000)
             ) {
+                val artGyro = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
                 engine.gyroSteering = gyro.sample(sample, now)
+                if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.GYRO_CALCULATION, artGyro)
                 lastGyroSample = sample
                 lastGyroEvaluationNs = now
             }
@@ -167,6 +170,7 @@ class MainActivity : Activity() {
             if (render) pad.publishRenderState(snapshot?.controls ?: engine.output())
             snapshot?.controls
         } finally {
+            if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.INPUT_PUBLICATION, artPublish)
             if (!BuildConfig.MINIMAL_DIAGNOSTICS) Trace.endSection()
             history?.mark(FreshnessMark.PUBLISH_END, inputTimeUs(), publicationId, if (published) 1 else 0)
         }
@@ -1284,8 +1288,10 @@ class MainActivity : Activity() {
         override fun onSensorChanged(event: SensorEvent) {
             val callback = inputTimeUs()
             val timestamp = event.timestamp / 1000
+            if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.add(ArtLabTrace.Stage.SENSOR_DELIVERY, callback, callback - timestamp)
             if (!BuildConfig.MINIMAL_DIAGNOSTICS) history.mark(FreshnessMark.GYRO_CALLBACK, callback, timestamp)
             val sample = RotationSample.fromSensor(event.values, event.timestamp, latest?.timestamp ?: 0L)
+            if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.SENSOR_CALLBACK, callback)
             if (!BuildConfig.MINIMAL_DIAGNOSTICS) latency.active?.event(AndroidLatencyTrace.Event.gyro, link.diagnosticSession, timestamp,
                 callback, flags = if (sample != null) 1 else 0)
             latest = sample ?: return

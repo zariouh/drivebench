@@ -656,6 +656,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         var lastDiagnosticWake = 0L
         s.sender.execute {
             val datagram = DatagramPacket(ByteArray(0), 0)
+            var lastArtPublication = 0L
             try {
                 runPacedUdpSender({ udpRate }) send@{ startedNs, dueNs ->
                     val wakeUs = now()
@@ -664,6 +665,8 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                     val p = snapshot
                     val time = now()
                     val wakeLateUs = if (dueNs == 0L) -1L else (startedNs - dueNs) / 1000
+                    val art = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active else null
+                    if (BuildConfig.ART_ENGINEERING) art?.add(ArtLabTrace.Stage.SENDER_WAKE_LATENESS, wakeUs, wakeLateUs)
                     var submitReturnUs = 0L
                     val nextSequence = sequence + 1
                     var incident: FreshnessDecision? = null
@@ -681,14 +684,18 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         val wakeGap = if (run != null && run === previousRun) time - previousWake else 0L
                         previousRun = run
                         previousWake = time
+                        val artPlan = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
                         val plan = s.state.plan(p, time, s.state.lastFeedbackUs)
+                        if (BuildConfig.ART_ENGINEERING) art?.elapsed(ArtLabTrace.Stage.SENDER_PLAN, artPlan)
                         incident = s.state.senderFreshness
                         if (plan == null) return@send true
                         plan.disconnect?.let { end(s, it); return@send false }
                         val encodeStarted = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
                         val wireSnapshot = if (plan.withoutInput) noInteractiveInput else p
+                        val artEncode = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
                         val bytes = LanWire.input(s.id, ++sequence, plan.epoch, s.inputKey, wireSnapshot, time,
                             plan.armed, plan.stop, plan.suspend, s.buttonProtocol, plan.buttonInteractive, plan.gameTapUs)
+                        if (BuildConfig.ART_ENGINEERING) art?.elapsed(ArtLabTrace.Stage.PACKET_ENCODING, artEncode)
                         val encoded = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
                         if (!s.state.sending(sequence, plan, time)) return@send true
                         if (!s.alive || current !== s) return@send false
@@ -705,8 +712,16 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         val suspendDecision = if (BuildConfig.MINIMAL_DIAGNOSTICS) null else plan.freshness?.takeIf { it.socket == null }
                         if (suspendDecision != null)
                             suspendDecision.socket = FreshnessSocket(sequence, plan.epoch, now())
+                        val artSend = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
                         s.udp!!.send(datagram)
                         val submitted = now()
+                        if (BuildConfig.ART_ENGINEERING && art != null) {
+                            art.add(ArtLabTrace.Stage.SOCKET_SEND, submitted, submitted - artSend)
+                            if (plan.armed && !plan.withoutInput && p.publicationId > lastArtPublication) {
+                                lastArtPublication = p.publicationId
+                                art.add(ArtLabTrace.Stage.FIRST_SNAPSHOT_TO_SEND, artSend, artSend - p.producedUs)
+                            }
+                        }
                         submitReturnUs = submitted
                         suspendDecision?.let { it.socket = it.socket?.copy(returnedUs = submitted) }
                         if (!BuildConfig.MINIMAL_DIAGNOSTICS) s.timing.sent(start, submitted)
@@ -752,6 +767,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                     val run = latency.active
                     val receipt = now() // Preview already stamps the socket boundary even when detailed capture is off.
                     val feedback=LanWire.feedback(buffer.copyOf(datagram.length),s.id,s.statusKey)
+                    if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.FEEDBACK_AUTHENTICATION, receipt)
                     if(feedback==null) {
                         flight?.add(FlightKind.FEEDBACK_VALIDATED, now(), s.id, s.state.view.epoch,
                             a=receipt, reason=FlightReason.AUTHENTICATION)
@@ -770,6 +786,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                     val previous=if (BuildConfig.FLIGHT_RECORDER) last else 0L
                     last=feedback.sequence; val time=now()
                     s.state.feedback(feedback.echoed,feedback.flags,time,feedback.sequence,receipt,feedback.receivedUs,feedback.sentUs)
+                    if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.FEEDBACK_STATE, time)
                     val processed=if (BuildConfig.FLIGHT_RECORDER || run != null) now() else 0L
                     run?.event(AndroidLatencyTrace.Event.feedback, s.id, feedback.sequence, receipt,
                         validated, processed, feedback.echoed, feedback.flags)

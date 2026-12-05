@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mode=$1
+seconds=$2
+stages=$3
+name=$4
+package=com.drivebench.controller.preview
+runner="$package.test/com.drivebench.controller.ArtRuntimeTrial"
+output="$RUNNER_TEMP/android-art-active/$name"
+tools="$RUNNER_TEMP/art-tools"
+mkdir -p "$output"
+trap 'echo "::error title=Active ART fixture::Line ${LINENO} failed in $name"' ERR
+[[ $(adb get-serialno) == emulator-* || $(adb shell getprop ro.boot.qemu | tr -d '\r') == 1 ]]
+processor=$(find "$tools" -name trace_processor_shell -type f -print -quit)
+test -x "$processor"
+
+adb shell wm size 1080x1920
+adb shell wm dismiss-keyguard
+adb shell svc wifi enable
+adb shell cmd wifi status > "$output/wifi.txt"
+adb shell getprop | grep -E 'ro\.(build\.(fingerprint|version\.sdk|type)|product\.cpu\.abi)' > "$output/runtime.txt"
+adb shell pm list packages --apex-only --show-versioncode | grep -i art >> "$output/runtime.txt" || true
+adb install -g -r android/app/build/outputs/apk/debug/app-debug.apk > "$output/install.txt"
+adb install -g -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >> "$output/install.txt"
+if [[ $mode == speed ]]; then
+  start=$SECONDS
+  adb shell cmd package compile -f -m speed "$package" > "$output/compile.txt"
+  grep -qi 'success' "$output/compile.txt"
+  printf 'compile_seconds=%s\n' "$((SECONDS-start))" >> "$output/compile.txt"
+fi
+adb shell pm art dump "$package" > "$output/compiler-state.txt"
+adb shell am force-stop "$package"
+
+# The pairing invitation is ephemeral and stays outside logs and artifacts.
+credentials=$(mktemp -d "$RUNNER_TEMP/art-peer.XXXXXX")
+DRIVEBENCH_FEEDBACK_MODE=dedicated dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll \
+  --android-art-peer "$credentials/invite" "$credentials/finish" > "$output/peer.txt" 2>&1 &
+peer=$!
+trap 'kill "$peer" 2>/dev/null || true; rm -r "$credentials"' EXIT
+for ((i=0; i<100; i++)); do
+  [[ -s $credentials/invite ]] && break
+  sleep .1
+done
+test -s "$credentials/invite"
+invite=$(cat "$credentials/invite")
+[[ $invite =~ ^drivebench://pair\?v=1\&host=10\.0\.2\.2\&port=[0-9]+\&pin=[a-fA-F0-9]+\&token=[a-zA-Z0-9_-]+$ ]]
+
+remote="/data/misc/perfetto-traces/drivebench-active.pftrace"
+sed "s/duration_ms: 55000/duration_ms: $(((seconds+15)*1000))/" tools/latency/android-art/runtime.pbtxt \
+    > "$output/perfetto.pbtxt"
+adb shell perfetto --txt -c - -o "$remote" < "$output/perfetto.pbtxt" > "$output/perfetto.txt" 2>&1 &
+trace=$!
+sleep 2
+adb shell "am instrument -w -r -e pairing '$invite' -e seconds '$seconds' -e stages '$stages' '$runner'" > "$output/instrumentation.txt"
+grep -q 'PASS authenticated Android ART trial' "$output/instrumentation.txt" || {
+  detail=$(grep 'FAIL Android ART trial' "$output/instrumentation.txt" | head -1)
+  printf '::error title=Authenticated trial failed::%s\n' "${detail:-instrumentation terminated before verifying the session}"
+  exit 1
+}
+touch "$credentials/finish"
+wait "$peer"
+for evidence in compact.csv trial.txt; do
+  adb exec-out run-as "$package" cat "files/art-trial/$evidence" > "$output/$evidence"
+done
+if [[ $stages == on ]]; then adb exec-out run-as "$package" cat files/art-trial/stages.csv > "$output/stages.csv"; fi
+wait "$trace"
+adb pull "$remote" "$output/trace.pftrace" > /dev/null
+adb shell rm "$remote"
+adb shell pm art dump "$package" > "$output/compiler-state-after.txt"
+
+"$processor" "$output/trace.pftrace" -Q "
+  SELECT s.name, t.tid, t.name AS thread, p.pid, s.ts, s.dur
+  FROM slice s JOIN thread_track tr ON tr.id=s.track_id
+    JOIN thread t ON t.utid=tr.utid JOIN process p ON p.upid=t.upid
+  WHERE p.name='$package' AND s.dur>=0 AND (lower(s.name) LIKE '%jit%'
+      OR lower(s.name) LIKE '%gc%' OR lower(s.name) LIKE '%suspend%'
+      OR lower(s.name) LIKE '%compile%' OR lower(s.name) LIKE '%osr%')
+  ORDER BY s.ts;" > "$output/runtime-slices.csv"
+"$processor" "$output/trace.pftrace" -Q "
+  SELECT name, idx, value FROM stats WHERE severity IN ('error','data_loss') AND value>0;
+" > "$output/trace-loss.csv"
+"$processor" "$output/trace.pftrace" -Q "
+  SELECT clock_id, clock_name, min(ts) AS first_ts, max(ts) AS last_ts
+  FROM clock_snapshot GROUP BY clock_id, clock_name;
+" > "$output/clocks.csv"
+python3 tools/latency/android-art/summarize.py "$output" > "$output/report.txt"
+{
+  printf '\n## %s\n\n```text\n' "$name"
+  cat "$output/compiler-state.txt" "$output/report.txt"
+  printf '```\n'
+} | tee -a "$GITHUB_STEP_SUMMARY"
+mapfile -t lines < "$output/report.txt"
+for ((i=0;i<${#lines[@]};i+=10)); do
+  evidence=$(printf '%s\n' "${lines[@]:i:10}")
+  evidence=${evidence//'%'/'%25'}
+  evidence=${evidence//$'\n'/'%0A'}
+  printf '::notice title=Android ART %s %s::%s\n' "$name" "$i" "$evidence"
+done

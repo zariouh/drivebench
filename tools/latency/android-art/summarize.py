@@ -1,0 +1,86 @@
+"""Summarize bounded Android ART experiment output without assuming exact histogram percentiles."""
+import csv
+import math
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+root = Path(sys.argv[1])
+
+
+def lines(name):
+    return list(csv.reader((root / name).open(newline="", encoding="utf-8")))
+
+
+def buckets(rows, header):
+    bounds = [0] + rows[header][1:-1] + ["inf"]
+    for row in rows:
+        if row[0] != "metric":
+            continue
+        name, maximum = row[1:3]
+        detailed = len(row) == len(bounds) + 5
+        counts = list(map(int, row[6:] if detailed else row[3:]))
+        if sum(counts) == 0:
+            continue
+        candidates = [f"{lo}..{hi}" for lo, hi in zip(bounds, bounds[1:])]
+        percentiles = []
+        for fraction in (.5, .95, .99):
+            goal = math.ceil(sum(counts) * fraction)
+            for i, count in enumerate(counts):
+                goal -= count
+                if goal <= 0:
+                    percentiles.append(candidates[i])
+                    break
+        tail = f" over_threshold={row[4]} overwritten={row[5]}" if detailed else ""
+        print(f"{name} n={sum(counts)} p50/p95/p99_us={'/'.join(percentiles)} max_us={maximum}{tail}")
+
+
+trial = (root / "trial.txt").read_text()
+for line in trial.splitlines():
+    if re.match(r"(source|launch_to|process_cpu|art\.gc\.)", line):
+        print(line)
+
+compact = lines("compact.csv")
+buckets(compact, next(i for i, row in enumerate(compact) if row[0] == "histogram_upper_bounds_exclusive_us"))
+for row in compact:
+    if row[0] == "coverage":
+        print(",".join(row))
+
+stages = []
+if (root / "stages.csv").is_file():
+    stages = lines("stages.csv")
+    buckets(stages, 1)
+
+runtime_file = root / "runtime-slices.csv"
+if runtime_file.is_file():
+    with runtime_file.open(newline="") as stream:
+        events = list(csv.DictReader(stream))
+    with (root / "trace-loss.csv").open(newline="") as stream:
+        loss = list(csv.DictReader(stream))
+    clock = (root / "clocks.csv").read_text().lower()
+    kinds = Counter(
+        "osr-labelled" if re.search(r"\bosr\b|on.stack.replacement", e["name"], re.I)
+        else "jit-labelled" if "jit" in e["name"].lower()
+        else "suspension-labelled" if "suspend" in e["name"].lower()
+        else "gc-or-other" for e in events
+    )
+    print(f"runtime_slice_counts={dict(kinds)} trace_error_or_loss_rows={len(loss)} boottime_snapshot={'boottime' in clock}")
+    for event in [e for e in events if re.search(r"jit|osr|compile", e["name"], re.I)][:6]:
+        print(f"runtime_example tid={event['tid']} thread={event['thread']} pid={event['pid']} ts_ns={event['ts']} dur_ns={event['dur']} {event['name']}")
+    if "boottime" in clock and not loss:
+        spans = []
+        for row in stages:
+            if row[0] != "outlier":
+                continue
+            stage, at, length, tid = row[1:]
+            finish, begin = int(at)*1000, (int(at)-int(length))*1000
+            candidates = [
+                e for e in events
+                if int(e["ts"]) + int(e["dur"]) > begin and int(e["ts"]) < finish
+            ]
+            for e in candidates:
+                spans.append((stage, int(length), tid, e))
+        print(f"trace_overlaps={len(spans)} same_tid={sum(tid == e['tid'] for _, _, tid, e in spans)}")
+        for stage, length, tid, e in sorted(spans, key=lambda row: -row[1])[:6]:
+            print(f"overlap stage={stage} elapsed_us={length} app_tid={tid} runtime_tid={e['tid']} {e['name']}")

@@ -8,6 +8,12 @@ using System.Diagnostics;
 using DriveBench.Core;
 using DriveBench.Transport;
 
+if (args is ["--android-art-peer", var invitationFile, var finishFile])
+{
+    await AndroidArtPeer.Run(invitationFile, finishFile);
+    return;
+}
+
 if (args is ["--udp-retirement"])
 {
     await ReceiveRetirementChecks.Run();

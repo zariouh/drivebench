@@ -1,0 +1,143 @@
+package com.drivebench.controller
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.os.Bundle
+import android.os.Debug
+import android.os.Process
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import java.io.File
+import kotlin.math.sin
+
+/** The emulator generates touch input through Android's InputDispatcher and pairs with a real test Receiver. */
+class ArtRuntimeTrial : Instrumentation() {
+    private lateinit var args: Bundle
+
+    override fun onCreate(arguments: Bundle) {
+        super.onCreate(arguments)
+        args = arguments
+        start()
+    }
+
+    override fun onStart() {
+        try {
+            runTrial()
+            finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\nPASS authenticated Android ART trial\n") })
+        } catch (failure: Exception) {
+            finish(Activity.RESULT_CANCELED, Bundle().apply {
+                putString("stream", "\nFAIL Android ART trial: ${failure.javaClass.simpleName}: ${failure.message}\n")
+            })
+        }
+    }
+
+    private fun runTrial() {
+        check(BuildConfig.ART_ENGINEERING && BuildConfig.MINIMAL_DIAGNOSTICS && BuildConfig.WIFI_LOW_LATENCY)
+        val seconds = checkNotNull(args.getString("seconds")).toInt()
+        require(seconds in 20..1800)
+        val capture = if (args.getString("stages") == "off") null else ArtLabTrace()
+        val directory = File(targetContext.filesDir, "art-trial").apply { mkdirs() }
+        PhoneConnection.mode = DrivingMode.TOUCH
+        val beforeLaunch = SystemClock.elapsedRealtimeNanos()
+        val cockpit = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val launched = SystemClock.elapsedRealtimeNanos()
+        val link = PhoneConnection.link(targetContext)
+        val invitation = checkNotNull(args.getString("pairing"))
+        runOnMainSync { cockpit.pair(invitation) }
+        await("automatic activation after authenticated pairing; stage=${link.view.stage}") { link.view.phase == DrivePhase.DRIVING }
+        waitForIdleSync()
+        val pad = checkNotNull(findPad(cockpit.window.decorView))
+        val origin = IntArray(2)
+        val geometry = IntArray(2)
+        runOnMainSync {
+            pad.getLocationOnScreen(origin)
+            geometry[0] = pad.width
+            geometry[1] = pad.height
+            PhoneConnection.latency.start("API 35 emulator; authenticated test Receiver", UdpRate.BASELINE.hz, minimal = true)
+        }
+        check(geometry.all { it > 0 })
+        val x = origin[0] + geometry[0] * .25f
+        val y = origin[1] + geometry[1] * .53f
+        val amplitude = geometry[0] * .04f
+        val before = Debug.getRuntimeStats()
+        val start = SystemClock.elapsedRealtimeNanos()
+        val cpuStart = Process.getElapsedCpuTime()
+        ArtLabTrace.active = capture
+        val frames = try {
+            drive(seconds, x, y, amplitude)
+        } finally {
+            ArtLabTrace.active = null
+        }
+        val end = SystemClock.elapsedRealtimeNanos()
+        val cpu = Process.getElapsedCpuTime() - cpuStart
+        val after = Debug.getRuntimeStats()
+        var timing: AndroidLatencyTrace.Run? = null
+        runOnMainSync { timing = PhoneConnection.latency.stop() }
+        File(directory, "compact.csv").bufferedWriter().use { checkNotNull(timing).write(it) }
+        if (capture != null) File(directory, "stages.csv").bufferedWriter().use(capture::write)
+        File(directory, "trial.txt").bufferedWriter().use { report ->
+            report.appendLine("source=${BuildConfig.SOURCE_REVISION} process=${Process.myPid()} start_boottime_us=${start/1000} end_boottime_us=${end/1000}")
+            report.appendLine("launch_to_activity_ms=${(launched-beforeLaunch)/1_000_000} activity_to_armed_ms=${(start-launched)/1_000_000}")
+            report.appendLine("process_cpu_ms=$cpu frames_injected=$frames armed_at_end=${link.view.armed}")
+            for (key in after.keys.sorted()) {
+                val delta = after[key]?.toLongOrNull()?.let { value -> before[key]?.toLongOrNull()?.let(value::minus) }
+                if (delta != null) report.appendLine("$key=$delta")
+            }
+        }
+        check(link.view.armed) { "The measured session ended outside driving: ${link.view.stage}" }
+        runOnMainSync { cockpit.finishAndRemoveTask() }
+        await("task and transport retirement") { !link.connectionActive }
+    }
+
+    private fun drive(seconds: Int, x: Float, y: Float, amplitude: Float): Int {
+        val start = SystemClock.uptimeMillis()
+        val end = start + seconds * 1_000L
+        var frames = 0
+        var due = start
+        var down = 0L
+        fun inject(action: Int, position: Float) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, position, y, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { sendPointerSync(event) } finally { event.recycle() }
+            frames++
+        }
+        try {
+            while (SystemClock.uptimeMillis() < end) {
+                val at = SystemClock.uptimeMillis()
+                if (down == 0L || at - down >= 4_000L) {
+                    if (down != 0L) inject(MotionEvent.ACTION_UP, x)
+                    down = SystemClock.uptimeMillis()
+                    inject(MotionEvent.ACTION_DOWN, x)
+                } else {
+                    inject(MotionEvent.ACTION_MOVE, x + amplitude * sin((at - down) * .004).toFloat())
+                }
+                due = maxOf(due + 33, SystemClock.uptimeMillis())
+                SystemClock.sleep((due - SystemClock.uptimeMillis()).coerceAtLeast(0))
+            }
+        } finally {
+            if (down != 0L) inject(MotionEvent.ACTION_UP, x)
+        }
+        return frames
+    }
+
+    private fun findPad(view: View): ControllerView? {
+        if (view is ControllerView) return view
+        if (view is ViewGroup) for (index in 0 until view.childCount) {
+            findPad(view.getChildAt(index))?.let { return it }
+        }
+        return null
+    }
+
+    private fun await(label: String, ready: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 20_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (ready()) return
+            SystemClock.sleep(50)
+        }
+        error("$label timed out")
+    }
+}

@@ -5,12 +5,84 @@ on:
     branches: [improvement/phase5-android-runtime]
     paths: [.github/workflows/android-art-lab.yml]
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Emulator workload
+        type: choice
+        options: [smoke, long]
+        default: smoke
 
 permissions:
   contents: read
 
 jobs:
+  active:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: >-
+          ${{ fromJSON(inputs.scope == 'long'
+          && '[{"name":"default-1","mode":"default","seconds":600,"stages":"on"},
+               {"name":"default-2","mode":"default","seconds":600,"stages":"on"},
+               {"name":"speed-1","mode":"speed","seconds":600,"stages":"on"},
+               {"name":"speed-2","mode":"speed","seconds":600,"stages":"on"},
+               {"name":"default-30","mode":"default","seconds":1800,"stages":"on"},
+               {"name":"default-no-stage-probes","mode":"default","seconds":600,"stages":"off"}]'
+          || '[{"name":"active-smoke","mode":"default","seconds":45,"stages":"on"}]') }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Prepare engineering app, test package and real transport peer
+        shell: bash
+        run: |
+          dotnet build tests/DriveBench.NetworkTests -c Release
+          (
+            cd android
+            sh ./gradlew --no-daemon -PdrivebenchMinimalDiagnostics=true -PdrivebenchWifiLowLatency=true \
+              -PdrivebenchArtEngineering=true assembleDebug assembleDebugAndroidTest
+          )
+          mkdir -p "$RUNNER_TEMP/art-tools"
+          cd "$RUNNER_TEMP/art-tools"
+          curl -fsSLo perfetto.zip --retry 3 https://github.com/google/perfetto/releases/download/v59.1/linux-amd64.zip
+          echo '7deb8c2572c6ae7ec80cd719d388041079827b0c44a1659694d5d88faa4f501e  perfetto.zip' | sha256sum -c
+          unzip -q perfetto.zip
+      - name: Enable KVM for the disposable Android emulator
+        run: |
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          test -w /dev/kvm
+      - name: Measure Android execution with authenticated UDP and control traffic
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          cores: 2
+          ram-size: 3072M
+          profile: Nexus 6
+          disable-animations: false
+          script: bash tools/latency/android-art/active.sh ${{ matrix.trial.mode }} ${{ matrix.trial.seconds }} ${{ matrix.trial.stages }} ${{ matrix.trial.name }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-art-${{ matrix.trial.name }}
+          path: ${{ runner.temp }}/android-art-active/${{ matrix.trial.name }}
+          if-no-files-found: ignore
+          retention-days: 14
+
   exact-apk:
+    if: inputs.scope != 'long'
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     steps:

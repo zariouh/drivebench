@@ -242,6 +242,7 @@ class ControllerView internal constructor(
         canvas.drawText(value,x,y,paint)
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val artStart = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
         val csv = latency?.active?.hasRoom == true
         val callbackUs = if (csv || freshness != null) SystemClock.elapsedRealtimeNanos()/1000 else 0L
         val touchAt = if (csv) callbackUs else 0L
@@ -260,6 +261,8 @@ class ControllerView internal constructor(
         // Read elapsed before uptime: scheduling delay between these calls can only make the mapped source older.
         val elapsedBeforeUs=SystemClock.elapsedRealtimeNanos()/1000
         val uptime = SystemClock.uptimeMillis()
+        if (BuildConfig.ART_ENGINEERING && artStart > 0)
+            ArtLabTrace.active?.add(ArtLabTrace.Stage.TOUCH_EVENT_AGE, artStart, (uptime - event.eventTime) * 1_000)
         val positionsAreFresh=if(isPosition || action==TouchAction.POINTER_UP)
             dispatchProgress.position(event.eventTime,uptime,elapsedBeforeUs) else true
         freshness?.mark(FreshnessMark.TOUCH, callbackUs, event.eventTime, uptime - event.eventTime,
@@ -301,7 +304,9 @@ class ControllerView internal constructor(
         val output = publishedControls ?: engine.output()
         if(positionsAreFresh && (isPosition || action==TouchAction.POINTER_UP))
             neutralPedalHaptics.position(engine,output,hapticsAvailable(),SystemClock.elapsedRealtime())
-        publishRenderState(output);return true
+        publishRenderState(output)
+        if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.TOUCH_DISPATCH, artStart)
+        return true
     }
     override fun performClick(): Boolean {super.performClick();return true}
 }
