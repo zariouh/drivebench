@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The published APK is immutable. Only this disposable test image is uninstalled.
-[[ $(adb shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
-[[ $(adb get-serialno) == emulator-* ]]
 package=com.drivebench.controller.preview
 tools="$RUNNER_TEMP/art-tools"
 output="$RUNNER_TEMP/android-art-exact"
 mkdir -p "$output"
+trap 'echo "::error title=Exact ART fixture::Line ${LINENO} failed after emulator boot"' ERR
+# Verify an emulator transport before manipulating an installation.
+serial=$(adb get-serialno)
+printf '%s\n' "$serial" > "$output/adb-serial.txt"
+[[ $serial == emulator-* || $(adb shell getprop ro.boot.qemu | tr -d '\r') == 1 ]]
 processor=$(find "$tools" -name trace_processor_shell -type f -print -quit)
 test -x "$processor"
 

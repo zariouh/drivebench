@@ -40,7 +40,7 @@ jobs:
           arch: x86_64
           cores: 2
           ram-size: 3072M
-          profile: pixel_6
+          profile: Nexus 6
           disable-animations: false
           script: bash tools/latency/android-art/exact-apk.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
