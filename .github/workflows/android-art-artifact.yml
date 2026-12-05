@@ -1,0 +1,65 @@
+name: Inspect Android ART trace artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Run ID containing the runtime capture
+        required: true
+        type: string
+      artifact:
+        description: Artifact name containing one or more Perfetto traces
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  inspect:
+    if: github.ref == 'refs/heads/improvement/phase5-android-runtime'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run }}
+          name: ${{ inputs.artifact }}
+          path: traces
+      - name: Query recorded activity and process attribution
+        shell: bash
+        run: |
+          curl -fsSLo perfetto.zip --retry 3 https://github.com/google/perfetto/releases/download/v59.1/linux-amd64.zip
+          echo '7deb8c2572c6ae7ec80cd719d388041079827b0c44a1659694d5d88faa4f501e  perfetto.zip' | sha256sum -c
+          unzip -q perfetto.zip
+          chmod u+x linux-amd64/trace_processor_shell
+          while IFS= read -r trace; do
+            dir=$(dirname "$trace")
+            state=$(grep -E 'status=|FirstInstall|^TotalTime|^ThisTime|^WaitTime|^LaunchState|com\.google\.android\.art|com\.android\.art' \
+              "$dir"/compiler-state.txt "$dir"/startup.txt traces/runtime.txt 2>/dev/null || true)
+            report=$(linux-amd64/trace_processor_shell query --quiet --format csv "$trace" "
+              SELECT 'all-slices' AS label, count(*) AS count FROM slice;
+              SELECT coalesce(p.name, '(no process)') AS process, count(*) AS runtime_count
+              FROM slice s LEFT JOIN thread_track tr ON tr.id=s.track_id
+                LEFT JOIN thread t ON t.utid=tr.utid LEFT JOIN process p ON p.upid=t.upid
+              WHERE lower(s.name) LIKE '%jit%' OR lower(s.name) LIKE '%gc%'
+                OR lower(s.name) LIKE '%compil%' OR lower(s.name) LIKE '%suspend%'
+              GROUP BY p.name ORDER BY runtime_count DESC LIMIT 12;
+              SELECT substr(s.name,1,110) AS slice, t.name AS thread, p.name AS process
+              FROM slice s LEFT JOIN thread_track tr ON tr.id=s.track_id
+                LEFT JOIN thread t ON t.utid=tr.utid LEFT JOIN process p ON p.upid=t.upid
+              WHERE s.name LIKE 'JIT compiling%' LIMIT 8;
+              SELECT name, value FROM stats WHERE severity IN ('data_loss','error') AND value>0 LIMIT 12;
+            ")
+            {
+              printf '\n## %s\n\n```text\n' "$dir"
+              printf '%s\n%s\n```\n' "$state" "$report"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            report="$state"$'\n'"$report"
+            report=${report//%/%25}
+            report=${report//$'\r'/%0D}
+            report=${report//$'\n'/%0A}
+            printf '::notice title=ART trace %s::%s\n' "$dir" "$report"
+          done < <(find traces -type f -name 'trace.pftrace' | sort)
