@@ -9,7 +9,7 @@ on:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long, gyro, lifecycle, components, components-long, profile-training, transport]
+        options: [smoke, long, gyro, lifecycle, components, components-long, profile-training, transport, package-launch]
         default: smoke
 
 permissions:
@@ -50,6 +50,9 @@ jobs:
                {"name":"gyro-component","mode":"default","seconds":600,"stages":"on","nondebuggable":false,"input":"gyro-component"}]'
           || inputs.scope == 'components-long'
           && '[{"name":"sender-preview-30","mode":"default","seconds":1800,"stages":"on","nondebuggable":false,"input":"sender-component"}]'
+          || inputs.scope == 'package-launch'
+          && '[{"name":"normal-launch-default","mode":"default","seconds":150,"stages":"on","nondebuggable":true,"input":"sender-launch"},
+               {"name":"normal-launch-speed","mode":"speed","seconds":150,"stages":"on","nondebuggable":true,"input":"sender-launch"}]'
           || '[{"name":"active-smoke","mode":"default","seconds":45,"stages":"on","nondebuggable":false},
                {"name":"speed-smoke","mode":"speed","seconds":45,"stages":"on","nondebuggable":true}]') }}
     env:

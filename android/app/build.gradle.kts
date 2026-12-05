@@ -43,6 +43,13 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { buildConfig = true }
+    if (artEngineering) {
+        sourceSets.getByName("debug") {
+            manifest.srcFile("src/artEngineering/AndroidManifest.xml")
+            java.srcDir("src/artEngineering/java")
+        }
+        sourceSets.getByName("androidTest").java.srcDir("src/artEngineeringTest/java")
+    }
     signingConfigs.getByName("debug") {
         System.getenv("DRIVEBENCH_PREVIEW_KEYSTORE")?.let {
             storeFile = file(it)

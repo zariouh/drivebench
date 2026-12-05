@@ -7,10 +7,10 @@ stages=$3
 name=$4
 input=${5:-touch}
 train=${6:-false}
-[[ $input == touch || $input == gyro || $input == lifecycle || $input == sender-component || $input == gyro-component || $input == transport ]]
+[[ $input == touch || $input == gyro || $input == lifecycle || $input == sender-component || $input == gyro-component || $input == transport || $input == sender-launch ]]
 [[ $train == true || $train == false ]]
 component=false
-if [[ $input == *-component ]]; then component=true; fi
+if [[ $input == *-component || $input == sender-launch ]]; then component=true; fi
 package=com.drivebench.controller.preview
 runner="$package.test/com.drivebench.controller.ArtRuntimeTrial"
 output="$RUNNER_TEMP/android-art-active/$name"
@@ -83,7 +83,18 @@ sed "s/duration_ms: 55000/duration_ms: $(((seconds+15)*1000))/" tools/latency/an
 adb shell "echo \$\$; exec perfetto --txt -c - -o '$remote'" < "$output/perfetto.pbtxt" > "$output/perfetto.txt" 2>&1 &
 trace=$!
 sleep 2
-adb shell "am instrument -w -r -e pairing '$invite' -e seconds '$seconds' -e stages '$stages' -e input '$input' -e train_profile '$train' '$runner'" > "$output/instrumentation.txt"
+if [[ $input == sender-launch ]]; then
+  adb shell am start -W -n "$package/com.drivebench.controller.ArtLabActivity" --ei seconds "$seconds" > "$output/normal-launch.txt"
+  normal_pid=$(adb shell pidof "$package" | tr -d '\r')
+  [[ $normal_pid =~ ^[0-9]+$ ]]
+  wait "$trace"
+  adb logcat -d --pid="$normal_pid" -v raw -s DriveBenchArtTrial > "$output/normal-logcat.txt"
+  sed 's/^art_chunk=/INSTRUMENTATION_STATUS: art_chunk=/' "$output/normal-logcat.txt" > "$output/instrumentation.txt"
+  adb logcat -d --pid="$normal_pid" -v threadtime | grep -Ei 'classloadercontext|dex2oat|odex|oat file' > "$output/classloader.txt" || true
+  adb shell dumpsys meminfo "$normal_pid" > "$output/memory.txt"
+else
+  adb shell "am instrument -w -r -e pairing '$invite' -e seconds '$seconds' -e stages '$stages' -e input '$input' -e train_profile '$train' '$runner'" > "$output/instrumentation.txt"
+fi
 result=passed
 if ! grep -Eq 'PASS (authenticated Android ART|Android ART component) trial' "$output/instrumentation.txt"; then
   result=failed
@@ -127,7 +138,7 @@ for line in (directory / "instrumentation.txt").read_text().splitlines():
 if not required <= seen:
     raise ValueError(f"Missing instrumented capture {required-seen}")
 PY
-wait "$trace"
+if [[ $input != sender-launch ]]; then wait "$trace"; fi
 adb pull "$remote" "$output/trace.pftrace" > /dev/null
 adb shell rm "$remote"
 adb shell pm art dump "$package" > "$output/compiler-state-after.txt"

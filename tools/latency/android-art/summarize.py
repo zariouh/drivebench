@@ -55,6 +55,14 @@ for path in ("compiler-state.txt", "compile.txt"):
             if "status=" in line or line.startswith("compile_seconds="):
                 print(line.strip())
 
+if (root / "normal-launch.txt").is_file():
+    for line in (root / "normal-launch.txt").read_text().splitlines():
+        if line.startswith(("LaunchState:", "TotalTime:", "WaitTime:")):
+            print(line)
+    for line in (root / "memory.txt").read_text().splitlines():
+        if any(marker in line for marker in (".oat mmap", "TOTAL PSS:", "TOTAL RSS:")):
+            print(line.strip())
+
 if (root / "compact.csv").is_file():
     compact = lines("compact.csv")
     buckets(compact, next(i for i, row in enumerate(compact) if row[0] == "histogram_upper_bounds_exclusive_us"))
