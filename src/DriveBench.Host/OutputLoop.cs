@@ -366,13 +366,13 @@ internal sealed class OutputLoop : IDisposable
                 }
                 if (_captureGaps)
                 {
-                    checkpointEnter = checkpoint == null ? 0 : Timestamp();
                     waitIteration = iterationNumber;
                     nextAfterWait = 0;
                     if (movementSpacing)
                         trace.Add(new(LatencyTrace.Stage.HostMovementWait, 0, admission.Sequence, pipeName,
                             ToUs(waitStarted), ToUs(due), ToUs(lastWaitReturn),
                             Flags: (wake == WaitHandle.WaitTimeout ? 3 : wake) | (precise ? 4 : 0)));
+                    checkpointEnter = checkpoint == null ? 0 : Timestamp();
                 }
 #if DRIVEBENCH_OUTPUT_TEST
                 TestBoundary?.Invoke(Boundary.BeforeWaitReturnCheckpoint, 0);

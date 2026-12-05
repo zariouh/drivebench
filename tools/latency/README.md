@@ -1,5 +1,7 @@
 # DriveBench input latency capture
 
+For the portable Windows package's compact recording procedure and movement timer fields, see [Windows execution](../../docs/WINDOWS-ARCHITECTURE.md). The procedures below describe earlier engineering builds.
+
 Use the matching Android APK and Windows bundle to record a full opt-in run. The report reader also accepts historical sidecars with shorter coverage.
 
 ## Record the next interruption
