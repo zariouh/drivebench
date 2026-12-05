@@ -156,7 +156,7 @@ jobs:
           api-level: 35
           target: google_apis
           arch: x86_64
-          cores: 2
+          cores: ${{ matrix.trial.input == 'lifecycle' && github.ref == 'refs/heads/improvement/phase6-android-execution-hardening' && 4 || 2 }}
           ram-size: 3072M
           profile: Nexus 6
           disable-animations: false

@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 
@@ -116,7 +117,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         // Exercise the established driving-to-Home transition, independently of recovery from an input stall.
         await("Active controls before Home") { link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING }
         recordLifecycleBoundary("before Home", link)
-        shell("input keyevent KEYCODE_HOME")
+        systemKey(KeyEvent.KEYCODE_HOME)
         recordLifecycleBoundary("Home command completed", link)
         await("Home releases controls without disconnecting") { sameReleasedConnection(link, session) }
         shell("am start --activity-reorder-to-front -n ${targetContext.packageName}/${MainActivity::class.java.name}")
@@ -129,11 +130,11 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING && serviceRunning()
         }
 
-        shell("input keyevent KEYCODE_SLEEP")
+        systemKey(KeyEvent.KEYCODE_SLEEP)
         try {
             await("Screen-off releases controls without disconnecting") { sameReleasedConnection(link, session) }
         } finally {
-            shell("input keyevent KEYCODE_WAKEUP")
+            systemKey(KeyEvent.KEYCODE_WAKEUP)
             shell("wm dismiss-keyguard")
         }
         await("Screen-on activates automatically") { link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING }
@@ -198,6 +199,12 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
     }
 
     private fun shell(command: String) { shellOutput(command) }
+
+    private fun systemKey(code: Int) {
+        val down = SystemClock.uptimeMillis()
+        check(uiAutomation.injectInputEvent(KeyEvent(down, down, KeyEvent.ACTION_DOWN, code, 0), false))
+        check(uiAutomation.injectInputEvent(KeyEvent(down, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, code, 0), false))
+    }
 
     private fun shellOutput(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
         uiAutomation.executeShellCommand(command)
