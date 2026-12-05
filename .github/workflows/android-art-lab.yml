@@ -1,0 +1,52 @@
+name: Android ART engineering trials
+
+on:
+  push:
+    branches: [improvement/phase5-android-runtime]
+    paths: [.github/workflows/android-art-lab.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  exact-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Enable KVM for the disposable Android emulator
+        run: |
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          test -w /dev/kvm
+      - name: Verify the published APK and trace processor
+        run: |
+          mkdir -p "$RUNNER_TEMP/art-tools"
+          cd "$RUNNER_TEMP/art-tools"
+          curl -fsSLo reference.apk --retry 3 https://github.com/zariouh/drivebench/releases/download/experiment-minimal-diagnostics-v0.3.60/DriveBench-Android-0.3.60-minimal-preview.apk
+          echo '064a6f3f73960cec97da8912ce79258dd67c00c04fabe57033b1df7a06179ce4  reference.apk' | sha256sum -c
+          curl -fsSLo perfetto.zip --retry 3 https://github.com/google/perfetto/releases/download/v59.1/linux-amd64.zip
+          echo '7deb8c2572c6ae7ec80cd719d388041079827b0c44a1659694d5d88faa4f501e  perfetto.zip' | sha256sum -c
+          unzip -q perfetto.zip
+      - name: Observe the exact published APK on ART
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          cores: 2
+          ram-size: 3072M
+          profile: pixel_6
+          disable-animations: false
+          script: bash tools/latency/android-art/exact-apk.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-art-exact-apk
+          path: ${{ runner.temp }}/android-art-exact
+          if-no-files-found: ignore
+          retention-days: 14
