@@ -1,0 +1,128 @@
+name: Verify and release integrated Windows
+on:
+  push:
+    branches: [integration/permanent-windows-architecture]
+    paths: [.github/workflows/integration-windows.yml]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish one verified integration build as a prerelease
+        type: boolean
+        default: false
+      verification_run:
+        description: Successful verification run for this exact revision
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source:
+    if: github.ref == 'refs/heads/integration/permanent-windows-architecture' && !inputs.publish
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the exact Phase 6 lineage and unchanged Android application
+        run: |
+          baseline=b435afc764fee52226bbfebc350828d48e1579bf
+          git merge-base --is-ancestor "$baseline" "$GITHUB_SHA"
+          git diff --exit-code "$baseline" "$GITHUB_SHA" -- android
+  windows:
+    needs: source
+    uses: ./.github/workflows/build-windows.yml
+  comparison:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [paired, soak, runtime]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          path: artifacts/verified-windows
+      - name: Compare the exact Phase 5 reference with the integrated build
+        shell: pwsh
+        run: |
+          $zip = (Get-ChildItem artifacts/verified-windows -Filter '*.zip').FullName
+          try {
+            ./scripts/check-integrated-performance.ps1 -Candidate $zip -Group '${{ matrix.group }}' -Results (Join-Path $PWD artifacts/comparison)
+          } catch {
+            $message = $_.ToString().Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Integrated comparison::$message"
+            throw
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-comparison-${{ matrix.group }}
+          path: artifacts/comparison
+          if-no-files-found: warn
+          retention-days: 30
+  publish:
+    if: github.ref == 'refs/heads/integration/permanent-windows-architecture' && inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the earlier run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.verification_run }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e --arg sha "$GITHUB_SHA" '
+              .conclusion == "success" and .head_sha == $sha and
+              .head_branch == "integration/permanent-windows-architecture" and
+              .path == ".github/workflows/integration-windows.yml"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" |
+            jq -e '([.jobs[] | select(.name | startswith("comparison")) | select(.conclusion == "success")] | length) == 3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.verification_run }}
+          path: assets
+      - name: Publish the verified portable bundle
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.verification_run }}
+        run: |
+          tag=windows-integrated-v0.3.41
+          zip=DriveBench-Windows-Receiver-0.3.41-Host-0.3.32-x64.zip
+          test "$(tr -d '\r' < WINDOWS_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          test "$(unzip -p "$zip" docs/SOURCE_COMMIT.txt | tr -d '\r')" = "$GITHUB_SHA"
+          sha256sum "$zip" > SHA256SUMS.txt
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo 'The integrated release tag already exists.'
+            exit 1
+          fi
+          cat > notes.md <<NOTES
+          Receiver 0.3.41 and Host 0.3.32. Extract the complete ZIP and open DriveBench.exe. Dedicated Windows IPC and feedback, Receiver-only tiering suppression, and the targeted Host loop optimization are active during ordinary launch. The optional application timing tool only starts recording.
+
+          Use the existing Android 0.3.61-phase6 or 0.3.60-minimal APK and keep saved pairing. For rollback, close Receiver and reopen the separately extracted Phase 5 package in its Mode B configuration.
+
+          Source revision $GITHUB_SHA
+          Verification https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN_ID
+          NOTES
+          gh release create "$tag" "$zip" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --draft --prerelease --latest=false --title 'DriveBench Windows 0.3.41 · Integrated architecture' --notes-file notes.md
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets |
+            jq -e --arg zip "$zip" '.isDraft and .isPrerelease and
+              ([.assets[] | select(.size > 0) | .name] | sort) == ([$zip,"SHA256SUMS.txt","WINDOWS_SOURCE_COMMIT.txt"] | sort)'
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

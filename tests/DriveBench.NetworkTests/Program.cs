@@ -44,6 +44,12 @@ if (args is ["--phase5-trial", var soakHost, var soakDir, var soakSeconds, var s
     await Phase4Workload.Run(soakHost, soakDir, int.Parse(soakSeconds), "TR", "dedicated", soakTrace, 0, soakMode);
     return;
 }
+if (args is ["--integrated-trial", var integratedHost, var integratedDir, var integratedSeconds, var integratedTrace])
+{
+    await Phase4Workload.Run(integratedHost, integratedDir, int.Parse(integratedSeconds),
+        "integrated", "dedicated", integratedTrace, 0);
+    return;
+}
 if (args is ["--phase5-worker", var childHost, var childDir, var childSeconds, var childTrace, var childWarm, var childMode])
 {
     await Phase4Workload.Drive(childHost, childDir, int.Parse(childSeconds), childTrace == "trace", int.Parse(childWarm), childMode);
@@ -75,8 +81,19 @@ if (args is ["--portable-host", var packagedHost])
         throw new Exception("Packaged OutputLoop.Run is missing its upfront optimization flag");
     bool verifyCompact = Environment.GetEnvironmentVariable("DRIVEBENCH_REQUIRE_COMPACT_PACKAGE") == "1";
     string timingDirectory = Path.Combine(Path.GetTempPath(), "DriveBench-packaged-timing-" + Guid.NewGuid());
-    if (verifyCompact) Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, timingDirectory);
     using var portableDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+    if (verifyCompact)
+    {
+        Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, null);
+        await using var failed = new HostConnection();
+        await failed.StartAsync(packagedHost, false, portableDeadline.Token);
+        using var previous = Process.GetProcessById(failed.ProcessId!.Value);
+        previous.Kill();
+        await WaitForPackaged(() => !failed.Ready);
+        await failed.DisposeAsync();
+        if (!previous.HasExited) throw new Exception("Previous Host did not retire before replacement");
+        Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, timingDirectory);
+    }
     await using (var bridge = new HostConnection())
     {
         await bridge.StartAsync(packagedHost, false, portableDeadline.Token);

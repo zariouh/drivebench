@@ -47,7 +47,8 @@ try {
         $null -ne $hostConfig.configProperties.'System.Runtime.TieredCompilation') {
         throw 'Receiver and Host runtimeconfig policies differ from the integrated specification.'
     }
-    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($expectedRuntime).ProductVersion -notlike '10.0.14*') {
+    # Native FileVersion uses the build number. Compare the runtime binary from the published Phase 5 ZIP.
+    if ((Get-FileHash $expectedRuntime).Hash -ne '1bc65b8d45474b19adf3ca85ce881087aff599ffc72b2c1a323e878227757b65') {
         throw 'The portable runtime differs from the Phase 5 runtime.'
     }
 

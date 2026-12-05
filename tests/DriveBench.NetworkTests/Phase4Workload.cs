@@ -13,7 +13,7 @@ internal static class Phase4Workload
 
     internal static async Task Run(string host, string directory, int seconds, string profile, string mode, string collector, int warmup, string activity = "active")
     {
-        if (profile is not ("T0" or "TH" or "TR" or "TB") || mode is not ("async" or "dedicated"))
+        if (profile is not ("T0" or "TH" or "TR" or "TB" or "integrated") || mode is not ("async" or "dedicated"))
             throw new ArgumentException("Unknown execution profile");
         if (activity is not ("active" or "paused" or "idle")) throw new ArgumentException("Unknown soak activity");
         Directory.CreateDirectory(directory);
@@ -25,12 +25,15 @@ internal static class Phase4Workload
         foreach (string arg in new[] { "--phase5-worker", host, directory, seconds.ToString(CultureInfo.InvariantCulture),
             trace ? "trace" : "off", warmup.ToString(CultureInfo.InvariantCulture), activity })
             start.ArgumentList.Add(arg);
-        start.Environment[WindowsExecutionProfile.HostTieringVariable] = profile is "TH" or "TB" ? "off" : "default";
-        start.Environment.Remove("COMPlus_TieredCompilation");
-        start.Environment.Remove(WindowsExecutionProfile.TieringVariable);
-        if (profile is "TR" or "TB") start.Environment[WindowsExecutionProfile.TieringVariable] = "0";
-        start.Environment[WindowsExecutionProfile.FeedbackVariable] = mode;
-        start.Environment[IpcExecution.EnvironmentVariable] = "both";
+        if (profile != "integrated")
+        {
+            start.Environment[WindowsExecutionProfile.HostTieringVariable] = profile is "TH" or "TB" ? "off" : "default";
+            start.Environment.Remove("COMPlus_TieredCompilation");
+            start.Environment.Remove(WindowsExecutionProfile.TieringVariable);
+            if (profile is "TR" or "TB") start.Environment[WindowsExecutionProfile.TieringVariable] = "0";
+            start.Environment[WindowsExecutionProfile.FeedbackVariable] = mode;
+            start.Environment[IpcExecution.EnvironmentVariable] = "both";
+        }
         if (Environment.GetEnvironmentVariable("DRIVEBENCH_SOAK_NO_COMPACT") == "1")
             start.Environment.Remove(LatencyTrace.DirectoryVariable);
         else
