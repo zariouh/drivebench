@@ -9,7 +9,7 @@ on:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long, gyro, lifecycle, components, components-long, profile-training, transport, package-launch]
+        options: [smoke, long, gyro, lifecycle, components, components-long, profile-training, transport, package-launch, transport-launch]
         default: smoke
 
 permissions:
@@ -53,6 +53,9 @@ jobs:
           || inputs.scope == 'package-launch'
           && '[{"name":"normal-launch-default","mode":"default","seconds":150,"stages":"on","nondebuggable":true,"input":"sender-launch"},
                {"name":"normal-launch-speed","mode":"speed","seconds":150,"stages":"on","nondebuggable":true,"input":"sender-launch"}]'
+          || inputs.scope == 'transport-launch'
+          && '[{"name":"normal-transport-default","mode":"default","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch"},
+               {"name":"normal-transport-speed","mode":"speed","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch"}]'
           || '[{"name":"active-smoke","mode":"default","seconds":45,"stages":"on","nondebuggable":false},
                {"name":"speed-smoke","mode":"speed","seconds":45,"stages":"on","nondebuggable":true}]') }}
     env:

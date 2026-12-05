@@ -7,10 +7,15 @@ stages=$3
 name=$4
 input=${5:-touch}
 train=${6:-false}
-[[ $input == touch || $input == gyro || $input == lifecycle || $input == sender-component || $input == gyro-component || $input == transport || $input == sender-launch ]]
+case $input in
+  touch|gyro|lifecycle|sender-component|gyro-component|transport|sender-launch|transport-launch) ;;
+  *) exit 2 ;;
+esac
 [[ $train == true || $train == false ]]
 component=false
 if [[ $input == *-component || $input == sender-launch ]]; then component=true; fi
+standalone=false
+if [[ $input == *-launch ]]; then standalone=true; fi
 package=com.drivebench.controller.preview
 runner="$package.test/com.drivebench.controller.ArtRuntimeTrial"
 output="$RUNNER_TEMP/android-art-active/$name"
@@ -78,13 +83,17 @@ if [[ $input == lifecycle ]]; then
 fi
 
 remote="/data/misc/perfetto-traces/drivebench-active.pftrace"
-sed "s/duration_ms: 55000/duration_ms: $(((seconds+15)*1000))/" tools/latency/android-art/runtime.pbtxt \
+allowance=15
+if [[ $component == false ]]; then allowance=30; fi
+sed "s/duration_ms: 55000/duration_ms: $(((seconds+allowance)*1000))/" tools/latency/android-art/runtime.pbtxt \
     > "$output/perfetto.pbtxt"
 adb shell "echo \$\$; exec perfetto --txt -c - -o '$remote'" < "$output/perfetto.pbtxt" > "$output/perfetto.txt" 2>&1 &
 trace=$!
 sleep 2
-if [[ $input == sender-launch ]]; then
-  adb shell am start -W -n "$package/com.drivebench.controller.ArtLabActivity" --ei seconds "$seconds" > "$output/normal-launch.txt"
+if [[ $standalone == true ]]; then
+  extra=""
+  if [[ $component == false ]]; then extra="--es pairing '$invite'"; fi
+  adb shell "am start -W -n '$package/com.drivebench.controller.ArtLabActivity' --ei seconds '$seconds' $extra" > "$output/normal-launch.txt"
   normal_pid=$(adb shell pidof "$package" | tr -d '\r')
   [[ $normal_pid =~ ^[0-9]+$ ]]
   wait "$trace"
@@ -138,7 +147,7 @@ for line in (directory / "instrumentation.txt").read_text().splitlines():
 if not required <= seen:
     raise ValueError(f"Missing instrumented capture {required-seen}")
 PY
-if [[ $input != sender-launch ]]; then wait "$trace"; fi
+if [[ $standalone == false ]]; then wait "$trace"; fi
 adb pull "$remote" "$output/trace.pftrace" > /dev/null
 adb shell rm "$remote"
 adb shell pm art dump "$package" > "$output/compiler-state-after.txt"
@@ -160,6 +169,7 @@ pid=$(sed -n 's/^.* process=\([0-9]*\) start_boottime_us=.*/\1/p' "$output/trial
   SELECT clock_id, clock_name, min(ts) AS first_ts, max(ts) AS last_ts
   FROM clock_snapshot GROUP BY clock_id, clock_name;
 " > "$output/clocks.csv"
+"$processor" query --quiet --format csv "$output/trace.pftrace" 'SELECT start_ts, end_ts FROM trace_bounds;' > "$output/trace-bounds.csv"
 python3 tools/latency/android-art/summarize.py "$output" > "$output/report.txt"
 {
   printf '\n## %s\n\n```text\n' "$name"

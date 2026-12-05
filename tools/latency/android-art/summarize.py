@@ -82,6 +82,13 @@ if runtime_file.is_file():
     with (root / "trace-loss.csv").open(newline="") as stream:
         loss = list(csv.DictReader(stream))
     clock = (root / "clocks.csv").read_text().lower()
+    bounds_path = root / "trace-bounds.csv"
+    trial_span = re.search(r"start_boottime_us=(\d+) end_boottime_us=(\d+)", trial)
+    if bounds_path.is_file() and trial_span:
+        _, bounds = lines(bounds_path.name)
+        start, end = (int(t) * 1000 for t in trial_span.groups())
+        low, high = map(int, bounds)
+        print(f"trace_covers_measured_window={low <= start <= end <= high} start_gap_us={(start-low)//1000} end_gap_us={(high-end)//1000}")
     kinds = Counter(
         "osr-labelled" if re.search(r"\bosr\b|on.stack.replacement", e["name"], re.I)
         else "jit-labelled" if "jit" in e["name"].lower()
