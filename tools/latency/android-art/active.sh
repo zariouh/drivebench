@@ -87,10 +87,17 @@ if [[ $component == false ]]; then
   [[ $invite =~ ^drivebench://pair\?v=1\&host=10\.0\.2\.2\&port=[0-9]+\&pin=[a-fA-F0-9]+\&token=[a-zA-Z0-9_-]+$ ]]
 fi
 if [[ $input == lifecycle ]]; then
-  adb shell "am instrument -w -r -e pairing '$invite' -e input lifecycle -e network_fixture emulator '$runner'" > "$output/instrumentation.txt"
+  instrument_status=0
+  adb shell "am instrument -w -r -e pairing '$invite' -e input lifecycle -e network_fixture emulator '$runner'" > "$output/instrumentation.txt" || instrument_status=$?
   result=$(grep -E '(PASS|FAIL) DriveBench runtime connection lifecycle' "$output/instrumentation.txt" || true)
   if [[ -z $result ]]; then
-    grep -E 'INSTRUMENTATION_(FAILED|ABORTED|RESULT)|^Error' "$output/instrumentation.txt" | head -6 || true
+    adb logcat -d -t 150 -v brief -s AndroidRuntime > "$output/activity-errors.txt" || true
+    detail=$(grep -E 'INSTRUMENTATION_(FAILED|ABORTED|RESULT)|^Error' "$output/instrumentation.txt" | head -6 || true)
+    crash=$(grep -E 'AndroidRuntime.*(FATAL EXCEPTION|Exception:|at com.drivebench.controller)' "$output/activity-errors.txt" | grep -v 'drivebench://' | tail -15 || true)
+    detail="exit=$instrument_status"$'\n'"$detail"$'\n'"$crash"
+    detail=${detail//%/%25}
+    detail=${detail//$'\n'/%0A}
+    printf '::error title=Android lifecycle process::%s\n' "$detail"
     exit 1
   fi
   printf '::notice title=Android lifecycle::%s\n' "$result"
