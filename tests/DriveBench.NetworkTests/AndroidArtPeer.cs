@@ -4,6 +4,28 @@ using DriveBench.Transport;
 
 internal static class AndroidArtPeer
 {
+    internal static void VerifyPendingNeutral()
+    {
+        var first = new InputPacket(2, 7, 1, 909_000, 909_000, 1, 0, 0, 0, 0, 0);
+        Admission Prepared()
+        {
+            var state = new Admission();
+            state.Clock.Observe(1_000_000, 900_500, 900_600, 1_001_100);
+            if (!state.Accept(first, 7, 1_010_000, out _))
+                throw new InvalidOperationException("The initial neutral sample must be accepted");
+            return state;
+        }
+        if (Prepared().Arm(false, 1_110_001, true))
+            throw new InvalidOperationException("The original proof must expire before the delayed arm command");
+        var admission = Prepared();
+        var current = first with { Sequence = 2, SentUs = 1_008_000, SampleUs = 1_008_000 };
+        if (!admission.Accept(current, 7, 1_109_500, out _) || admission.Armed || !admission.Arm(false, 1_110_001, true))
+            throw new InvalidOperationException("A new neutral still needs an explicit arm decision");
+        if (admission.Accept(current with { Sequence = 3 }, 7, 1_111_000, out _) || !admission.Armed || admission.LastRejection != "Epoch")
+            throw new InvalidOperationException("An in-flight neutral from the revoked epoch must not undo the grant");
+        Console.WriteLine("PASS: expired proof denies the grant, fresh pending neutral permits the explicit grant, and the old epoch cannot disarm it.");
+    }
+
     internal static async Task Run(string invitationFile, string finishFile, bool requireMovement)
     {
         var output = new FakeOutput();

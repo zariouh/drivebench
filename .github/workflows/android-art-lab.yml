@@ -125,6 +125,7 @@ jobs:
             echo "::notice title=Phase 6 source profile::$(wc -l < android/app/src/main/baseline-prof.txt) application rules"
           fi
           dotnet build tests/DriveBench.NetworkTests -c Release 2>&1 | tee "$log"
+          dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll --android-neutral-arm | tee -a "$log"
           (
             cd android
             sh ./gradlew --no-daemon --console=plain -PdrivebenchMinimalDiagnostics=true -PdrivebenchWifiLowLatency=true \

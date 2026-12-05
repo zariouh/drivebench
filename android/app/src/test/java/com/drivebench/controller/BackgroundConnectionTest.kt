@@ -1,5 +1,7 @@
 package com.drivebench.controller
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -82,7 +84,7 @@ class BackgroundConnectionTest {
         assertFalse(r.input(1_002_000, neutral).armed)
         assertEquals(LinkCommand(), r.state.command())
         r.state.feedback(r.sequence, 0, 1_002_001)
-        assertTrue(r.input(1_003_000, published(1_003_000)).withoutInput)
+        assertFalse(r.input(1_003_000, published(1_003_000)).withoutInput)
         assertEquals(LinkCommand(1, "arm"), r.state.command())
         r.ack(1_004_000, 2, armed = true)
         assertNull(r.state.plan(neutral, 1_004_001, 0))
@@ -94,6 +96,56 @@ class BackgroundConnectionTest {
         assertTrue(r.engine.down(2, Role.PEDALS, 100f, 120f))
         r.engine.move(2, 100f, 20f)
         assertTrue(published(1_006_000).controls.throttle > 0f)
+    }
+
+    @Test fun slowArmAcknowledgementCanReceiveOnlyFreshNeutralEvidence() {
+        val r = Rig()
+        r.connect()
+        r.neutralEcho(1_001_000)
+        val requested = r.input(1_002_000)
+        assertEquals(DrivePhase.ARM_PENDING, r.state.view.phase)
+        assertFalse(requested.armed)
+
+        // The original neutral proof has expired at the Receiver. The phone is still interactive.
+        val now = 1_110_000L
+        val snapshot = r.snapshot(now)
+        val pending = r.input(now, snapshot)
+        assertFalse(pending.withoutInput)
+        assertFalse(pending.armed || pending.stop || pending.suspend || pending.buttonInteractive)
+        val wire = LanWire.input(7, r.sequence, pending.epoch, ByteArray(32), snapshot, now,
+            pending.armed, pending.stop, pending.suspend, buttonProtocol = true)
+        assertEquals(2, ByteBuffer.wrap(wire).order(ByteOrder.LITTLE_ENDIAN).getShort(6).toInt())
+        assertTrue(wire.sliceArray(48..59).all { it == 0.toByte() })
+        for (invalid in listOf(snapshot.copy(controls = Controls(steering = 1f)),
+            snapshot.copy(producedUs = now - 50_001), snapshot.copy(recoveryEpoch = 2),
+            snapshot.copy(gyro = true, sensorUs = now, gyroPoseNeutral = true))) {
+            assertTrue(r.state.plan(invalid, now, r.state.lastFeedbackUs)!!.withoutInput)
+        }
+
+        r.ack(now + 1, 2, armed = true)
+        assertFalse(r.state.sending(r.sequence + 1, pending, now + 2))
+        assertEquals(DrivePhase.DRIVING, r.state.view.phase)
+    }
+
+    @Test fun pendingGyroArmRequiresMeasuredNeutralPoseAndFreshSensor() {
+        val r = Rig()
+        r.connect()
+        fun gyro(at: Long) = r.snapshot(at).copy(gyro = true, sensorUs = at, gyroPoseNeutral = true)
+        r.input(1_001_000, gyro(1_001_000))
+        r.state.feedback(r.sequence, 0, 1_001_001, r.sequence)
+        r.input(1_002_000, gyro(1_002_000))
+        assertTrue(r.state.command().gyro)
+
+        val now = 1_110_000L
+        val neutral = gyro(now)
+        val plan = r.input(now, neutral)
+        assertFalse(plan.armed || plan.withoutInput)
+        assertTrue(r.state.plan(neutral.copy(gyroPoseNeutral = false), now, r.state.lastFeedbackUs)!!.withoutInput)
+        assertTrue(r.state.plan(neutral.copy(sensorUs = now - 50_001), now, r.state.lastFeedbackUs)!!.withoutInput)
+        assertTrue(r.state.plan(neutral.copy(sensorReady = false), now, r.state.lastFeedbackUs)!!.withoutInput)
+        r.state.setInteractive(false, now + 1)
+        assertFalse(r.state.sending(r.sequence + 1, plan, now + 2))
+        assertTrue(r.state.plan(gyro(now + 2), now + 2, r.state.lastFeedbackUs)!!.withoutInput)
     }
 
     @Test fun backgroundReleaseUsesTlsAndForegroundRequiresNewNeutralProofAndOneArm() {

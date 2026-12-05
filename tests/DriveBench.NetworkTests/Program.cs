@@ -8,6 +8,12 @@ using System.Diagnostics;
 using DriveBench.Core;
 using DriveBench.Transport;
 
+if (args is ["--android-neutral-arm"])
+{
+    AndroidArtPeer.VerifyPendingNeutral();
+    return;
+}
+
 if (args is [var artPeer, var invitationFile, var finishFile] &&
     artPeer is "--android-art-peer" or "--android-art-lifecycle-peer")
 {

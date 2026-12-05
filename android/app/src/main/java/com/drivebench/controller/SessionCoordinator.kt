@@ -444,7 +444,14 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         val delayed=SenderHealth.feedbackDelayed(now,feedbackUs)
         refreshNeutral(now,delayed)
         activateWhenReady(snapshot, now)
-        if (view.phase == DrivePhase.STOP_PENDING || view.phase == DrivePhase.ARM_PENDING ||
+        if (view.phase == DrivePhase.ARM_PENDING) {
+            // The control tick can outlive the Receiver's existing proof. Keep a genuinely
+            // neutral, fresh sample available in the pending epoch while the grant is in flight.
+            val neutral = interactive && !disconnecting && snapshot.gyro == command.gyro &&
+                snapshot.activationInputBlock(now, requestedEpoch) == ResumeBlock.NONE
+            return@synchronized SendPlan(view.epoch, false, false, phase = view.phase, withoutInput = !neutral)
+        }
+        if (view.phase == DrivePhase.STOP_PENDING ||
             (!interactive && view.phase != DrivePhase.RECOVERING)) {
             // Keep the UDP cadence without presenting a fresh input during a TLS transition.
             return@synchronized SendPlan(view.epoch, false, false,

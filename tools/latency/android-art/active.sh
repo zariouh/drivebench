@@ -88,7 +88,11 @@ if [[ $component == false ]]; then
 fi
 if [[ $input == lifecycle ]]; then
   adb shell "am instrument -w -r -e pairing '$invite' -e input lifecycle -e network_fixture emulator '$runner'" > "$output/instrumentation.txt"
-  result=$(grep -E '(PASS|FAIL) DriveBench runtime connection lifecycle' "$output/instrumentation.txt")
+  result=$(grep -E '(PASS|FAIL) DriveBench runtime connection lifecycle' "$output/instrumentation.txt" || true)
+  if [[ -z $result ]]; then
+    grep -E 'INSTRUMENTATION_(FAILED|ABORTED|RESULT)|^Error' "$output/instrumentation.txt" | head -6 || true
+    exit 1
+  fi
   printf '::notice title=Android lifecycle::%s\n' "$result"
   touch "$credentials/finish"
   if ! wait "$peer"; then cat "$output/peer.txt"; exit 1; fi
