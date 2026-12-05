@@ -125,7 +125,7 @@ if runtime_file.is_file():
         print(f"app_compile tid={e['tid']} ts_ns={e['ts']} dur_ns={e['dur']} {e['name'].split(' from ', 1)[0]}")
     for event in [e for e in events if re.search(r"jit|osr|compile", e["name"], re.I)][:6]:
         print(f"runtime_example tid={event['tid']} thread={event['thread']} pid={event['pid']} ts_ns={event['ts']} dur_ns={event['dur']} {event['name']}")
-    if "boottime" in clock and not loss:
+    if "boottime" in clock:
         spans = []
         for row in stages:
             if row[0] != "outlier":
@@ -139,6 +139,8 @@ if runtime_file.is_file():
             for e in candidates:
                 spans.append((stage, int(length), tid, e))
         print(f"trace_overlaps={len(spans)} same_tid={sum(tid == e['tid'] for _, _, tid, e in spans)}")
+        if loss:
+            print("trace_overlap_coverage=partial; matches use available slices and missing matches are inconclusive")
         for stage, length, tid, e in sorted(spans, key=lambda row: -row[1])[:6]:
             print(f"overlap stage={stage} elapsed_us={length} app_tid={tid} runtime_tid={e['tid']} {e['name']}")
         for label, matches in (

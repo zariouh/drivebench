@@ -13,7 +13,7 @@ case $input in
   *) exit 2 ;;
 esac
 [[ $train == true || $train == false ]]
-[[ $runtime_trace == on || $runtime_trace == off ]]
+[[ $runtime_trace == on || $runtime_trace == off || $runtime_trace == wide ]]
 component=false
 if [[ $input == *-component || $input == sender-launch ]]; then component=true; fi
 standalone=false
@@ -85,10 +85,12 @@ if [[ $input == lifecycle ]]; then
 fi
 
 remote="/data/misc/perfetto-traces/drivebench-active.pftrace"
-if [[ $runtime_trace == on ]]; then
+if [[ $runtime_trace != off ]]; then
   allowance=15
   if [[ $component == false ]]; then allowance=30; fi
-  sed "s/duration_ms: 55000/duration_ms: $(((seconds+allowance)*1000))/" tools/latency/android-art/runtime.pbtxt \
+  buffer_kb=8192
+  if [[ $runtime_trace == wide ]]; then buffer_kb=65536; fi
+  sed -e "s/size_kb: 8192/size_kb: $buffer_kb/" -e "s/duration_ms: 55000/duration_ms: $(((seconds+allowance)*1000))/" tools/latency/android-art/runtime.pbtxt \
       > "$output/perfetto.pbtxt"
   adb shell "echo \$\$; exec perfetto --txt -c - -o '$remote'" < "$output/perfetto.pbtxt" > "$output/perfetto.txt" 2>&1 &
   trace=$!
@@ -100,7 +102,7 @@ if [[ $standalone == true ]]; then
   adb shell "am start -W -n '$package/com.drivebench.controller.ArtLabActivity' --ei seconds '$seconds' $extra" > "$output/normal-launch.txt"
   normal_pid=$(adb shell pidof "$package" | tr -d '\r')
   [[ $normal_pid =~ ^[0-9]+$ ]]
-  if [[ $runtime_trace == on ]]; then wait "$trace"; else sleep "$seconds"; fi
+  if [[ $runtime_trace != off ]]; then wait "$trace"; else sleep "$seconds"; fi
   for ((i=0; i<15; i++)); do
     adb logcat -d --pid="$normal_pid" -v raw -s DriveBenchArtTrial > "$output/normal-logcat.txt"
     grep -Eq '(PASS|FAIL) .*Android ART' "$output/normal-logcat.txt" && break
@@ -131,7 +133,7 @@ if ! grep -Eq 'PASS (authenticated Android ART|Android ART component) trial' "$o
   windows=${windows//$'\n'/'%0A'}
   printf '::notice title=Test emulator window focus::%s\n' "$windows"
   grep -q '^INSTRUMENTATION_STATUS: art_chunk=trial.txt:' "$output/instrumentation.txt" || exit 1
-  if [[ $runtime_trace == on ]]; then
+  if [[ $runtime_trace != off ]]; then
     trace_pid=$(head -1 "$output/perfetto.txt" | tr -d '\r')
     if [[ $trace_pid =~ ^[0-9]+$ ]]; then adb shell kill -INT "$trace_pid" || true; fi
   fi
@@ -166,7 +168,7 @@ if not required <= seen:
     raise ValueError(f"Missing instrumented capture {required-seen}")
 PY
 adb shell pm art dump "$package" > "$output/compiler-state-after.txt"
-if [[ $runtime_trace == on ]]; then
+if [[ $runtime_trace != off ]]; then
   if [[ $standalone == false ]]; then wait "$trace"; fi
   adb pull "$remote" "$output/trace.pftrace" > /dev/null
   adb shell rm "$remote"

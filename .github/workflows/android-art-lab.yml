@@ -9,7 +9,7 @@ on:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long, gyro, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch, trace-overhead]
+        options: [smoke, long, gyro, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch, trace-overhead, trace-window]
         default: smoke
 
 permissions:
@@ -61,6 +61,8 @@ jobs:
           || inputs.scope == 'trace-overhead'
           && '[{"name":"normal-trace-on","mode":"default","seconds":150,"stages":"on","nondebuggable":true,"input":"sender-launch","runtime":"on"},
                {"name":"normal-trace-off","mode":"default","seconds":150,"stages":"on","nondebuggable":true,"input":"sender-launch","runtime":"off"}]'
+          || inputs.scope == 'trace-window'
+          && '[{"name":"early-transport-runtime","mode":"default","seconds":600,"stages":"on","nondebuggable":false,"input":"transport","runtime":"wide"}]'
           || '[{"name":"active-smoke","mode":"default","seconds":45,"stages":"on","nondebuggable":false},
                {"name":"speed-smoke","mode":"speed","seconds":45,"stages":"on","nondebuggable":true}]') }}
     env:
