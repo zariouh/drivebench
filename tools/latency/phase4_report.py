@@ -9,7 +9,8 @@ METRICS = {
     "Receiver": ("socket-read-gap", "queue", "state-gate", "decode-auth", "admission"),
     "Bridge": ("accept-to-write", "pipe-write"),
     "HostRead": ("frame-to-read", "read-to-admission-return"),
-    "HostCompleted": ("completion-gap", "fresh-gap", "backend-submit", "verification"),
+    "HostCompleted": ("completion-gap", "fresh-gap", "backend-submit", "verification", "eligible-to-selection"),
+    "HostMovementWait": ("movement-wait-overshoot", "native-timer-overshoot", "managed-wait-overshoot", "native-wait-timeout-overshoot"),
     "FeedbackSent": ("send-gap", "generation-to-send", "socket-send"),
     "FeedbackProcessing": ("generation-to-worker", "send-deadline-late", "intentional-pacing"),
 }
@@ -57,7 +58,7 @@ def summary(path):
         coverage = {r[1]: r[2:] for r in data if r[0] == "coverage"}
         limits = next(r[1:] for r in data if r[0] == "histogram_upper_bounds_exclusive_us")
         boundaries = [0] + [int(n) for n in limits if n != "inf"]
-        result.extend(",".join(r) for r in data if r[0] in {"execution_profile", "host_runtime", "process", "worker"})
+        result.extend(",".join(r) for r in data if r[0] in {"execution_profile", "host_runtime", "host_movement_wait", "process", "worker"})
 
         def quantile(counts, fraction):
             remaining = math.ceil(sum(counts) * fraction)
@@ -91,6 +92,12 @@ def summary(path):
                 elif row[:2] == ["outlier", "IngressTotals"]:
                     result.append(f"receiver_ingress_total read={row[5]} overflow={row[6]} "
                                   f"invalid={row[7]} suspended={row[8]} recovered={row[9]}")
+        else:
+            for row in data:
+                if row[:2] == ["category", "HostMovementWait"]:
+                    result.append(f"movement_wait_category code={row[2]} count={row[3]}")
+                elif row[:2] == ["category", "HostCompleted"]:
+                    result.append(f"host_verification_category code={row[2]} count={row[3]}")
         gaps = [(int(r[5])-int(r[9]), r) for r in data if r[:2] == ["outlier", "HostGapAdmission"] and int(r[9]) > 0]
         wakes = [(int(r[10])-int(r[6]), r) for r in data if r[:2] == ["outlier", "HostGapPostWake"] and int(r[6]) and int(r[10])]
         for name, incidents in (("pending-eligible", gaps), ("post-wake", wakes)):

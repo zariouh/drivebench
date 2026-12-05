@@ -139,6 +139,7 @@ internal sealed class CompactLatencyTrace
                     if (active && lane.PreviousArmed && completionGap > 0) m[0].Add(completionGap);
                     if (updateGap > 0) m[1].Add(updateGap);
                     m[2].Add(sample.B - sample.A); m[3].Add(sample.C - sample.B);
+                    if (sample.F != 0) m[4].Add(sample.D - sample.F); // movement eligible to selection
                     CountCategory(lane, sample.Flags >> 8);
                     exceptional = completionGap >= 50_000 || updateGap >= 50_000 ||
                         sample.C - sample.B >= 5_000 || sample.B - sample.A >= 5_000;
@@ -152,6 +153,17 @@ internal sealed class CompactLatencyTrace
                     lane.PreviousUs = sample.C;
                     lane.PreviousArmed = active;
                     sample = sample with { F = completionGap, G = updateGap };
+                    break;
+                case LatencyTrace.Stage.HostMovementWait:
+                    // 0 cancellation, 1 input, 2 native timer, 3 timeout. Bit 2 means armed native timer.
+                    CountCategory(lane, sample.Flags);
+                    int cause = sample.Flags & 3;
+                    long overshoot = Math.Max(0, sample.C - sample.B);
+                    if (cause is 2 or 3) m[0].Add(overshoot);
+                    if (cause == 2) m[1].Add(overshoot);
+                    if (cause == 3 && sample.Flags == 3) m[2].Add(overshoot);
+                    if (sample.Flags == 7) m[3].Add(overshoot);
+                    exceptional = cause is 2 or 3 && overshoot >= 5_000;
                     break;
                 case LatencyTrace.Stage.FeedbackSent:
                     if (sample.Session == lane.Session && lane.PreviousUs != 0) m[0].Add(sample.B - lane.PreviousUs);

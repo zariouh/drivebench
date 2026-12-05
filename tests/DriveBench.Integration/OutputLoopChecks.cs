@@ -55,6 +55,7 @@ internal static class OutputLoopChecks
 
     public static async Task RunPrecise()
     {
+        await MovementWaitChecks.Run();
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17134))
         {
             using var fallback = new OutputLoop(preciseMovementWait: true);

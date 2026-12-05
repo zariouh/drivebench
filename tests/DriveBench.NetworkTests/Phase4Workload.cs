@@ -84,7 +84,7 @@ internal static class Phase4Workload
             if (child.ExitCode != 0 || !output.HasExited) throw new Exception("Receiver or Host failed clean retirement");
             double windowMs = (receiverEnd.AtUs - receiverBegin.AtUs) / 1000d;
             File.WriteAllText(Path.Combine(directory, "process-metrics.txt"), string.Create(CultureInfo.InvariantCulture,
-                $"profile={profile} feedback={mode} collector={trace} measurement_ms={windowMs:F1} launch_us={launchedAt} retirement_ms={(MonoClock.Us-retireAt)/1000d:F1} receiver_cpu_ms={receiverEnd.CpuMs-receiverBegin.CpuMs:F1} receiver_rss_bytes={receiverEnd.Rss} host_cpu_ms={hostEnd.CpuMs-hostBegin.CpuMs:F1} host_rss_bytes={hostEnd.Rss} idle_ms={(receiverIdleEnd.AtUs-receiverIdleBegin.AtUs)/1000d:F1} receiver_idle_cpu_ms={receiverIdleEnd.CpuMs-receiverIdleBegin.CpuMs:F1} host_idle_cpu_ms={hostIdleEnd.CpuMs-hostIdleBegin.CpuMs:F1} receiver_cycles={DeltaCycles(receiverBegin.Cycles,receiverEnd.Cycles)} host_cycles={DeltaCycles(hostBegin.Cycles,hostEnd.Cycles)} receiver_idle_cycles={DeltaCycles(receiverIdleBegin.Cycles,receiverIdleEnd.Cycles)} host_idle_cycles={DeltaCycles(hostIdleBegin.Cycles,hostIdleEnd.Cycles)}"));
+                $"profile={profile} feedback={mode} collector={trace} measurement_ms={windowMs:F1} launch_us={launchedAt} retirement_ms={(MonoClock.Us-retireAt)/1000d:F1} receiver_cpu_ms={receiverEnd.CpuMs-receiverBegin.CpuMs:F1} receiver_rss_bytes={receiverEnd.Rss} host_cpu_ms={hostEnd.CpuMs-hostBegin.CpuMs:F1} host_rss_bytes={hostEnd.Rss} idle_ms={(receiverIdleEnd.AtUs-receiverIdleBegin.AtUs)/1000d:F1} receiver_idle_cpu_ms={receiverIdleEnd.CpuMs-receiverIdleBegin.CpuMs:F1} host_idle_cpu_ms={hostIdleEnd.CpuMs-hostIdleBegin.CpuMs:F1} receiver_cycles={DeltaCycles(receiverBegin.Cycles,receiverEnd.Cycles)} host_cycles={DeltaCycles(hostBegin.Cycles,hostEnd.Cycles)} receiver_idle_cycles={DeltaCycles(receiverIdleBegin.Cycles,receiverIdleEnd.Cycles)} host_idle_cycles={DeltaCycles(hostIdleBegin.Cycles,hostIdleEnd.Cycles)} host_handles_start={hostBegin.Handles} host_handles_end={hostEnd.Handles}"));
         }
         finally
         {
@@ -271,11 +271,12 @@ internal static class Phase4Workload
         }
     }
 
-    private static (long AtUs, double CpuMs, long Rss, ulong? Cycles) Meter(Process process)
+    private static (long AtUs, double CpuMs, long Rss, ulong? Cycles, int Handles) Meter(Process process)
     {
         process.Refresh();
         ulong? cycles = OperatingSystem.IsWindows() && QueryProcessCycleTime(process.SafeHandle, out ulong value) ? value : null;
-        return (MonoClock.Us, process.TotalProcessorTime.TotalMilliseconds, process.WorkingSet64, cycles);
+        return (MonoClock.Us, process.TotalProcessorTime.TotalMilliseconds, process.WorkingSet64, cycles,
+            OperatingSystem.IsWindows() ? process.HandleCount : -1);
     }
 
     private static string DeltaCycles(ulong? start, ulong? stop) =>

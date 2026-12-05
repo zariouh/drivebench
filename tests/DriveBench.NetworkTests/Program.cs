@@ -85,14 +85,17 @@ if (args is ["--portable-host", var packagedHost])
     if (verifyCompact)
     {
         Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, null);
+        Environment.SetEnvironmentVariable("DRIVEBENCH_PRECISE_OUTPUT_WAIT", null);
         await using var failed = new HostConnection();
         await failed.StartAsync(packagedHost, false, portableDeadline.Token);
         using var previous = Process.GetProcessById(failed.ProcessId!.Value);
+        VerifyTimerStartup(previous.Id, recording: false);
         previous.Kill();
         await WaitForPackaged(() => !failed.Ready);
         await failed.DisposeAsync();
         if (!previous.HasExited) throw new Exception("Previous Host did not retire before replacement");
         Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, timingDirectory);
+        Environment.SetEnvironmentVariable("DRIVEBENCH_PRECISE_OUTPUT_WAIT", "0");
     }
     await using (var bridge = new HostConnection())
     {
@@ -103,6 +106,7 @@ if (args is ["--portable-host", var packagedHost])
             throw new Exception("An unexpected Host executable started");
         if (verifyCompact)
         {
+            VerifyTimerStartup(pid, recording: true);
             await WaitForPackaged(() => bridge.CanArm);
             bridge.Publish(new PadReport(104, 0, 48), MonoClock.Us + InputTiming.SourceHoldUs, 1);
             await WaitForPackaged(() => bridge.Status.Report.Steering == 104 && bridge.AppliedNetworkSequence == 1);
@@ -127,6 +131,7 @@ if (args is ["--portable-host", var packagedHost])
         if (rows[0] != "drivebench-latency-minimal-v1,host" ||
             !rows.Contains($"build,{hostVersion},minimal") ||
             !rows.Contains("ipc_mode,both") ||
+            !rows.Contains("host_movement_wait,precise; high-resolution timer created") ||
             !rows.Any(row => row.StartsWith("worker,ipc-reader,", StringComparison.Ordinal)) ||
             !rows.Any(row => row.StartsWith("execution_profile,", StringComparison.Ordinal) &&
                 row.Contains("tiering-config=default,tiering-env=default,tiering-env-legacy=default,host-tiering=default,", StringComparison.Ordinal)) ||
@@ -153,6 +158,17 @@ if (args is ["--portable-host", var packagedHost])
     async Task WaitForPackaged(Func<bool> predicate)
     {
         while (!predicate()) await Task.Delay(2, portableDeadline.Token);
+    }
+
+    static void VerifyTimerStartup(int pid, bool recording)
+    {
+        string log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench", "host.log");
+        if (!File.ReadLines(log).Any(line => line.Contains(" Started dry-run ", StringComparison.Ordinal) &&
+            line.Contains($" output-pid={pid} ", StringComparison.Ordinal) &&
+            line.Contains("movement-wait=precise; high-resolution timer created;", StringComparison.Ordinal) &&
+            line.Contains($"recording={(recording ? "on" : "off")},", StringComparison.Ordinal)))
+            throw new Exception($"Packaged Host did not create a high-resolution timer (pid {pid}, recording {recording})");
+        Console.WriteLine($"PASS packaged Host high-resolution timer startup, recording={recording}");
     }
 }
 if (args is ["--compact-diagnostics"]) { await CompactDiagnosticsChecks.Run(); return; }
@@ -1062,6 +1078,8 @@ sealed class TestPhone : IAsyncDisposable
     private void SendDedicated()
     {
         using var timer = DriveBench.Host.MovementWakeTimer.TryCreate();
+        // A faster synthetic sender exposes the Host's movement spacing without changing product traffic.
+        int rate = Environment.GetEnvironmentVariable("DRIVEBENCH_TEST_MOVEMENT_SPACING") == "1" ? 240 : 60;
         long origin = Stopwatch.GetTimestamp();
         long slot = 0;
         ulong sequence = 0;
@@ -1070,14 +1088,14 @@ sealed class TestPhone : IAsyncDisposable
             while (!_stop.IsCancellationRequested)
             {
                 long now = Stopwatch.GetTimestamp();
-                long due = origin + slot * Stopwatch.Frequency / 60;
+                long due = origin + slot * Stopwatch.Frequency / rate;
                 if (now < due)
                 {
                     if (timer?.Arm(due, now) == true) timer.Handle.WaitOne();
                     else Thread.Sleep(TimeSpan.FromMilliseconds(Math.Ceiling((due - now) * 1000d / Stopwatch.Frequency)));
                     continue;
                 }
-                slot = (now - origin) * 60 / Stopwatch.Frequency + 1;
+                slot = (now - origin) * rate / Stopwatch.Frequency + 1;
                 if (!SendInput) continue;
                 if (InputObserved is { } observe)
                 {

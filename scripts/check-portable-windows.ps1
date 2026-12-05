@@ -58,7 +58,7 @@ try {
         'DRIVEBENCH_LATENCY_TRACE_DIR', 'DOTNET_TieredCompilation', 'COMPlus_TieredCompilation',
         'DOTNET_DefaultDiagnosticPortSuspend')
     $stale = @{ DRIVEBENCH_IPC_MODE = 'async'; DRIVEBENCH_FEEDBACK_MODE = 'async'; DRIVEBENCH_HOST_TIERING = 'off'
-        DRIVEBENCH_RECEIVER_TIERING = 'default'; DRIVEBENCH_TIERING_PROFILE = 'T0'; DRIVEBENCH_PRECISE_OUTPUT_WAIT = '1' }
+        DRIVEBENCH_RECEIVER_TIERING = 'default'; DRIVEBENCH_TIERING_PROFILE = 'T0'; DRIVEBENCH_PRECISE_OUTPUT_WAIT = '0' }
 
     function Verify-Receiver([string] $Name, [string] $Executable, [hashtable] $Overrides, [bool] $Tiered, [bool] $Record,
         [bool] $Observe = $true) {

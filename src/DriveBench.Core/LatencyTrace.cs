@@ -19,7 +19,7 @@ public sealed class LatencyTrace
     public static long NowUs => ToUs(Stopwatch.GetTimestamp());
     public static long ToUs(long ticks) => (long)(ticks * (1_000_000d / Stopwatch.Frequency));
 
-    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport, HostGap, HostCompleted, FeedbackCoalesced, SafetyEvent, IngressTotals, HostGapAdmission, HostGapWait, HostGapPreviousWork, HostGapSelectionWork, HostGapPostWake, FeedbackProcessing, FeedbackOverwrite }
+    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport, HostGap, HostCompleted, FeedbackCoalesced, SafetyEvent, IngressTotals, HostGapAdmission, HostGapWait, HostGapPreviousWork, HostGapSelectionWork, HostGapPostWake, FeedbackProcessing, FeedbackOverwrite, HostMovementWait }
 
     public readonly record struct Sample(Stage Kind, ulong Session, ulong Sequence, string? Pipe,
         long A, long B = 0, long C = 0, long D = 0, long E = 0, long F = 0, long G = 0, int Flags = 0);
@@ -38,6 +38,7 @@ public sealed class LatencyTrace
     private int _reserved, _saved, _compactSaved;
     private long _hostWorkerStarted;
     private string? _hostRuntime;
+    private string? _hostMovementWait;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _workers = new();
     public void RecordWorker(string role)
     {
@@ -51,6 +52,7 @@ public sealed class LatencyTrace
         RecordWorker("controller-output");
     }
     public void SetHostRuntime(string description) => _hostRuntime = description;
+    public void SetHostMovementWait(string description) => _hostMovementWait = description;
     private long _lastHostReadUs, _lastHostReadSequence;
     public bool Compact => _compact != null;
     internal bool PeriodicWriterActive => _writer != null;
@@ -131,6 +133,7 @@ public sealed class LatencyTrace
             writer.WriteLine($"execution_profile,{WindowsExecutionProfile.Metadata(_source, recording: true)}");
             foreach (var worker in _workers) writer.WriteLine($"worker,{worker.Key},{worker.Value}");
             if (_hostRuntime != null) writer.WriteLine($"host_runtime,{_hostRuntime}");
+            if (_hostMovementWait != null) writer.WriteLine($"host_movement_wait,{_hostMovementWait}");
             if (_hostWorkerStarted != 0) writer.WriteLine($"host_worker_start,{_hostWorkerStarted}");
             writer.WriteLine($"process,{Environment.ProcessId},{Stopwatch.Frequency},{_startedUs},{NowUs}");
             if (transport != null) writer.WriteLine($"transport,{transport.Replace('\r', ' ').Replace('\n', ' ')}");

@@ -14,6 +14,9 @@ internal sealed class OutputLoop : IDisposable
     private readonly InputLease _lease = new(Stopwatch.Frequency);
     private readonly AutoResetEvent _changed = new(false);
     private readonly MovementWakeTimer? _movementTimer;
+    private readonly bool _preciseRequested;
+    private readonly int? _timerCreationError;
+    private int? _timerArmError;
     private readonly bool _captureGaps;
     private MovementAdmission _admission;
     private ulong _committedSequence;
@@ -29,7 +32,7 @@ internal sealed class OutputLoop : IDisposable
 
     private enum ActionKind { Terminate, Wait, NeutralBarrier, ButtonTransition, FreshMovement, Probe }
     private readonly record struct Decision(ActionKind Kind, Submission Output = default, long Due = 0,
-        HostProgressTrace.WaitReason WaitReason = default, bool PreciseWait = false);
+        HostProgressTrace.WaitReason WaitReason = default);
 
     // Select under the state gate. A barrier remains pending until execution commits it.
     private Decision Select(long now, long movementAt, long probeAt)
@@ -80,23 +83,36 @@ internal sealed class OutputLoop : IDisposable
                 due = _lease.DeadlineTicks;
                 reason = HostProgressTrace.WaitReason.SourceDeadline;
             }
-            return new(ActionKind.Wait, Due: due, WaitReason: reason, PreciseWait: fresh && now < movementAt);
+            return new(ActionKind.Wait, Due: due, WaitReason: reason);
         }
         _selectedNeutral = output.Report.IsNeutral;
         if (buttonPressed) output = output with { Report = output.Report with { Start = true }, GameButtonDeadline = buttonDeadline };
         return new(kind, output);
     }
 
-    public OutputLoop(bool preciseMovementWait = false, bool captureGaps = false)
+    public OutputLoop(bool preciseMovementWait = true, bool captureGaps = false
+#if DRIVEBENCH_OUTPUT_TEST
+        , Func<(MovementWakeTimer? Timer, int? Error)>? createTimer = null
+#endif
+        )
     {
         _captureGaps = captureGaps;
-        if (preciseMovementWait) _movementTimer = MovementWakeTimer.TryCreate();
+        _preciseRequested = preciseMovementWait;
+        if (preciseMovementWait)
+        {
+#if DRIVEBENCH_OUTPUT_TEST
+            if (createTimer != null) (_movementTimer, _timerCreationError) = createTimer();
+            else
+#endif
+                _movementTimer = MovementWakeTimer.TryCreate(out _timerCreationError);
+        }
     }
 
 #if DRIVEBENCH_OUTPUT_TEST
-    internal enum Boundary { BeforeSelection, WaitPrepared, WaitEntering, SubmitPrepared, BeforeStatusGate, AfterStatusGate, AfterCompactRecording, BeforeWaitReturnCheckpoint, AfterWaitReturnCheckpoint, ContinuingAfterWait }
+    internal enum Boundary { BeforeSelection, WaitPrepared, WaitEntering, WaitReturned, SubmitPrepared, BeforeStatusGate, AfterStatusGate, AfterCompactRecording, BeforeWaitReturnCheckpoint, AfterWaitReturnCheckpoint, ContinuingAfterWait }
     internal Action<Boundary, long>? TestBoundary { get; set; }
     internal Func<long>? TestClock { get; set; }
+    internal int? TestTimerArmError { get; set; }
 #endif
     private long Timestamp()
     {
@@ -106,7 +122,13 @@ internal sealed class OutputLoop : IDisposable
         return Stopwatch.GetTimestamp();
     }
 
-    public bool PreciseMovementWait => _movementTimer != null;
+    public bool PreciseMovementWait => _movementTimer != null && _timerArmError == null;
+
+    // Read before the worker starts or after it retires.
+    public string MovementWaitProfile => _timerArmError is { } armError ? $"managed; precise arm failed (Win32 {armError})" :
+        PreciseMovementWait ? "precise; high-resolution timer created" :
+        _timerCreationError is { } createError ? $"managed; precise unavailable (Win32 {createError})" :
+        _preciseRequested ? "managed; precise unavailable (unsupported platform)" : "managed; comparison";
 
     public HostStatus Status { get { lock (_gate) return _status; } }
 
@@ -279,12 +301,13 @@ internal sealed class OutputLoop : IDisposable
             {
                 long due = decision.Due;
                 var waitReason = decision.WaitReason;
+                bool movementSpacing = waitReason == HostProgressTrace.WaitReason.MovementSpacing && due == movementAt;
                 bool precise = false;
                 long waitStarted = Timestamp();
                 int waitMs = RemainingWaitMs(due, waitStarted);
                 if (waitMs != 0 && progress != null)
                 {
-                    progress.MarkWaitStart(waitStarted, waitReason, waitMs, decision.PreciseWait && PreciseMovementWait);
+                    progress.MarkWaitStart(waitStarted, waitReason, waitMs, movementSpacing && preciseSignals != null);
                     progress.RecordOutput(FlightKind.HOST_WAIT_START, waitStarted,
                         a: (long)waitReason, b: waitMs * 1000L, c: ToUs(due));
                 }
@@ -296,9 +319,20 @@ internal sealed class OutputLoop : IDisposable
                 // managed path. A suspended worker must not sleep out its old relative timeout.
                 waitStarted = Timestamp();
                 waitMs = RemainingWaitMs(due, waitStarted);
-                if (waitMs != 0 && decision.PreciseWait && _movementTimer != null)
+                if (waitMs != 0 && movementSpacing && preciseSignals != null)
                 {
-                    precise = _movementTimer.Arm(due, waitStarted);
+                    int error;
+#if DRIVEBENCH_OUTPUT_TEST
+                    if (TestTimerArmError is { } injectedError) error = injectedError;
+                    else
+#endif
+                        precise = _movementTimer!.Arm(due, waitStarted, out error);
+                    if (!precise)
+                    {
+                        // Keep this Host on the managed path. Its timer handle is released with the worker owner.
+                        _timerArmError = error;
+                        preciseSignals = null;
+                    }
                     waitStarted = Timestamp();
                     waitMs = RemainingWaitMs(due, waitStarted);
                 }
@@ -319,6 +353,9 @@ internal sealed class OutputLoop : IDisposable
                 TestBoundary?.Invoke(Boundary.WaitEntering, due);
 #endif
                 int wake = WaitHandle.WaitAny(precise ? preciseSignals! : signals, waitMs);
+#if DRIVEBENCH_OUTPUT_TEST
+                TestBoundary?.Invoke(Boundary.WaitReturned, wake);
+#endif
                 if (_captureGaps || !trace.Compact && trace.HasRoom)
                 {
                     lastWaitReason = waitReason;
@@ -332,6 +369,10 @@ internal sealed class OutputLoop : IDisposable
                     checkpointEnter = checkpoint == null ? 0 : Timestamp();
                     waitIteration = iterationNumber;
                     nextAfterWait = 0;
+                    if (movementSpacing)
+                        trace.Add(new(LatencyTrace.Stage.HostMovementWait, 0, admission.Sequence, pipeName,
+                            ToUs(waitStarted), ToUs(due), ToUs(lastWaitReturn),
+                            Flags: (wake == WaitHandle.WaitTimeout ? 3 : wake) | (precise ? 4 : 0)));
                 }
 #if DRIVEBENCH_OUTPUT_TEST
                 TestBoundary?.Invoke(Boundary.BeforeWaitReturnCheckpoint, 0);
@@ -479,13 +520,14 @@ internal sealed class OutputLoop : IDisposable
                 long completedUs = ToUs(completed);
                 long freshRead = previousCompletion != 0 && ToUs(completed - previousCompletion) >= 50_000
                     ? trace.LastHostRead(ToUs(previousCompletion), ToUs(selectedAt)) : 0;
+                bool matching = output.Sequence != 0 && admission.Sequence == output.Sequence;
+                long eligibleAt = matching && decision.Kind == ActionKind.FreshMovement
+                    ? Math.Max(admission.PendingSince, movementEligibleAt) : 0;
                 if (exceptional)
                 {
                     // The mailbox snapshot belongs to the selected frame only when the sequence
                     // matches. A neutral barrier or repeat does not prove fresh work was eligible.
-                    bool matching = output.Sequence != 0 && admission.Sequence == output.Sequence;
-                    long eligibleSince = matching && decision.Kind == ActionKind.FreshMovement
-                        ? Math.Max(previousCompletion, Math.Max(admission.PendingSince, movementEligibleAt)) : 0;
+                    long eligibleSince = eligibleAt == 0 ? 0 : Math.Max(previousCompletion, eligibleAt);
                     trace.Add(new(LatencyTrace.Stage.HostGapAdmission, output.Epoch, output.Sequence, pipeName,
                         ToUs(selectedAt), ToUs(previousCompletion), matching ? ToUs(admission.ReadAt) : 0,
                         matching ? ToUs(admission.AdmittedAt) : 0, eligibleSince == 0 ? 0 : ToUs(eligibleSince),
@@ -515,7 +557,7 @@ internal sealed class OutputLoop : IDisposable
                 lastWaitReason = default;
                 checkpointEnter = checkpointReturn = loopContinue = nextAfterWait = waitIteration = 0;
                 trace.Add(new(LatencyTrace.Stage.HostCompleted, 0, output.Sequence, pipeName,
-                    ToUs(started), submittedUs, completedUs, ToUs(selectedAt), freshRead,
+                    ToUs(started), submittedUs, completedUs, ToUs(selectedAt), freshRead, ToUs(eligibleAt),
                     Flags: (int)output.State | ((int)verification.Kind << 8)));
                 if (_captureGaps)
                 {

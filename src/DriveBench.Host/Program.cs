@@ -31,11 +31,9 @@ try
         { Log($"Neutral initialization output-instance={pipeName} pid={Environment.ProcessId} driver file version unavailable ({ex.GetType().Name})"); }
     }
     using IBackend backend = args[1] == "vigem" ? new VigemBackend(Log) : new DryRun();
-    bool preciseMovementWait = false;
-#if DRIVEBENCH_EXECUTION_LAB
-    preciseMovementWait = Environment.GetEnvironmentVariable("DRIVEBENCH_PRECISE_OUTPUT_WAIT") == "1";
-#endif
-    using var output = new OutputLoop(preciseMovementWait, latency.Compact);
+    using var output = new OutputLoop(captureGaps: latency.Compact);
+    string movementWait = output.MovementWaitProfile;
+    latency.SetHostMovementWait(movementWait);
     string runtime = $"{RuntimeInformation.FrameworkDescription},{OutputLoop.RuntimeProfile}," +
         $"tiering-env={Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "default"}," +
         $"pgo-env={Environment.GetEnvironmentVariable("DOTNET_TieredPGO") ?? "default"}," +
@@ -81,7 +79,7 @@ try
         catch (Exception ex) when (ex is IOException or OperationCanceledException) { lifetime.Cancel(); }
     });
     Log($"Started {args[1]} on {Environment.OSVersion}; {RuntimeInformation.OSArchitecture}; " +
-        $"execution-profile={WindowsExecutionProfile.Metadata("host", latency.HasRoom)}; runtime={runtime}; ipc={IpcExecution.Mode}; movement-wait={(output.PreciseMovementWait ? "precise" : preciseMovementWait ? "managed (precise unavailable)" : "managed")}; " +
+        $"execution-profile={WindowsExecutionProfile.Metadata("host", latency.HasRoom)}; runtime={runtime}; ipc={IpcExecution.Mode}; movement-wait={movementWait}; " +
         $"output-instance={pipeName} output-pid={Environment.ProcessId} watchdog-trace={progress != null} shared-status={completedStatus != null} worker-checkpoint={workerCheckpoint != null}");
     try
     {
@@ -114,6 +112,10 @@ try
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or TimeoutException) { }
         }
+        string finalMovementWait = output.MovementWaitProfile;
+        latency.SetHostMovementWait(finalMovementWait);
+        if (finalMovementWait != movementWait)
+            Log($"Movement timer fallback output-instance={pipeName} output-pid={Environment.ProcessId} movement-wait={finalMovementWait}");
     }
     Log("Neutral submitted; closing device"); return 0;
 }
