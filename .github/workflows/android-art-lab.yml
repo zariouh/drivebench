@@ -9,7 +9,7 @@ on:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long]
+        options: [smoke, long, gyro]
         default: smoke
 
 permissions:
@@ -32,6 +32,8 @@ jobs:
                {"name":"aot-speed-2","mode":"speed","seconds":600,"stages":"on","nondebuggable":true},
                {"name":"preview-default-30","mode":"default","seconds":1800,"stages":"on","nondebuggable":false},
                {"name":"preview-no-stage-probes","mode":"default","seconds":600,"stages":"off","nondebuggable":false}]'
+          || inputs.scope == 'gyro'
+          && '[{"name":"gyro-emulator","mode":"default","seconds":120,"stages":"on","nondebuggable":false,"input":"gyro"}]'
           || '[{"name":"active-smoke","mode":"default","seconds":45,"stages":"on","nondebuggable":false},
                {"name":"speed-smoke","mode":"speed","seconds":45,"stages":"on","nondebuggable":true}]') }}
     env:
@@ -80,7 +82,7 @@ jobs:
           ram-size: 3072M
           profile: Nexus 6
           disable-animations: false
-          script: bash tools/latency/android-art/active.sh ${{ matrix.trial.mode }} ${{ matrix.trial.seconds }} ${{ matrix.trial.stages }} ${{ matrix.trial.name }}
+          script: bash tools/latency/android-art/active.sh ${{ matrix.trial.mode }} ${{ matrix.trial.seconds }} ${{ matrix.trial.stages }} ${{ matrix.trial.name }} ${{ matrix.trial.input || 'touch' }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -90,7 +92,7 @@ jobs:
           retention-days: 14
 
   exact-apk:
-    if: inputs.scope != 'long'
+    if: inputs.scope != 'long' && inputs.scope != 'gyro'
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     steps:

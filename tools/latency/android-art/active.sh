@@ -5,6 +5,8 @@ mode=$1
 seconds=$2
 stages=$3
 name=$4
+input=${5:-touch}
+[[ $input == touch || $input == gyro ]]
 package=com.drivebench.controller.preview
 runner="$package.test/com.drivebench.controller.ArtRuntimeTrial"
 output="$RUNNER_TEMP/android-art-active/$name"
@@ -36,6 +38,7 @@ if [[ $mode == speed ]] && ! grep -Fq '[status=speed]' "$output/compiler-state.t
   exit 1
 fi
 adb shell am force-stop "$package"
+if [[ $input == gyro ]]; then adb emu sensor status > "$output/emulator-sensors.txt"; fi
 
 # The pairing invitation is ephemeral and stays outside logs and artifacts.
 credentials=$(mktemp -d "$RUNNER_TEMP/art-peer.XXXXXX")
@@ -57,10 +60,11 @@ sed "s/duration_ms: 55000/duration_ms: $(((seconds+15)*1000))/" tools/latency/an
 adb shell perfetto --txt -c - -o "$remote" < "$output/perfetto.pbtxt" > "$output/perfetto.txt" 2>&1 &
 trace=$!
 sleep 2
-adb shell "am instrument -w -r -e pairing '$invite' -e seconds '$seconds' -e stages '$stages' '$runner'" > "$output/instrumentation.txt"
+adb shell "am instrument -w -r -e pairing '$invite' -e seconds '$seconds' -e stages '$stages' -e input '$input' '$runner'" > "$output/instrumentation.txt"
 grep -q 'PASS authenticated Android ART trial' "$output/instrumentation.txt" || {
   detail=$(grep 'FAIL Android ART trial' "$output/instrumentation.txt" | head -1)
   printf '::error title=Authenticated trial failed::%s\n' "${detail:-instrumentation terminated before verifying the session}"
+  adb logcat -d -t 320 -s ActivityManager ActivityTaskManager AndroidRuntime > "$output/activity-errors.txt" || true
   exit 1
 }
 touch "$credentials/finish"

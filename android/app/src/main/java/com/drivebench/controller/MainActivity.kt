@@ -162,6 +162,8 @@ class MainActivity : Activity() {
             if (latency.active != null && (snapshot?.enabled != true || neutralControls)) latency.clearTouch()
             if (snapshot != null) {
                 link.publish(if (neutralControls) snapshot.copy(controls = Controls()) else snapshot)
+                if (BuildConfig.ART_ENGINEERING && source == PublicationSource.GYRO && sample != null)
+                    ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.GYRO_SAMPLE_TO_PUBLICATION, sample.timestamp / 1_000)
                 history?.mark(FreshnessMark.PUBLISH_VISIBLE, inputTimeUs(), publicationId, snapshot.producedUs,
                     snapshot.armGeneration, snapshot.recoveryEpoch, snapshot.disabledReason.ordinal.toLong())
                 published = true
@@ -1273,6 +1275,7 @@ class MainActivity : Activity() {
         val history = FreshnessLane(8)
         private val queued = AtomicBoolean()
         @Volatile private var requestUs = 0L
+        private var previousArtSensorUs = 0L
         private val deliver = Runnable {
             val entered = inputTimeUs()
             val request = requestUs
@@ -1291,7 +1294,14 @@ class MainActivity : Activity() {
             if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.add(ArtLabTrace.Stage.SENSOR_DELIVERY, callback, callback - timestamp)
             if (!BuildConfig.MINIMAL_DIAGNOSTICS) history.mark(FreshnessMark.GYRO_CALLBACK, callback, timestamp)
             val sample = RotationSample.fromSensor(event.values, event.timestamp, latest?.timestamp ?: 0L)
-            if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.SENSOR_CALLBACK, callback)
+            if (BuildConfig.ART_ENGINEERING) {
+                ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.SENSOR_CALLBACK, callback)
+                if (sample != null && ArtLabTrace.active != null) {
+                    if (previousArtSensorUs != 0L)
+                        ArtLabTrace.active?.add(ArtLabTrace.Stage.SENSOR_SAMPLE_GAP, callback, timestamp - previousArtSensorUs)
+                    previousArtSensorUs = timestamp
+                }
+            }
             if (!BuildConfig.MINIMAL_DIAGNOSTICS) latency.active?.event(AndroidLatencyTrace.Event.gyro, link.diagnosticSession, timestamp,
                 callback, flags = if (sample != null) 1 else 0)
             latest = sample ?: return

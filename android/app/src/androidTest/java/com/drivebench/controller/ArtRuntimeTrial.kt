@@ -42,16 +42,35 @@ class ArtRuntimeTrial : Instrumentation() {
         require(seconds in 20..1800)
         val capture = if (args.getString("stages") == "off") null else ArtLabTrace()
         val directory = File(targetContext.filesDir, "art-trial").apply { mkdirs() }
-        PhoneConnection.mode = DrivingMode.TOUCH
+        val gyro = args.getString("input") == "gyro"
+        runOnMainSync { PhoneConnection.mode = if (gyro) DrivingMode.GYRO else DrivingMode.TOUCH }
         val beforeLaunch = SystemClock.elapsedRealtimeNanos()
         val cockpit = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val launched = SystemClock.elapsedRealtimeNanos()
         val link = PhoneConnection.link(targetContext)
+        await("visible Activity before pairing") {
+            var focused = false
+            runOnMainSync { focused = cockpit.hasWindowFocus() }
+            focused
+        }
         val invitation = checkNotNull(args.getString("pairing"))
         runOnMainSync { cockpit.pair(invitation) }
-        await("automatic activation after authenticated pairing; stage=${link.view.stage}") { link.view.phase == DrivePhase.DRIVING }
+        val centreLabel = targetContext.getString(R.string.cockpit_recenter)
+        val activation = SystemClock.uptimeMillis() + 20_000
+        while (link.view.phase != DrivePhase.DRIVING && SystemClock.uptimeMillis() < activation) {
+            if (gyro && link.view.connected && !PhoneConnection.gyro.calibrated) {
+                runOnMainSync { findView(cockpit.window.decorView) { it.contentDescription == centreLabel }?.performClick() }
+            }
+            SystemClock.sleep(if (gyro) 175 else 50)
+        }
+        check(link.view.phase == DrivePhase.DRIVING) {
+            val failed = link.connectionExport().lastPairingFailure
+            "Activation timed out: stage=${link.view.stage}, connected=${link.view.connected}, " +
+                "sync=${link.view.sync}, phase=${link.view.phase}, gyroReady=${PhoneConnection.gyro.calibrated}, " +
+                "pairingFailure=${failed?.step}/${failed?.outcome}, errors=${failed?.exceptionTypes}"
+        }
         waitForIdleSync()
-        val pad = checkNotNull(findPad(cockpit.window.decorView))
+        val pad = checkNotNull(findView(cockpit.window.decorView) { it is ControllerView })
         val origin = IntArray(2)
         val geometry = IntArray(2)
         runOnMainSync {
@@ -61,15 +80,15 @@ class ArtRuntimeTrial : Instrumentation() {
             PhoneConnection.latency.start("API 35 emulator; authenticated test Receiver", UdpRate.BASELINE.hz, minimal = true)
         }
         check(geometry.all { it > 0 })
-        val x = origin[0] + geometry[0] * .25f
+        val x = origin[0] + geometry[0] * (if (gyro) .75f else .25f)
         val y = origin[1] + geometry[1] * .53f
-        val amplitude = geometry[0] * .04f
+        val amplitude = if (gyro) geometry[1] * .18f else geometry[0] * .04f
         val before = Debug.getRuntimeStats()
         val start = SystemClock.elapsedRealtimeNanos()
         val cpuStart = Process.getElapsedCpuTime()
         ArtLabTrace.active = capture
         val frames = try {
-            drive(seconds, x, y, amplitude)
+            drive(seconds, x, y, amplitude, gyro)
         } finally {
             ArtLabTrace.active = null
         }
@@ -83,7 +102,7 @@ class ArtRuntimeTrial : Instrumentation() {
         File(directory, "trial.txt").bufferedWriter().use { report ->
             report.appendLine("source=${BuildConfig.SOURCE_REVISION} process=${Process.myPid()} start_boottime_us=${start/1000} end_boottime_us=${end/1000}")
             report.appendLine("launch_to_activity_ms=${(launched-beforeLaunch)/1_000_000} activity_to_armed_ms=${(start-launched)/1_000_000}")
-            report.appendLine("process_cpu_ms=$cpu frames_injected=$frames armed_at_end=${link.view.armed}")
+            report.appendLine("process_cpu_ms=$cpu frames_injected=$frames armed_at_end=${link.view.armed} gyro=$gyro")
             for (key in after.keys.sorted()) {
                 val delta = after[key]?.toLongOrNull()?.let { value -> before[key]?.toLongOrNull()?.let(value::minus) }
                 if (delta != null) report.appendLine("$key=$delta")
@@ -108,14 +127,15 @@ class ArtRuntimeTrial : Instrumentation() {
         }
     }
 
-    private fun drive(seconds: Int, x: Float, y: Float, amplitude: Float): Int {
+    private fun drive(seconds: Int, x: Float, y: Float, amplitude: Float, gyro: Boolean): Int {
         val start = SystemClock.uptimeMillis()
         val end = start + seconds * 1_000L
         var frames = 0
         var due = start
         var down = 0L
-        fun inject(action: Int, position: Float) {
-            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, position, y, 0)
+        fun inject(action: Int, offset: Float = 0f) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                if (gyro) x else x + offset, if (gyro) y - offset.coerceAtLeast(0f) else y, 0)
             event.source = InputDevice.SOURCE_TOUCHSCREEN
             try { sendPointerSync(event) } finally { event.recycle() }
             frames++
@@ -124,25 +144,25 @@ class ArtRuntimeTrial : Instrumentation() {
             while (SystemClock.uptimeMillis() < end) {
                 val at = SystemClock.uptimeMillis()
                 if (down == 0L || at - down >= 4_000L) {
-                    if (down != 0L) inject(MotionEvent.ACTION_UP, x)
+                    if (down != 0L) inject(MotionEvent.ACTION_UP)
                     down = SystemClock.uptimeMillis()
-                    inject(MotionEvent.ACTION_DOWN, x)
+                    inject(MotionEvent.ACTION_DOWN)
                 } else {
-                    inject(MotionEvent.ACTION_MOVE, x + amplitude * sin((at - down) * .004).toFloat())
+                    inject(MotionEvent.ACTION_MOVE, amplitude * sin((at - down) * .004).toFloat())
                 }
                 due = maxOf(due + 33, SystemClock.uptimeMillis())
                 SystemClock.sleep((due - SystemClock.uptimeMillis()).coerceAtLeast(0))
             }
         } finally {
-            if (down != 0L) inject(MotionEvent.ACTION_UP, x)
+            if (down != 0L) inject(MotionEvent.ACTION_UP)
         }
         return frames
     }
 
-    private fun findPad(view: View): ControllerView? {
-        if (view is ControllerView) return view
+    private fun findView(view: View, predicate: (View) -> Boolean): View? {
+        if (predicate(view)) return view
         if (view is ViewGroup) for (index in 0 until view.childCount) {
-            findPad(view.getChildAt(index))?.let { return it }
+            findView(view.getChildAt(index), predicate)?.let { return it }
         }
         return null
     }
