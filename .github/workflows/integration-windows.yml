@@ -121,8 +121,9 @@ jobs:
           NOTES
           gh release create "$tag" "$zip" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --draft --prerelease --latest=false --title 'DriveBench Windows 0.3.41 · Integrated architecture' --notes-file notes.md
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
-          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets |
-            jq -e --arg zip "$zip" '.isDraft and .isPrerelease and
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,targetCommitish,assets |
+            jq -e --arg zip "$zip" --arg sha "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha and
               ([.assets[] | select(.size > 0) | .name] | sort) == ([$zip,"SHA256SUMS.txt","WINDOWS_SOURCE_COMMIT.txt"] | sort)'
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          # GitHub may create a new release tag only when the draft becomes public.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
