@@ -8,6 +8,12 @@ using System.Diagnostics;
 using DriveBench.Core;
 using DriveBench.Transport;
 
+if (args is ["--udp-retirement"])
+{
+    await ReceiveRetirementChecks.Run();
+    return;
+}
+
 if (args is ["--phase4-feedback-contention"])
 {
     await DedicatedFeedbackChecks.RunIsolated();

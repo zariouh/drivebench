@@ -33,6 +33,7 @@ internal sealed class ReceiveWorker
     internal ReceiveWorker(Socket socket, Action<byte[], IPEndPoint, long> process, Action<string> failed,
         AdmissionTrace? trace = null, LatencyTrace? latency = null)
     { _socket = socket; _process = process; _failed = failed; _trace = trace; _latency = latency; }
+    internal Action? AfterWorkerCleanupForTest { get; set; }
     internal Task Completion => _done.Task;
     internal long Received => Interlocked.Read(ref _received);
     internal long Overflow => Interlocked.Read(ref _overflow);
@@ -147,6 +148,7 @@ internal sealed class ReceiveWorker
             Interlocked.Exchange(ref _running,0); _available.Set();
             trace?.Exit(reader: true);
             Finished();
+            AfterWorkerCleanupForTest?.Invoke();
         }
     }
     // Compile the long-lived admission loop once at startup to avoid an OSR pause while draining input.
@@ -198,6 +200,7 @@ internal sealed class ReceiveWorker
             }
             trace?.Exit(reader: false);
             Finished();
+            AfterWorkerCleanupForTest?.Invoke();
         }
     }
     private void Finished()
