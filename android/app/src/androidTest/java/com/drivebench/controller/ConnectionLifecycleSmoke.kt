@@ -115,7 +115,9 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
 
         // Exercise the established driving-to-Home transition, independently of recovery from an input stall.
         await("Active controls before Home") { link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING }
+        recordLifecycleBoundary("before Home", link)
         shell("input keyevent KEYCODE_HOME")
+        recordLifecycleBoundary("Home command completed", link)
         await("Home releases controls without disconnecting") { sameReleasedConnection(link, session) }
         shell("am start --activity-reorder-to-front -n ${targetContext.packageName}/${MainActivity::class.java.name}")
         await("Home return activates automatically") { link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING }
@@ -183,6 +185,17 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
 
     private fun sameReleasedConnection(link: PhoneLink, session: Long) =
         link.diagnosticSession == session && link.view.phase == DrivePhase.PAUSED && link.view.releaseConfirmed && serviceRunning()
+
+    private fun recordLifecycleBoundary(boundary: String, link: PhoneLink) {
+        val state = link.view
+        val input = link.snapshot
+        val age = (SystemClock.elapsedRealtimeNanos() / 1_000 - input.producedUs).takeIf { input.producedUs > 0 }
+        sendStatus(0, Bundle().apply {
+            putString("stream", "\nlifecycle $boundary: stage=${state.stage} phase=${state.phase} " +
+                "generation=${state.armGeneration}/${input.armGeneration} epoch=${state.epoch}/${input.recoveryEpoch} " +
+                "snapshot_age_us=$age disabled=${input.disabledReason}\n")
+        })
+    }
 
     private fun shell(command: String) { shellOutput(command) }
 

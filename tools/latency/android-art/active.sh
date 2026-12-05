@@ -135,6 +135,9 @@ if [[ $input == lifecycle ]]; then
     exit 1
   fi
   printf '::notice title=Android lifecycle::%s\n' "$result"
+  while IFS= read -r receipt; do
+    printf '::notice title=Android lifecycle boundary::%s\n' "$receipt"
+  done < <(grep '^lifecycle ' "$output/instrumentation.txt" || true)
   touch "$credentials/finish"
   if ! wait "$peer"; then cat "$output/peer.txt"; exit 1; fi
   cat "$output/peer.txt"

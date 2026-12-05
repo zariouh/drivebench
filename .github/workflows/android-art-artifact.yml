@@ -40,7 +40,7 @@ jobs:
           if [[ -f traces/instrumentation.txt && ! -f traces/trace.pftrace ]]; then
             for file in traces/instrumentation.txt traces/peer.txt traces/install.txt; do
               [[ -f "$file" ]] || continue
-              detail=$(grep -E '^(PASS|FAIL|Success|Error|INSTRUMENTATION_(STATUS|RESULT|CODE)|lifecycle|peer)' "$file" \
+              detail=$(grep -E '^(PASS|FAIL|Success|Error|INSTRUMENTATION_(STATUS|RESULT|CODE)|lifecycle|peer|Receiver transition|Android ART peer)' "$file" \
                 | grep -vE 'art_chunk|drivebench://|token=' | tail -18 | cut -c1-420 | tr -d '\r' || true)
               detail=${detail//%/%25}
               detail=${detail//$'\n'/%0A}
