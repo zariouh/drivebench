@@ -9,7 +9,7 @@ on:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long, gyro, lifecycle, components, profile-training, transport]
+        options: [smoke, long, gyro, lifecycle, components, components-long, profile-training, transport]
         default: smoke
 
 permissions:
@@ -48,6 +48,8 @@ jobs:
                {"name":"sender-nondebuggable","mode":"default","seconds":600,"stages":"on","nondebuggable":true,"input":"sender-component"},
                {"name":"sender-speed","mode":"speed","seconds":600,"stages":"on","nondebuggable":true,"input":"sender-component"},
                {"name":"gyro-component","mode":"default","seconds":600,"stages":"on","nondebuggable":false,"input":"gyro-component"}]'
+          || inputs.scope == 'components-long'
+          && '[{"name":"sender-preview-30","mode":"default","seconds":1800,"stages":"on","nondebuggable":false,"input":"sender-component"}]'
           || '[{"name":"active-smoke","mode":"default","seconds":45,"stages":"on","nondebuggable":false},
                {"name":"speed-smoke","mode":"speed","seconds":45,"stages":"on","nondebuggable":true}]') }}
     env:
