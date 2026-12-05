@@ -88,6 +88,30 @@ jobs:
               followup=${followup//$'\n'/%0A}
               printf '::notice title=Attributed ART overlaps::%s\n' "$followup"
             fi
+            if [[ -f "$dir/jit-cache-locks.csv" ]]; then
+              pid=$(sed -n 's/^.* process=\([0-9]*\) start_boottime_us=.*/\1/p' "$dir/trial.txt")
+              [[ $pid =~ ^[0-9]+$ ]]
+              detail=$(linux-amd64/trace_processor_shell query --quiet --format csv "$trace" "
+                WITH longest AS (
+                  SELECT s.id,s.ts,s.dur,w.tid,w.upid,
+                    CAST(substr(s.name,instr(s.name,'owner tid: ')+11) AS INT) AS owner_tid
+                  FROM slice s JOIN thread_track t ON s.track_id=t.id JOIN thread w ON t.utid=w.utid
+                  JOIN process p ON p.upid=w.upid
+                  WHERE p.pid=$pid AND s.name LIKE 'Lock contention on Jit code cache (owner tid:%'
+                  ORDER BY s.dur DESC LIMIT 4
+                ), segments AS (
+                  SELECT l.id,l.tid,t.tid AS sampled_tid,l.ts,l.dur,x.state,
+                    min(l.ts+l.dur,x.ts+x.dur)-max(l.ts,x.ts) AS overlap_ns
+                  FROM longest l JOIN thread t ON t.upid=l.upid AND (t.tid=l.owner_tid OR t.tid=l.tid)
+                  JOIN thread_state x ON t.utid=x.utid WHERE x.dur>0 AND x.ts<l.ts+l.dur AND x.ts+x.dur>l.ts
+                )
+                SELECT ts,round(dur/1e6,3) AS wait_ms,tid AS waiter_tid,sampled_tid,state,
+                  round(sum(overlap_ns)/1e6,3) AS state_ms FROM segments
+                GROUP BY id,sampled_tid,state ORDER BY dur DESC,sampled_tid,state;")
+              detail=${detail//%/%25}
+              detail=${detail//$'\n'/%0A}
+              printf '::notice title=JIT waits by guest scheduler state::%s\n' "$detail"
+            fi
             state=$(grep -E 'status=|FirstInstall|^TotalTime|^ThisTime|^WaitTime|^LaunchState|com\.google\.android\.art|com\.android\.art' \
               "$dir"/compiler-state.txt "$dir"/startup.txt "$dir"/runtime.txt traces/runtime.txt 2>/dev/null || true)
             coverage=$(linux-amd64/trace_processor_shell query --quiet --format csv "$trace" '

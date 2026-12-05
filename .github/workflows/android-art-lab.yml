@@ -49,7 +49,7 @@ jobs:
           && '[{"name":"phase6-sideload-profile","mode":"profile","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch","runtime":"wide"},
                {"name":"phase6-applied-profile","mode":"speed-profile","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch","runtime":"wide"}]'
           || inputs.scope == '' && github.ref == 'refs/heads/improvement/phase6-android-execution-hardening'
-          && '[{"name":"phase6-lifecycle","mode":"default","seconds":45,"stages":"off","nondebuggable":false,"input":"lifecycle"}]'
+          && '[{"name":"phase6-lifecycle","mode":"default","seconds":45,"stages":"off","nondebuggable":true,"input":"lifecycle"}]'
           || inputs.scope == 'long'
           && '[{"name":"preview-default-1","mode":"default","seconds":600,"stages":"on","nondebuggable":false},
                {"name":"preview-default-2","mode":"default","seconds":600,"stages":"on","nondebuggable":false},
@@ -64,7 +64,9 @@ jobs:
           || inputs.scope == 'gyro-offline'
           && '[{"name":"gyro-virtual-delivery","mode":"default","seconds":120,"stages":"on","nondebuggable":false,"input":"gyro-offline","runtime":"wide"}]'
           || inputs.scope == 'lifecycle'
-          && '[{"name":"emulator-lifecycle","mode":"default","seconds":45,"stages":"off","nondebuggable":false,"input":"lifecycle"}]'
+          && (github.ref == 'refs/heads/improvement/phase6-android-execution-hardening'
+          && '[{"name":"emulator-lifecycle","mode":"default","seconds":45,"stages":"off","nondebuggable":true,"input":"lifecycle"}]'
+          || '[{"name":"emulator-lifecycle","mode":"default","seconds":45,"stages":"off","nondebuggable":false,"input":"lifecycle"}]')
           || inputs.scope == 'profile-training'
           && '[{"name":"trained-touch","mode":"default","seconds":600,"stages":"on","nondebuggable":true,"input":"touch","train":true},
                {"name":"trained-gyro","mode":"default","seconds":120,"stages":"on","nondebuggable":true,"input":"gyro","train":true}]'

@@ -113,6 +113,8 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             SystemClock.sleep(150)
         }
 
+        // Exercise the established driving-to-Home transition, independently of recovery from an input stall.
+        await("Active controls before Home") { link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING }
         shell("input keyevent KEYCODE_HOME")
         await("Home releases controls without disconnecting") { sameReleasedConnection(link, session) }
         shell("am start --activity-reorder-to-front -n ${targetContext.packageName}/${MainActivity::class.java.name}")
