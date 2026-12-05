@@ -69,6 +69,17 @@ adb shell am force-stop "$package"
 if [[ $input == gyro || $input == gyro-offline ]]; then adb emu sensor status > "$output/emulator-sensors.txt"; fi
 
 invite=""
+credentials=""
+peer=""
+load_pid=""
+load_session=""
+cleanup() {
+  if [[ -n $load_pid ]]; then adb shell kill "$load_pid" >/dev/null 2>&1 || true; fi
+  if [[ -n $load_session ]]; then wait "$load_session" 2>/dev/null || true; fi
+  if [[ -n $peer ]]; then kill "$peer" 2>/dev/null || true; fi
+  if [[ -n $credentials ]]; then rm -r "$credentials"; fi
+}
+trap cleanup EXIT
 if [[ $component == false ]]; then
   # The pairing invitation is ephemeral and stays outside logs and artifacts.
   credentials=$(mktemp -d "$RUNNER_TEMP/art-peer.XXXXXX")
@@ -77,7 +88,6 @@ if [[ $component == false ]]; then
   DRIVEBENCH_FEEDBACK_MODE=dedicated dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll \
     "$peerMode" "$credentials/invite" "$credentials/finish" > "$output/peer.txt" 2>&1 &
   peer=$!
-  trap 'kill "$peer" 2>/dev/null || true; rm -r "$credentials"' EXIT
   for ((i=0; i<100; i++)); do
     [[ -s $credentials/invite ]] && break
     sleep .1
@@ -85,6 +95,18 @@ if [[ $component == false ]]; then
   test -s "$credentials/invite"
   invite=$(cat "$credentials/invite")
   [[ $invite =~ ^drivebench://pair\?v=1\&host=10\.0\.2\.2\&port=[0-9]+\&pin=[a-fA-F0-9]+\&token=[a-zA-Z0-9_-]+$ ]]
+fi
+if [[ ${ART_SCOPE:-} == phase6-contended ]]; then
+  # One normal-priority CPU consumer on the disposable two-core guest, with no affinity changes.
+  adb shell 'echo $$; exec /system/bin/toybox yes >/dev/null' > "$output/guest-load.txt" 2>&1 &
+  load_session=$!
+  for ((i=0; i<30; i++)); do
+    load_pid=$(head -1 "$output/guest-load.txt" | tr -d '\r')
+    [[ $load_pid =~ ^[0-9]+$ ]] && break
+    sleep .1
+  done
+  [[ $load_pid =~ ^[0-9]+$ ]]
+  adb shell "kill -0 $load_pid"
 fi
 if [[ $input == lifecycle ]]; then
   instrument_status=0
@@ -132,6 +154,12 @@ if [[ $standalone == true ]]; then
   normal_pid=$(adb shell pidof "$package" | tr -d '\r')
   [[ $normal_pid =~ ^[0-9]+$ ]]
   if [[ $runtime_trace != off ]]; then wait "$trace"; else sleep "$seconds"; fi
+  if [[ -n $load_pid ]]; then
+    adb shell "kill -0 $load_pid && kill $load_pid"
+    wait "$load_session" || true
+    load_pid=""
+    load_session=""
+  fi
   for ((i=0; i<15; i++)); do
     adb logcat -d --pid="$normal_pid" -v raw -s DriveBenchArtTrial > "$output/normal-logcat.txt"
     grep -Eq '(PASS|FAIL) .*Android ART' "$output/normal-logcat.txt" && break
