@@ -12,6 +12,9 @@ on:
       host_phase4:
         type: boolean
         default: false
+      phase5_stability:
+        type: boolean
+        default: false
       optimize_host_loop:
         type: boolean
         default: false
@@ -25,6 +28,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 25
     env:
+      DriveBenchSoakWindows: 'false'
       DriveBenchOptimizeHostLoop: ${{ inputs.optimize_host_loop && 'true' || 'false' }}
       DriveBenchMinimalDiagnostics: ${{ inputs.host_hardening && 'true' || '' }}
     steps:
@@ -123,6 +127,14 @@ jobs:
           dotnet build src/DriveBench.Receiver -c Release -p:DriveBenchMinimalDiagnostics=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet build src/DriveBench.Host -c Release -p:DriveBenchMinimalDiagnostics=false
+      - name: Verify full UDP thread retirement in the candidate
+        if: inputs.phase5_stability
+        shell: pwsh
+        run: |
+          $trace = Join-Path $env:RUNNER_TEMP 'udp-retirement-candidate.log'
+          dotnet run --project tests/DriveBench.NetworkTests -c Release -- --udp-retirement 2>&1 | Tee-Object -FilePath $trace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content $trace | Where-Object { $_ -like 'PASS UDP*' } | ForEach-Object { Write-Output "::notice::$_" }
       - name: Core checks
         run: dotnet run --project tests/DriveBench.Tests -c Release
       - name: Build host
@@ -187,8 +199,14 @@ jobs:
             $env:DRIVEBENCH_FEEDBACK_MODE = 'dedicated'
             $env:DOTNET_TieredCompilation = '0'
             $env:DRIVEBENCH_HOST_TIERING = 'default'
-            dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll (Get-Command dotnet).Source (Resolve-Path src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.dll).Path
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $trace = Join-Path $env:RUNNER_TEMP 'native-network-regression.log'
+            dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll (Get-Command dotnet).Source (Resolve-Path src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.dll).Path 2>&1 | Tee-Object -FilePath $trace
+            if ($LASTEXITCODE -ne 0) {
+              $exit = $LASTEXITCODE
+              $failure = ((Get-Content $trace | Select-Object -Last 12) -join ' ').Replace('%','%25')
+              Write-Output "::error title=Combined native network regression::$failure"
+              exit $exit
+            }
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

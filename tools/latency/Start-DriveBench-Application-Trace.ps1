@@ -8,7 +8,7 @@ $source = (Get-Content -LiteralPath (Join-Path $root 'docs/SOURCE_COMMIT.txt') -
 $hostVersion = (Get-Item -LiteralPath $appHost).VersionInfo.ProductVersion
 if (!(Test-Path -LiteralPath $launcher) -or $source -notmatch '^[0-9a-f]{40}$' -or
     $hostVersion -notlike "*-optimized-loop+$source") {
-    throw 'Extract the entire Phase 4 archive to a fresh folder.'
+    throw 'Extract the entire Phase 5 archive to a fresh folder.'
 }
 
 $ipc = $env:DRIVEBENCH_IPC_MODE
@@ -19,7 +19,7 @@ if ($ipc -ne 'both' -or $feedback -notin @('async', 'dedicated') -or
     $hostTier -notin @('default', 'off') -or $receiverTier -notin @('default', 'off')) {
     throw 'Choose a profile from Run-DriveBench-Application-Trace.cmd.'
 }
-$prefix = "DriveBench-phase4-$ipc-$feedback-h$hostTier-r$receiverTier-$($source.Substring(0,8))"
+$prefix = "DriveBench-phase5-$ipc-$feedback-h$hostTier-r$receiverTier-$($source.Substring(0,8))"
 $description = @(
     "source=$source", "host-build=$hostVersion", "ipc=$ipc", "feedback=$feedback",
     "host-tiering=$hostTier", "receiver-tiering=$receiverTier"
