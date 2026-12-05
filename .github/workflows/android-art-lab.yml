@@ -9,7 +9,7 @@ on:
       scope:
         description: Emulator workload
         type: choice
-        options: [smoke, long, gyro, gyro-offline, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch, trace-overhead, trace-window, phase6-trials, phase6-sched, phase6-training, phase6-profile, phase6-contended, phase6-cockpit-profile]
+        options: [smoke, long, gyro, gyro-offline, lifecycle, components, components-long, profile-training, profile-transport, transport, package-launch, transport-launch, trace-overhead, trace-window, phase6-trials, phase6-sched, phase6-training, phase6-profile, phase6-contended, phase6-cockpit-profile, phase6-lifecycle-aosp]
         default: smoke
       training_run:
         description: Run containing the representative Android profile used by phase6-profile
@@ -50,6 +50,8 @@ jobs:
                {"name":"phase6-applied-profile","mode":"speed-profile","seconds":600,"stages":"on","nondebuggable":true,"input":"transport-launch","runtime":"wide"}]'
           || inputs.scope == '' && github.ref == 'refs/heads/improvement/phase6-android-execution-hardening'
           && '[{"name":"phase6-lifecycle","mode":"default","seconds":45,"stages":"off","nondebuggable":true,"input":"lifecycle"}]'
+          || inputs.scope == 'phase6-lifecycle-aosp'
+          && '[{"name":"phase6-lifecycle-aosp","mode":"default","seconds":45,"stages":"off","nondebuggable":true,"input":"lifecycle","image":"default"}]'
           || inputs.scope == 'long'
           && '[{"name":"preview-default-1","mode":"default","seconds":600,"stages":"on","nondebuggable":false},
                {"name":"preview-default-2","mode":"default","seconds":600,"stages":"on","nondebuggable":false},
@@ -154,7 +156,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 35
-          target: google_apis
+          target: ${{ matrix.trial.image || 'google_apis' }}
           arch: x86_64
           cores: ${{ matrix.trial.input == 'lifecycle' && github.ref == 'refs/heads/improvement/phase6-android-execution-hardening' && 4 || 2 }}
           ram-size: 3072M
