@@ -151,7 +151,11 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
+      contents: read
     steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           github-token: ${{ github.token }}
@@ -163,11 +167,20 @@ jobs:
         run: |
           import os
           from pathlib import Path
-          report = Path("soak-results/report.txt").read_text(encoding="utf-8-sig")
-          lines = report.splitlines()
-          resources = Path("soak-results/resources.csv")
-          if resources.is_file():
-              lines.extend(resources.read_text(encoding="utf-8-sig").splitlines())
+          import subprocess
+          import sys
+          lines = []
+          for report in sorted(Path("soak-results").rglob("report.txt")):
+              lines.append(f"trial={report.parent.name}")
+              lines.extend(subprocess.check_output(
+                  [sys.executable, "tools/latency/phase5_report.py", str(report.parent), "--evidence-only"],
+                  text=True).splitlines())
+              lines.extend(report.read_text(encoding="utf-8-sig").splitlines())
+              resources = report.with_name("resources.csv")
+              if resources.is_file():
+                  lines.extend(resources.read_text(encoding="utf-8-sig").splitlines())
+          if not lines:
+              raise RuntimeError("No completed soak report in the artifact")
           fence = chr(96) * 3
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write(f"{fence}text\n" + "\n".join(lines) + f"\n{fence}\n")

@@ -120,8 +120,47 @@ def detail_report(folder):
                f"{percentile(data,.5)}/{percentile(data,.95)}/{percentile(data,.99)}/{data[-1]}")
 
 
+def retained_evidence(folder):
+    """Summarize authority counters and the largest retained armed Host gaps."""
+    for file in sorted(folder.glob("drivebench-latency-*.csv")):
+        if file.name.endswith((".windows.csv", ".detail.csv")):
+            continue
+        data = rows(file)
+        for r in data:
+            if r[:2] == ["category", "ReceiverArmed"]:
+                yield f"armed_admission_category code={r[2]} count={r[3]}"
+            if r[:2] == ["outlier", "IngressTotals"]:
+                yield (f"receiver_ingress_total read={r[5]} overflow={r[6]} "
+                       f"invalid={r[7]} suspended={r[8]} recovered={r[9]}")
+        phases = {(r[1], r[4], r[3], r[5]): r for r in data
+                  if r[0] == "outlier" and r[1].startswith("HostGap")}
+        gaps = [r for r in data if r[:2] == ["outlier", "HostCompleted"] and
+                int(r[12]) & 15 == 1 and max(int(r[10]), int(r[11])) >= 50_000]
+        for r in sorted(gaps, key=lambda r: max(int(r[10]), int(r[11])), reverse=True)[:12]:
+            seq, pipe, selected = r[3], r[4], r[8]
+            wait = phases.get(("HostGapWait", pipe, seq, selected))
+            wake = phases.get(("HostGapPostWake", pipe, seq, selected))
+            admission = phases.get(("HostGapAdmission", pipe, seq, selected))
+            evidence = [
+                f"completion_us={r[10]}", f"fresh_us={r[11]}", f"frame={seq}",
+                f"selection_us={selected}", f"backend_us={int(r[6])-int(r[5])}",
+            ]
+            if wait and int(wait[6]) and int(wait[8]):
+                evidence.append(f"last_wait_minus_deadline_us={int(wait[8])-int(wait[6])}")
+            if wake and int(wake[6]) and int(wake[10]):
+                evidence.append(f"post_wake_us={int(wake[10])-int(wake[6])}")
+            if admission:
+                evidence.append(f"output_action_code={admission[12]}")
+                if int(admission[9]):
+                    evidence.append(f"pending_eligible_us={int(selected)-int(admission[9])}")
+            yield "retained_armed_gap " + " ".join(evidence)
+
+
 if __name__ == "__main__":
     path = Path(sys.argv[1])
+    if sys.argv[2:] == ["--evidence-only"]:
+        print("\n".join(retained_evidence(path)))
+        sys.exit()
     print(summary(path))
     print("\n".join(window_report(path)))
     print("\n".join(detail_report(path)))
