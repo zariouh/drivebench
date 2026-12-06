@@ -4,4 +4,5 @@
     <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../DriveBench.Transport/DriveBench.Transport.csproj" /><PackageReference Include="QRCoder" Version="[1.8.1]" /></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="DriveBench.ReceiverVisuals"/></ItemGroup>
 </Project>

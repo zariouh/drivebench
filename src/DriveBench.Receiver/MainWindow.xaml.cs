@@ -115,7 +115,17 @@ public partial class MainWindow : Window
     }
     public MainWindow()
     {
+        ReceiverAppearance.Apply(System.Windows.Application.Current.Resources, ReceiverTheme.System);
         InitializeComponent();
+        ThemePicker.SelectedIndex = 0;
+        SystemParameters.StaticPropertyChanged += OnSystemAppearanceChanged;
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        Closed += (_, _) =>
+        {
+            SystemParameters.StaticPropertyChanged -= OnSystemAppearanceChanged;
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        };
+        Loaded += (_, _) => { FitWorkArea(); LoadAdapters(); };
         BuildStatus.Text = LatencyTrace.MinimalBuild
             ? $"Receiver {RemoteReceiver.Version} · Minimal diagnostics" : $"Receiver {RemoteReceiver.Version}";
         if (FlightRecording.Enabled && Environment.GetEnvironmentVariable(AdmissionTrace.EnvironmentVariable) == "1")
@@ -128,12 +138,13 @@ public partial class MainWindow : Window
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench", "flight"),
             () => Volatile.Read(ref _host)?.FlightSnapshot()) : null;
         TransportPicker.SelectedIndex = 0;
-        _timer.Tick += (_, _) => Refresh();
+        SetText(TransportLabel, "WI-FI / LOCAL NETWORK");
+        _timer.Tick += (_, _) => TickReceiver();
     }
 
     private void OnTransportChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
-        if (Adapters != null) LoadAdapters();
+        if (Adapters != null && IsLoaded) LoadAdapters();
     }
 
     private void OnRefreshAdapters(object sender, RoutedEventArgs e) => LoadAdapters();
@@ -146,9 +157,14 @@ public partial class MainWindow : Window
             Adapters.ItemsSource = adapters;
             Adapters.SelectedIndex = adapters.Length > 0 ? 0 : -1;
             StartButton.IsEnabled = adapters.Length > 0;
-            Status.Text = adapters.Length > 0 ? "Select the adapter and start Receiver." :
-                UsbSelected ? "Connect a USB data cable, enable USB tethering on Android, then click Refresh." :
-                "Connect the PC to your local network, then click Refresh.";
+            SetText(Status, UsbSelected ? "Connect over USB" : "Connect your phone");
+            SetText(StatusHint, UsbSelected ? "Use a data cable and enable USB tethering on your phone."
+                : "Use your Android phone as an Xbox controller on this PC.");
+            SetText(TransportLabel, UsbSelected ? "DIRECT USB" : "WI-FI / LOCAL NETWORK");
+            SetText(SetupHint, adapters.Length > 0 ? "Choose how this PC joins the phone’s connection."
+                : UsbSelected ? "Waiting for a USB tethering adapter. Use Check again after enabling tethering."
+                : "Connect the PC to the same local network or hotspot as the phone.");
+            SetVisible(Adapters, adapters.Length > 0);
         }
         catch (NetworkInformationException)
         {
@@ -182,6 +198,7 @@ public partial class MainWindow : Window
             _recovery.TryBeginManual(); // Serialize the initial start with later recovery polls.
             _timer.Start();
             NewQrButton.IsEnabled = true;
+            Refresh();
             _startingOutput = true;
             try { await ReplaceController(trigger: "startup"); }
             catch (OperationCanceledException) when (_closing) { }
@@ -294,16 +311,21 @@ public partial class MainWindow : Window
         using var stream = new MemoryStream(qr.GetGraphic(6));
         var bitmap = new BitmapImage(); bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = stream; bitmap.EndInit(); bitmap.Freeze();
         PairQr.Source = bitmap;
+        SetText(PairTitle, "Pair a phone");
+        SetVisible(QrFrame, true);
+        SetVisible(CopyButton, true);
+        SetVisible(RegenerateButton, false);
+        ShowPage(PairPanel);
+        Refresh();
     }
     private void OnNewQr(object sender, RoutedEventArgs e) => MakeQr();
     private bool? _trustedWasConnected;
     private void OnTrustedDevices(object sender, RoutedEventArgs e)
     {
-        TrustedPanel.Visibility = Visibility.Visible;
+        ShowPage(TrustedPanel);
         TrustStatus.Text = _receiver == null ? "Start receiver to manage saved phones." : "";
         PopulateTrusted();
     }
-    private void OnCloseTrusted(object sender, RoutedEventArgs e) => TrustedPanel.Visibility = Visibility.Collapsed;
     private void PopulateTrusted()
     {
         _trustedWasConnected = _receiver?.View.Connected;
@@ -355,8 +377,7 @@ public partial class MainWindow : Window
         }
         var retiredDiscovery = _discovery;
         _discovery = null;
-        MakeQr();
-        TrustStatus.Text = "Pairing identity renewed. Close this panel to scan the new QR.";
+        TrustStatus.Text = "Pairing identity renewed. Pair each phone with a new code.";
         PopulateTrusted();
         if (retiredDiscovery != null) _identityDiscoveryCleanup = retiredDiscovery.StopAsync();
         Refresh();
@@ -372,70 +393,79 @@ public partial class MainWindow : Window
             receiver.View.PairingExpiresUs == _qrUntil && MonoClock.Us < _qrUntil)
             Clipboard.SetText(_pairText);
     }
-    private void OnDisconnect(object sender, RoutedEventArgs e) => _receiver?.DisconnectPhone();
-    private void OnKeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Escape) { OnDisconnect(sender, e); e.Handled = true; } }
-    private void Refresh()
+    private void OnDisconnect(object sender, RoutedEventArgs e)
     {
-        if (_receiver == null) return;
+        if (_receiver?.View.Connected == true && MessageBox.Show(this,
+            "Disconnect the phone and release controls? Saved pairing will remain available.",
+            "Disconnect phone", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes)
+            _receiver.DisconnectPhone();
+    }
+
+    private void TickReceiver()
+    {
+        RunReceiverOperations();
+        if (WindowState != WindowState.Minimized) Refresh();
+    }
+
+    private void RunReceiverOperations()
+    {
+        if (_receiver == null || _closing) return;
         if (!_reportedAdmissionIncident && _admissionTrace?.HasIncident == true)
         {
             _reportedAdmissionIncident = true;
-            DiagnosticStatus.Text = "Admission delay captured. Export diagnostics after driving.";
+            SetText(DiagnosticStatus, "Admission delay captured. Export diagnostics after driving.");
         }
-        if(!LatencyTrace.MinimalBuild && _timingWrite.IsCompleted && _savedReceiveFault != _receiver.ReceiveFaultNumber)
+        if (!LatencyTrace.MinimalBuild && _timingWrite.IsCompleted && _savedReceiveFault != _receiver.ReceiveFaultNumber)
         {
             _savedReceiveFault = _receiver.ReceiveFaultNumber;
-            _timingWrite = SaveReceiveTiming(_receiver.ReceiveTimingReport+"\n"+(_wifiLatency?.Report ?? ""));
+            _timingWrite = SaveReceiveTiming(_receiver.ReceiveTimingReport + "\n" + (_wifiLatency?.Report ?? ""));
         }
-        var view = _receiver.View; var output = _output.Status;
-        var identityHealth = _receiver.IdentityHealth;
-        IdentityStatus.Text = $"Pairing identity expires {_receiver.IdentityExpires.LocalDateTime:d}.";
-        RenewIdentityButton.IsEnabled = !_closing && !view.Connected && _identityDiscoveryCleanup.IsCompleted;
-        _wifiLatency?.SetConnected(view.Connected);
+        var view = _receiver.View;
         var availability = _output.Availability;
+        _wifiLatency?.SetConnected(view.Connected);
         if (view.Connected && !availability.Ready && _recovery.Exhausted && !_recovery.InFlight)
             _receiver.DisconnectPhone("PC controller recovery exhausted · Restart controller on PC");
-        Status.Text = _receiver.UsbLost ? "USB disconnected. Enable tethering again, then reopen Receiver." : identityHealth switch
-        {
-            ReceiverIdentityHealth.Expired when !view.Connected => "Pairing identity expired. Open Trusted devices to renew it.",
-            ReceiverIdentityHealth.ExpiringSoon when !view.Connected => "Pairing identity expires soon. Renew it in Trusted devices.",
-            _ => view.Message
-        };
+        if (_recovery.TryBegin(MonoClock.Us, view.Armed || view.Recovering, availability)) _ = RecoverAutomatically();
+    }
+
+    private void Refresh()
+    {
+        if (_receiver == null || _closing || WindowState == WindowState.Minimized) return;
+        var view = _receiver.View;
+        var availability = _output.Availability;
+        var identityHealth = _receiver.IdentityHealth;
         var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
-        string observation = readback switch
+        var presentation = ReceiverPresentation.From(view, availability, readback, _startingOutput,
+            !_startingOutput && _recovery.InFlight, _receiver.UsbLost, identityHealth);
+        ApplyPresentation(presentation, view, readback);
+        SetText(RecoveryStatus, !availability.Ready && _recovery.Exhausted && !_recovery.InFlight
+            ? "Automatic recovery has ended. You can retry the controller in Help & diagnostics." : "");
+        if (TrustedPanel.IsVisible)
         {
-            OutputReadback.Matches => "Controller output verified",
-            OutputReadback.Verifying => "Verifying controller output",
-            OutputReadback.VerificationUnavailable => "Controller verification unavailable",
-            OutputReadback.PersistentMismatch => "Controller output problem · XInput differs from the submitted report",
-            OutputReadback.DryRun => "Dry run · no virtual controller",
-            _ => "Controller output unavailable"
-        };
-        Output.Text = availability.Ready
-            ? $"{observation}\nSubmitted · Steering {output.Report.Steering / 327.67:+0;-0;0}% · Brake {output.Report.Brake * 100 / 255}% · Throttle {output.Report.Throttle * 100 / 255}% · Start {(output.Report.Start ? "pressed" : "released")}"
-            : observation;
-        Details.Text = (UsbSelected ? "USB tethering" : "Wi-Fi / LAN") +
-            (view.Connected ? (view.Recovering ? " · Recovering · controls released" :
-                view.Armed ? " · Driving" : " · Preparing controls") : "");
-        RecoveryStatus.Text = _startingOutput ? "Starting controller" :
-            _recovery.InFlight ? "Restoring controller · controls released" :
-            !availability.CanArm && !view.Armed && _recovery.Exhausted ? "Automatic recovery stopped after two attempts · use Restart controller to retry" :
-            _recovery.Attempts > 0 && availability.Ready && readback == OutputReadback.Matches ? "PC controller ready" : "";
-        if (!_closing && _recovery.TryBegin(MonoClock.Us,view.Armed || view.Recovering,availability)) _ = RecoverAutomatically();
-        NewQrButton.IsEnabled = !_closing && !_receiver.UsbLost && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
-        ForgetTrustedButton.IsEnabled = !_closing && !view.Connected;
-        if (TrustedPanel.Visibility == Visibility.Visible && _trustedWasConnected != view.Connected) PopulateTrusted();
-        if (TrustedPanel.Visibility == Visibility.Visible)
-            foreach (var row in TrustedRows.Children.OfType<System.Windows.Controls.StackPanel>())
-                foreach (var button in row.Children.OfType<System.Windows.Controls.Button>()) button.IsEnabled = !_closing && !view.Connected;
-        DiscoveryStatus.Text = UsbSelected ? "Use the USB QR to pair or update a saved address." : _discovery?.Status ?? "Discovery not started";
-        if (view.Connected || _pairText == null || view.PairingExpiresUs != _qrUntil || MonoClock.Us >= _qrUntil ||
-            identityHealth == ReceiverIdentityHealth.Expired)
-        {
-            PairQr.Source = null; _pairText = null; CopyButton.IsEnabled = false;
-            QrCaption.Text = view.Connected ? (view.Recovering ? "Recovering automatically from fresh phone controls." : _output.CanArm || view.Armed ? "Phone paired. Controls activate automatically when ready." : _output.Availability.Reason) : "Click New pairing QR to invite a phone.";
+            if (_trustedWasConnected != view.Connected) PopulateTrusted();
+            SetText(IdentityStatus, $"Pairing identity expires {_receiver.IdentityExpires.LocalDateTime:d}.");
+            RenewIdentityButton.IsEnabled = !view.Connected && _identityDiscoveryCleanup.IsCompleted;
         }
-        else { CopyButton.IsEnabled = true; QrCaption.Text = $"Scan within {Math.Max(0, (_qrUntil - MonoClock.Us) / 1_000_000)} seconds."; }
+        if (SettingsPanel.IsVisible) SetText(DiscoveryStatus, UsbSelected ? "Using direct USB." : _discovery?.Status ?? "");
+        NewQrButton.IsEnabled = !_receiver.UsbLost && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
+        SetVisible(NewQrButton, !view.Connected);
+        if (_pairText != null)
+        {
+            long remaining = _qrUntil - MonoClock.Us;
+            if (view.Connected || view.PairingExpiresUs != _qrUntil || remaining <= 0 ||
+                identityHealth == ReceiverIdentityHealth.Expired)
+            {
+                ClearPairingVisual();
+                if (view.Connected && PairPanel.IsVisible) ShowPage(ConnectionPanel);
+                else if (PairPanel.IsVisible)
+                {
+                    SetText(PairTitle, "Pairing code expired");
+                    SetText(QrCaption, "Generate a new code to continue.");
+                    SetVisible(RegenerateButton, NewQrButton.IsEnabled);
+                }
+            }
+            else SetText(QrCaption, $"Expires in {(remaining + 999_999) / 1_000_000} seconds");
+        }
     }
     private Task SaveReceiveTiming(string report) => Task.Run(() =>
     {

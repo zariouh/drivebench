@@ -1,58 +1,151 @@
-<Window x:Class="DriveBench.Receiver.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="DriveBench Receiver" Width="830" Height="590" MinWidth="680" MinHeight="530" WindowStartupLocation="CenterScreen" Background="#101922" Foreground="White" Closing="OnClosing" PreviewKeyDown="OnKeyDown">
-  <Window.Resources>
-    <Style TargetType="Button"><Setter Property="Padding" Value="12,8"/><Setter Property="Margin" Value="0,0,8,0"/><Setter Property="MinHeight" Value="38"/><Setter Property="Foreground" Value="#101922"/></Style>
-    <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
-  </Window.Resources>
-  <Grid Margin="22">
-    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <StackPanel><DockPanel><Button Content="Trusted devices" Click="OnTrustedDevices" DockPanel.Dock="Right"/><TextBlock Text="DriveBench Receiver" FontSize="26" FontWeight="SemiBold"/></DockPanel><TextBlock Text="Start the receiver, click New pairing QR, then scan it on your phone. Controls activate automatically when ready." Foreground="#B4C6D2" Margin="0,6,0,12"/></StackPanel>
-    <Grid Grid.Row="1" Margin="0,0,0,15"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <ComboBox x:Name="TransportPicker" MinWidth="92" Margin="0,0,8,0" VerticalContentAlignment="Center" AutomationProperties.Name="Connection type" SelectionChanged="OnTransportChanged">
-        <ComboBoxItem Content="Wi-Fi / LAN"/><ComboBoxItem Content="USB"/>
-      </ComboBox>
-      <ComboBox x:Name="Adapters" Grid.Column="1" AutomationProperties.Name="Network adapter" MinHeight="38" VerticalContentAlignment="Center" Margin="0,0,10,0"/>
-      <Button x:Name="RefreshAdapters" Grid.Column="2" Content="Refresh" Click="OnRefreshAdapters"/>
-      <Button x:Name="StartButton" Grid.Column="3" Content="Start receiver" Click="OnStart"/>
-      <Button Grid.Column="4" Content="Disconnect phone" Click="OnDisconnect" Background="#F29191"/>
+<Window x:Class="DriveBench.Receiver.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="DriveBench" Width="704" Height="456" MinWidth="424" MinHeight="380"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True" FontFamily="Segoe UI"
+        FontSize="14" Foreground="{DynamicResource TextBrush}" Background="{DynamicResource WindowBrush}"
+        Closing="OnClosing" PreviewKeyDown="OnKeyDown" SizeChanged="OnWindowSizeChanged"
+        StateChanged="OnWindowStateChanged">
+    <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Border Background="{DynamicResource ChromeBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Margin="18,0" VerticalAlignment="Center">
+                <Border Width="22" Height="22" Background="{DynamicResource AccentBrush}" CornerRadius="5" Margin="0,0,9,0">
+                    <Path StrokeThickness="1.5" StrokeLineJoin="Round" Stroke="{DynamicResource AccentTextBrush}"
+                          Width="15" Height="15" Stretch="Uniform" Data="M2,12 L6,3 L15,3 L17,5 L14,11 L12,12 Z M7,9 L9,6 L13,6 M4,15 L13,15"/>
+                </Border>
+                <TextBlock Text="DriveBench Receiver" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            </StackPanel>
+        </Border>
+        <ScrollViewer x:Name="BodyScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <Grid x:Name="Body" Margin="23,18,23,14">
+                <StackPanel x:Name="ConnectionPanel">
+                    <Border Padding="17,13" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1" CornerRadius="9">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock x:Name="TransportLabel" Style="{StaticResource SecondaryText}" Margin="0,0,0,4"/>
+                                <TextBlock x:Name="Status" Text="Connect your phone" Style="{StaticResource Headline}"
+                                           AutomationProperties.LiveSetting="Polite"/>
+                                <TextBlock x:Name="StatusHint" Text="Use your Android phone as an Xbox controller on this PC."
+                                           Style="{StaticResource SecondaryText}" Margin="0,5,0,0"/>
+                            </StackPanel>
+                            <Border x:Name="SetupIllustration" Grid.Column="1" Width="125" Margin="12,0,0,0"
+                                    Background="{DynamicResource ControlBrush}" CornerRadius="7" Padding="14"
+                                    >
+                                <Path Height="35" Stretch="Uniform" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.25"
+                                      StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M4,6 Q2,6 2,8 L2,32 Q2,34 4,34 L16,34 Q18,34 18,32 L18,8 Q18,6 16,6 Z M8,10 L12,10 M9,30 L11,30 M24,20 L31,20 M36,20 L43,20 M48,20 L55,20 M61,13 L80,13 Q87,13 89,24 L90,28 Q90,32 86,30 L78,25 L63,25 L56,30 Q52,32 52,28 L54,23 Q56,13 61,13 Z M61,16 L61,23 M58,19 L64,19 M79,18 L80,18 M83,22 L84,22"/>
+                            </Border>
+                        </Grid>
+                    </Border>
+                    <StackPanel x:Name="SetupPanel" Margin="0,12,0,0">
+                        <TextBlock Text="Connection method" FontWeight="SemiBold"/>
+                        <ComboBox x:Name="TransportPicker" AutomationProperties.Name="Connection method" SelectionChanged="OnTransportChanged">
+                            <ComboBoxItem Content="Wi-Fi / local network"/><ComboBoxItem Content="USB cable"/>
+                        </ComboBox>
+                        <TextBlock x:Name="SetupHint" Style="{StaticResource SecondaryText}"/>
+                        <ComboBox x:Name="Adapters" AutomationProperties.Name="Network adapter"/>
+                        <WrapPanel>
+                            <Button x:Name="StartButton" Content="Prepare Receiver" Click="OnStart" Style="{StaticResource PrimaryButton}"/>
+                            <Button x:Name="RefreshAdapters" Content="Check again" Click="OnRefreshAdapters" Style="{StaticResource QuietButton}"/>
+                        </WrapPanel>
+                    </StackPanel>
+                    <StackPanel x:Name="SessionPanel" Visibility="Collapsed" Margin="0,10,0,0">
+                        <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,1,0,0" Padding="3,7">
+                            <StackPanel><TextBlock Text="Phone connection" FontWeight="SemiBold"/><TextBlock x:Name="Details" Style="{StaticResource SecondaryText}"/></StackPanel>
+                        </Border>
+                        <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,1,0,1" Padding="3,7">
+                            <StackPanel><TextBlock Text="Virtual Xbox controller" FontWeight="SemiBold"/><TextBlock x:Name="Output" Style="{StaticResource SecondaryText}"/></StackPanel>
+                        </Border>
+                        <Expander x:Name="ControlsPreview" Header="Check controls" Margin="2,8,0,2" Expanded="OnPreviewChanged">
+                            <StackPanel Margin="13,7,4,5">
+                                <TextBlock x:Name="PreviewSource" Style="{StaticResource SecondaryText}"/>
+                                <TextBlock x:Name="SteeringText"/>
+                                <Grid Margin="0,2,0,4">
+                                    <ProgressBar x:Name="SteeringPreview" Height="7" Minimum="-100" Maximum="100" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="Steering"/>
+                                    <Border Width="2" Background="{DynamicResource FocusBrush}" HorizontalAlignment="Center" IsHitTestVisible="False"/>
+                                </Grid>
+                                <TextBlock x:Name="ThrottleText"/>
+                                <ProgressBar x:Name="ThrottlePreview" Height="7" Margin="0,2,0,4" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="Throttle"/>
+                                <TextBlock x:Name="BrakeText"/>
+                                <ProgressBar x:Name="BrakePreview" Height="7" Margin="0,2,0,4" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="Brake"/>
+                                <TextBlock x:Name="ButtonsPreview" Style="{StaticResource SecondaryText}"/>
+                            </StackPanel>
+                        </Expander>
+                        <TextBlock x:Name="RecoveryStatus" Foreground="{DynamicResource WarningBrush}" Margin="2,4,0,4"/>
+                        <WrapPanel Margin="0,4,0,0">
+                            <Button x:Name="NewQrButton" Content="Pair a new phone" Click="OnNewQr" Style="{StaticResource PrimaryButton}"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </StackPanel>
+                <StackPanel x:Name="PairPanel" Visibility="Collapsed">
+                    <TextBlock x:Name="PairTitle" Text="Pair a phone" Style="{StaticResource Headline}"/>
+                    <TextBlock Text="Open DriveBench on your phone. Tap Connect, select the same connection method, then scan this code." Style="{StaticResource SecondaryText}" Margin="0,6,0,10"/>
+                    <Border x:Name="QrFrame" Width="180" Height="180" Background="White" HorizontalAlignment="Left" CornerRadius="5">
+                        <Image x:Name="PairQr" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" AutomationProperties.Name="Pairing QR code"/>
+                    </Border>
+                    <TextBlock x:Name="QrCaption" Margin="0,7,0,7" Style="{StaticResource SecondaryText}" AutomationProperties.LiveSetting="Off"/>
+                    <WrapPanel>
+                        <Button x:Name="CopyButton" Content="Copy pairing text" Click="OnCopy"/>
+                        <Button x:Name="RegenerateButton" Content="Generate a new code" Click="OnNewQr" Visibility="Collapsed" Style="{StaticResource PrimaryButton}"/>
+                        <Button Content="Cancel pairing" Click="OnCancelPair" Style="{StaticResource QuietButton}"/>
+                    </WrapPanel>
+                </StackPanel>
+                <StackPanel x:Name="SettingsPanel" Visibility="Collapsed">
+                    <TextBlock Text="Settings" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock Text="Appearance" FontWeight="SemiBold"/>
+                    <ComboBox x:Name="ThemePicker" SelectionChanged="OnThemeChanged" AutomationProperties.Name="Appearance">
+                        <ComboBoxItem Content="Windows default"/><ComboBoxItem Content="Dark"/><ComboBoxItem Content="Light"/>
+                    </ComboBox>
+                    <TextBlock Text="Connection and controller" FontWeight="SemiBold" Margin="0,5,0,6"/>
+                    <WrapPanel>
+                        <Button Content="Saved phones" Click="OnTrustedDevices"/>
+                        <Button Content="Connection settings" Click="OnConnectionSettings"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="DiscoveryStatus" Style="{StaticResource SecondaryText}"/>
+                </StackPanel>
+                <StackPanel x:Name="TrustedPanel" Visibility="Collapsed">
+                    <TextBlock Text="Saved phones" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock Style="{StaticResource SecondaryText}" Text="Saved phones can reconnect without another QR. Manage access while the phone is disconnected." Margin="0,0,0,10"/>
+                    <StackPanel x:Name="TrustedRows"/>
+                    <TextBlock x:Name="IdentityStatus" Style="{StaticResource SecondaryText}"/>
+                    <TextBlock x:Name="TrustStatus" Style="{StaticResource SecondaryText}" Margin="0,3,0,7"/>
+                    <WrapPanel>
+                        <Button x:Name="ForgetTrustedButton" Content="Forget all phones" Click="OnForgetTrusted"/>
+                        <Button x:Name="RenewIdentityButton" Content="Renew pairing identity" Click="OnRenewIdentity"/>
+                    </WrapPanel>
+                </StackPanel>
+                <StackPanel x:Name="HelpPanel" Visibility="Collapsed">
+                    <TextBlock Text="Help &amp; diagnostics" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock Text="Check your connection or save evidence for troubleshooting." Style="{StaticResource SecondaryText}" Margin="0,0,0,9"/>
+                    <Border Padding="11" Background="{DynamicResource SurfaceBrush}" CornerRadius="8" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1">
+                        <StackPanel>
+                            <TextBlock Text="Compact timing recording" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="RecordingStatus" Text="Use the portable package’s timing recording tool to start a recorded session." Style="{StaticResource SecondaryText}" Margin="0,4,0,0"/>
+                        </StackPanel>
+                    </Border>
+                    <WrapPanel Margin="0,10,0,0">
+                        <Button x:Name="DiagnosticsButton" Content="Export diagnostics" Click="OnExportDiagnostics"/>
+                        <Button x:Name="RestartButton" Content="Retry controller" Click="OnRestartController" IsEnabled="False"/>
+                        <Button Content="Driver setup" Click="OnDriverHelp" Style="{StaticResource QuietButton}"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="DiagnosticStatus" Style="{StaticResource SecondaryText}"/>
+                    <Expander Header="Build &amp; runtime details" Margin="0,8,0,0">
+                        <TextBlock x:Name="BuildStatus" Style="{StaticResource SecondaryText}" Margin="12,6,0,0"/>
+                    </Expander>
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+        <Border Grid.Row="2" Background="{DynamicResource ChromeBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,1,0,0" Padding="13,6,5,1">
+            <DockPanel LastChildFill="False">
+                <Button x:Name="DisconnectButton" DockPanel.Dock="Right" Content="Disconnect phone" Click="OnDisconnect" Visibility="Collapsed" Margin="3,0,8,5"/>
+                <WrapPanel>
+                    <Button x:Name="BackButton" Content="Back" Click="OnBack" Visibility="Collapsed" Style="{StaticResource QuietButton}"/>
+                    <Button x:Name="SettingsButton" Content="Settings" Click="OnSettings" Style="{StaticResource QuietButton}"/>
+                    <Button x:Name="HelpButton" Content="Help &amp; diagnostics" Click="OnHelp" Style="{StaticResource QuietButton}"/>
+                </WrapPanel>
+            </DockPanel>
+        </Border>
     </Grid>
-    <Grid Grid.Row="2"><Grid.ColumnDefinitions><ColumnDefinition Width="300"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-      <StackPanel><Border Background="White" Width="280" Height="280" HorizontalAlignment="Left"><Image x:Name="PairQr" Stretch="Uniform"/></Border><TextBlock x:Name="QrCaption" Text="Click New pairing QR to invite a phone." FontSize="12" Foreground="#B4C6D2" Margin="0,7,10,0"/></StackPanel>
-      <ScrollViewer Grid.Column="1" Margin="14,0,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel>
-        <TextBlock Text="PHONE CONNECTION" FontSize="13" Foreground="#76E1C3"/>
-        <TextBlock x:Name="Status" Text="Select the network and start the Receiver." FontSize="20" Margin="0,8,0,16"/>
-        <TextBlock x:Name="Output" Text="Controller not started" FontSize="17" Margin="0,0,0,10"/>
-        <TextBlock x:Name="Details" Foreground="#B4C6D2" Margin="0,0,0,15"/>
-        <WrapPanel><Button x:Name="NewQrButton" Content="New pairing QR" IsEnabled="False" Click="OnNewQr"/><Button x:Name="CopyButton" Content="Copy pairing text" IsEnabled="False" Click="OnCopy"/></WrapPanel>
-
-        <Button x:Name="DiagnosticsButton" Content="Export Diagnostics" Click="OnExportDiagnostics" HorizontalAlignment="Left" Margin="0,8,0,0"/>
-        <TextBlock x:Name="DiscoveryStatus" Foreground="#B4C6D2" TextWrapping="Wrap" Margin="0,4,0,0"/>
-        <TextBlock x:Name="DiagnosticStatus" Foreground="#B4C6D2" Margin="0,4,0,0"/>
-        <TextBlock x:Name="RecoveryStatus" Foreground="#76E1C3" Margin="0,8,0,0"/>
-        <Button x:Name="RestartButton" Content="Restart controller" IsEnabled="False" Click="OnRestartController" HorizontalAlignment="Left" Margin="0,8,0,0"/>
-        <TextBlock Text="Pair once using a QR that expires in 60 seconds. Saved phones can reconnect after restarting either app. Disconnect the current phone before pairing another." Foreground="#B4C6D2" FontSize="12" Margin="0,14,0,0"/>
-      </StackPanel></ScrollViewer>
-    </Grid>
-    <Border Panel.ZIndex="10" x:Name="TrustedPanel" Visibility="Collapsed" Grid.RowSpan="5" Background="#15232D" BorderBrush="#34434F" BorderThickness="1" CornerRadius="12" Padding="20" HorizontalAlignment="Right" Width="420">
-      <Border.Resources><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-        <Setter Property="Background" Value="#223640"/><Setter Property="Foreground" Value="#E8F1F5"/><Setter Property="BorderBrush" Value="#43616A"/>
-        <Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55"/></Trigger></Style.Triggers>
-      </Style></Border.Resources>
-      <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <DockPanel><Button Content="Close" DockPanel.Dock="Right" Click="OnCloseTrusted"/><TextBlock Text="Trusted devices" FontSize="23" FontWeight="SemiBold"/></DockPanel>
-        <TextBlock Grid.Row="1" Foreground="#B4C6D2" Margin="0,14,0,16" Text="Saved phones reconnect securely without another QR. Disconnect the active phone before revoking trust. Names are supplied by phones; the identifier distinguishes duplicates."/>
-        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="TrustedRows"/></ScrollViewer>
-        <StackPanel Grid.Row="3">
-          <TextBlock x:Name="IdentityStatus" Foreground="#B4C6D2" Margin="0,12,0,4"/>
-          <TextBlock x:Name="TrustStatus" Foreground="#76E1C3" Margin="0,0,0,8"/>
-          <WrapPanel>
-            <Button x:Name="ForgetTrustedButton" Content="Revoke all phones" Click="OnForgetTrusted"/>
-            <Button x:Name="RenewIdentityButton" Content="Renew pairing identity" Click="OnRenewIdentity"/>
-          </WrapPanel>
-        </StackPanel>
-      </Grid>
-    </Border>
-    <TextBlock Grid.Row="3" Text="If Windows asks, allow this app on Private networks. Keep both devices on the same Wi-Fi. Start this receiver before launching LFS." Foreground="#B4C6D2" Margin="0,14,0,10"/>
-    <TextBlock Grid.Row="4" x:Name="BuildStatus" FontSize="11" Foreground="#8AA2B3"/>
-  </Grid>
 </Window>

@@ -1,0 +1,56 @@
+using System.Windows;
+using System.Windows.Media;
+using Microsoft.Win32;
+
+namespace DriveBench.Receiver;
+
+internal enum ReceiverTheme { System, Dark, Light }
+
+internal static class ReceiverAppearance
+{
+    private static readonly (string Key, string Dark, string Light)[] Colors =
+    [
+        ("Window", "#12191D", "#F4F7F6"), ("Chrome", "#172126", "#E8EEEC"),
+        ("Surface", "#1B262B", "#FFFFFF"), ("Control", "#223139", "#EDF3F0"),
+        ("Divider", "#34474D", "#BDCCC7"), ("Outline", "#70848A", "#65817B"),
+        ("Text", "#EDF4F1", "#182824"), ("Muted", "#B3C2C4", "#405A54"),
+        ("Accent", "#A6EFBD", "#226247"), ("AccentText", "#12291B", "#FFFFFF"),
+        ("Good", "#A6EFBD", "#205D44"), ("Warning", "#F2CF91", "#73501C"),
+        ("Error", "#FFA9A8", "#922D2B"), ("Focus", "#A1CDFF", "#125EA8")
+    ];
+
+    internal static void Apply(ResourceDictionary resources, ReceiverTheme theme)
+    {
+        var light = theme == ReceiverTheme.Light || theme == ReceiverTheme.System && WindowsUsesLight();
+        foreach (var (key, dark, bright) in Colors)
+        {
+            Brush brush;
+            if (SystemParameters.HighContrast)
+                brush = key switch
+                {
+                    "Window" or "Chrome" or "Surface" or "Control" => SystemColors.WindowBrush,
+                    "Accent" or "Focus" => SystemColors.HighlightBrush,
+                    "AccentText" => SystemColors.HighlightTextBrush,
+                    _ => SystemColors.WindowTextBrush
+                };
+            else
+            {
+                var solid = new SolidColorBrush((Color)ColorConverter.ConvertFromString(light ? bright : dark));
+                solid.Freeze();
+                brush = solid;
+            }
+            resources[key + "Brush"] = brush;
+        }
+    }
+
+    private static bool WindowsUsesLight()
+    {
+        try
+        {
+            return Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "AppsUseLightTheme", 1) is not 0;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException)
+        { return true; }
+    }
+}
