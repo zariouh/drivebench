@@ -55,6 +55,7 @@ internal sealed record ReceiverRecording(string? ActiveDirectory, string? SavedD
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory };
         start.Environment.Remove("DOTNET_TieredCompilation");
         start.Environment.Remove("COMPlus_TieredCompilation");
+        start.Environment.Remove("DOTNET_DefaultDiagnosticPortSuspend");
         start.Environment[RestartVariable] = "1";
         start.Environment.Remove(LatencyTrace.DirectoryVariable);
         if (destination != null) start.Environment[LatencyTrace.DirectoryVariable] = destination;

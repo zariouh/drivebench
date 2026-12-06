@@ -20,6 +20,11 @@ public sealed record ReceiverView(string Message, bool Connected, bool Armed, bo
     public ulong AcceptedSequence { get; init; }
     public string? PhoneName { get; init; }
     public bool Authenticating { get; init; }
+    public bool Resuming { get; init; }
+    public bool WaitingForNeutralProof { get; init; }
+    public bool ControlsInterrupted { get; init; }
+    public bool PreviousPhoneEnded { get; init; }
+    public bool DisconnectedOnPc { get; init; }
     public bool PairingAttemptFailed { get; init; }
 }
 
@@ -52,6 +57,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
         public required IPAddress Address;
         public string? PhoneName;
         public bool WelcomeSent;
+        public bool Resuming;
+        public bool DisconnectedOnPc;
         public IPEndPoint? Endpoint;
         public int Samples;
         public long LastCommand;
@@ -159,6 +166,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private string? _bootstrap, _credential;
     private long _pairUntil;
     private long _failedPairingInvitation;
+    private bool _previousPhoneEnded, _disconnectedOnPc;
     private string? _message;
     public const int DefaultControlPort = 49174, DefaultInputPort = 49173;
     public int ControlPort => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
@@ -355,6 +363,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         {
             if (_active is not { } session || session.DisconnectRequested) return;
             session.DisconnectRequested = true;
+            session.DisconnectedOnPc = reason == "Disconnected on the PC";
             StopInput(reason, includeTiming: true, terminal: true);
         }
     }
@@ -424,13 +433,21 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         false, false, false, 0, 0, 0, 0)
                     {
                         PairingExpiresUs = _pairUntil,
-                        PairingAttemptFailed = _pairUntil != 0 && _pairUntil == _failedPairingInvitation
+                        PairingAttemptFailed = _pairUntil != 0 && _pairUntil == _failedPairingInvitation,
+                        PreviousPhoneEnded = _previousPhoneEnded,
+                        DisconnectedOnPc = _disconnectedOnPc
                     };
                 }
                 bool sync = s.Samples >= 8 && s.Input.Clock.Valid(MonoClock.Us);
-                return new(ConnectionReason(s, sync, _output.Availability), true, s.Input.Armed, sync, s.Input.Epoch,
+                var availability = _output.Availability;
+                return new(ConnectionReason(s, sync, availability), true, s.Input.Armed, sync, s.Input.Epoch,
                     sync ? s.Input.Clock.Uncertainty(MonoClock.Us) / 1000 : 0, s.Input.Sequence, _output.AppliedNetworkSequence, s.Input.Recovering)
-                    { AcceptedSequence = s.AcceptedSequence, PhoneName = s.WelcomeSent ? s.PhoneName : null, Authenticating = !s.WelcomeSent };
+                {
+                    AcceptedSequence = s.AcceptedSequence, PhoneName = s.WelcomeSent ? s.PhoneName : null, Authenticating = !s.WelcomeSent,
+                    Resuming = s.Resuming, ControlsInterrupted = s.Input.Faulted || s.DisconnectRequested,
+                    WaitingForNeutralProof = s.AutomaticControls && sync && availability.CanArm && !s.Input.Armed && !s.Input.Recovering &&
+                        !s.Input.Faulted && s.Input.LastNeutralUs == 0
+                };
             }
         }
     }
@@ -568,7 +585,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 // A valid invitation grants one session. Check and consume it before releasing the gate.
                 _bootstrap = null; _pairUntil = 0;
                 if (!persistent) _credential = credential;
-                session = new Session(_stop.Token) { Address = address, PhoneName = string.IsNullOrWhiteSpace(phoneName) ? null : TrustedDeviceStore.FriendlyName(phoneName), ButtonProtocol = buttons, AutomaticControls = automatic }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
+                session = new Session(_stop.Token) { Address = address, PhoneName = string.IsNullOrWhiteSpace(phoneName) ? null : TrustedDeviceStore.FriendlyName(phoneName), ButtonProtocol = buttons, AutomaticControls = automatic, Resuming = resume }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
                 _active = session; _output.Disarm();
                 FreezeReceive((resume ? "Phone reconnected" : "Phone paired") + (_usb == null ? "" : " over USB"));
                 FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch,
@@ -675,6 +692,11 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 }
                 if (session != null && ReferenceEquals(_active, session))
                 {
+                    if (session.WelcomeSent)
+                    {
+                        _previousPhoneEnded = true;
+                        _disconnectedOnPc = session.DisconnectedOnPc;
+                    }
                     FreezeReceive("Phone control session ended (" + endReason + ")");
                     FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch, reason: FlightReason.END);
                     Retire(session); _active = null; _output.Disarm(); _message = "Phone disconnected · Reconnect on the phone";

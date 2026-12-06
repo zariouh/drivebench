@@ -1,6 +1,6 @@
 # DriveBench Windows execution
 
-Extract the complete archive and open `DriveBench.exe`. Select your existing USB or Wi-Fi connection in Receiver and connect or reconnect on your phone. Android 0.3.61-phase6 and 0.3.60-minimal use the same protocol. Windows trust and Android pairing stay in their existing stores.
+Extract the complete archive and open `DriveBench.exe`. Choose USB or local network on first use. On subsequent launches Receiver prepares the saved connection after validating the same adapter and transport. Android 0.3.61-phase6 and 0.3.60-minimal use the same protocol. Windows trust and Android pairing stay in their existing stores.
 
 ## Production policy
 
@@ -23,9 +23,11 @@ The Host creates a timer once on startup and arms it only when fresh movement is
 
 ## Optional compact recording
 
-1. Close Receiver and open `tools\Run-DriveBench-Application-Trace.cmd` once. This requests compact Windows timing in a new desktop folder and starts the same `DriveBench.exe`.
+1. In Help & diagnostics select **Start recording** and confirm the restart. Reconnect the phone when Receiver is ready. The restart changes the recording destination for this run.
 2. Start Android latency recording if a matching phone trace is needed. Drive normally and note the time of any interruption.
-3. Finish gameplay before exporting. Close Receiver normally to flush the Receiver and Host CSVs. Keep those CSVs with the Android export when comparing a session.
+3. Finish gameplay and select **Stop and save**. Receiver drains the session, retires the Host, saves the CSVs and returns to normal startup. Use **Open recordings folder** to find that run. Export the Android evidence separately when comparing a session.
+
+The external `tools\Run-DriveBench-Application-Trace.cmd` remains available for a recorded startup with CSVs saved when you close Receiver normally. Both routes use the same Windows execution policy.
 
 The recording includes bounded exceptions, histograms, worker and runtime identity, sequence correlation and coverage counts. Protected operational logs and controller checks continue during ordinary play. Forced termination can lose unflushed compact diagnostics.
 
@@ -33,4 +35,4 @@ The Host compact export includes `host_movement_wait` and a `HostMovementWait` l
 
 ## Rollback
 
-Close Receiver and open `DriveBench.exe` from your separate Windows 0.3.41 extraction. Keep the existing Android APK and saved pairing. [Windows 0.3.41 rollback](https://github.com/zariouh/drivebench/releases/tag/windows-integrated-v0.3.41)
+Close Receiver and open `DriveBench.exe` from your separate Receiver 0.3.42 / Host 0.3.33 extraction. Keep the existing Android APK and saved pairing. [Windows 0.3.42 rollback](https://github.com/zariouh/drivebench/releases/tag/windows-precise-wait-v0.3.42)

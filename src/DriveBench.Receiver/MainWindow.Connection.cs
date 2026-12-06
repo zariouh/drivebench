@@ -209,6 +209,7 @@ public partial class MainWindow
             _recovery.TryBeginManual();
             _timer.Start();
             StopButton.IsEnabled = true;
+            StopButton.Content = "Stop Receiver";
             Refresh();
             try { await ReplaceController(trigger: "startup"); }
             catch (OperationCanceledException) when (_closing) { }
@@ -243,12 +244,14 @@ public partial class MainWindow
     {
         TransportPicker.IsEnabled = Adapters.IsEnabled = RefreshAdapters.IsEnabled = enabled;
         StartButton.IsEnabled = ExplicitPairButton.IsEnabled = enabled && !_connectionNeedsCleanup && Adapters.HasItems;
-        StopButton.IsEnabled = enabled && _receiver != null;
+        StopButton.IsEnabled = enabled && !_connectionNeedsCleanup;
+        StopButton.Content = _receiver == null ? "Start Receiver" : "Stop Receiver";
     }
 
     private async void OnStopReceiver(object sender, RoutedEventArgs args)
     {
-        if (_closing || _connectionBusy || _receiver == null) return;
+        if (_closing || _connectionBusy || _connectionNeedsCleanup) return;
+        if (_receiver == null) { OnConnectionSettings(sender, args); return; }
         if (_receiver.View.Connected && !Confirm("Stop Receiver?", "Stop listening and disconnect the phone? Saved pairing will be retained.", "Stop Receiver")) return;
         _connectionWork = StopByRequestAsync();
         await _connectionWork;

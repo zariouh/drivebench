@@ -243,11 +243,11 @@ public partial class MainWindow : Window
         foreach (var phone in phones)
         {
             var row = new System.Windows.Controls.StackPanel { Margin = new Thickness(0, 0, 0, 16) };
-            row.Children.Add(new System.Windows.Controls.TextBlock { Text = phone.Name, FontSize = 16, FontWeight = FontWeights.SemiBold });
-            row.Children.Add(new System.Windows.Controls.TextBlock { Text = "Phone ID · " + phone.Id[..8], Opacity = .7, Margin = new Thickness(0, 4, 0, 8) });
-            var revoke = new System.Windows.Controls.Button { Content = "Revoke trust", HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = _receiver != null && !_receiver.View.Connected };
+            row.Children.Add(new System.Windows.Controls.TextBlock { Text = phone.Name, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 5) });
+            var revoke = new System.Windows.Controls.Button { Content = "Forget phone", HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = _receiver != null && !_receiver.View.Connected };
             revoke.Click += (_, _) =>
             {
+                if (!Confirm("Forget this phone?", $"{phone.Name} will need a new pairing code before it can reconnect.", "Forget phone")) return;
                 try { TrustStatus.Text = _receiver?.RevokeTrustedPhone(phone.Id) == true ? "Trust revoked. This phone needs a new QR invitation." : "Disconnect the active phone before revoking trust."; }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
                 { TrustStatus.Text = "Could not save revocation. Existing trust was retained."; }
@@ -371,6 +371,7 @@ public partial class MainWindow : Window
         if (SettingsPanel.IsVisible)
         {
             StopButton.IsEnabled = !_connectionBusy;
+            StopButton.Content = "Stop Receiver";
             SetText(ConnectionSettingsStatus, _boundAdapter?.Usb != null ? "Receiver listening on direct USB." : "Receiver listening on the local network.");
             SetText(DiscoveryStatus, _discovery?.Status ?? "");
         }

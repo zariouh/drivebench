@@ -83,6 +83,8 @@ public partial class MainWindow
         StatusSurface.Padding = compact ? new Thickness(13, 9, 13, 8) : new Thickness(17, 11, 17, 11);
         SetVisible(TransportLabel, !compact || SetupPanel.IsVisible);
         SetVisible(SetupIllustration, !compact && _receiver == null);
+        HelpButton.Content = compact ? "Help" : "Help & diagnostics";
+        DisconnectButton.Content = compact ? "Disconnect" : "Disconnect phone";
         QrFrame.Width = QrFrame.Height = compact ? 138 : 180;
     }
 
@@ -105,7 +107,7 @@ public partial class MainWindow
     {
         foreach (var panel in new[] { ConnectionPanel, PairPanel, SettingsPanel, TrustedPanel, HelpPanel })
             SetVisible(panel, ReferenceEquals(panel, page));
-        bool home = ReferenceEquals(page, ConnectionPanel);
+        bool home = ReferenceEquals(page, ConnectionPanel) && !_editingConnection;
         SetVisible(BackButton, !home && page != PairPanel);
         SetVisible(SettingsButton, home);
         SetVisible(HelpButton, home);
@@ -119,9 +121,10 @@ public partial class MainWindow
     private void OnHelp(object sender, RoutedEventArgs args) { ShowPage(HelpPanel); RecordingButton.Focus(); }
     private void OnBack(object sender, RoutedEventArgs args)
     {
-        bool trust = TrustedPanel.IsVisible;
-        ShowPage(trust ? SettingsPanel : ConnectionPanel);
-        if (trust) ThemePicker.Focus();
+        bool settings = TrustedPanel.IsVisible || _editingConnection;
+        _editingConnection = false;
+        ShowPage(settings ? SettingsPanel : ConnectionPanel);
+        if (settings) ThemePicker.Focus();
         else SettingsButton.Focus();
     }
     private async void OnConnectionSettings(object sender, RoutedEventArgs args)
@@ -161,7 +164,7 @@ public partial class MainWindow
 
     private void OnKeyDown(object sender, KeyEventArgs args)
     {
-        if (args.Key != Key.Escape || ConnectionPanel.IsVisible) return;
+        if (args.Key != Key.Escape || ConnectionPanel.IsVisible && !_editingConnection) return;
         if (PairPanel.IsVisible) OnCancelPair(sender, args);
         else OnBack(sender, args);
         args.Handled = true;

@@ -8,9 +8,14 @@ Open docs/WIFI-GETTING-STARTED.md for Wi-Fi, USB and driver setup.
 If ViGEmBus is already working, keep your installed driver.
 The package includes its .NET and WPF runtime.
 
-For optional compact timing, close Receiver and use
-tools/Run-DriveBench-Application-Trace.cmd once. Close Receiver normally
-after gameplay to export the CSVs. See docs/WINDOWS-ARCHITECTURE.md.
+Choose a connection on first use. Receiver prepares the remembered connection
+on later launches when the same adapter and network are available. Open
+DriveBench on Android and choose this PC from Saved PCs to reconnect.
+
+Optional compact timing is under Help & diagnostics. Start recording and
+Stop and save both restart Receiver. Reconnect the phone after a restart.
+Open recordings folder shows the saved files. The external recording tool
+remains available at tools/Run-DriveBench-Application-Trace.cmd.
 
 Trust and essential diagnostic history stay in your Windows user profile.
 To switch builds, close Receiver and open the other extracted package.

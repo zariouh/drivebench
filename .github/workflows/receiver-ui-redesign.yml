@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14c95bf1
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
           global-json-file: global.json
       - run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --pairing
@@ -104,7 +104,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14c95bf1
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
           global-json-file: global.json
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093

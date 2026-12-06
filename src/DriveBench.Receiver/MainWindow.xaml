@@ -53,8 +53,12 @@
                             </RadioButton>
                         </Grid>
                         <TextBlock x:Name="SetupHint" Margin="0,0,0,4" Style="{StaticResource SecondaryText}"/>
-                        <ComboBox x:Name="Adapters" AutomationProperties.Name="Network adapter" Tag="Choose an adapter"/>
-                        <WrapPanel>
+                        <ComboBox x:Name="Adapters" AutomationProperties.Name="Network adapter" Tag="Choose an adapter">
+                            <ComboBox.ItemTemplate><DataTemplate>
+                                <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" ToolTip="{Binding}"/>
+                            </DataTemplate></ComboBox.ItemTemplate>
+                        </ComboBox>
+                        <WrapPanel Margin="0,3,0,0">
                             <Button x:Name="ExplicitPairButton" Content="Pair a phone" Click="OnPrepareAndPair" Style="{StaticResource PrimaryButton}"/>
                             <Button x:Name="StartButton" Content="Prepare Receiver" Click="OnStart"/>
                             <Button x:Name="RefreshAdapters" Content="Check again" Click="OnRefreshAdapters" Style="{StaticResource QuietButton}"/>
@@ -125,7 +129,7 @@
                     <WrapPanel>
                         <Button Content="Saved phones" Click="OnTrustedDevices"/>
                         <Button Content="Connection settings" Click="OnConnectionSettings"/>
-                        <Button x:Name="StopButton" Content="Stop Receiver" Click="OnStopReceiver" IsEnabled="False"/>
+                        <Button x:Name="StopButton" Content="Start Receiver" Click="OnStopReceiver"/>
                     </WrapPanel>
                     <TextBlock x:Name="ConnectionSettingsStatus" Style="{StaticResource SecondaryText}"/>
                     <TextBlock x:Name="DiscoveryStatus" Style="{StaticResource SecondaryText}"/>
@@ -170,12 +174,13 @@
         </ScrollViewer>
         <Border x:Name="Footer" Grid.Row="2" Background="{DynamicResource ChromeBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,1,0,0" Padding="13,6,5,1">
             <DockPanel LastChildFill="False">
-                <Button x:Name="DisconnectButton" DockPanel.Dock="Right" Content="Disconnect phone" Click="OnDisconnect" Visibility="Collapsed" Margin="3,0,8,5"/>
+                <Button x:Name="DisconnectButton" DockPanel.Dock="Right" Content="Disconnect phone" Click="OnDisconnect" Visibility="Collapsed"
+                        AutomationProperties.Name="Disconnect phone" Margin="5,0,8,5" VerticalAlignment="Center"/>
                 <TextBlock x:Name="RecordingIndicator" DockPanel.Dock="Right" Text="Recording" Foreground="{DynamicResource WarningBrush}" Visibility="Collapsed" Margin="6,0,10,5" VerticalAlignment="Center"/>
                 <WrapPanel>
                     <Button x:Name="BackButton" Content="Back" Click="OnBack" Visibility="Collapsed" Style="{StaticResource QuietButton}"/>
                     <Button x:Name="SettingsButton" Content="Settings" Click="OnSettings" Style="{StaticResource QuietButton}"/>
-                    <Button x:Name="HelpButton" Content="Help &amp; diagnostics" Click="OnHelp" Style="{StaticResource QuietButton}"/>
+                    <Button x:Name="HelpButton" Content="Help &amp; diagnostics" Click="OnHelp" Style="{StaticResource QuietButton}" AutomationProperties.Name="Help and diagnostics"/>
                 </WrapPanel>
             </DockPanel>
         </Border>
