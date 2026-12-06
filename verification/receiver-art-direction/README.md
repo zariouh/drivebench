@@ -57,6 +57,28 @@ The connection and recording architecture is inherited from the completed 0.3.43
 
 See [individual acceptance results](ACCEPTANCE.md) for remaining checks. The Host still uses the production precise movement timer with managed fallback, dedicated native IPC, targeted upfront loop optimization and default Host tiering. The Receiver retains dedicated feedback and its own tiering suppression. Appearance changes do not select an execution mode.
 
+## Actual Windows captures
+
+[Native WPF overview](DriveBench-Receiver-WPF-Overview.png) · [Extracted 0.3.42, 0.3.43 and 0.3.44 windows side by side](DriveBench-Receiver-WPF-Before-and-After.png) · [Native 0.3.44 startup and recording evidence](https://github.com/zariouh/drivebench/tree/evidence/receiver-ui-packaged-47651014785/verification/packaged-ui)
+
+Receiver 0.3.42 reserved space for a QR and put setup and administrative actions in the same row. Receiver 0.3.43 introduced contextual setup and temporary pairing, remembered preparation and a quieter footer. Receiver 0.3.44 brings the headline into the open layout, uses clear phone and controller rows, and makes the narrow pairing layout easier to use. The native package comparison was taken in the setup state. The gallery uses controlled states for active driving, warnings and the real WPF appearances.
+
+## Native integration results
+
+The exact packaged root executable opened in paths with spaces and Unicode. UI Automation completed both recording restarts, confirmed the recorded profile, exited normally, and verified both automatic preparation on a remembered Windows network and deliberate Stop. The packaged check recorded SHA-256 `5a3a8a757d74415b44b2c4698cf2ad26fde8c39340ff84ba4ebf3ae479051d38`. A short cold idle sample saw 92.1 MB / 495 handles for 0.3.43 and 93.1 MB / 501 handles for 0.3.44, with 18 threads in both. The samples lasted five seconds and captured 109.4 ms and 46.9 ms of CPU time respectively. Short CPU samples are sensitive to startup and runner scheduling. [Extracted-package check](https://github.com/zariouh/drivebench/actions/runs/47651014785/job/146088471747)
+
+The Windows suite verified actual packaged Receiver JIT behavior and Host precise-timer startup with recording enabled and disabled. Deadline, new-input wake, late-wake, cancellation, creation failure, arm failure and managed fallback cases passed. All 600 native retirement cycles passed (300 IPv4 and 300 IPv6, maximum observed 5.544 ms). The build also passed continuing regression checks for IPC, watchdogs, feedback, receiver lifecycle, USB negotiation and Start/Menu. The CLR probe confirmed that an explicitly imposed external override when opening the child executable directly can affect its JIT. The normal root launcher preserved Receiver policy under the stale settings case. [Windows build and regression](https://github.com/zariouh/drivebench/actions/runs/47651014785/job/146086844142)
+
+The active WPF test used real authenticated loopback UDP, native named pipes and the packaged separate Host with a dry-run controller. The process resources include the synthetic peer. Every offered input sequence advanced admission during the four active test intervals. Theme changes and navigation caused bounded layout work. Minimize had zero layout updates while controls continued. A forced Host exit while minimized was followed by successful replacement, and normal Receiver close retired that replacement. [Exact-source WPF workload](https://github.com/zariouh/drivebench/actions/runs/47651014785/job/146088471741)
+
+| UI workload | Seconds | Offered / admitted | Layout updates | Process allocated | Working set | Handles / threads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Listening | 5.05 | 0 / 0 | 1 | 0.43 MB | 103.6 MB | 585 / 27 |
+| Active | 12.04 | 722 / 722 | 0 | 1.31 MB | 107.4 MB | 795 / 31 |
+| Minimized | 12.03 | 723 / 723 | 0 | 1.27 MB | 109.0 MB | 795 / 31 |
+| Preview | 12.01 | 721 / 721 | 2 | 1.33 MB | 109.4 MB | 797 / 31 |
+| Navigation and theme changes | 12.04 | 722 / 722 | 9 | 11.87 MB | 116.6 MB | 793 / 32 |
+
 ## Hardware verification and rollback
 
 Close the prior Receiver, extract the complete ZIP beside it, and open `DriveBench.exe`. Keep the existing Android 0.3.61-phase6 APK and saved pairing. Reconnect over direct USB. Check centered steering and pedals in Check controls, then drive using touch and gyro. Check minimize, disconnect and reconnect, and ordinary closure. A live ViGEm/game test, actual system scaling and high-contrast switching, Narrator and the full diagnostic Save flow remain separate from hosted automation.
