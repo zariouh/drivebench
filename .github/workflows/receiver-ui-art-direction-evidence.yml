@@ -54,6 +54,9 @@ jobs:
   preserve-metrics:
     runs-on: ubuntu-24.04
     timeout-minutes: 22
+    concurrency:
+      group: receiver-refinement-044-metrics
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: write
@@ -77,6 +80,8 @@ jobs:
           path: windows-metrics
       - name: Preserve text reports for download
         run: |
+          destination_ref=refs/heads/evidence/receiver-ui-metrics-47651014785
+          if git ls-remote --exit-code origin "$destination_ref" >/dev/null; then exit 0; fi
           destination=verification/receiver-art-direction/windows-metrics
           mkdir -p "$destination"
           for trial in windows-metrics/receiver-comparison/*; do
@@ -90,4 +95,4 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -- "$destination"
           git commit -m 'Preserve exact Receiver 0.3.44 Windows timing and resource evidence'
-          git push origin HEAD:refs/heads/evidence/receiver-ui-metrics-47651014785
+          git push origin "HEAD:$destination_ref"

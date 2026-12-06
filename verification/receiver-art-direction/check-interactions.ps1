@@ -75,6 +75,11 @@ try {
     } 'native Windows diagnostic export dialog'
     $save = [System.Windows.Automation.AutomationElement]::FromHandle($dialogHandle)
     $save.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    $null = Wait-Condition {
+        $receiver.Refresh()
+        [ReceiverCapture]::FindDialog($receiver.Id, $owner, 'Export Windows diagnostics') -eq [IntPtr]::Zero -and
+            [System.Windows.Automation.AutomationElement]::FromHandle($owner).Current.IsEnabled
+    } 'native Save dialog to close and the Receiver window to become enabled again'
     $save = $null
     Write-Output '::notice::PASS the real Windows diagnostic Save dialog opened with no phone connected. Saving a file is not covered by this check.'
 } catch {
@@ -87,8 +92,8 @@ try {
         catch [System.Windows.Automation.ElementNotAvailableException] { }
     }
     if (!$receiver.HasExited) {
-        $null = $receiver.CloseMainWindow()
-        if (!$receiver.WaitForExit(12000)) {
+        $receiver.Refresh()
+        if (!$receiver.CloseMainWindow() -or !$receiver.WaitForExit(12000)) {
             $receiver.Kill()
             if (!$primaryFailure) { throw 'Receiver failed to close after interaction checks.' }
         }
