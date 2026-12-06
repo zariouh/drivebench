@@ -234,7 +234,7 @@ public partial class MainWindow : Window
         SetVisible(RegenerateButton, false);
         UpdatePairingLayout();
         ShowPage(PairPanel);
-        CopyButton.Focus();
+        (PairInstructionsSection.Content == null ? CopyButton : CancelPairingButton).Focus();
         Refresh();
     }
     private void OnNewQr(object sender, RoutedEventArgs e) => MakeQr();
@@ -426,7 +426,7 @@ public partial class MainWindow : Window
             else
             {
                 long seconds = (remaining + 999_999) / 1_000_000;
-                SetText(QrCaption, $"Expires in {seconds / 60}:{seconds % 60:00}");
+                SetText(QrCaption, $"{seconds / 60}:{seconds % 60:00} left");
                 SetText(PairTitle, view.PairingAttemptFailed ? "Pairing couldn’t finish" : "Pair a phone");
             }
         }

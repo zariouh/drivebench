@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:DriveBench.Receiver"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Title="DriveBench" Width="548" Height="448" ResizeMode="CanMinimize"
+        Title="DriveBench" Width="528" Height="428" ResizeMode="CanMinimize"
         WindowStartupLocation="CenterScreen" UseLayoutRounding="True"
         FontFamily="{StaticResource InterfaceFont}" FontSize="{DynamicResource BodySize}"
         Foreground="{DynamicResource TextBrush}" Background="{DynamicResource WindowBrush}"
@@ -60,7 +60,8 @@
                                 Padding="{StaticResource FactInset}">
                             <UniformGrid x:Name="SessionFacts" Columns="2">
                                 <StackPanel Margin="{StaticResource BetweenFacts}">
-                                    <TextBlock Text="Phone" Style="{StaticResource SecondaryText}"/>
+                                    <TextBlock x:Name="PhoneLabel" Text="Phone" Style="{StaticResource SecondaryText}" TextTrimming="CharacterEllipsis"
+                                               TextWrapping="NoWrap" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                                     <TextBlock x:Name="Details" Style="{StaticResource StatusValue}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
                                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                                 </StackPanel>
@@ -116,7 +117,7 @@
                     <Grid x:Name="PairLayout">
                         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                        <TextBlock x:Name="PairScanHeading" Grid.ColumnSpan="2" Text="Scan in DriveBench" Visibility="Collapsed"
+                        <TextBlock x:Name="PairScanHeading" Grid.ColumnSpan="2" Text="Scan code" Visibility="Collapsed"
                                    Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
                         <StackPanel x:Name="PairStory" Grid.Row="1" Margin="{StaticResource ColumnGap}">
                             <TextBlock x:Name="PairMethod" Style="{StaticResource SecondaryText}"/>
@@ -125,6 +126,9 @@
                                 <TextBlock Text="Open Connect on your phone and scan this code." Style="{StaticResource Instruction}"/>
                             </StackPanel>
                             <TextBlock x:Name="PairNotice" Style="{StaticResource Instruction}" Visibility="Collapsed"/>
+                            <Button x:Name="CopyButton" Content="Copy pairing text" Click="OnCopy" HorizontalAlignment="Left"
+                                    Margin="{StaticResource ItemTop}"/>
+                            <TextBlock x:Name="PairCopyStatus" Style="{StaticResource OptionalSecondaryText}" AutomationProperties.LiveSetting="Polite"/>
                             <Button x:Name="RegenerateButton" Content="New pairing code" Click="OnNewQr" Visibility="Collapsed"
                                     Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="{StaticResource ItemTop}"/>
                         </StackPanel>
@@ -137,13 +141,6 @@
                     </Grid>
                 </ContentControl>
                 <ContentControl x:Name="PairInstructionsSection" HorizontalContentAlignment="Stretch"/>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <StackPanel>
-                        <Button x:Name="CopyButton" Content="Copy pairing text" Click="OnCopy" HorizontalAlignment="Left"
-                                Margin="{StaticResource ItemTop}"/>
-                        <TextBlock x:Name="PairCopyStatus" Style="{StaticResource OptionalSecondaryText}" AutomationProperties.LiveSetting="Polite"/>
-                    </StackPanel>
-                </ContentControl>
             </local:ReceiverPage>
             <local:ReceiverPage x:Name="PreviewPanel" Visibility="Collapsed" PaginationChanged="OnPaginationChanged">
                 <ContentControl HorizontalContentAlignment="Stretch">

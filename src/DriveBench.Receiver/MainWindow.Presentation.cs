@@ -328,9 +328,8 @@ public partial class MainWindow
             _lastReadback = readback;
             RecordControllerEvent(state.Controller);
         }
-        SetText(Details, view.Authenticating ? "Completing authenticated connection" : view.Connected
-            ? $"{view.PhoneName ?? "Controller phone"} · Connected"
-            : "Phone disconnected");
+        SetText(PhoneLabel, view.Connected ? view.PhoneName ?? "Controller phone" : "Phone");
+        SetText(Details, view.Authenticating ? "Authenticating" : view.Connected ? "Connected" : "Disconnected");
         ApplyStatusTone(state.Tone);
         if (PreviewPanel.IsVisible) PresentControls(_host?.CurrentObservation);
     }

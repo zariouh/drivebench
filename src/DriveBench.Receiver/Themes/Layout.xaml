@@ -10,7 +10,7 @@
     <sys:Double x:Key="StatusGlyphSize">22</sys:Double>
     <sys:Double x:Key="IconStroke">1.55</sys:Double>
     <GridLength x:Key="SmallColumnGap">8</GridLength>
-    <sys:Double x:Key="ContentMeasure">480</sys:Double>
+    <sys:Double x:Key="ContentMeasure">420</sys:Double>
     <sys:Double x:Key="PreviewTrackHeight">12</sys:Double>
     <sys:Double x:Key="PedalTrackHeight">6</sys:Double>
     <CornerRadius x:Key="ControlRadius">6</CornerRadius>

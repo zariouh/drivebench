@@ -137,8 +137,8 @@ internal static class Program
         Page("SettingsPanel");
         CaptureAllPages("35-settings-text-200", "SettingsPanel");
         Theme(ReceiverTheme.Dark);
-        window.Width = 548;
-        window.Height = 448;
+        window.Width = 528;
+        window.Height = 428;
         Page("ConnectionPanel");
         using var data = QRCodeGenerator.GenerateQrCode("DriveBench visual fixture only", QRCodeGenerator.ECCLevel.Q);
         using var qr = new PngByteQRCode(data);
@@ -150,7 +150,7 @@ internal static class Program
         bitmap.EndInit();
         Find<Image>("PairQr").Source = bitmap;
         Find<TextBlock>("PairMethod").Text = "Local network";
-        Find<TextBlock>("QrCaption").Text = "Expires in 54 seconds";
+        Find<TextBlock>("QrCaption").Text = "0:54 left";
         Page("PairPanel");
         Capture("16-pairing");
         Theme(ReceiverTheme.Light);
@@ -173,8 +173,8 @@ internal static class Program
         CaptureAllPages("37-pairing-text-200", "PairPanel");
         Theme(ReceiverTheme.Dark);
         Invoke("UpdateComposition");
-        window.Width = 548;
-        window.Height = 448;
+        window.Width = 528;
+        window.Height = 428;
         Find<Border>("QrFrame").Visibility = Visibility.Collapsed;
         Find<StackPanel>("QrCard").Visibility = Visibility.Collapsed;
         Find<Button>("CopyButton").Visibility = Visibility.Collapsed;

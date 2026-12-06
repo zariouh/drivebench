@@ -2,9 +2,9 @@
 
 ## Composition
 
-The Receiver is a focused native WPF utility. The caption contains the controller mark, DriveBench wordmark, minimize and close. It uses WindowChrome with a non-resizable window that supports minimize. The normal window starts at 548 × 448 DIP and fits the active monitor work area. A shared bounded content column keeps the center of the window useful, with left-aligned instructions and compact content-sized actions. Distinct tasks have their own pages. On smaller work areas and at larger text sizes, section navigation presents whole sections without inert clipped controls or scrolling.
+The Receiver is a focused native WPF utility. The caption contains the controller mark, DriveBench wordmark, minimize and close. It uses WindowChrome with a non-resizable window that supports minimize. The normal window starts at 528 × 428 DIP and fits the active monitor work area. A shared bounded content column keeps the center of the window useful, with left-aligned instructions and compact content-sized actions. Distinct tasks have their own pages. On smaller work areas and at larger text sizes, section navigation presents whole sections without inert clipped controls or scrolling.
 
-The native study compared a 636 × 414 landscape, 560 × 472 near-square and 452 × 600 portrait across connection setup, pairing, driving, controller preview and Settings. The landscape accommodates a QR and instructions side by side, but its width separates short activity facts. The portrait pairs comfortably in a vertical sequence and uses the most desktop height. The near-square retains the side-by-side QR and balances short statuses and action clusters. The final 548 × 448 proportions reduce the study's unused space while retaining space for the two related facts.
+The native study compared a 636 × 414 landscape, 560 × 472 near-square and 452 × 600 portrait across connection setup, pairing, driving, controller preview and Settings. The landscape accommodates a QR and instructions side by side, but its width separates short activity facts. The portrait pairs comfortably in a vertical sequence and uses the most desktop height. The near-square retains the side-by-side QR and balances short statuses and action clusters. The final 528 × 428 proportions reduce the study's unused space while retaining space for the two related facts.
 
 ## Sources of truth
 
