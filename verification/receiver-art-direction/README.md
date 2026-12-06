@@ -79,6 +79,12 @@ The active WPF test used real authenticated loopback UDP, native named pipes and
 | Preview | 12.01 | 721 / 721 | 2 | 1.33 MB | 109.4 MB | 797 / 31 |
 | Navigation and theme changes | 12.04 | 722 / 722 | 9 | 11.87 MB | 116.6 MB | 793 / 32 |
 
+### Warmed packaged Windows windows and additional actions
+
+Two 25-second measurements per extracted package followed a 12-second settle. The 0.3.43 working set was 103.8–104.5 MB, and 0.3.44 used 105.1–105.4 MB. CPU time was 0 ms in both reference samples and 0 ms and 31.25 ms in the refinement samples, equivalent to 0.125% of one core in the nonzero sample. Handle and thread counts declined during all four samples. Time to the window was 558–710 ms and 561–637 ms, respectively. This measures the tested runner's warmed idle behavior.
+
+UI Automation separately confirmed deliberate Stop and Start, generated a real invitation, copied its pairing text and cancelled it. It also opened and dismissed the native diagnostic Save dialog, then verified ordinary window closure. The initial probe tried to close the owner while the dialog was still being dismissed and timed out. Waiting until the native dialog closed and the owner re-enabled resolved the probe. Completing a filesystem save through that dialog remains outside this coverage. [Packaged interaction and idle evidence](https://github.com/zariouh/drivebench/actions/runs/47651824120/job/146089387068)
+
 ### Direct comparison with the required 0.3.42 reference
 
 Two alternating 60-second recorded trials per build used the unchanged published 0.3.42 ZIP and the exact 0.3.44 package. Both ran the same authenticated 60 Hz workload on one hosted Windows runner, with their own packaged dependencies and separate native-pipe Host. The controller backend was dry-run. [Matched 0.3.42 → 0.3.44 comparison](https://github.com/zariouh/drivebench/actions/runs/47651600255/job/146088677549)
@@ -97,6 +103,12 @@ Two alternating 60-second recorded trials per build used the unchanged published
 | Receiver working set sampled at trial endpoints | 49.9–50.2 MB | 50.1–50.6 MB |
 
 The modest difference in the single longest interval is inside the same ordinary interval bucket. None of the four runs observed a fresh gap at the 20 ms threshold. The separate five-minute runs against 0.3.43 increase the sample coverage, and the active WPF workload checks the effects of user interface activity. These are software timings. Real USB and game response require the physical check below.
+
+### Intermediate timing anomaly
+
+One 60-second run at the earlier refinement commit `13615b0bf7758d375f42f383b3f9c9b214846ddf` recorded 251 fresh gaps of at least 20 ms in 3,603 intervals, or 69.66 per 1,000. The Receiver socket-read lane had the same count and distribution. The maxima were 27.578 ms at ingress and 27.576 ms at output. Admission queue, IPC write scheduling and frame-to-read P99 each remained below 0.100 ms, and the assessed lanes had zero omissions and overwrites. The comparable intermediate five-minute run recorded zero 20 ms gaps in 18,026 fresh intervals.
+
+The earliest measured timing variation was already present at Receiver socket read. The experiment ran the packaged transport without WPF rendering. These captures locate the anomaly upstream of admission and output selection. They leave the specific source of the socket-read interval shift unresolved, including the synthetic sender's schedule and the receive worker's scheduling. Neither exact final trial against the 0.3.42 baseline reproduced it. [Intermediate timing evidence](https://github.com/zariouh/drivebench/tree/evidence/receiver-ui-intermediate-47650110975/verification/receiver-art-direction/intermediate-timing)
 
 ## Hardware verification and rollback
 
