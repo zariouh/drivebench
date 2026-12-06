@@ -8,6 +8,11 @@
         <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
         <Setter Property="FontSize" Value="{DynamicResource CaptionSize}"/>
     </Style>
+    <Style x:Key="OptionalSecondaryText" TargetType="TextBlock" BasedOn="{StaticResource SecondaryText}">
+        <Style.Triggers>
+            <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+        </Style.Triggers>
+    </Style>
     <Style x:Key="Instruction" TargetType="TextBlock" BasedOn="{StaticResource SecondaryText}">
         <Setter Property="FontSize" Value="{DynamicResource InstructionSize}"/>
         <Setter Property="LineStackingStrategy" Value="MaxHeight"/>

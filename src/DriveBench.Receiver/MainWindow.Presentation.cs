@@ -103,11 +103,21 @@ public partial class MainWindow
         Body.Margin = new Thickness(gutter, compact ? 15 : 22, gutter, 16);
         BrandBar.Margin = new Thickness(gutter, 12, gutter, 12);
         Footer.Padding = new Thickness(gutter - 9, 6, gutter - 8, 0);
+        SessionPanel.Margin = new Thickness(0, compact ? 13 : 20, 0, 0);
+        SessionBand.Padding = compact ? new Thickness(0, 8, 0, 4) : new Thickness(0, 14, 0, 10);
         SessionFacts.Columns = compact ? 1 : 2;
+        PhoneFact.Margin = compact ? new Thickness(0, 0, 0, 6) : new Thickness(0, 0, 14, 8);
+        ControllerFact.Margin = new Thickness(0, 0, 0, compact ? 4 : 8);
         SetVisible(BrandRole, ActualWidth >= 482);
         SetVisible(SetupIllustration, !compact && _receiver == null);
         HelpButton.Content = compact ? "Help" : "Help & diagnostics";
         DisconnectButton.Content = compact ? "Disconnect" : "Disconnect phone";
+        var navPadding = new Thickness(compact ? 6 : 10, 8, compact ? 6 : 10, 8);
+        var navMargin = new Thickness(0, 0, compact ? 4 : 8, 6);
+        SettingsButton.Padding = HelpButton.Padding = navPadding;
+        SettingsButton.Margin = HelpButton.Margin = navMargin;
+        DisconnectButton.Padding = compact ? new Thickness(8, 8, 8, 8) : new Thickness(14, 8, 14, 8);
+        DisconnectButton.Margin = compact ? new Thickness(3, 0, 2, 5) : new Thickness(5, 0, 8, 5);
         UpdatePairingLayout();
     }
 

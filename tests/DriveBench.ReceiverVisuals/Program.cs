@@ -66,7 +66,7 @@ internal static class Program
 
         Page("SettingsPanel");
         Capture("02-settings");
-        Page("TrustedPanel");
+        Invoke("OnTrustedDevices", window, new RoutedEventArgs());
         Capture("03-saved-phones");
         Page("HelpPanel");
         Capture("04-help");
@@ -135,10 +135,13 @@ internal static class Program
         window.Height = 380;
         Capture("33-compact-pairing");
         var compactQr = Find<Border>("QrFrame");
+        var compactCopy = Find<Button>("CopyButton");
         var compactScroll = Find<ScrollViewer>("BodyScroll");
         var qrBottom = compactQr.TranslatePoint(new Point(0, compactQr.ActualHeight), compactScroll).Y;
-        if (qrBottom > compactScroll.ViewportHeight || !Find<Button>("CancelPairingButton").IsVisible)
-            throw new InvalidOperationException("Compact pairing hid the QR or its fixed cancel action.");
+        var copyBottom = compactCopy.TranslatePoint(new Point(0, compactCopy.ActualHeight), compactScroll).Y;
+        if (Math.Max(qrBottom, copyBottom) > compactScroll.ViewportHeight || !Find<Button>("CancelPairingButton").IsVisible)
+            throw new InvalidOperationException("Compact pairing hid the QR or a pairing action.");
+        AssertCentred(compactCopy);
         AssertCentred(Find<Button>("CancelPairingButton"));
         window.Width = 736;
         window.Height = 480;

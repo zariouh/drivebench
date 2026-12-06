@@ -30,7 +30,7 @@
                         <StackPanel>
                             <DockPanel LastChildFill="True">
                                 <Path x:Name="StatusIcon" DockPanel.Dock="Left" Style="{StaticResource LineIcon}" Visibility="Collapsed"
-                                      Width="22" Height="22" Margin="0,3,9,0" VerticalAlignment="Top"/>
+                                      Width="22" Height="22" Margin="0,7,9,0" VerticalAlignment="Top"/>
                                 <TextBlock x:Name="Status" Text="Connect your phone" Style="{StaticResource Headline}"
                                            AutomationProperties.LiveSetting="Polite" AutomationProperties.HeadingLevel="Level1"/>
                             </DockPanel>
@@ -70,16 +70,16 @@
                         </WrapPanel>
                     </StackPanel>
                     <StackPanel x:Name="SessionPanel" Visibility="Collapsed" Margin="0,20,0,0">
-                        <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,1,0,1" Padding="0,14,0,10">
+                        <Border x:Name="SessionBand" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,1,0,1" Padding="0,14,0,10">
                             <UniformGrid x:Name="SessionFacts" Columns="2">
-                                <DockPanel Margin="0,0,14,8">
+                                <DockPanel x:Name="PhoneFact" Margin="0,0,14,8">
                                     <Path DockPanel.Dock="Left" Style="{StaticResource LineIcon}" Data="{StaticResource PhoneGlyph}" VerticalAlignment="Top" Margin="0,1,9,0"/>
                                     <StackPanel>
                                         <TextBlock Text="Phone connection" Style="{StaticResource SecondaryText}"/>
                                         <TextBlock x:Name="Details" FontWeight="SemiBold" Margin="0,3,0,0"/>
                                     </StackPanel>
                                 </DockPanel>
-                                <DockPanel Margin="0,0,0,8">
+                                <DockPanel x:Name="ControllerFact" Margin="0,0,0,8">
                                     <Path DockPanel.Dock="Left" Style="{StaticResource LineIcon}" Data="{StaticResource ControllerGlyph}" VerticalAlignment="Top" Margin="0,1,9,0"/>
                                     <StackPanel>
                                         <TextBlock Text="Virtual Xbox controller" Style="{StaticResource SecondaryText}"/>
@@ -124,8 +124,8 @@
                             <TextBlock x:Name="PairMethod" Style="{StaticResource SecondaryText}" Margin="0,0,0,6"/>
                             <TextBlock x:Name="PairTitle" Text="Pair a phone" Style="{StaticResource Headline}" AutomationProperties.HeadingLevel="Level1"/>
                             <StackPanel x:Name="PairInstructions">
-                                <TextBlock Text="Open DriveBench on your phone and tap Connect." Style="{StaticResource Instruction}" Margin="0,9,0,6"/>
-                                <TextBlock Text="Select the same connection method and tap Scan QR code." Style="{StaticResource Instruction}" Margin="0,0,0,12"/>
+                                <TextBlock Text="On your phone, open DriveBench and tap Connect." Style="{StaticResource Instruction}" Margin="0,8,0,5"/>
+                                <TextBlock Text="Choose this connection and tap Scan QR code." Style="{StaticResource Instruction}" Margin="0,0,0,8"/>
                             </StackPanel>
                             <TextBlock x:Name="PairNotice" Style="{StaticResource SecondaryText}" Margin="0,9,0,12" Visibility="Collapsed"/>
                             <Button x:Name="CopyButton" Content="Copy pairing text" Click="OnCopy" HorizontalAlignment="Left"/>
@@ -188,8 +188,8 @@
                         <Button Content="Driver setup" Click="OnDriverHelp" Style="{StaticResource QuietButton}"/>
                         <Button Content="Copy connection info" Click="OnCopyConnectionInfo" Style="{StaticResource QuietButton}"/>
                     </WrapPanel>
-                    <TextBlock x:Name="HelpControllerStatus" Style="{StaticResource SecondaryText}"/>
-                    <TextBlock x:Name="DiagnosticStatus" Style="{StaticResource SecondaryText}"/>
+                    <TextBlock x:Name="HelpControllerStatus" Style="{StaticResource OptionalSecondaryText}"/>
+                    <TextBlock x:Name="DiagnosticStatus" Style="{StaticResource OptionalSecondaryText}"/>
                     <Expander Header="Build &amp; runtime details" Margin="0,8,0,0">
                         <TextBlock x:Name="BuildStatus" Style="{StaticResource SecondaryText}" Margin="12,6,0,0"/>
                     </Expander>
