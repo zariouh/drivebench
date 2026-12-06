@@ -101,7 +101,7 @@ public partial class MainWindow
                     : _editingConnection || _explicitlyStopped ? "The selected adapter is available." : "Scan a pairing code in DriveBench on Android.";
             SetText(SetupHint, hint);
             if (prepareRemembered && result.remembered is { } adapter && !_explicitlyStopped)
-                await QueueConnection(adapter, pair: false);
+                await QueueConnection(adapter, pair: false, navigate: false);
         }
         catch (Exception ex) when (ex is NetworkInformationException or InvalidOperationException)
         {
@@ -126,18 +126,17 @@ public partial class MainWindow
             return;
         }
         if (_receiver != null && _boundAdapter != adapter &&
-            MessageBox.Show(this, "Applying this connection will disconnect the current phone and close any pairing code. Saved phones stay paired.",
-                "Change connection?", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            !Confirm("Change connection?", "Applying this connection will disconnect the current phone and close any pairing code. Saved phones stay paired.", "Apply connection")) return;
         await QueueConnection(adapter, pair);
     }
 
-    private Task QueueConnection(ReceiverAdapter adapter, bool pair)
+    private Task QueueConnection(ReceiverAdapter adapter, bool pair, bool navigate = true)
     {
-        _connectionWork = ChangeConnectionAsync(adapter, pair);
+        _connectionWork = ChangeConnectionAsync(adapter, pair, navigate);
         return _connectionWork;
     }
 
-    private async Task ChangeConnectionAsync(ReceiverAdapter adapter, bool pair)
+    private async Task ChangeConnectionAsync(ReceiverAdapter adapter, bool pair, bool navigate)
     {
         if (_closing || _connectionBusy) return;
         _connectionBusy = true;
@@ -150,8 +149,11 @@ public partial class MainWindow
             }
             if (_receiver == null) await StartReceiverAsync(adapter);
             if (_closing || _receiver == null) return;
-            _editingConnection = false;
-            ShowPage(ConnectionPanel);
+            if (navigate)
+            {
+                _editingConnection = false;
+                ShowPage(ConnectionPanel);
+            }
             if (pair) MakeQr();
         }
         finally
@@ -191,6 +193,7 @@ public partial class MainWindow
             _receiver = prepared;
             if (_closing) return;
             _receiver.Start(adapter.Address, usb: adapter.Usb);
+            _recordingConnectionStarted = _recording.ActiveDirectory != null;
             _boundAdapter = adapter;
             _bindingChanged = false;
             _explicitlyStopped = false;
@@ -246,8 +249,7 @@ public partial class MainWindow
     private async void OnStopReceiver(object sender, RoutedEventArgs args)
     {
         if (_closing || _connectionBusy || _receiver == null) return;
-        if (_receiver.View.Connected && MessageBox.Show(this, "Stop listening and disconnect the phone? Saved pairing will be retained.",
-            "Stop Receiver?", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (_receiver.View.Connected && !Confirm("Stop Receiver?", "Stop listening and disconnect the phone? Saved pairing will be retained.", "Stop Receiver")) return;
         _connectionWork = StopByRequestAsync();
         await _connectionWork;
     }

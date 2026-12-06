@@ -20,13 +20,18 @@ internal static class ReceiverAppearance
         ("Error", "#FFA9A8", "#922D2B"), ("Focus", "#A1CDFF", "#125EA8")
     ];
 
-    internal static void Apply(ResourceDictionary resources, ReceiverTheme theme)
+    internal static void Apply(ResourceDictionary resources, ReceiverTheme theme, bool? highContrast = null, int? scale = null)
     {
         var light = theme == ReceiverTheme.Light || theme == ReceiverTheme.System && WindowsUsesLight();
+        double textScale = (scale ?? WindowsTextScale()) / 100d;
+        resources["BodySize"] = 14d * textScale;
+        resources["CaptionSize"] = 12d * textScale;
+        resources["HeadlineSize"] = 28d * textScale;
+        resources["SectionSize"] = 23d * textScale;
         foreach (var (key, dark, bright) in Colors)
         {
             Brush brush;
-            if (SystemParameters.HighContrast)
+            if (highContrast ?? SystemParameters.HighContrast)
                 brush = key switch
                 {
                     "Window" or "Chrome" or "Surface" or "Control" or "Selection" => SystemColors.WindowBrush,
@@ -42,6 +47,17 @@ internal static class ReceiverAppearance
             }
             resources[key + "Brush"] = brush;
         }
+    }
+
+    private static int WindowsTextScale()
+    {
+        try
+        {
+            return Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Accessibility", "TextScaleFactor", 100) is int scale
+                ? Math.Clamp(scale, 100, 225) : 100;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException)
+        { return 100; }
     }
 
     private static bool WindowsUsesLight()

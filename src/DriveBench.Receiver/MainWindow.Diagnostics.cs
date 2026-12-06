@@ -1,0 +1,155 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Windows;
+using DriveBench.Core;
+using DriveBench.Transport;
+using Microsoft.Win32;
+
+namespace DriveBench.Receiver;
+
+public partial class MainWindow
+{
+    private readonly ReceiverRecording _recording;
+    private readonly Queue<string> _controllerHistory = new();
+    private bool _recordingRestart, _recordingConnectionStarted;
+    private int _recordingHostCount;
+    private string? _recordingDestination;
+
+    private void InitDiagnostics()
+    {
+        bool active = _recording.ActiveDirectory != null;
+        SetVisible(RecordingIndicator, active);
+        RecordingButton.Content = active ? "Stop and save" : "Start recording";
+        SetText(RecordingStatus, active ? "Recording is on. Stop and save to finish the Windows timing files."
+            : "Recording is off. Capture compact Windows timing for a troubleshooting session.");
+        if (_recording.StartupNotice is { } notice)
+            SetText(DiagnosticStatus, _recording.SavedDirectory is { } location ? $"{notice}\n{location}" : notice);
+        string host = Path.Combine(AppContext.BaseDirectory, "DriveBench.Host.exe");
+        string hostVersion = File.Exists(host) ? FileVersionInfo.GetVersionInfo(host).FileVersion ?? "Unknown" : "Unavailable";
+        SetText(BuildStatus, $"Receiver {RemoteReceiver.Version} · Host {hostVersion}\n{WindowsExecutionProfile.Runtime}\n" +
+            $"Source {WindowsExecutionProfile.Source}\n{(LatencyTrace.MinimalBuild ? "Minimal diagnostics" : "Full diagnostics")}");
+    }
+
+    private void OnRecording(object sender, RoutedEventArgs e)
+    {
+        if (_closing || _connectionBusy || _recordingRestart) return;
+        bool stop = _recording.ActiveDirectory != null;
+        bool connected = _receiver?.View.Connected == true;
+        string reason = stop ? "Receiver must restart to finish and save the timing files." :
+            "Receiver must restart to enable compact Windows timing.";
+        string effect = connected ? " The phone will disconnect. Reconnect it from DriveBench on Android when Receiver is ready." :
+            " Saved pairing and connection settings will be retained.";
+        if (!Confirm(stop ? "Stop and save recording?" : "Start timing recording?", reason + effect,
+            stop ? "Stop and restart" : "Start and restart")) return;
+        try
+        {
+            if (!stop) _recordingDestination = ReceiverRecording.CreateDestination();
+            _ = ReceiverRecording.CreateRelaunch(_recordingDestination, null, null);
+            _recordingRestart = true;
+            RecordingButton.IsEnabled = false;
+            SetText(RecordingStatus, "Closing the current connection before restarting Receiver…");
+            Close();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        { SetText(DiagnosticStatus, "Couldn’t prepare the restart. Check that the portable package is complete and the recordings folder is writable."); }
+    }
+
+    private async Task<bool> RestartAfterCleanup(bool errors)
+    {
+        string? saved = _recording.ActiveDirectory;
+        string? result = saved == null ? null : await Task.Run(() => ReceiverRecording.DescribeExport(saved,
+            Environment.ProcessId, _recordingHostCount, _recordingConnectionStarted, errors));
+        try
+        {
+            using var child = Process.Start(ReceiverRecording.CreateRelaunch(_recordingDestination, saved, result))
+                ?? throw new IOException("Could not start Receiver.");
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
+        {
+            _recordingRestart = false;
+            SetText(RecordingStatus, "Receiver stopped. Close this window and reopen DriveBench.exe.");
+            SetText(DiagnosticStatus, (result ?? "Receiver couldn’t restart.") + (saved == null ? "" : $"\n{saved}"));
+            MessageBox.Show(this, "Receiver stopped safely but could not restart. Close this window and reopen DriveBench.exe.",
+                "DriveBench", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+    }
+
+    private void OnOpenRecordings(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string path = _recording.ActiveDirectory ?? _recording.SavedDirectory ?? ReceiverRecording.Root;
+            Directory.CreateDirectory(path);
+            using var opened = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        { SetText(DiagnosticStatus, "Couldn’t open the recordings folder."); }
+    }
+
+    private void RecordControllerEvent(string state)
+    {
+        if (_controllerHistory.Count == 12) _controllerHistory.Dequeue();
+        _controllerHistory.Enqueue($"{DateTimeOffset.Now:O} {state}");
+    }
+
+    private void OnCopyConnectionInfo(object sender, RoutedEventArgs e)
+    {
+        string transport = _boundAdapter == null ? "Receiver not listening" : _boundAdapter.Usb != null ? "Direct USB" : "Local network";
+        string output = $"DriveBench Receiver {RemoteReceiver.Version}\n{transport}\n{HelpControllerStatus.Text}";
+        try { Clipboard.SetText(output); SetText(DiagnosticStatus, "Connection information copied."); }
+        catch (System.Runtime.InteropServices.ExternalException) { SetText(DiagnosticStatus, "Couldn’t copy connection information. Try again."); }
+    }
+
+    private async void OnExportDiagnostics(object sender, RoutedEventArgs e)
+    {
+        if (!_diagnosticsExport.IsCompleted || _closing) return;
+        var picker = new SaveFileDialog
+        {
+            Title = "Export Windows diagnostics", Filter = "ZIP archive (*.zip)|*.zip",
+            FileName = $"DriveBench-Windows-{DateTime.Now:yyyyMMdd-HHmmss}.zip"
+        };
+        if (picker.ShowDialog(this) != true) return;
+        DiagnosticsButton.IsEnabled = false;
+        SetText(DiagnosticStatus, "Preparing Windows diagnostics…");
+        var journal = _flightJournal;
+        var view = _receiver?.View;
+        string summary = WindowsExecutionProfile.Metadata("receiver", _recording.ActiveDirectory != null) + "\n" +
+            $"Transport: {(_boundAdapter == null ? "Receiver not listening" : _boundAdapter.Usb != null ? "Direct USB" : "Local network")}\n" +
+            $"Phone connected: {view?.Connected == true}\nControls active: {view?.Armed == true}\n" +
+            $"Controller: {HelpControllerStatus.Text}\n" + string.Join('\n', _controllerHistory);
+        try
+        {
+            _diagnosticsExport = Task.Run(() =>
+            {
+                if (journal != null)
+                    journal.Export(picker.FileName, zip => { _admissionTrace?.WriteZipEntries(zip); AddSummary(zip); });
+                else
+                {
+                    string partial = picker.FileName + $".{Guid.NewGuid():N}.partial";
+                    try
+                    {
+                        using (var zip = ZipFile.Open(partial, ZipArchiveMode.Create)) AddSummary(zip);
+                        File.Move(partial, picker.FileName, overwrite: true);
+                    }
+                    finally { if (File.Exists(partial)) File.Delete(partial); }
+                }
+            });
+            await _diagnosticsExport;
+            SetText(DiagnosticStatus, "Windows diagnostics ZIP saved.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        { SetText(DiagnosticStatus, "Couldn’t save Windows diagnostics. Choose a writable folder."); }
+        finally { if (!_closing) DiagnosticsButton.IsEnabled = true; }
+
+        void AddSummary(ZipArchive zip)
+        {
+            using var writer = new StreamWriter(zip.CreateEntry("windows-summary.txt").Open());
+            writer.WriteLine("Windows Receiver diagnostics. Android recordings are exported separately on the phone.");
+            writer.WriteLine(summary);
+        }
+    }
+}

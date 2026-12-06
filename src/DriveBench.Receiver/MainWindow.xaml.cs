@@ -87,34 +87,11 @@ public partial class MainWindow : Window
     [DllImport("user32.dll")]
     private static extern bool UnregisterPowerSettingNotification(IntPtr notification);
 
-    private async void OnExportDiagnostics(object sender, RoutedEventArgs e)
+    public MainWindow() : this(new(null, null, null)) { }
+
+    internal MainWindow(ReceiverRecording recording, bool loadConnection = true)
     {
-        if (_flightJournal is not { } journal || !_diagnosticsExport.IsCompleted || _closing) return;
-        var picker = new Microsoft.Win32.SaveFileDialog {
-            Title = "Export DriveBench diagnostics", Filter = "ZIP archive (*.zip)|*.zip",
-            FileName = $"DriveBench-Windows-{DateTime.Now:yyyyMMdd-HHmmss}.zip"
-        };
-        if (picker.ShowDialog(this) != true) return;
-        DiagnosticsButton.IsEnabled = false;
-        DiagnosticStatus.Text = "Preparing diagnostics…";
-        try
-        {
-            string transport = _receiver?.TransportReport ?? "Receiver not started";
-            _diagnosticsExport = Task.Run(() => journal.Export(picker.FileName, zip =>
-            {
-                _admissionTrace?.WriteZipEntries(zip);
-                using var writer = new StreamWriter(zip.CreateEntry("transport.txt").Open());
-                writer.WriteLine(transport);
-            }));
-            await _diagnosticsExport;
-            DiagnosticStatus.Text = "Diagnostics ZIP saved.";
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        { DiagnosticStatus.Text = "Could not save the diagnostics ZIP. Choose a writable folder."; }
-        finally { if (!_closing) DiagnosticsButton.IsEnabled = true; }
-    }
-    public MainWindow()
-    {
+        _recording = recording;
         _preferences = ReceiverPreferences.Load();
         ReceiverAppearance.Apply(System.Windows.Application.Current.Resources, _preferences.Theme);
         InitializeComponent();
@@ -126,17 +103,18 @@ public partial class MainWindow : Window
             SystemParameters.StaticPropertyChanged -= OnSystemAppearanceChanged;
             Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         };
-        Loaded += OnLoaded;
-        NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
-        Closed += (_, _) => NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
-        BuildStatus.Text = LatencyTrace.MinimalBuild
-            ? $"Receiver {RemoteReceiver.Version} · Minimal diagnostics" : $"Receiver {RemoteReceiver.Version}";
+        if (loadConnection)
+        {
+            Loaded += OnLoaded;
+            NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+            Closed += (_, _) => NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+        }
+        InitDiagnostics();
         if (FlightRecording.Enabled && Environment.GetEnvironmentVariable(AdmissionTrace.EnvironmentVariable) == "1")
         {
             _admissionTrace = new AdmissionTrace();
             DiagnosticStatus.Text = "Admission recording is on. Export diagnostics after a delay.";
         }
-        DiagnosticsButton.IsEnabled = FlightRecording.Enabled;
         _flightJournal = FlightRecording.Enabled ? new FlightJournal(FlightRecorder.Receiver,
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench", "flight"),
             () => Volatile.Read(ref _host)?.FlightSnapshot()) : null;
@@ -144,6 +122,7 @@ public partial class MainWindow : Window
         else LocalChoice.IsChecked = true;
         SetText(TransportLabel, "WI-FI / LOCAL NETWORK");
         _timer.Tick += (_, _) => TickReceiver();
+        if (recording.StartupNotice != null) ShowPage(HelpPanel);
     }
 
     private async Task ReplaceController(bool automatic = false, string trigger = "manual")
@@ -170,6 +149,7 @@ public partial class MainWindow : Window
             host.Interrupted += reason => _receiver?.OutputHostInterrupted(host, reason, host.WatchdogTiming ?? host.Identity);
             host.SourceLeaseExpired += deadline => _receiver?.OutputSourceExpired(deadline, host);
             await host.StartAsync(Path.Combine(AppContext.BaseDirectory,"DriveBench.Host.exe"),true,_lifetime.Token);
+            if (_recording.ActiveDirectory != null) _recordingHostCount++;
             _lifetime.Token.ThrowIfCancellationRequested();
             if (_stopping) return;
             if (_receiver != null) _receiver.InstallOutput(host);
@@ -235,12 +215,14 @@ public partial class MainWindow : Window
         using var stream = new MemoryStream(qr.GetGraphic(6));
         var bitmap = new BitmapImage(); bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = stream; bitmap.EndInit(); bitmap.Freeze();
         PairQr.Source = bitmap;
+        SetText(PairCopyStatus, "");
         SetText(PairTitle, "Pair a phone");
         SetText(PairMethod, _boundAdapter?.Usb != null ? "DIRECT USB" : "WI-FI / LOCAL NETWORK");
         SetVisible(QrFrame, true);
         SetVisible(CopyButton, true);
         SetVisible(RegenerateButton, false);
         ShowPage(PairPanel);
+        CopyButton.Focus();
         Refresh();
     }
     private void OnNewQr(object sender, RoutedEventArgs e) => MakeQr();
@@ -276,6 +258,7 @@ public partial class MainWindow : Window
     }
     private void OnForgetTrusted(object sender, RoutedEventArgs e)
     {
+        if (!Confirm("Forget all saved phones?", "Each saved phone will need to pair with a new code before it can reconnect.", "Forget all phones")) return;
         try { TrustStatus.Text = _receiver?.ForgetTrustedPhones() == true ? "All phone credentials revoked." : "Disconnect the active phone first."; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         { TrustStatus.Text = "Could not save revocation. Existing trust was retained."; }
@@ -285,8 +268,7 @@ public partial class MainWindow : Window
     {
         if (_closing || _receiver is not { } receiver || _address is not { } address ||
             receiver.View.Connected || !_identityDiscoveryCleanup.IsCompleted) return;
-        if (MessageBox.Show(this, "Renew this Receiver's pairing identity? Every trusted phone will need to scan a new QR.",
-            "Renew pairing identity", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+        if (!Confirm("Renew pairing identity?", "Renew this PC’s pairing identity? Every saved phone will need to scan a new code.", "Renew identity")) return;
         try
         {
             if (!receiver.RenewIdentity())
@@ -316,25 +298,27 @@ public partial class MainWindow : Window
     {
         if (_pairText != null && _receiver is { IdentityHealth: not ReceiverIdentityHealth.Expired } receiver &&
             receiver.View.PairingExpiresUs == _qrUntil && MonoClock.Us < _qrUntil)
-            Clipboard.SetText(_pairText);
+        {
+            try { Clipboard.SetText(_pairText); SetText(PairCopyStatus, "Pairing text copied."); }
+            catch (ExternalException) { SetText(PairCopyStatus, "Couldn’t copy the pairing text. Try again or scan the QR code."); }
+        }
     }
     private void OnDisconnect(object sender, RoutedEventArgs e)
     {
-        if (_receiver?.View.Connected == true && MessageBox.Show(this,
-            "Disconnect the phone and release controls? Saved pairing will remain available.",
-            "Disconnect phone", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes)
-            _receiver.DisconnectPhone();
+        if (_receiver is { } receiver && receiver.View.Connected && Confirm("Disconnect phone?",
+            "Disconnect the phone and release controls? Saved pairing will remain available.", "Disconnect"))
+            receiver.DisconnectPhone();
     }
 
     private void TickReceiver()
     {
-        RunReceiverOperations();
-        if (WindowState != WindowState.Minimized) Refresh();
+        var view = RunReceiverOperations();
+        if (WindowState != WindowState.Minimized) Refresh(view);
     }
 
-    private void RunReceiverOperations()
+    private ReceiverView? RunReceiverOperations()
     {
-        if (_receiver == null || _closing || _stopping) return;
+        if (_receiver == null || _closing || _stopping) return null;
         if (!_reportedAdmissionIncident && _admissionTrace?.HasIncident == true)
         {
             _reportedAdmissionIncident = true;
@@ -349,14 +333,22 @@ public partial class MainWindow : Window
         var availability = _output.Availability;
         _wifiLatency?.SetConnected(view.Connected);
         if (view.Connected && !availability.Ready && _recovery.Exhausted && !_recovery.InFlight)
+        {
             _receiver.DisconnectPhone("PC controller recovery exhausted · Restart controller on PC");
-        if (_recovery.TryBegin(MonoClock.Us, view.Armed || view.Recovering, availability)) _ = RecoverAutomatically();
+            return null;
+        }
+        if (_recovery.TryBegin(MonoClock.Us, view.Armed || view.Recovering, availability))
+        {
+            _ = RecoverAutomatically();
+            return null;
+        }
+        return view;
     }
 
-    private void Refresh()
+    private void Refresh(ReceiverView? sampledView = null)
     {
         if (_receiver == null || _closing || WindowState == WindowState.Minimized) return;
-        var view = _receiver.View;
+        var view = sampledView ?? _receiver.View;
         var availability = _output.Availability;
         var identityHealth = _receiver.IdentityHealth;
         var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
@@ -473,6 +465,11 @@ public partial class MainWindow : Window
         if (_host != null || _receiver != null || _wifiLatency != null || _discovery != null)
         {
             Status.Text = "Shutdown is incomplete. Close this window again to retry. " + string.Join(" ", errors);
+            _closing = false;
+            return;
+        }
+        if (_recordingRestart && !await RestartAfterCleanup(errors.Count != 0))
+        {
             _closing = false;
             return;
         }

@@ -1,10 +1,13 @@
 using System.IO;
+using System.Net;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using DriveBench.Core;
 using DriveBench.Receiver;
 using DriveBench.Transport;
 using QRCoder;
@@ -21,11 +24,39 @@ internal static class Program
         {
             Source = new Uri("/DriveBench.Receiver;component/Themes/Controls.xaml", UriKind.Relative)
         });
-        var window = new MainWindow();
+        var window = new MainWindow(new(null, null, null), loadConnection: false);
         window.Show();
         Paint();
         Theme(ReceiverTheme.Dark);
+        Find<TextBlock>("TransportLabel").Text = "LOCAL NETWORK";
+        Find<TextBlock>("SetupHint").Text = "Scan a pairing code in DriveBench on Android.";
+        Find<ComboBox>("Adapters").Visibility = Visibility.Collapsed;
         Capture("01-first-launch");
+        Find<RadioButton>("UsbChoice").IsChecked = true;
+        Find<TextBlock>("TransportLabel").Text = "DIRECT USB";
+        Find<TextBlock>("Status").Text = "Connect over USB";
+        Find<TextBlock>("StatusHint").Text = "Connect the phone directly with a data cable and enable USB tethering.";
+        Find<TextBlock>("SetupHint").Text = "No USB tethering adapter detected. Check the cable and phone settings.";
+        Find<Button>("ExplicitPairButton").IsEnabled = false;
+        Capture("18-usb-setup");
+        Find<TextBlock>("SetupHint").Text = "USB adapter detected. Waiting for a usable tethering address.";
+        Capture("19-usb-awaiting-address");
+        Find<RadioButton>("LocalChoice").IsChecked = true;
+        Find<TextBlock>("TransportLabel").Text = "LOCAL NETWORK";
+        Find<TextBlock>("Status").Text = "Connect your phone";
+        Find<TextBlock>("StatusHint").Text = "Connect this PC and your phone to the same local network or hotspot.";
+        Find<TextBlock>("SetupHint").Text = "Choose the adapter connected to the phone’s network.";
+        var adapters = Find<ComboBox>("Adapters");
+        var adapter = new ReceiverAdapter("usb-one", IPAddress.Parse("192.168.41.1"), "Local network adapter with a long descriptive name", null);
+        adapters.ItemsSource = new[] { adapter, adapter with { Id = "two", Name = "Ethernet 2", Address = IPAddress.Parse("192.168.42.1") } };
+        adapters.Visibility = Visibility.Visible;
+        Capture("20-network-adapter-selection");
+        adapters.Visibility = Visibility.Collapsed;
+        if (ReceiverAdapter.SelectRemembered([adapter], new(true, "USB-ONE", null, false)) != adapter ||
+            ReceiverAdapter.SelectRemembered([adapter, adapter with { Address = IPAddress.Parse("192.168.42.1") }], new(true, "USB-ONE", null, false)) != null ||
+            ReceiverAdapter.SelectRemembered([adapter], new(true, "different-adapter", null, false)) != null ||
+            ReceiverAdapter.SelectRemembered([adapter], new(false, "USB-ONE", null, false)) != null)
+            throw new InvalidOperationException("Remembered adapter must match identity and must have an unambiguous address and network.");
 
         Page("SettingsPanel");
         Capture("02-settings");
@@ -36,7 +67,14 @@ internal static class Program
         Page("ConnectionPanel");
         State("05-waiting", false, false, OutputReadback.Matches);
         State("06-preparing", true, false, OutputReadback.Verifying);
+        State("21-connecting", true, false, OutputReadback.Verifying, authenticating: true);
         State("07-controls-active", true, true, OutputReadback.Matches);
+        Find<Expander>("ControlsPreview").IsExpanded = true;
+        Invoke("PresentControls", new ObservedController(0x10, 35, 127, -6000, 0, 0, 0, 0));
+        Capture("22-controls-preview");
+        Invoke("PresentControls", new object?[] { null });
+        Capture("23-preview-unavailable");
+        Find<Expander>("ControlsPreview").IsExpanded = false;
         State("08-input-interruption", true, false, OutputReadback.Matches, recovering: true);
         State("09-verification-unavailable", true, true, OutputReadback.VerificationUnavailable);
         State("10-mismatch", false, false, OutputReadback.PersistentMismatch);
@@ -49,6 +87,13 @@ internal static class Program
         window.Width = 424;
         window.Height = 380;
         State("15-compact", true, true, OutputReadback.Matches);
+        var peer = new ButtonAutomationPeer(Find<Button>("DisconnectButton"));
+        if (peer.GetName() != "Disconnect phone") throw new InvalidOperationException("Missing Disconnect phone accessibility name.");
+        ReceiverAppearance.Apply(app.Resources, ReceiverTheme.System, highContrast: true);
+        Capture("24-system-contrast-brushes");
+        ReceiverAppearance.Apply(app.Resources, ReceiverTheme.Dark, scale: 150);
+        Capture("25-text-150-compact");
+        Theme(ReceiverTheme.Dark);
 
         window.Width = 704;
         window.Height = 456;
@@ -61,6 +106,7 @@ internal static class Program
         bitmap.StreamSource = image;
         bitmap.EndInit();
         Find<Image>("PairQr").Source = bitmap;
+        Find<TextBlock>("PairMethod").Text = "WI-FI / LOCAL NETWORK";
         Find<TextBlock>("QrCaption").Text = "Expires in 54 seconds";
         Page("PairPanel");
         Capture("16-pairing");
@@ -70,21 +116,44 @@ internal static class Program
         Find<TextBlock>("PairTitle").Text = "Pairing code expired";
         Find<TextBlock>("QrCaption").Text = "Generate a new code to continue.";
         Capture("17-expired");
+        var recordingWindow = new MainWindow(new(Path.GetTempPath(), null, null), loadConnection: false);
+        recordingWindow.Show();
+        window.Close();
+        window = recordingWindow;
+        Page("HelpPanel");
+        Capture("26-recording-on");
+        var owner = window;
+        CaptureConfirmation(owner);
+        window = owner;
         window.Close();
         Paint();
+
+        void CaptureConfirmation(Window owner)
+        {
+            var dialog = new ReceiverConfirmation(owner, "Start timing recording?", "Receiver must restart to enable compact Windows timing. The phone will disconnect. Reconnect it from DriveBench on Android when Receiver is ready.", "Start and restart");
+            dialog.Loaded += (_, _) => Dispatcher.CurrentDispatcher.InvokeAsync(() =>
+            {
+                if (!((Button)dialog.FindName("Cancel")).IsKeyboardFocused)
+                    throw new InvalidOperationException("Confirmation did not focus its safe action.");
+                SaveVisual((FrameworkElement)dialog.Content, "27-recording-confirmation", 350, 90);
+                dialog.Close();
+            });
+            dialog.ShowDialog();
+        }
 
         void Theme(ReceiverTheme theme) => ReceiverAppearance.Apply(app.Resources, theme);
         T Find<T>(string name) where T : class =>
             window.FindName(name) as T ?? throw new InvalidOperationException($"Missing visual {name}");
-        void Invoke(string method, params object[] values) =>
+        void Invoke(string method, params object?[] values) =>
             (typeof(MainWindow).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new MissingMethodException(method)).Invoke(window, values);
         void Page(string panel) => Invoke("ShowPage", Find<FrameworkElement>(panel));
 
         void State(string name, bool connected, bool armed, OutputReadback readback,
-            bool recovering = false, bool available = true, bool hostRecovery = false, bool usbLost = false)
+            bool recovering = false, bool available = true, bool hostRecovery = false, bool usbLost = false, bool authenticating = false)
         {
-            var view = new ReceiverView("", connected, armed, true, 1, 0, 0, 0, recovering);
+            var view = new ReceiverView("", connected, armed, true, 1, 0, 0, 0, recovering)
+                { Authenticating = authenticating, PhoneName = connected ? "Controller phone" : null };
             var snapshot = ReceiverPresentation.From(view, new(available, available && !armed, ""), readback,
                 false, hostRecovery, usbLost, ReceiverIdentityHealth.Valid);
             Invoke("ApplyPresentation", snapshot, view, readback);
@@ -95,9 +164,13 @@ internal static class Program
         void Capture(string name)
         {
             Paint();
-            var root = (FrameworkElement)window.Content;
+            SaveVisual((FrameworkElement)window.Content, name, 350, 270);
+        }
+
+        void SaveVisual(FrameworkElement root, string name, double width, double height)
+        {
             root.UpdateLayout();
-            if (root.ActualWidth < 350 || root.ActualHeight < 270) throw new InvalidOperationException("Window did not render");
+            if (root.ActualWidth < width || root.ActualHeight < height) throw new InvalidOperationException("Window did not render");
             var screenshot = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth), (int)Math.Ceiling(root.ActualHeight),
                 96, 96, PixelFormats.Pbgra32);
             screenshot.Render(root);

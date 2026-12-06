@@ -125,19 +125,23 @@ public sealed class LatencyTrace
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            using var writer = new StreamWriter(_path, append: false, new UTF8Encoding(false), 8192);
-            writer.WriteLine($"drivebench-latency-minimal-v1,{_source}");
-            var build = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-            writer.WriteLine($"build,{build},minimal");
-            writer.WriteLine($"ipc_mode,{IpcExecution.Mode}");
-            writer.WriteLine($"execution_profile,{WindowsExecutionProfile.Metadata(_source, recording: true)}");
-            foreach (var worker in _workers) writer.WriteLine($"worker,{worker.Key},{worker.Value}");
-            if (_hostRuntime != null) writer.WriteLine($"host_runtime,{_hostRuntime}");
-            if (_hostMovementWait != null) writer.WriteLine($"host_movement_wait,{_hostMovementWait}");
-            if (_hostWorkerStarted != 0) writer.WriteLine($"host_worker_start,{_hostWorkerStarted}");
-            writer.WriteLine($"process,{Environment.ProcessId},{Stopwatch.Frequency},{_startedUs},{NowUs}");
-            if (transport != null) writer.WriteLine($"transport,{transport.Replace('\r', ' ').Replace('\n', ' ')}");
-            _compact.Write(writer);
+            string partial = _path + ".partial";
+            using (var writer = new StreamWriter(partial, append: false, new UTF8Encoding(false), 8192))
+            {
+                writer.WriteLine($"drivebench-latency-minimal-v1,{_source}");
+                var build = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+                writer.WriteLine($"build,{build},minimal");
+                writer.WriteLine($"ipc_mode,{IpcExecution.Mode}");
+                writer.WriteLine($"execution_profile,{WindowsExecutionProfile.Metadata(_source, recording: true)}");
+                foreach (var worker in _workers) writer.WriteLine($"worker,{worker.Key},{worker.Value}");
+                if (_hostRuntime != null) writer.WriteLine($"host_runtime,{_hostRuntime}");
+                if (_hostMovementWait != null) writer.WriteLine($"host_movement_wait,{_hostMovementWait}");
+                if (_hostWorkerStarted != 0) writer.WriteLine($"host_worker_start,{_hostWorkerStarted}");
+                writer.WriteLine($"process,{Environment.ProcessId},{Stopwatch.Frequency},{_startedUs},{NowUs}");
+                if (transport != null) writer.WriteLine($"transport,{transport.Replace('\r', ' ').Replace('\n', ' ')}");
+                _compact.Write(writer);
+            }
+            File.Move(partial, _path);
 #if DRIVEBENCH_SOAK_WINDOWS
             _soak?.Export(_path);
 #endif

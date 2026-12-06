@@ -9,6 +9,15 @@ permissions:
 jobs:
   windows:
     uses: ./.github/workflows/build-windows.yml
+  pairing:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14c95bf1
+        with:
+          global-json-file: global.json
+      - run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --pairing
   visuals:
     runs-on: windows-2022
     timeout-minutes: 15
@@ -41,9 +50,81 @@ jobs:
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item artifacts/receiver-wpf/*.png $dir/
           Set-Content "$dir/SOURCE_COMMIT.txt" $env:GITHUB_SHA
+          Compress-Archive -LiteralPath @((Get-ChildItem $dir -File).FullName) -DestinationPath "$dir/DriveBench-Receiver-WPF-Screenshots.zip"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -- $dir
           git commit -m 'Store controlled Windows WPF screenshots'
           git push origin "HEAD:refs/heads/evidence/receiver-ui-$env:GITHUB_RUN_ID"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  packaged-ui:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          path: artifacts/windows-package
+      - name: Verify native UI and recording restart in extracted packages
+        shell: powershell
+        run: |
+          try {
+            $zip = (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName
+            ./scripts/check-receiver-redesign-ui.ps1 -Candidate $zip -Evidence (Join-Path $PWD 'verification/packaged-ui')
+          } catch {
+            $message = ($_ | Out-String).Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Packaged Receiver UI::$message"
+            throw
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: packaged-ui
+          path: verification/packaged-ui
+          if-no-files-found: warn
+      - name: Preserve accessible packaged evidence
+        if: always()
+        shell: pwsh
+        run: |
+          if (!(Test-Path verification/packaged-ui) -or !(Get-ChildItem verification/packaged-ui -File)) { exit 0 }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- verification/packaged-ui
+          git commit -m 'Store packaged Windows UI comparison and restart evidence'
+          git push origin "HEAD:refs/heads/evidence/receiver-ui-packaged-$env:GITHUB_RUN_ID"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  comparison:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          path: artifacts/windows-package
+      - name: Compare matched authenticated 60 Hz Windows workloads
+        shell: pwsh
+        run: |
+          try {
+            $zip = (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName
+            ./scripts/compare-receiver-redesign.ps1 -Candidate $zip -Evidence (Join-Path $PWD 'artifacts/receiver-comparison')
+          } catch {
+            $message = ($_ | Out-String).Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Receiver workload::$message"
+            throw
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: receiver-comparison
+          path: artifacts/receiver-comparison
+          if-no-files-found: warn

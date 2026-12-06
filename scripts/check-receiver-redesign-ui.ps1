@@ -1,0 +1,144 @@
+param(
+    [Parameter(Mandatory)][string] $Candidate,
+    [Parameter(Mandatory)][string] $Evidence
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.IO.Compression.FileSystem
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class ReceiverCapture {
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rectangle);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr context, uint flags);
+}
+'@
+
+$referenceZip = Join-Path $env:RUNNER_TEMP 'receiver-0.3.42-reference.zip'
+$referenceUrl = 'https://github.com/zariouh/drivebench/releases/download/windows-precise-wait-v0.3.42/DriveBench-Windows-Receiver-0.3.42-Host-0.3.33-x64.zip'
+Invoke-WebRequest -UseBasicParsing $referenceUrl -OutFile $referenceZip
+if ((Get-FileHash -LiteralPath $referenceZip).Hash -ne '34da8307d37bbe180609cd74d74f600fc26f53a4845907c3f156238171f2e1de') {
+    throw 'The published 0.3.42 baseline failed checksum verification.'
+}
+$root = Join-Path $env:RUNNER_TEMP ('Receiver UI ' + [char]0x6E2C + ' ' + [guid]::NewGuid().ToString('N'))
+$reference = Join-Path $root 'Reference release'
+$redesign = Join-Path $root 'Redesign candidate'
+$null = New-Item -ItemType Directory -Force -Path $root, $Evidence
+[IO.Compression.ZipFile]::ExtractToDirectory($referenceZip, $reference)
+[IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $Candidate).Path, $redesign)
+if ((Get-Content -Raw "$reference/docs/SOURCE_COMMIT.txt").Trim() -ne '55bfd90d933fc7165a508f0858db575b69496b87') {
+    throw 'The baseline package source changed.'
+}
+
+function Wait-Condition([scriptblock] $Condition, [string] $Description) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $value = & $Condition
+        if ($value) { return $value }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.Elapsed.TotalSeconds -lt 25)
+    throw "Timed out waiting for $Description."
+}
+
+function Find-Receiver([string] $Folder, [int] $Previous = 0) {
+    Wait-Condition {
+        Get-Process -Name DriveBench.Receiver -ErrorAction SilentlyContinue | Where-Object {
+            $_.Id -ne $Previous -and $_.MainWindowHandle -ne 0 -and $_.Path -eq (Join-Path $Folder 'app\DriveBench.Receiver.exe')
+        } | Select-Object -First 1
+    } 'Receiver window from the extracted package'
+}
+
+function Find-Element([Diagnostics.Process] $Receiver, [string] $Id, [string] $Name) {
+    Wait-Condition {
+        $top = [System.Windows.Automation.AutomationElement]::FromHandle($Receiver.MainWindowHandle)
+        $property = if ($Id) { [System.Windows.Automation.AutomationElement]::AutomationIdProperty } else { [System.Windows.Automation.AutomationElement]::NameProperty }
+        $match = New-Object System.Windows.Automation.PropertyCondition($property, $(if ($Id) { $Id } else { $Name }))
+        $control = $top.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $match)
+        if ($control -and $control.Current.IsEnabled -and !$control.Current.IsOffscreen) { $control }
+    } "visible, enabled control $Id$Name"
+}
+
+function Invoke-Control($Control) {
+    $pattern = $Control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    $pattern.Invoke()
+}
+
+function Save-Window([Diagnostics.Process] $Receiver, [string] $File) {
+    $hwnd = $Receiver.MainWindowHandle
+    $rect = New-Object 'ReceiverCapture+Rect'
+    if (![ReceiverCapture]::GetWindowRect($hwnd, [ref]$rect)) { throw 'Cannot determine window dimensions.' }
+    $bitmap = New-Object Drawing.Bitmap(($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top))
+    try {
+        $graphics = [Drawing.Graphics]::FromImage($bitmap)
+        try {
+            $context = $graphics.GetHdc()
+            try { $captured = [ReceiverCapture]::PrintWindow($hwnd, $context, 2) }
+            finally { $graphics.ReleaseHdc($context) }
+        } finally { $graphics.Dispose() }
+        if (!$captured) { throw 'Windows could not capture the real Receiver window.' }
+        $distinct = @{}
+        for ($x = 0; $x -lt $bitmap.Width; $x += 10) {
+            for ($y = 0; $y -lt $bitmap.Height; $y += 10) { $distinct[$bitmap.GetPixel($x, $y).ToArgb()] = 1 }
+        }
+        if ($distinct.Count -lt 8) { throw 'Windows returned a blank Receiver image.' }
+        $bitmap.Save((Join-Path $Evidence $File), [Drawing.Imaging.ImageFormat]::Png)
+    } finally { $bitmap.Dispose() }
+}
+
+function Confirm-Restart([Diagnostics.Process] $Receiver, [string] $Action) {
+    $old = $Receiver.MainWindowHandle
+    Invoke-Control (Find-Element $Receiver 'RecordingButton' '')
+    $dialog = Wait-Condition {
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $Receiver.Id)
+        $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $condition) | Where-Object {
+            $_.Current.NativeWindowHandle -ne $old.ToInt64() -and $_.Current.Name -like '*recording?'
+        } | Select-Object -First 1
+    } 'recording confirmation'
+    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $Action)
+    $button = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    if (!$button) { throw "Confirmation action $Action not found." }
+    Invoke-Control $button
+    if (!$Receiver.WaitForExit(20000) -or $Receiver.ExitCode -ne 0) { throw 'Receiver did not retire normally for recording restart.' }
+}
+
+$processes = New-Object 'System.Collections.Generic.List[Diagnostics.Process]'
+try {
+    $null = Start-Process -FilePath "$reference/DriveBench.exe" -PassThru
+    $previous = Find-Receiver $reference
+    $processes.Add($previous)
+    Save-Window $previous '00-published-0.3.42.png'
+    if (!$previous.CloseMainWindow() -or !$previous.WaitForExit(12000)) { throw 'Baseline did not close normally.' }
+    $null = Start-Process -FilePath "$redesign/DriveBench.exe" -PassThru
+    $candidateReceiver = Find-Receiver $redesign
+    $processes.Add($candidateReceiver)
+    Save-Window $candidateReceiver '01-packaged-redesign.png'
+    Invoke-Control (Find-Element $candidateReceiver 'HelpButton' '')
+    Confirm-Restart $candidateReceiver 'Start and restart'
+    $recording = Find-Receiver $redesign $candidateReceiver.Id
+    $processes.Add($recording)
+    $recordingRoot = Join-Path $env:LOCALAPPDATA 'DriveBench/recordings'
+    $startup = Get-ChildItem -LiteralPath $recordingRoot -Filter receiver-startup.txt -Recurse | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (!$startup -or (Get-Content -Raw -LiteralPath $startup.FullName) -notmatch 'tiering-config=false.*feedback=dedicated,ipc=both,diagnostics=minimal,recording=on') {
+        throw 'The restarted process did not start the intended recording profile.'
+    }
+    Invoke-Control (Find-Element $recording 'HelpButton' '')
+    Save-Window $recording '02-packaged-recording.png'
+    Confirm-Restart $recording 'Stop and restart'
+    $normal = Find-Receiver $redesign $recording.Id
+    $processes.Add($normal)
+    $startButton = Find-Element $normal 'RecordingButton' ''
+    if ($startButton.Current.Name -ne 'Start recording') { throw 'Recording stayed enabled after stopping.' }
+    if (!$normal.CloseMainWindow() -or !$normal.WaitForExit(12000)) { throw 'Candidate did not close normally.' }
+    'PASS: baseline and candidate launched from actual ZIPs, captured native windows, completed both recording restarts, and exited normally.' |
+        Set-Content -LiteralPath (Join-Path $Evidence 'packaged-ui.txt')
+} finally {
+    foreach ($process in $processes) {
+        if (!$process.HasExited) {
+            $null = $process.CloseMainWindow()
+            if (!$process.WaitForExit(3000)) { $process.Kill() }
+        }
+        $process.Dispose()
+    }
+}

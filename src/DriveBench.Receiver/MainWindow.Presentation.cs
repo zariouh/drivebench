@@ -1,8 +1,12 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using DriveBench.Core;
 using DriveBench.Transport;
@@ -12,16 +16,38 @@ namespace DriveBench.Receiver;
 public partial class MainWindow
 {
     private StatusTone? _tone;
+    private OutputReadback? _lastReadback;
+
+    private bool Confirm(string title, string description, string action) =>
+        new ReceiverConfirmation(this, title, description, action).ShowDialog() == true;
 
     private void FitWorkArea()
     {
-        if (PresentationSource.FromVisual(this)?.CompositionTarget is { } target)
+        var area = SystemParameters.WorkArea;
+        if (PresentationSource.FromVisual(this) is HwndSource { CompositionTarget: { } target } hwnd)
         {
-            var area = SystemParameters.WorkArea;
-            Width = Math.Min(Width, area.Width - 12);
-            Height = Math.Min(Height, area.Height - 12);
+            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            if (GetMonitorInfo(MonitorFromWindow(hwnd.Handle, 2), ref info))
+            {
+                var work = info.Work;
+                var maximum = target.TransformFromDevice.Transform(new Point(work.Right - work.Left, work.Bottom - work.Top));
+                area = new Rect(0, 0, maximum.X, maximum.Y);
+            }
         }
+        MinWidth = Math.Min(424, area.Width);
+        MinHeight = Math.Min(380, area.Height);
+        Width = Math.Min(Width, area.Width);
+        Height = Math.Min(Height, area.Height);
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorEdges { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo { public int Size; public MonitorEdges Monitor, Work; public uint Flags; }
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+    private void OnWindowDpiChanged(object sender, DpiChangedEventArgs args) => Dispatcher.InvokeAsync(FitWorkArea);
 
     private void OnThemeChanged(object sender, SelectionChangedEventArgs args)
     {
@@ -53,14 +79,20 @@ public partial class MainWindow
     {
         if (Body == null) return;
         bool compact = ActualWidth < 530;
-        Body.Margin = compact ? new Thickness(14, 13, 14, 10) : new Thickness(23, 18, 23, 14);
+        Body.Margin = compact ? new Thickness(14, 10, 14, 7) : new Thickness(23, 16, 23, 10);
+        StatusSurface.Padding = compact ? new Thickness(13, 9, 13, 8) : new Thickness(17, 11, 17, 11);
+        SetVisible(TransportLabel, !compact || SetupPanel.IsVisible);
         SetVisible(SetupIllustration, !compact && _receiver == null);
         QrFrame.Width = QrFrame.Height = compact ? 138 : 180;
     }
 
     private static void SetText(TextBlock element, string text)
     {
-        if (element.Text != text) element.Text = text;
+        if (element.Text == text) return;
+        element.Text = text;
+        if (element.IsVisible && AutomationProperties.GetLiveSetting(element) != AutomationLiveSetting.Off &&
+            AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+            UIElementAutomationPeer.CreatePeerForElement(element)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
     private static void SetVisible(UIElement element, bool visible)
@@ -77,14 +109,21 @@ public partial class MainWindow
         SetVisible(BackButton, !home && page != PairPanel);
         SetVisible(SettingsButton, home);
         SetVisible(HelpButton, home);
+        SetVisible(Footer, page != PairPanel);
         SetVisible(DisconnectButton, home && _receiver?.View.Connected == true);
         BodyScroll.ScrollToTop();
         Refresh();
     }
 
-    private void OnSettings(object sender, RoutedEventArgs args) { _editingConnection = false; ShowPage(SettingsPanel); }
-    private void OnHelp(object sender, RoutedEventArgs args) => ShowPage(HelpPanel);
-    private void OnBack(object sender, RoutedEventArgs args) => ShowPage(TrustedPanel.IsVisible ? SettingsPanel : ConnectionPanel);
+    private void OnSettings(object sender, RoutedEventArgs args) { _editingConnection = false; ShowPage(SettingsPanel); ThemePicker.Focus(); }
+    private void OnHelp(object sender, RoutedEventArgs args) { ShowPage(HelpPanel); RecordingButton.Focus(); }
+    private void OnBack(object sender, RoutedEventArgs args)
+    {
+        bool trust = TrustedPanel.IsVisible;
+        ShowPage(trust ? SettingsPanel : ConnectionPanel);
+        if (trust) ThemePicker.Focus();
+        else SettingsButton.Focus();
+    }
     private async void OnConnectionSettings(object sender, RoutedEventArgs args)
     {
         _editingConnection = true;
@@ -133,11 +172,21 @@ public partial class MainWindow
         if (_editingConnection || _stopping) return;
         SetVisible(SetupPanel, false);
         SetVisible(SetupIllustration, false);
+        SetVisible(TransportLabel, ActualWidth >= 530);
         SetVisible(SessionPanel, true);
+        SetVisible(NewQrButton, !view.Connected);
         SetVisible(DisconnectButton, ConnectionPanel.IsVisible && view.Connected);
         SetText(Status, state.Headline);
-        SetText(StatusHint, state.Detail);
+        string controls = view.Connected && view.Armed && readback is OutputReadback.VerificationUnavailable or OutputReadback.PersistentMismatch
+            ? " Controls remain active." : "";
+        SetText(StatusHint, state.Detail + controls);
         SetText(Output, state.Controller);
+        SetText(HelpControllerStatus, state.Controller);
+        if (_lastReadback != readback)
+        {
+            _lastReadback = readback;
+            RecordControllerEvent(state.Controller);
+        }
         SetText(Details, view.Authenticating ? "Completing authenticated connection" : view.Connected
             ? $"{view.PhoneName ?? "Controller phone"} · Connected · {(_boundAdapter?.Usb != null ? "Direct USB" : "Wi-Fi / local network")}"
             : "Phone disconnected");

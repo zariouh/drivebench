@@ -6,14 +6,14 @@
     </Style>
     <Style x:Key="SecondaryText" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
         <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
-        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="FontSize" Value="{DynamicResource CaptionSize}"/>
     </Style>
     <Style x:Key="Headline" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
-        <Setter Property="FontSize" Value="28"/>
+        <Setter Property="FontSize" Value="{DynamicResource HeadlineSize}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
     <Style x:Key="SectionTitle" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
-        <Setter Property="FontSize" Value="23"/>
+        <Setter Property="FontSize" Value="{DynamicResource SectionSize}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="Margin" Value="0,0,0,8"/>
     </Style>
@@ -90,7 +90,7 @@
     </Style>
     <Style TargetType="ComboBox">
         <Setter Property="MinHeight" Value="36"/>
-        <Setter Property="Margin" Value="0,4,0,8"/>
+        <Setter Property="Margin" Value="0,0,0,5"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
         <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
@@ -108,7 +108,10 @@
                 </ToggleButton>
                 <DockPanel Margin="10,3,11,3" IsHitTestVisible="False">
                     <Path DockPanel.Dock="Right" Stroke="{DynamicResource TextBrush}" StrokeThickness="1.5" Data="M0,0 L4,4 L8,0" VerticalAlignment="Center" Margin="10,0,0,0"/>
-                    <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" VerticalAlignment="Center"/>
+                    <Grid>
+                        <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="Placeholder" Text="{TemplateBinding Tag}" Style="{StaticResource SecondaryText}" VerticalAlignment="Center" Visibility="Collapsed"/>
+                    </Grid>
                 </DockPanel>
                 <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" Focusable="False">
                     <Border MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" Background="{DynamicResource SurfaceBrush}"
@@ -118,6 +121,7 @@
                 </Popup>
             </Grid>
             <ControlTemplate.Triggers>
+                <Trigger Property="SelectedIndex" Value="-1"><Setter TargetName="Placeholder" Property="Visibility" Value="Visible"/></Trigger>
                 <Trigger Property="IsEnabled" Value="False"><Setter TargetName="DropDown" Property="Opacity" Value="0.46"/></Trigger>
             </ControlTemplate.Triggers>
         </ControlTemplate></Setter.Value></Setter>

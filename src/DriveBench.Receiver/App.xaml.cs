@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Security.Principal;
 using System.Windows;
 using DriveBench.Core;
 
@@ -7,22 +8,34 @@ namespace DriveBench.Receiver;
 
 public partial class App : Application
 {
+    private Mutex? _instance;
+    private bool _ownsInstance;
+
     protected override void OnStartup(StartupEventArgs e)
     {
-        string? directory = Environment.GetEnvironmentVariable(LatencyTrace.DirectoryVariable);
-        bool recording = !string.IsNullOrWhiteSpace(directory);
-        string profile = WindowsExecutionProfile.Metadata("receiver", recording);
-        Trace.WriteLine(profile);
-        if (recording)
-        {
-            try
-            {
-                Directory.CreateDirectory(directory!);
-                File.WriteAllText(Path.Combine(directory!, "receiver-startup.txt"), profile + Environment.NewLine);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
-            { Trace.WriteLine($"DriveBench startup profile export failed ({error.GetType().Name})"); }
-        }
         base.OnStartup(e);
+        var request = ReceiverRecording.ReadStartup();
+        using var user = WindowsIdentity.GetCurrent();
+        _instance = new Mutex(false, $@"Local\DriveBench.Receiver.{user.User?.Value}");
+        try { _ownsInstance = _instance.WaitOne(request.IsRestart ? TimeSpan.FromSeconds(10) : TimeSpan.Zero); }
+        catch (AbandonedMutexException) { _ownsInstance = true; }
+        if (!_ownsInstance)
+        {
+            MessageBox.Show("A DriveBench Receiver is already open. Close that window before opening another copy.",
+                "DriveBench", MessageBoxButton.OK, MessageBoxImage.Information);
+            Shutdown(1);
+            return;
+        }
+        var recording = ReceiverRecording.Open(request);
+        Trace.WriteLine(WindowsExecutionProfile.Metadata("receiver", recording.ActiveDirectory != null));
+        MainWindow = new MainWindow(recording);
+        MainWindow.Show();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        if (_ownsInstance) _instance!.ReleaseMutex();
+        _instance?.Dispose();
+        base.OnExit(e);
     }
 }
