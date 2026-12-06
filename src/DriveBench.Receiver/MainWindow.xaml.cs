@@ -248,7 +248,7 @@ public partial class MainWindow : Window
         ForgetTrustedButton.IsEnabled = !_closing && _receiver != null && !_receiver.View.Connected;
         TrustedRows.Children.Clear();
         var phones = _receiver?.TrustedPhones ?? [];
-        if (phones.Length == 0) TrustedRows.Children.Add(new System.Windows.Controls.TextBlock { Text = "No trusted phones yet. Use New pairing QR to add one.", Margin = new Thickness(0, 8, 0, 8) });
+        if (phones.Length == 0) TrustedRows.Children.Add(new System.Windows.Controls.TextBlock { Text = "No saved phones yet. Choose Pair a phone on the main screen.", Margin = new Thickness(0, 8, 0, 8) });
         foreach (var phone in phones)
         {
             var row = new System.Windows.Controls.StackPanel { Margin = new Thickness(0, 0, 0, 16) };
@@ -256,7 +256,7 @@ public partial class MainWindow : Window
             var revoke = new System.Windows.Controls.Button { Content = "Forget phone", HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = _receiver != null && !_receiver.View.Connected };
             revoke.Click += (_, _) =>
             {
-                if (!Confirm("Forget this phone?", $"{phone.Name} will need a new pairing code before it can reconnect.", "Forget phone")) return;
+                if (!Confirm("Forget this phone?", $"{phone.Name} will need a new pairing code before it can reconnect.", "Forget phone", destructive: true)) return;
                 try { TrustStatus.Text = _receiver?.RevokeTrustedPhone(phone.Id) == true ? "Trust revoked. This phone needs a new QR invitation." : "Disconnect the active phone before revoking trust."; }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
                 { TrustStatus.Text = "Could not save revocation. Existing trust was retained."; }
@@ -267,7 +267,7 @@ public partial class MainWindow : Window
     }
     private void OnForgetTrusted(object sender, RoutedEventArgs e)
     {
-        if (!Confirm("Forget all saved phones?", "Each saved phone will need to pair with a new code before it can reconnect.", "Forget all phones")) return;
+        if (!Confirm("Forget all saved phones?", "Each saved phone will need to pair with a new code before it can reconnect.", "Forget all phones", destructive: true)) return;
         try { TrustStatus.Text = _receiver?.ForgetTrustedPhones() == true ? "All phone credentials revoked." : "Disconnect the active phone first."; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         { TrustStatus.Text = "Could not save revocation. Existing trust was retained."; }
@@ -440,7 +440,7 @@ public partial class MainWindow : Window
         _closing = true; _recovery.Stop(); _timer.Stop(); _lifetime.Cancel();
         StartButton.IsEnabled = RestartButton.IsEnabled = NewQrButton.IsEnabled = false;
         SetText(Status, "Closing Receiver");
-        Status.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextBrush");
+        ApplyStatusTone(StatusTone.Neutral);
         SetText(StatusHint, "Releasing controls and closing the connection.");
         SetText(Output, "Releasing controller");
         SetText(HelpControllerStatus, "Releasing controller");

@@ -70,6 +70,11 @@ internal static class Program
         Capture("03-saved-phones");
         Page("HelpPanel");
         Capture("04-help");
+        Theme(ReceiverTheme.Light);
+        Capture("29-light-help");
+        Page("SettingsPanel");
+        Capture("30-light-settings");
+        Theme(ReceiverTheme.Dark);
         Page("ConnectionPanel");
         State("05-waiting", false, false, OutputReadback.Matches);
         State("06-preparing", true, false, OutputReadback.Verifying);
@@ -105,8 +110,11 @@ internal static class Program
         AssertCentred(Find<Button>("DisconnectButton"));
         Theme(ReceiverTheme.Dark);
 
-        window.Width = 704;
-        window.Height = 456;
+        window.Width = 800;
+        window.Height = 520;
+        State("31-expanded", true, true, OutputReadback.Matches);
+        window.Width = 736;
+        window.Height = 480;
         using var data = QRCodeGenerator.GenerateQrCode("DriveBench visual fixture only", QRCodeGenerator.ECCLevel.Q);
         using var qr = new PngByteQRCode(data);
         using var image = new MemoryStream(qr.GetGraphic(6));
@@ -120,6 +128,14 @@ internal static class Program
         Find<TextBlock>("QrCaption").Text = "Expires in 54 seconds";
         Page("PairPanel");
         Capture("16-pairing");
+        Theme(ReceiverTheme.Light);
+        Capture("32-light-pairing");
+        Theme(ReceiverTheme.Dark);
+        window.Width = 424;
+        window.Height = 380;
+        Capture("33-compact-pairing");
+        window.Width = 736;
+        window.Height = 480;
         Find<Border>("QrFrame").Visibility = Visibility.Collapsed;
         Find<Border>("QrCard").Visibility = Visibility.Collapsed;
         Find<Button>("CopyButton").Visibility = Visibility.Collapsed;
@@ -186,8 +202,8 @@ internal static class Program
         {
             root.UpdateLayout();
             if (root.ActualWidth < width || root.ActualHeight < height) throw new InvalidOperationException("Window did not render");
-            var screenshot = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth), (int)Math.Ceiling(root.ActualHeight),
-                96, 96, PixelFormats.Pbgra32);
+            var screenshot = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth * 2), (int)Math.Ceiling(root.ActualHeight * 2),
+                192, 192, PixelFormats.Pbgra32);
             screenshot.Render(root);
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(screenshot));

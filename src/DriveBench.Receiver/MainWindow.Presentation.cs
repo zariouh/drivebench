@@ -19,8 +19,8 @@ public partial class MainWindow
     private OutputReadback? _lastReadback;
     private bool _darkCaption;
 
-    private bool Confirm(string title, string description, string action) =>
-        new ReceiverConfirmation(this, title, description, action).ShowDialog() == true;
+    private bool Confirm(string title, string description, string action, bool destructive = false) =>
+        new ReceiverConfirmation(this, title, description, action, destructive).ShowDialog() == true;
 
     private void FitWorkArea()
     {
@@ -93,15 +93,42 @@ public partial class MainWindow
 
     private void OnWindowSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        if (Body == null) return;
-        bool compact = ActualWidth < 530;
-        Body.Margin = compact ? new Thickness(14, 10, 14, 7) : new Thickness(23, 16, 23, 10);
-        StatusSurface.Padding = compact ? new Thickness(13, 9, 13, 8) : new Thickness(17, 11, 17, 11);
-        SetVisible(TransportLabel, !compact && SessionPanel.IsVisible);
+        if (Body == null || !args.WidthChanged) return;
+        bool compact = ActualWidth < 550;
+        bool stackPairing = ActualWidth < 482;
+        double gutter = compact ? 15 : 26;
+        Body.Margin = new Thickness(gutter, compact ? 15 : 22, gutter, 16);
+        BrandBar.Margin = new Thickness(gutter, 12, gutter, 12);
+        Footer.Padding = new Thickness(gutter - 9, 6, gutter - 8, 0);
+        SessionFacts.Columns = compact ? 1 : 2;
+        SetVisible(BrandRole, ActualWidth >= 482);
         SetVisible(SetupIllustration, !compact && _receiver == null);
         HelpButton.Content = compact ? "Help" : "Help & diagnostics";
         DisconnectButton.Content = compact ? "Disconnect" : "Disconnect phone";
-        QrFrame.Width = QrFrame.Height = compact ? 138 : 180;
+        Grid.SetColumn(QrCard, stackPairing ? 0 : 1);
+        Grid.SetRow(QrCard, stackPairing ? 1 : 0);
+        QrCard.Margin = stackPairing ? new Thickness(0, 12, 0, 0) : default;
+        PairStory.Margin = stackPairing ? default : new Thickness(0, 0, 20, 0);
+    }
+
+    private void ApplyStatusTone(StatusTone tone)
+    {
+        if (_tone == tone) return;
+        _tone = tone;
+        var (brush, icon) = tone switch
+        {
+            StatusTone.Good => ("GoodBrush", "ActiveGlyph"),
+            StatusTone.Warning => ("WarningBrush", "WarningGlyph"),
+            StatusTone.Error => ("ErrorBrush", "FailureGlyph"),
+            _ => ("TextBrush", null)
+        };
+        Status.SetResourceReference(TextBlock.ForegroundProperty, brush);
+        SetVisible(StatusIcon, icon != null);
+        if (icon != null)
+        {
+            StatusIcon.SetResourceReference(System.Windows.Shapes.Path.StrokeProperty, brush);
+            StatusIcon.Data = (Geometry)FindResource(icon);
+        }
     }
 
     private static void SetText(TextBlock element, string text)
@@ -198,11 +225,13 @@ public partial class MainWindow
         if (_editingConnection || _stopping) return;
         SetVisible(SetupPanel, false);
         SetVisible(SetupIllustration, false);
-        SetVisible(TransportLabel, ActualWidth >= 530);
+        SetVisible(TransportLabel, true);
         SetVisible(SessionPanel, true);
         SetVisible(NewQrButton, !view.Connected);
         SetVisible(DisconnectButton, ConnectionPanel.IsVisible && view.Connected);
-        SetText(TransportLabel, _boundAdapter?.Usb != null ? "DIRECT USB" : "LOCAL NETWORK");
+        var link = _boundAdapter?.Usb != null ? "Direct USB" : "Local network";
+        SetText(TransportLabel, !view.Connected && !view.Authenticating && !(_receiver?.UsbLost ?? false)
+            ? $"{Environment.MachineName} · {link}" : link);
         SetText(Status, state.Headline);
         string controls = view.Connected && view.Armed && readback is OutputReadback.VerificationUnavailable or OutputReadback.PersistentMismatch
             ? " Controls remain active." : "";
@@ -215,17 +244,9 @@ public partial class MainWindow
             RecordControllerEvent(state.Controller);
         }
         SetText(Details, view.Authenticating ? "Completing authenticated connection" : view.Connected
-            ? $"{view.PhoneName ?? "Controller phone"} · Connected · {(_boundAdapter?.Usb != null ? "Direct USB" : "Wi-Fi / local network")}"
+            ? $"{view.PhoneName ?? "Controller phone"} · Connected"
             : "Phone disconnected");
-        if (_tone != state.Tone)
-        {
-            _tone = state.Tone;
-            Status.SetResourceReference(TextBlock.ForegroundProperty, state.Tone switch
-            {
-                StatusTone.Good => "GoodBrush", StatusTone.Warning => "WarningBrush",
-                StatusTone.Error => "ErrorBrush", _ => "TextBrush"
-            });
-        }
+        ApplyStatusTone(state.Tone);
         if (ConnectionPanel.IsVisible && ControlsPreview.IsExpanded) PresentControls(_host?.CurrentObservation);
     }
 

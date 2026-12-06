@@ -1,13 +1,13 @@
 <Window x:Class="DriveBench.Receiver.ReceiverConfirmation"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Width="432" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
+        Width="450" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
         ShowInTaskbar="False" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="{DynamicResource BodySize}" UseLayoutRounding="True"
         Background="{DynamicResource WindowBrush}">
-    <Border Padding="22,17,16,13" Background="{DynamicResource WindowBrush}">
+    <Border Padding="24,20,16,14" Background="{DynamicResource WindowBrush}">
         <StackPanel>
             <TextBlock x:Name="Heading" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
-            <TextBlock x:Name="Explanation" Style="{StaticResource SecondaryText}" Margin="0,0,0,16"/>
+            <TextBlock x:Name="Explanation" Style="{StaticResource Instruction}" Margin="0,0,0,20"/>
             <WrapPanel HorizontalAlignment="Right" KeyboardNavigation.TabNavigation="Cycle">
                 <Button x:Name="Cancel" Content="Cancel" IsCancel="True"/>
                 <Button x:Name="Accept" Style="{StaticResource PrimaryButton}" Click="OnAccept"/>

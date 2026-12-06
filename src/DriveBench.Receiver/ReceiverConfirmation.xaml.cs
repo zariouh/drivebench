@@ -4,13 +4,14 @@ namespace DriveBench.Receiver;
 
 public partial class ReceiverConfirmation : Window
 {
-    internal ReceiverConfirmation(Window owner, string title, string explanation, string action)
+    internal ReceiverConfirmation(Window owner, string title, string explanation, string action, bool destructive = false)
     {
         InitializeComponent();
         Owner = owner;
         Title = Heading.Text = title;
         Explanation.Text = explanation;
         Accept.Content = action;
+        if (destructive) Accept.Style = (Style)FindResource("DestructiveButton");
         Loaded += (_, _) => Cancel.Focus();
     }
 

@@ -10,14 +10,18 @@ internal static class ReceiverAppearance
 {
     private static readonly (string Key, string Dark, string Light)[] Colors =
     [
-        ("Window", "#12191D", "#F4F7F6"), ("Chrome", "#172126", "#E8EEEC"),
-        ("Surface", "#1B262B", "#FFFFFF"), ("Control", "#223139", "#EDF3F0"),
-        ("Selection", "#233B32", "#DCEFE5"),
-        ("Divider", "#34474D", "#BDCCC7"), ("Outline", "#70848A", "#65817B"),
-        ("Text", "#EDF4F1", "#182824"), ("Muted", "#B3C2C4", "#405A54"),
-        ("Accent", "#A6EFBD", "#226247"), ("AccentText", "#12291B", "#FFFFFF"),
-        ("Good", "#A6EFBD", "#205D44"), ("Warning", "#F2CF91", "#73501C"),
-        ("Error", "#FFA9A8", "#922D2B"), ("Focus", "#A1CDFF", "#125EA8")
+        ("Window", "#101820", "#F2F6F8"), ("Chrome", "#121D26", "#F8FAFB"),
+        ("Surface", "#16232D", "#FFFFFF"), ("Control", "#1C2C37", "#E7EFF3"),
+        ("Hover", "#273B48", "#D9E7ED"), ("Pressed", "#304552", "#CFDFE7"),
+        ("Selection", "#1C3637", "#DBECE7"), ("Disabled", "#26333D", "#E4EBEE"),
+        ("DisabledText", "#90A2B0", "#627783"),
+        ("Divider", "#2C3C48", "#CBD8DF"), ("Outline", "#617987", "#6C8793"),
+        ("Text", "#EDF3F7", "#172C3B"), ("Muted", "#B0BCC8", "#435D6D"),
+        ("Accent", "#87DCC3", "#165D50"), ("AccentText", "#102820", "#FFFFFF"),
+        ("AccentHover", "#A0E5D1", "#104D43"), ("AccentPressed", "#71C4AE", "#0D4038"),
+        ("Good", "#87DCC3", "#176350"), ("Warning", "#F0CA8A", "#815013"),
+        ("Error", "#F1A8AE", "#94374A"), ("DangerSurface", "#352832", "#F7E8EA"),
+        ("Focus", "#A4D2EE", "#125B97")
     ];
 
     internal static bool Apply(ResourceDictionary resources, ReceiverTheme theme, bool? highContrast = null, int? scale = null)
@@ -26,18 +30,21 @@ internal static class ReceiverAppearance
         bool useSystemContrast = highContrast ?? SystemParameters.HighContrast;
         double textScale = (scale ?? WindowsTextScale()) / 100d;
         resources["BodySize"] = 14d * textScale;
-        resources["CaptionSize"] = 12d * textScale;
-        resources["HeadlineSize"] = 28d * textScale;
-        resources["SectionSize"] = 23d * textScale;
+        resources["CaptionSize"] = 13d * textScale;
+        resources["HeadlineSize"] = 32d * textScale;
+        resources["SectionSize"] = 25d * textScale;
+        resources["BrandSize"] = 19d * textScale;
+        resources["InstructionSize"] = 15d * textScale;
         foreach (var (key, dark, bright) in Colors)
         {
             Brush brush;
             if (useSystemContrast)
                 brush = key switch
                 {
-                    "Window" or "Chrome" or "Surface" or "Control" or "Selection" => SystemColors.WindowBrush,
-                    "Accent" or "Focus" => SystemColors.HighlightBrush,
+                    "Window" or "Chrome" or "Surface" or "Control" or "Hover" or "Pressed" or "Selection" or "Disabled" or "DangerSurface" => SystemColors.WindowBrush,
+                    "Accent" or "AccentHover" or "AccentPressed" or "Focus" => SystemColors.HighlightBrush,
                     "AccentText" => SystemColors.HighlightTextBrush,
+                    "DisabledText" => SystemColors.GrayTextBrush,
                     _ => SystemColors.WindowTextBrush
                 };
             else

@@ -106,8 +106,7 @@ public partial class MainWindow
             SetText(TransportLabel, usb ? "DIRECT USB" : "LOCAL NETWORK");
             if (_receiver == null || _editingConnection)
             {
-                Status.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
-                _tone = null;
+                ApplyStatusTone(StatusTone.Neutral);
                 SetText(Status, _editingConnection ? "Connection settings" : _explicitlyStopped ? "Receiver stopped" :
                     usb ? "Connect over USB" : "Connect your phone");
                 SetText(StatusHint, usb ? "Connect the phone directly with a data cable and enable USB tethering."

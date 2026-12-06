@@ -32,11 +32,11 @@ public static class ReceiverCapture {
 }
 '@
 
-$referenceZip = Join-Path $env:RUNNER_TEMP 'receiver-0.3.42-reference.zip'
-$referenceUrl = 'https://github.com/zariouh/drivebench/releases/download/windows-precise-wait-v0.3.42/DriveBench-Windows-Receiver-0.3.42-Host-0.3.33-x64.zip'
+$referenceZip = Join-Path $env:RUNNER_TEMP 'receiver-0.3.43-reference.zip'
+$referenceUrl = 'https://github.com/zariouh/drivebench/releases/download/windows-receiver-redesign-v0.3.43/DriveBench-Windows-Receiver-0.3.43-Host-0.3.33-x64.zip'
 Invoke-WebRequest -UseBasicParsing $referenceUrl -OutFile $referenceZip
-if ((Get-FileHash -LiteralPath $referenceZip).Hash -ne '34da8307d37bbe180609cd74d74f600fc26f53a4845907c3f156238171f2e1de') {
-    throw 'The published 0.3.42 baseline failed checksum verification.'
+if ((Get-FileHash -LiteralPath $referenceZip).Hash -ne '4dd4c14baaef71a3a75eba28d5dd8dda128ab8f8d80d79d762f48fab9fccfffb') {
+    throw 'The published 0.3.43 baseline failed checksum verification.'
 }
 $root = Join-Path $env:RUNNER_TEMP ('Receiver UI ' + [char]0x6E2C + ' ' + [guid]::NewGuid().ToString('N'))
 $reference = Join-Path $root 'Reference release'
@@ -44,7 +44,7 @@ $redesign = Join-Path $root 'Redesign candidate'
 $null = New-Item -ItemType Directory -Force -Path $root, $Evidence
 [IO.Compression.ZipFile]::ExtractToDirectory($referenceZip, $reference)
 [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $Candidate).Path, $redesign)
-if ((Get-Content -Raw "$reference/docs/SOURCE_COMMIT.txt").Trim() -ne '55bfd90d933fc7165a508f0858db575b69496b87') {
+if ((Get-Content -Raw "$reference/docs/SOURCE_COMMIT.txt").Trim() -ne '498e04b50e4422ecc3e8cc19ed46337c86df1a37') {
     throw 'The baseline package source changed.'
 }
 $candidateSource = (Get-Content -Raw "$redesign/docs/SOURCE_COMMIT.txt").Trim()
@@ -150,7 +150,7 @@ try {
     $previous = Find-Receiver $reference
     $processes.Add($previous)
     Measure-Idle $previous 'baseline'
-    Save-Window $previous '00-published-0.3.42.png'
+    Save-Window $previous '00-published-0.3.43.png'
     if (!$previous.CloseMainWindow() -or !$previous.WaitForExit(12000)) { throw 'Baseline did not close normally.' }
     $null = Start-Process -FilePath "$redesign/DriveBench.exe" -PassThru
     $candidateReceiver = Find-Receiver $redesign
