@@ -1,0 +1,8 @@
+Reference desktop bounds in DIPs. Coordinate order is left, top, width, height.
+
+Caption: React [0, 0, 1280, 52] / WPF [0, 0, 1280, 52]
+Rail: React [0, 52, 240, 768] / WPF [0, 52, 240, 768]
+Workspace: React [240, 52, 1040, 768] / WPF [240, 52, 1040, 768]
+TransportPicker: React [280, 210.78125, 960, 128] / WPF [280, 211, 960, 128]
+LocalChoice: React [280, 210.78125, 470, 128] / WPF [280, 211, 470, 128]
+Corresponding states and dialogs: 56.

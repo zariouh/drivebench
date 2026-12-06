@@ -1,0 +1,5 @@
+Portable ZIP: 434 entries, 433 internal digests, .NET 10.0.14, Receiver 0.3.46 and Host 0.3.33.
+Native gallery: 63 exact-source PNGs match byte for byte. Geometry matches after line-ending normalization.
+Source: a88dc4a961336ae59f455c9cdf1a9876b8b77b59
+35356a041a4e89fc8867f8640efb382903c2319a3249b629972cd0334e284632  DriveBench-Windows-Receiver-0.3.46-Host-0.3.33-x64.zip
+9a14579e0bf4d465362c763d1356147ba8f15d695d23c10f746b6e34e1293086  DriveBench-Receiver-WPF-Screenshots.zip
