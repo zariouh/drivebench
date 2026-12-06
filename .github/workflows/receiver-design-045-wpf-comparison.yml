@@ -69,7 +69,7 @@ jobs:
             $result = $LASTEXITCODE
             if (Test-Path "$output/ui-workload.txt") {
               Copy-Item "$output/ui-workload.txt" "$destination/$trial.txt"
-              foreach ($line in (Get-Content "$destination/$trial.txt")) { Write-Output "::notice title=$trial::$line" }
+              foreach ($line in (Get-Content "$destination/$trial.txt")) { Write-Output "::notice title=${trial}::$line" }
             }
             if ($result -ne 0) { throw "Native WPF workload $trial failed with exit code $result." }
             python candidate/tools/latency/phase4_report.py $output | Set-Content "$destination/$trial-timing.txt"
