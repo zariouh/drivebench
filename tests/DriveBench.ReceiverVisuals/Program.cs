@@ -18,6 +18,7 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is ["--study", var study]) { CompositionStudy.Render(study); return; }
         if (args is ["--drive", var host, var results]) { ReceiverUiWorkload.Run(host, results); return; }
         if (args is ["--find-network", var path]) { FindNetwork(path); return; }
         if (args.Length != 1) throw new ArgumentException("Provide the screenshot directory.");

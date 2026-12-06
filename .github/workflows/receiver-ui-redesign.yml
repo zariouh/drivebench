@@ -49,6 +49,8 @@ jobs:
             Write-Output "::error title=WPF render::$details"
             exit 1
           }
+      - name: Render three WPF composition studies
+        run: dotnet run --project tests/DriveBench.ReceiverVisuals -c Release --no-build -- --study artifacts/receiver-wpf
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: receiver-wpf
