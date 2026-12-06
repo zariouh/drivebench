@@ -72,8 +72,9 @@ jobs:
               foreach ($line in (Get-Content "$destination/$trial.txt")) { Write-Output "::notice title=${trial}::$line" }
             }
             if ($result -ne 0) { throw "Native WPF workload $trial failed with exit code $result." }
-            python candidate/tools/latency/phase4_report.py $output | Set-Content "$destination/$trial-timing.txt"
-            if ($LASTEXITCODE -ne 0) { throw "Recording analysis for $trial failed." }
+            Get-ChildItem -LiteralPath $output -Filter 'drivebench-latency-*.csv' | ForEach-Object {
+              Copy-Item -LiteralPath $_.FullName -Destination "$destination/$trial-$($_.Name)"
+            }
           }
       - name: Preserve the paired reports
         if: always()
