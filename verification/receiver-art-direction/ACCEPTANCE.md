@@ -61,15 +61,17 @@ The [0.3.44 Windows verification run](https://github.com/zariouh/drivebench/acti
 | Start/Menu | PASS | Packaged Windows regression checks authenticated Xbox button output and timing. |
 | Minimize preserves controls | PASS | Sustained authenticated WPF workload measures admitted movement and Host status during minimize. |
 | Minimize preserves recovery | PASS | Active WPF job terminates a dry-run Host, checks previous-process exit, and observes replacement while minimized. |
-| Secondary views preserve recovery | NOT RUN | The settings navigation workload runs during movement, and the minimized fault test exercises the shared operational tick. Force a fault on the secondary page to complete this condition separately. |
-| Modal dialogs preserve safety | NOT RUN | Native confirmation opens with the safe action focused. Mixed modal + active Host failure has no dedicated measurement. |
-| Inspecting connection settings preserves driving | NOT RUN | General settings navigation and theme changes passed with authenticated movement. The specific adapter inspection view was reviewed and still needs a live-session check. |
+| Secondary views preserve recovery | PASS | Forced separate Host exit while Settings was visible led to a ready replacement. |
+| Modal dialogs preserve safety | PASS | The controlled Windows workload completed Host recovery while a modal stop confirmation remained open. The owner stayed on Settings. |
+| Inspecting connection settings preserves driving | PASS | Live adapter inspection and refresh kept the same authenticated listener and accepted 364 of 364 offered sequences. |
 | Confirmed change safely retires previous session | NOT RUN | Existing standalone retirement passed. The end-to-end UI change during driving remains to be exercised. |
 | Closure releases movement | PASS | Windows host-retirement, reconnect and authenticated shutdown suites. |
 | Closure retires Host | PASS | Native WPF job asserts the separate replacement process has exited before the Window is reported closed. |
 | No orphaned processes | PASS | Windows host-retirement tests. The active WPF test independently checks the associated process where available. |
 | No accumulating resources in repeated flows | PASS | Existing Windows UDP worker retirement suite exercises 600 IPv4/IPv6 cycles. A repeated production WPF open/close soak remains a separate check. |
 | Bounded USB and network shutdown | PASS | Windows lifecycle, scoped USB and UDP native retirement regressions. |
+
+[Live connection settings and modal recovery evidence](https://github.com/zariouh/drivebench/actions/runs/47652176943/job/146090505292)
 
 ## Diagnostics acceptance
 

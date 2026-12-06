@@ -79,6 +79,8 @@ The active WPF test used real authenticated loopback UDP, native named pipes and
 | Preview | 12.01 | 721 / 721 | 2 | 1.33 MB | 109.4 MB | 797 / 31 |
 | Navigation and theme changes | 12.04 | 722 / 722 | 9 | 11.87 MB | 116.6 MB | 793 / 32 |
 
+A second live WPF run refreshed adapters in the actual connection-settings view without rebinding the authenticated listener. All 364 offered sequences arrived in the 6.05-second measurement. It forced the previous Host to exit with Settings and a modal confirmation open. The replacement became ready without dismissing the modal or changing pages. Receiver closure retired that replacement. [Connection settings and modal recovery](https://github.com/zariouh/drivebench/actions/runs/47652176943/job/146090505292)
+
 ### Warmed packaged Windows windows and additional actions
 
 Two 25-second measurements per extracted package followed a 12-second settle. The 0.3.43 working set was 103.8–104.5 MB, and 0.3.44 used 105.1–105.4 MB. CPU time was 0 ms in both reference samples and 0 ms and 31.25 ms in the refinement samples, equivalent to 0.125% of one core in the nonzero sample. Handle and thread counts declined during all four samples. Time to the window was 558–710 ms and 561–637 ms, respectively. This measures the tested runner's warmed idle behavior.
