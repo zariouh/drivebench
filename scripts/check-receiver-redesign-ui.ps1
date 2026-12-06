@@ -47,6 +47,14 @@ $null = New-Item -ItemType Directory -Force -Path $root, $Evidence
 if ((Get-Content -Raw "$reference/docs/SOURCE_COMMIT.txt").Trim() -ne '55bfd90d933fc7165a508f0858db575b69496b87') {
     throw 'The baseline package source changed.'
 }
+$candidateSource = (Get-Content -Raw "$redesign/docs/SOURCE_COMMIT.txt").Trim()
+if ($candidateSource -ne $env:GITHUB_SHA) { throw 'The candidate package source changed.' }
+@(
+    "source=$candidateSource",
+    "receiver=$([Diagnostics.FileVersionInfo]::GetVersionInfo("$redesign/app/DriveBench.Receiver.dll").ProductVersion)",
+    "host=$([Diagnostics.FileVersionInfo]::GetVersionInfo("$redesign/app/DriveBench.Host.dll").ProductVersion)",
+    "sha256=$((Get-FileHash -LiteralPath $Candidate).Hash.ToLowerInvariant())"
+) | Set-Content -LiteralPath (Join-Path $Evidence 'package-identity.txt')
 
 function Wait-Condition([scriptblock] $Condition, [string] $Description) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -136,24 +144,6 @@ function Confirm-Restart([Diagnostics.Process] $Receiver, [string] $Action) {
     if ($Receiver.ExitCode -ne 0) { throw "Receiver PID $($Receiver.Id) exited with code $($Receiver.ExitCode) after '$Action'." }
 }
 
-function Find-RememberableNetwork {
-    $manager = [Activator]::CreateInstance([type]::GetTypeFromCLSID([guid]'DCB00C01-570F-4A9B-8D69-199FDBA5723B'))
-    $windowsAdapters = @(Get-NetAdapter | Where-Object Status -eq 'Up')
-    foreach ($connection in $manager.GetNetworkConnections()) {
-        $adapterId = [guid]$connection.GetAdapterId()
-        $adapter = $windowsAdapters | Where-Object { [guid]$_.InterfaceGuid -eq $adapterId } | Select-Object -First 1
-        if (!$adapter) { continue }
-        $addresses = @(Get-NetIPAddress -InterfaceIndex $adapter.InterfaceIndex -AddressFamily IPv4 | Where-Object {
-            $_.IPAddress -match '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)'
-        })
-        if ($addresses.Count -eq 1) {
-            return @{ AdapterId = $adapterId.ToString('D'); Address = $addresses[0].IPAddress;
-                NetworkId = ([guid]$connection.GetNetwork().GetNetworkId()).ToString('D') }
-        }
-    }
-    return $null
-}
-
 $processes = New-Object 'System.Collections.Generic.List[Diagnostics.Process]'
 try {
     $null = Start-Process -FilePath "$reference/DriveBench.exe" -PassThru
@@ -187,8 +177,10 @@ try {
     'PASS: baseline and candidate launched from actual ZIPs, captured native windows, completed both recording restarts, and exited normally.' |
         Set-Content -LiteralPath (Join-Path $Evidence 'packaged-ui.txt')
 
-    $network = Find-RememberableNetwork
-    if (!$network) { throw 'This Windows runner had no unambiguous local adapter for the remembered connection check.' }
+    $probe = Join-Path $root 'verified-network.json'
+    dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- --find-network $probe
+    if ($LASTEXITCODE -ne 0) { throw 'Windows did not expose an unambiguous local adapter for the remembered connection check.' }
+    $network = Get-Content -Raw -LiteralPath $probe | ConvertFrom-Json
     $preferences = Join-Path $env:LOCALAPPDATA 'DriveBench/receiver-preferences.json'
     $oldPreferences = if (Test-Path -LiteralPath $preferences) { [IO.File]::ReadAllBytes($preferences) } else { $null }
     try {

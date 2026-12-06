@@ -1,5 +1,4 @@
 using System.Net;
-using System.Runtime.InteropServices;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using Microsoft.Win32;
@@ -36,41 +35,8 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
         first.Equals(second, StringComparison.OrdinalIgnoreCase) ||
         Guid.TryParse(first, out var firstId) && Guid.TryParse(second, out var secondId) && firstId == secondId;
 
-    // NLM distinguishes two networks reached through the same Wi-Fi/Ethernet adapter.
-    // Failure to confirm the fingerprint requires an explicit choice on the next launch.
-    internal static string? ReadNetworkId(string adapterId)
-    {
-        object? manager = null;
-        object? connections = null;
-        try
-        {
-            manager = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("DCB00C01-570F-4A9B-8D69-199FDBA5723B"))!);
-            connections = ((dynamic)manager!).GetNetworkConnections();
-            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (object item in (System.Collections.IEnumerable)connections)
-            {
-                object? network = null;
-                try
-                {
-                    var connection = (dynamic)item;
-                    if ((Guid)connection.GetAdapterId() != Guid.Parse(adapterId)) continue;
-                    network = connection.GetNetwork();
-                    ids.Add(((Guid)((dynamic)network).GetNetworkId()).ToString("D"));
-                }
-                finally { Release(network); Release(item); }
-            }
-            return ids.Count == 1 ? ids.Single() : null;
-        }
-        catch (Exception ex) when (ex is COMException or InvalidCastException or FormatException or
-            Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or UnauthorizedAccessException)
-        { return null; }
-        finally { Release(connections); Release(manager); }
-
-        static void Release(object? value)
-        {
-            if (value != null && Marshal.IsComObject(value)) Marshal.ReleaseComObject(value);
-        }
-    }
+    // A network identifier distinguishes networks reached through the same Wi-Fi or Ethernet adapter.
+    internal static string? ReadNetworkId(string adapterId) => ReceiverNetworkIdentity.Read(adapterId);
 
     private static IEnumerable<ReceiverAdapter> Addresses(NetworkInterface adapter, bool usbOnly)
     {

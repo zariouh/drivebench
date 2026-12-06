@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net;
 using System.Reflection;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
@@ -18,6 +19,7 @@ internal static class Program
     private static void Main(string[] args)
     {
         if (args is ["--drive", var host, var results]) { ReceiverUiWorkload.Run(host, results); return; }
+        if (args is ["--find-network", var path]) { FindNetwork(path); return; }
         if (args.Length != 1) throw new ArgumentException("Provide the screenshot directory.");
         Directory.CreateDirectory(args[0]);
         var app = new Application();
@@ -206,4 +208,21 @@ internal static class Program
     }
 
     private static void Paint() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+
+    private static void FindNetwork(string path)
+    {
+        var candidates = ReceiverAdapter.Enumerate(false).Candidates;
+        foreach (var group in candidates.GroupBy(a => a.Id).Where(group => group.Count() == 1))
+        {
+            var adapter = group.Single();
+            if (ReceiverAdapter.ReadNetworkId(adapter.Id) is not { } network) continue;
+            var saved = new RememberedConnection(false, adapter.Id, network, false);
+            if (ReceiverAdapter.SelectRemembered(candidates, saved) != adapter)
+                throw new InvalidOperationException("The model could not revalidate the current Windows network identity.");
+            File.WriteAllText(path, JsonSerializer.Serialize(new { AdapterId = adapter.Id, Address = adapter.Address.ToString(), NetworkId = network }));
+            Console.WriteLine("PASS: queried and revalidated the same Windows network identifier via typed NLM interop.");
+            return;
+        }
+        throw new InvalidOperationException($"No local IPv4 adapter had an unambiguous Windows network identity ({candidates.Length} address candidates).");
+    }
 }
