@@ -232,7 +232,7 @@ jobs:
           screenshots=DriveBench-Receiver-WPF-Screenshots.zip
           test "$(tr -d '\r' < WINDOWS_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           test "$(unzip -p "$zip" docs/SOURCE_COMMIT.txt | tr -d '\r')" = "$GITHUB_SHA"
-          (cd ../screenshots && zip -q "../assets/$screenshots" ./[0-9]*.png)
+          (cd ../screenshots && zip -q "../assets/$screenshots" ./[0-9]*.png ./study-*.png)
           sha256sum "$zip" "$screenshots" > SHA256SUMS.txt
           cat > notes.md <<NOTES
           Receiver 0.3.45 and Host 0.3.33. Extract the complete package and open DriveBench.exe. Keep your existing Android APK and saved pairing. Optional compact recording is under Help & diagnostics.

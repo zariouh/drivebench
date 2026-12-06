@@ -225,7 +225,7 @@ public partial class MainWindow : Window
         PairQr.Source = bitmap;
         SetText(PairCopyStatus, "");
         SetText(PairTitle, "Pair a phone");
-        SetText(PairMethod, _boundAdapter?.Usb != null ? "DIRECT USB" : "WI-FI / LOCAL NETWORK");
+        SetText(PairMethod, _boundAdapter?.Usb != null ? "Direct USB" : "Local network");
         SetVisible(QrFrame, true);
         SetVisible(QrCard, true);
         SetVisible(PairInstructions, true);

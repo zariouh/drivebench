@@ -9,7 +9,7 @@
     <sys:Double x:Key="IconSize">16</sys:Double>
     <sys:Double x:Key="StatusGlyphSize">22</sys:Double>
     <sys:Double x:Key="IconStroke">1.55</sys:Double>
-    <sys:Double x:Key="SmallGap">8</sys:Double>
+    <GridLength x:Key="SmallColumnGap">8</GridLength>
     <sys:Double x:Key="ContentMeasure">480</sys:Double>
     <sys:Double x:Key="PreviewTrackHeight">12</sys:Double>
     <sys:Double x:Key="PedalTrackHeight">6</sys:Double>

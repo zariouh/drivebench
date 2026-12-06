@@ -117,7 +117,7 @@
                             <TextBlock x:Name="PairMethod" Style="{StaticResource SecondaryText}"/>
                             <TextBlock x:Name="PairTitle" Text="Pair a phone" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
                             <StackPanel x:Name="PairInstructions">
-                                <TextBlock Text="On your phone, open Connect, choose this connection and scan the code." Style="{StaticResource Instruction}"/>
+                                <TextBlock Text="Open Connect on your phone and scan this code." Style="{StaticResource Instruction}"/>
                             </StackPanel>
                             <TextBlock x:Name="PairNotice" Style="{StaticResource Instruction}" Visibility="Collapsed"/>
                             <Button x:Name="RegenerateButton" Content="New pairing code" Click="OnNewQr" Visibility="Collapsed"
@@ -152,7 +152,7 @@
                         <ProgressBar x:Name="SteeringPreview" Height="{StaticResource PreviewTrackHeight}" Margin="{StaticResource RelatedTop}"
                                      Minimum="-100" Maximum="100" Style="{StaticResource SteeringPosition}" AutomationProperties.Name="Steering position"/>
                         <Grid Margin="{StaticResource GroupTop}">
-                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="{StaticResource SmallGap}"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="{StaticResource SmallColumnGap}"/><ColumnDefinition/></Grid.ColumnDefinitions>
                             <StackPanel>
                                 <TextBlock x:Name="ThrottleText"/>
                                 <ProgressBar x:Name="ThrottlePreview" Height="{StaticResource PedalTrackHeight}" Margin="{StaticResource RelatedTop}"

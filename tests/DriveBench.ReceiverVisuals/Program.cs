@@ -77,6 +77,14 @@ internal static class Program
         Capture("02-settings");
         Invoke("OnTrustedDevices", window, new RoutedEventArgs());
         Capture("03-saved-phones");
+        typeof(MainWindow).GetField("_savedPhones", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window,
+            Enumerable.Range(1, 40).Select(i => new TrustedDeviceStore.Phone($"id-{i}",
+                $"Controller phone {i} with a long display name")).ToArray());
+        Invoke("DisplayPhone");
+        for (int i = 1; i < 40; i++) Invoke("OnNextPhone", window, new RoutedEventArgs());
+        if (Find<TextBlock>("TrustedCount").Text != "Phone 40 of 40" || Find<Button>("NextPhone").IsEnabled)
+            throw new InvalidOperationException("Saved-phone pagination did not reach the last item.");
+        Capture("36-saved-phones-populated");
         Page("HelpPanel");
         Capture("04-help");
         Theme(ReceiverTheme.Light);
@@ -136,7 +144,7 @@ internal static class Program
         bitmap.StreamSource = image;
         bitmap.EndInit();
         Find<Image>("PairQr").Source = bitmap;
-        Find<TextBlock>("PairMethod").Text = "WI-FI / LOCAL NETWORK";
+        Find<TextBlock>("PairMethod").Text = "Local network";
         Find<TextBlock>("QrCaption").Text = "Expires in 54 seconds";
         Page("PairPanel");
         Capture("16-pairing");
@@ -155,6 +163,11 @@ internal static class Program
             throw new InvalidOperationException("Compact pairing hid the QR or a pairing action.");
         AssertCentred(compactCopy);
         AssertCentred(Find<Button>("CancelPairingButton"));
+        ReceiverAppearance.Apply(app.Resources, ReceiverTheme.Dark, scale: 200);
+        Invoke("UpdateComposition");
+        CaptureAllPages("37-pairing-text-200", "PairPanel");
+        Theme(ReceiverTheme.Dark);
+        Invoke("UpdateComposition");
         window.Width = 548;
         window.Height = 448;
         Find<Border>("QrFrame").Visibility = Visibility.Collapsed;
