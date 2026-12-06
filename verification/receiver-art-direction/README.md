@@ -79,6 +79,25 @@ The active WPF test used real authenticated loopback UDP, native named pipes and
 | Preview | 12.01 | 721 / 721 | 2 | 1.33 MB | 109.4 MB | 797 / 31 |
 | Navigation and theme changes | 12.04 | 722 / 722 | 9 | 11.87 MB | 116.6 MB | 793 / 32 |
 
+### Direct comparison with the required 0.3.42 reference
+
+Two alternating 60-second recorded trials per build used the unchanged published 0.3.42 ZIP and the exact 0.3.44 package. Both ran the same authenticated 60 Hz workload on one hosted Windows runner, with their own packaged dependencies and separate native-pipe Host. The controller backend was dry-run. [Matched 0.3.42 → 0.3.44 comparison](https://github.com/zariouh/drivebench/actions/runs/47651600255/job/146088677549)
+
+| Metric | 0.3.42 precise-wait reference | 0.3.44 |
+| --- | ---: | ---: |
+| Recorded fresh-update intervals | 7,204 | 7,204 |
+| Fresh-update P99 | 15–20 ms | 15–20 ms |
+| Fresh-update intervals ≥20 ms per 1,000 | 0 | 0 |
+| Longest fresh-update interval | 18.244 ms | 19.271 ms |
+| Receiver admission-queue P99 | Below 0.100 ms | Below 0.100 ms |
+| Receiver admission-queue maximum | 5.236 ms | 4.028 ms |
+| Frame-to-Host-read P99 | Below 0.100 ms | Below 0.100 ms |
+| Frame-to-Host-read maximum | 1.272 ms | 1.278 ms |
+| Armed packet-age rejection, queue overflow and recovery | 0 | 0 |
+| Receiver working set sampled at trial endpoints | 49.9–50.2 MB | 50.1–50.6 MB |
+
+The modest difference in the single longest interval is inside the same ordinary interval bucket. None of the four runs observed a fresh gap at the 20 ms threshold. The separate five-minute runs against 0.3.43 increase the sample coverage, and the active WPF workload checks the effects of user interface activity. These are software timings. Real USB and game response require the physical check below.
+
 ## Hardware verification and rollback
 
 Close the prior Receiver, extract the complete ZIP beside it, and open `DriveBench.exe`. Keep the existing Android 0.3.61-phase6 APK and saved pairing. Reconnect over direct USB. Check centered steering and pedals in Check controls, then drive using touch and gyro. Check minimize, disconnect and reconnect, and ordinary closure. A live ViGEm/game test, actual system scaling and high-contrast switching, Narrator and the full diagnostic Save flow remain separate from hosted automation.
