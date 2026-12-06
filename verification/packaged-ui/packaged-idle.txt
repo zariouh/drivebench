@@ -1,0 +1,2 @@
+baseline duration_ms=25012 cpu_ms=0 rss_bytes=93806592 handles=500 threads=16
+redesign duration_ms=25004 cpu_ms=0 rss_bytes=103239680 handles=517 threads=17
