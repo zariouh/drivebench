@@ -101,6 +101,8 @@ public partial class MainWindow : Window
         _preferences = ReceiverPreferences.Load();
         _darkCaption = ReceiverAppearance.Apply(System.Windows.Application.Current.Resources, _preferences.Theme);
         InitializeComponent();
+        _preferredSize = new Size(Width, Height);
+        ReceiverCaption.Attach(this, FitWorkArea);
         ThemePicker.SelectedIndex = (int)_preferences.Theme;
         SystemParameters.StaticPropertyChanged += OnSystemAppearanceChanged;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
@@ -128,7 +130,7 @@ public partial class MainWindow : Window
         else LocalChoice.IsChecked = true;
         SetText(TransportLabel, "WI-FI / LOCAL NETWORK");
         _timer.Tick += (_, _) => TickReceiver();
-        if (recording.StartupNotice != null) ShowPage(HelpPanel);
+        if (recording.StartupNotice != null) ShowPage(RecordingPanel);
     }
 
     private async Task ReplaceController(bool automatic = false, string trigger = "manual")
@@ -242,28 +244,43 @@ public partial class MainWindow : Window
         TrustStatus.Text = _receiver == null ? "Start receiver to manage saved phones." : "";
         PopulateTrusted();
     }
+    private TrustedDeviceStore.Phone[] _savedPhones = [];
+    private int _phoneIndex;
+
     private void PopulateTrusted()
     {
         _trustedWasConnected = _receiver?.View.Connected;
-        ForgetTrustedButton.IsEnabled = !_closing && _receiver != null && !_receiver.View.Connected;
-        TrustedRows.Children.Clear();
-        var phones = _receiver?.TrustedPhones ?? [];
-        if (phones.Length == 0) TrustedRows.Children.Add(new System.Windows.Controls.TextBlock { Text = "No saved phones yet. Choose Pair a phone on the main screen.", Margin = new Thickness(0, 8, 0, 8) });
-        foreach (var phone in phones)
-        {
-            var row = new System.Windows.Controls.StackPanel { Margin = new Thickness(0, 0, 0, 16) };
-            row.Children.Add(new System.Windows.Controls.TextBlock { Text = phone.Name, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 5) });
-            var revoke = new System.Windows.Controls.Button { Content = "Forget phone", HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = _receiver != null && !_receiver.View.Connected };
-            revoke.Click += (_, _) =>
-            {
-                if (!Confirm("Forget this phone?", $"{phone.Name} will need a new pairing code before it can reconnect.", "Forget phone", destructive: true)) return;
-                try { TrustStatus.Text = _receiver?.RevokeTrustedPhone(phone.Id) == true ? "Trust revoked. This phone needs a new QR invitation." : "Disconnect the active phone before revoking trust."; }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
-                { TrustStatus.Text = "Could not save revocation. Existing trust was retained."; }
-                PopulateTrusted();
-            };
-            row.Children.Add(revoke); TrustedRows.Children.Add(row);
-        }
+        _savedPhones = _receiver?.TrustedPhones ?? [];
+        var canEdit = !_closing && _receiver != null && !_receiver.View.Connected;
+        ForgetTrustedButton.IsEnabled = canEdit && _savedPhones.Length > 0;
+        RenewIdentityButton.IsEnabled = canEdit && _identityDiscoveryCleanup.IsCompleted;
+        DisplayPhone();
+    }
+
+    private void DisplayPhone()
+    {
+        _phoneIndex = Math.Clamp(_phoneIndex, 0, Math.Max(0, _savedPhones.Length - 1));
+        var phone = _savedPhones.ElementAtOrDefault(_phoneIndex);
+        SetText(TrustedName, phone?.Name ?? "No saved phones");
+        SetText(TrustedCount, phone != null ? $"Phone {_phoneIndex + 1} of {_savedPhones.Length}" : "");
+        SetVisible(ForgetPhoneButton, phone != null);
+        ForgetPhoneButton.IsEnabled = !_closing && _receiver?.View.Connected == false;
+        SetVisible(PreviousPhone, _savedPhones.Length > 1);
+        SetVisible(NextPhone, _savedPhones.Length > 1);
+        PreviousPhone.IsEnabled = _phoneIndex > 0;
+        NextPhone.IsEnabled = _phoneIndex + 1 < _savedPhones.Length;
+    }
+
+    private void OnPreviousPhone(object sender, RoutedEventArgs e) { _phoneIndex--; DisplayPhone(); }
+    private void OnNextPhone(object sender, RoutedEventArgs e) { _phoneIndex++; DisplayPhone(); }
+    private void OnForgetPhone(object sender, RoutedEventArgs e)
+    {
+        if (_savedPhones.ElementAtOrDefault(_phoneIndex) is not { } phone ||
+            !Confirm("Forget this phone?", "This phone will need a new pairing code before it can reconnect.", "Forget phone", destructive: true)) return;
+        try { TrustStatus.Text = _receiver?.RevokeTrustedPhone(phone.Id) == true ? "Trust revoked. This phone needs a new QR invitation." : "Disconnect the active phone before revoking trust."; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        { TrustStatus.Text = "Could not save revocation. Existing trust was retained."; }
+        PopulateTrusted();
     }
     private void OnForgetTrusted(object sender, RoutedEventArgs e)
     {
@@ -365,9 +382,9 @@ public partial class MainWindow : Window
             !_startingOutput && _recovery.InFlight, _receiver.UsbLost, identityHealth);
         ApplyPresentation(presentation, view, readback);
         SetVisible(FixConnectionButton, _receiver.UsbLost || _bindingChanged);
-        SetText(ConnectionNotice, _receiver.UsbLost ? "Check the USB connection to start again." : _bindingChanged
+        SetText(ConnectionNotice, _bindingChanged && !_receiver.UsbLost
             ? "The selected adapter or address changed. Check the connection if the phone cannot reconnect." : "");
-        SetVisible(ConnectionNotice, _receiver.UsbLost || _bindingChanged);
+        SetVisible(ConnectionNotice, ConnectionNotice.Text.Length != 0);
         SetText(RecoveryStatus, !availability.Ready && _recovery.Exhausted && !_recovery.InFlight
             ? "Automatic recovery has ended. You can retry the controller in Help & diagnostics." : "");
         SetVisible(RecoveryStatus, RecoveryStatus.Text.Length != 0);
@@ -385,7 +402,7 @@ public partial class MainWindow : Window
             SetText(DiscoveryStatus, _discovery?.Status ?? "");
         }
         NewQrButton.IsEnabled = !_receiver.UsbLost && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
-        SetVisible(NewQrButton, !view.Connected);
+        SetVisible(NewQrButton, !view.Connected && !_receiver.UsbLost);
         if (_pairText != null)
         {
             long remaining = _qrUntil - MonoClock.Us;

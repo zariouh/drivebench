@@ -70,10 +70,51 @@ public partial class MainWindow
         });
     }
 
-    private void OnAdapterSelected(object sender, SelectionChangedEventArgs args)
+    private ReceiverAdapter[] _adapterChoices = [];
+    private ReceiverAdapter? _selectedAdapter;
+    private int _adapterIndex;
+
+    private void SetAdapterChoices(ReceiverAdapter[] choices, ReceiverAdapter? selected)
     {
-        StartButton.IsEnabled = ExplicitPairButton.IsEnabled = !_closing && !_connectionBusy && !_connectionNeedsCleanup &&
-            Adapters.SelectedItem is ReceiverAdapter;
+        _adapterChoices = choices;
+        _selectedAdapter = selected;
+        if (selected != null) _adapterIndex = Array.IndexOf(choices, selected);
+        SetVisible(Adapters, choices.Length > 1 || choices.Length == 1 && (selected == null || _editingConnection));
+        Adapters.Content = selected == null ? "Choose an adapter" : "Change adapter";
+        bool start = selected != null && !_closing && !_connectionBusy && !_connectionNeedsCleanup;
+        StartButton.IsEnabled = ExplicitPairButton.IsEnabled = start;
+        if (AdapterPanel.IsVisible) DisplayAdapter();
+    }
+
+    private void DisplayAdapter()
+    {
+        _adapterIndex = Math.Clamp(_adapterIndex, 0, Math.Max(0, _adapterChoices.Length - 1));
+        var adapter = _adapterChoices.ElementAtOrDefault(_adapterIndex);
+        SetText(AdapterName, adapter?.Name ?? "No adapter is available");
+        SetText(AdapterAddress, adapter == null ? "" : adapter.Address.ToString());
+        SetText(AdapterCount, adapter == null ? "" : $"Adapter {_adapterIndex + 1} of {_adapterChoices.Length}");
+        UseAdapter.IsEnabled = adapter != null;
+        PreviousAdapter.IsEnabled = _adapterIndex > 0;
+        NextAdapter.IsEnabled = _adapterIndex + 1 < _adapterChoices.Length;
+        SetVisible(PreviousAdapter, _adapterChoices.Length > 1);
+        SetVisible(NextAdapter, _adapterChoices.Length > 1);
+    }
+
+    private void OnShowAdapters(object sender, RoutedEventArgs args)
+    {
+        DisplayAdapter();
+        ShowPage(AdapterPanel);
+        UseAdapter.Focus();
+    }
+    private void OnPreviousAdapter(object sender, RoutedEventArgs args) { _adapterIndex--; DisplayAdapter(); }
+    private void OnNextAdapter(object sender, RoutedEventArgs args) { _adapterIndex++; DisplayAdapter(); }
+    private void OnUseAdapter(object sender, RoutedEventArgs args)
+    {
+        if (_adapterChoices.ElementAtOrDefault(_adapterIndex) is not { } adapter) return;
+        SetAdapterChoices(_adapterChoices, adapter);
+        SetText(SetupHint, _editingConnection ? "The selected adapter is available." : "Scan a pairing code in DriveBench on Android.");
+        ShowPage(ConnectionPanel);
+        (ExplicitPairButton.IsVisible ? ExplicitPairButton : StartButton).Focus();
     }
 
     private async Task LoadAdaptersAsync(bool prepareRemembered = false)
@@ -82,7 +123,7 @@ public partial class MainWindow
         int scan = ++_scanRevision;
         bool usb = UsbSelected;
         var saved = _preferences.Connection;
-        var selected = Adapters.SelectedItem as ReceiverAdapter;
+        var selected = _selectedAdapter;
         StartButton.IsEnabled = ExplicitPairButton.IsEnabled = false;
         SetText(SetupHint, "Checking available connections…");
         try
@@ -94,12 +135,10 @@ public partial class MainWindow
                 return (adapters, present, remembered);
             });
             if (_closing || scan != _scanRevision || _connectionBusy) return;
-            Adapters.ItemsSource = result.adapters;
             ReceiverAdapter? choice = result.remembered ?? result.adapters.FirstOrDefault(a => a == selected);
             if (choice == null && result.adapters.Length == 1 && (!prepareRemembered || saved == null))
                 choice = result.adapters[0];
-            Adapters.SelectedItem = choice;
-            SetVisible(Adapters, result.adapters.Length > 1 || result.adapters.Length == 1 && (choice == null || _editingConnection));
+            SetAdapterChoices(result.adapters, choice);
             SetVisible(ExplicitPairButton, !_editingConnection && !_explicitlyStopped);
             StartButton.Content = _editingConnection ? "Apply connection" : "Prepare Receiver";
             StartButton.IsEnabled = ExplicitPairButton.IsEnabled = choice != null;
@@ -109,8 +148,8 @@ public partial class MainWindow
                 ApplyStatusTone(StatusTone.Neutral);
                 SetText(Status, _editingConnection ? "Connection settings" : _explicitlyStopped ? "Receiver stopped" :
                     usb ? "Connect over USB" : "Connect your phone");
-                SetText(StatusHint, usb ? "Connect the phone directly with a data cable and enable USB tethering."
-                    : "Use your Android phone as an Xbox controller on this PC.");
+                SetText(StatusHint, usb ? "Use a data cable and enable USB tethering."
+                    : "Connect both devices to the same network.");
             }
             string hint = result.adapters.Length == 0
                 ? usb ? result.present
@@ -129,8 +168,7 @@ public partial class MainWindow
         {
             if (scan == _scanRevision && !_closing)
             {
-                Adapters.ItemsSource = null;
-                SetVisible(Adapters, false);
+                SetAdapterChoices([], null);
                 SetText(SetupHint, "Windows could not list adapters. Check the connection and try again.");
             }
         }
@@ -142,7 +180,7 @@ public partial class MainWindow
     private async Task RequestConnection(bool pair)
     {
         if (_closing || _connectionBusy || _connectionNeedsCleanup) return;
-        if (Adapters.SelectedItem is not ReceiverAdapter adapter)
+        if (_selectedAdapter is not { } adapter)
         {
             SetText(SetupHint, "Choose an adapter before preparing Receiver.");
             return;
@@ -271,7 +309,7 @@ public partial class MainWindow
     private void SetSetupActions(bool enabled)
     {
         TransportPicker.IsEnabled = Adapters.IsEnabled = RefreshAdapters.IsEnabled = enabled;
-        StartButton.IsEnabled = ExplicitPairButton.IsEnabled = enabled && !_connectionNeedsCleanup && Adapters.SelectedItem is ReceiverAdapter;
+        StartButton.IsEnabled = ExplicitPairButton.IsEnabled = enabled && !_connectionNeedsCleanup && _selectedAdapter != null;
         RecordingButton.IsEnabled = enabled && !_recordingRestart && !_connectionNeedsCleanup;
         StopButton.IsEnabled = enabled && !_connectionNeedsCleanup;
         StopButton.Content = _receiver == null ? "Start Receiver" : "Stop Receiver";

@@ -32,6 +32,12 @@ public partial class MainWindow
             $"Source {WindowsExecutionProfile.Source}\n{(LatencyTrace.MinimalBuild ? "Minimal diagnostics" : "Full diagnostics")}");
     }
 
+    private void OnCopyBuild(object sender, RoutedEventArgs e)
+    {
+        try { System.Windows.Clipboard.SetText(BuildStatus.Text); SetText(DiagnosticStatus, "Build information copied."); }
+        catch (System.Runtime.InteropServices.ExternalException) { SetText(DiagnosticStatus, "Windows clipboard is busy. Try again."); }
+    }
+
     private void OnRecording(object sender, RoutedEventArgs e)
     {
         if (_closing || _connectionBusy || _recordingRestart) return;

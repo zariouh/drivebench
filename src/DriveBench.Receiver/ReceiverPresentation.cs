@@ -4,7 +4,7 @@ namespace DriveBench.Receiver;
 
 internal enum StatusTone { Neutral, Good, Warning, Error }
 
-internal readonly record struct ReceiverPresentation(string Headline, string Detail, string Controller, StatusTone Tone)
+internal readonly record struct ReceiverPresentation(string Headline, string Detail, string Controller, StatusTone Tone, bool UsbLost = false)
 {
     internal static ReceiverPresentation From(ReceiverView view, OutputAvailability output, OutputReadback readback,
         bool starting, bool recoveringHost, bool usbLost, ReceiverIdentityHealth identity)
@@ -20,7 +20,7 @@ internal readonly record struct ReceiverPresentation(string Headline, string Det
             OutputReadback.DryRun => "Dry run · no virtual controller",
             _ => "Waiting for controller verification"
         };
-        if (usbLost) return new("USB connection lost", "Reconnect the data cable and enable USB tethering again.", controller, StatusTone.Warning);
+        if (usbLost) return new("USB connection lost", "Reconnect the data cable and enable USB tethering again.", controller, StatusTone.Warning, UsbLost: true);
         if (recoveringHost) return new("Restoring the controller", "Controls will activate again when the connection and controller are ready.", controller, StatusTone.Warning);
         if (starting) return new("Preparing Receiver", "Windows is starting the virtual controller.", controller, StatusTone.Neutral);
         if (!output.Ready)

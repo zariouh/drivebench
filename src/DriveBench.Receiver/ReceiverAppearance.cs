@@ -32,6 +32,7 @@ internal static class ReceiverAppearance
         resources["BodySize"] = 14d * textScale;
         resources["CaptionSize"] = 13d * textScale;
         resources["HeadlineSize"] = 29d * textScale;
+        resources["CompactHeadlineSize"] = 24d * textScale;
         resources["SectionSize"] = 23d * textScale;
         resources["BrandSize"] = 16d * textScale;
         resources["InstructionSize"] = 14d * textScale;

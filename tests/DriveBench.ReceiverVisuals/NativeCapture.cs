@@ -2,6 +2,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
@@ -11,6 +12,21 @@ internal static class NativeCapture
     {
         window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         window.UpdateLayout();
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            if (TrySave(window, file)) return;
+            // A newly shown HWND may not have been composited when PrintWindow first samples it.
+            var frame = new DispatcherFrame();
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+            timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+            timer.Start();
+            Dispatcher.PushFrame(frame);
+        }
+        throw new InvalidOperationException($"Windows returned a blank capture for {file}.");
+    }
+
+    private static bool TrySave(Window window, string file)
+    {
         var hwnd = new WindowInteropHelper(window).Handle;
         if (!GetWindowRect(hwnd, out var rect))
             throw new InvalidOperationException("The WPF test did not create a native window.");
@@ -30,10 +46,18 @@ internal static class NativeCapture
                 if (!PrintWindow(hwnd, memory, 2))
                     throw new InvalidOperationException("Windows could not capture the full WPF window.");
                 var image = Imaging.CreateBitmapSourceFromHBitmap(bitmap, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                var pixels = new byte[width * height * 4];
+                var readable = new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
+                readable.CopyPixels(pixels, width * 4, 0);
+                var colors = new HashSet<int>();
+                for (int offset = 0; offset < pixels.Length && colors.Count < 8; offset += 4)
+                    colors.Add(pixels[offset] | pixels[offset + 1] << 8 | pixels[offset + 2] << 16);
+                if (colors.Count < 8) return false;
                 var png = new PngBitmapEncoder();
                 png.Frames.Add(BitmapFrame.Create(image));
                 using var output = File.Create(file);
                 png.Save(output);
+                return true;
             }
             finally
             {

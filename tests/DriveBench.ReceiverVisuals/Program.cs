@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation.Peers;
@@ -31,10 +32,11 @@ internal static class Program
         var window = new MainWindow(new(null, null, null), loadConnection: false);
         window.Show();
         Paint();
+        VerifyWindowCommands(window);
         Theme(ReceiverTheme.Dark);
         Find<TextBlock>("TransportLabel").Text = "LOCAL NETWORK";
         Find<TextBlock>("SetupHint").Text = "Scan a pairing code in DriveBench on Android.";
-        Find<ComboBox>("Adapters").Visibility = Visibility.Collapsed;
+        Find<Button>("Adapters").Visibility = Visibility.Collapsed;
         Capture("01-first-launch");
         AssertCentred(Find<Button>("ExplicitPairButton"));
         AssertCentred(Find<Button>("StartButton"));
@@ -52,12 +54,19 @@ internal static class Program
         Find<TextBlock>("Status").Text = "Connect your phone";
         Find<TextBlock>("StatusHint").Text = "Connect this PC and your phone to the same local network or hotspot.";
         Find<TextBlock>("SetupHint").Text = "Choose the adapter connected to the phone’s network.";
-        var adapters = Find<ComboBox>("Adapters");
         var adapter = new ReceiverAdapter("usb-one", IPAddress.Parse("192.168.41.1"), "Local network adapter with a long descriptive name", null);
-        adapters.ItemsSource = new[] { adapter, adapter with { Id = "two", Name = "Ethernet 2", Address = IPAddress.Parse("192.168.42.1") } };
-        adapters.Visibility = Visibility.Visible;
+        var options = Enumerable.Range(1, 40).Select(i =>
+            adapter with { Id = $"nic-{i}", Name = i == 1 ? adapter.Name : $"Ethernet {i}" }).ToArray();
+        Invoke("SetAdapterChoices", options, null);
+        Invoke("OnShowAdapters", window, new RoutedEventArgs());
         Capture("20-network-adapter-selection");
-        adapters.Visibility = Visibility.Collapsed;
+        for (int i = 1; i < 40; i++) Invoke("OnNextAdapter", window, new RoutedEventArgs());
+        if (Find<TextBlock>("AdapterCount").Text != "Adapter 40 of 40" || Find<Button>("NextAdapter").IsEnabled)
+            throw new InvalidOperationException("A long adapter list could not reach its last page.");
+        Invoke("OnUseAdapter", window, new RoutedEventArgs());
+        if ((ReceiverAdapter?)typeof(MainWindow).GetField("_selectedAdapter", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window) != options[^1])
+            throw new InvalidOperationException("Pagination lost the selected adapter.");
+        Find<Button>("Adapters").Visibility = Visibility.Collapsed;
         if (ReceiverAdapter.SelectRemembered([adapter], new(true, "USB-ONE", null, false)) != adapter ||
             ReceiverAdapter.SelectRemembered([adapter, adapter with { Address = IPAddress.Parse("192.168.42.1") }], new(true, "USB-ONE", null, false)) != null ||
             ReceiverAdapter.SelectRemembered([adapter], new(true, "different-adapter", null, false)) != null ||
@@ -80,18 +89,20 @@ internal static class Program
         State("06-preparing", true, false, OutputReadback.Verifying);
         State("21-connecting", true, false, OutputReadback.Verifying, authenticating: true);
         State("07-controls-active", true, true, OutputReadback.Matches);
-        Find<Expander>("ControlsPreview").IsExpanded = true;
+        Page("PreviewPanel");
         Invoke("PresentControls", new ObservedController(0x10, 35, 127, -6000, 0, 0, 0, 0));
         Capture("22-controls-preview");
         Invoke("PresentControls", new object?[] { null });
         Capture("23-preview-unavailable");
-        Find<Expander>("ControlsPreview").IsExpanded = false;
+        Page("ConnectionPanel");
         State("08-input-interruption", true, false, OutputReadback.Matches, recovering: true);
         State("09-verification-unavailable", true, true, OutputReadback.VerificationUnavailable);
         State("10-mismatch", false, false, OutputReadback.PersistentMismatch);
         State("11-controller-unavailable", true, false, OutputReadback.Unavailable, available: false);
         State("12-host-recovery", true, false, OutputReadback.Unavailable, available: false, hostRecovery: true);
         State("13-usb-disconnected", false, false, OutputReadback.Matches, usbLost: true);
+        if (Find<TextBlock>("TransportLabel").Text != "Direct USB")
+            throw new InvalidOperationException("USB loss displayed the wrong transport.");
         Theme(ReceiverTheme.Light);
         State("14-light-controls-active", true, true, OutputReadback.Matches);
         Theme(ReceiverTheme.Dark);
@@ -104,17 +115,18 @@ internal static class Program
         Capture("24-system-contrast-brushes");
         ReceiverAppearance.Apply(app.Resources, ReceiverTheme.Dark, scale: 150);
         Capture("25-text-150-compact");
-        AssertCentred(Find<Button>("DisconnectButton"));
+        CaptureAllPages("25-text-150", "SessionPanel");
         ReceiverAppearance.Apply(app.Resources, ReceiverTheme.Dark, scale: 200);
         Capture("28-text-200-compact");
-        AssertCentred(Find<Button>("DisconnectButton"));
+        CaptureAllPages("28-text-200", "SessionPanel");
+        Page("HelpPanel");
+        CaptureAllPages("34-help-text-200", "HelpPanel");
+        Page("SettingsPanel");
+        CaptureAllPages("35-settings-text-200", "SettingsPanel");
         Theme(ReceiverTheme.Dark);
-
-        window.Width = 800;
-        window.Height = 520;
-        State("31-expanded", true, true, OutputReadback.Matches);
-        window.Width = 736;
-        window.Height = 480;
+        window.Width = 548;
+        window.Height = 448;
+        Page("ConnectionPanel");
         using var data = QRCodeGenerator.GenerateQrCode("DriveBench visual fixture only", QRCodeGenerator.ECCLevel.Q);
         using var qr = new PngByteQRCode(data);
         using var image = new MemoryStream(qr.GetGraphic(6));
@@ -136,17 +148,17 @@ internal static class Program
         Capture("33-compact-pairing");
         var compactQr = Find<Border>("QrFrame");
         var compactCopy = Find<Button>("CopyButton");
-        var compactScroll = Find<ScrollViewer>("BodyScroll");
-        var qrBottom = compactQr.TranslatePoint(new Point(0, compactQr.ActualHeight), compactScroll).Y;
-        var copyBottom = compactCopy.TranslatePoint(new Point(0, compactCopy.ActualHeight), compactScroll).Y;
-        if (Math.Max(qrBottom, copyBottom) > compactScroll.ViewportHeight || !Find<Button>("CancelPairingButton").IsVisible)
+        var compactPage = Find<ReceiverPage>("PairPanel");
+        var qrBottom = compactQr.TranslatePoint(new Point(0, compactQr.ActualHeight), compactPage).Y;
+        var copyBottom = compactCopy.TranslatePoint(new Point(0, compactCopy.ActualHeight), compactPage).Y;
+        if (Math.Max(qrBottom, copyBottom) > compactPage.ActualHeight || !Find<Button>("CancelPairingButton").IsVisible)
             throw new InvalidOperationException("Compact pairing hid the QR or a pairing action.");
         AssertCentred(compactCopy);
         AssertCentred(Find<Button>("CancelPairingButton"));
-        window.Width = 736;
-        window.Height = 480;
+        window.Width = 548;
+        window.Height = 448;
         Find<Border>("QrFrame").Visibility = Visibility.Collapsed;
-        Find<Border>("QrCard").Visibility = Visibility.Collapsed;
+        Find<StackPanel>("QrCard").Visibility = Visibility.Collapsed;
         Find<Button>("CopyButton").Visibility = Visibility.Collapsed;
         Find<Button>("RegenerateButton").Visibility = Visibility.Visible;
         Find<TextBlock>("PairTitle").Text = "Pairing code expired";
@@ -159,7 +171,7 @@ internal static class Program
         recordingWindow.Show();
         window.Close();
         window = recordingWindow;
-        Page("HelpPanel");
+        Page("RecordingPanel");
         Capture("26-recording-on");
         var owner = window;
         CaptureConfirmation(owner);
@@ -175,7 +187,7 @@ internal static class Program
                 if (!((Button)dialog.FindName("Cancel")).IsKeyboardFocused)
                     throw new InvalidOperationException("Confirmation did not focus its safe action.");
                 AssertCentred((Button)dialog.FindName("Accept"));
-                SaveVisual((FrameworkElement)dialog.Content, "27-recording-confirmation", 350, 90);
+                NativeCapture.Save(dialog, Path.Combine(args[0], "27-recording-confirmation.png"));
                 dialog.Close();
             });
             dialog.ShowDialog();
@@ -204,28 +216,62 @@ internal static class Program
         void Capture(string name)
         {
             Paint();
-            SaveVisual((FrameworkElement)window.Content, name, 350, 270);
+            NativeCapture.Save(window, Path.Combine(args[0], name + ".png"));
         }
 
-        void SaveVisual(FrameworkElement root, string name, double width, double height)
+        void CaptureAllPages(string name, string panel)
         {
-            root.UpdateLayout();
-            if (root.ActualWidth < width || root.ActualHeight < height) throw new InvalidOperationException("Window did not render");
-            var screenshot = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth * 2), (int)Math.Ceiling(root.ActualHeight * 2),
-                192, 192, PixelFormats.Pbgra32);
-            screenshot.Render(root);
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(screenshot));
-            using var file = File.Create(Path.Combine(args[0], name + ".png"));
-            encoder.Save(file);
+            var page = Find<ReceiverPage>(panel);
+            Paint();
+            if (page.LargestSection > page.ActualHeight + 1)
+                throw new InvalidOperationException($"{panel} contains a {page.LargestSection:F1} DIP section in {page.ActualHeight:F1} DIP.");
+            for (int i = 0; i < page.PageCount; i++)
+            {
+                page.SelectPage(i);
+                Capture($"{name}-{i + 1}");
+                foreach (UIElement item in page.Children)
+                {
+                    if (item.Visibility != Visibility.Visible) continue;
+                    var y = item.TranslatePoint(default, page).Y;
+                    if (y < -1 || y + item.RenderSize.Height > page.ActualHeight + 1)
+                        throw new InvalidOperationException($"{panel} page {i + 1} clipped a visible section.");
+                }
+            }
+            page.SelectPage(0);
         }
     }
+
+    private static void VerifyWindowCommands(Window window)
+    {
+        const int windowStyle = -16, maximizeBox = 0x00010000, systemMenu = 0x00080000;
+        const int systemCommand = 0x0112, maximize = 0xf030, minimize = 0xf020, restore = 0xf120;
+        IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        int style = GetWindowLong(hwnd, windowStyle);
+        if ((style & maximizeBox) != 0 || (style & systemMenu) == 0)
+            throw new InvalidOperationException("Receiver native caption capability is incorrect.");
+        SendMessage(hwnd, systemCommand, maximize, IntPtr.Zero);
+        SendMessage(hwnd, 0x00a3, 2, IntPtr.Zero); // Native caption double-click.
+        if (window.WindowState == WindowState.Maximized)
+            throw new InvalidOperationException("A native command maximized Receiver.");
+        SendMessage(hwnd, systemCommand, minimize, IntPtr.Zero);
+        if (window.WindowState != WindowState.Minimized)
+            throw new InvalidOperationException("Receiver did not minimize.");
+        SendMessage(hwnd, systemCommand, restore, IntPtr.Zero);
+        if (window.WindowState != WindowState.Normal)
+            throw new InvalidOperationException("Receiver did not restore.");
+        Paint();
+    }
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLong(IntPtr hwnd, int index);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
 
     private static void AssertCentred(Button button)
     {
         button.ApplyTemplate();
         var border = (Border?)button.Template.FindName("Border", button);
-        if (border?.Child is not AccessText label || label.ActualWidth <= 0)
+        if (border?.Child is not ContentPresenter label || label.ActualWidth <= 0)
             throw new InvalidOperationException($"The visible button {button.Name} has no arranged label.");
         var offset = label.TranslatePoint(default, button);
         if (Math.Abs(button.ActualWidth - 2 * offset.X - label.ActualWidth) > 2 ||

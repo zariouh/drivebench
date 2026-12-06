@@ -69,9 +69,9 @@ internal static class ReceiverUiWorkload
             window.WindowState = WindowState.Minimized;
             await Measure("minimized", TimeSpan.FromSeconds(12), phone, null);
             window.WindowState = WindowState.Normal;
-            Element<Expander>("ControlsPreview").IsExpanded = true;
+            Element<Button>("ControlsPreview").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Measure("preview", TimeSpan.FromSeconds(12), phone, null);
-            Element<Expander>("ControlsPreview").IsExpanded = false;
+            Element<Button>("BackButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Measure("navigation-theme", TimeSpan.FromSeconds(12), phone, iteration =>
             {
                 if (iteration % 2 == 0)
@@ -81,7 +81,7 @@ internal static class ReceiverUiWorkload
                 }
                 else Element<Button>("BackButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             });
-            if (Element<StackPanel>("SettingsPanel").IsVisible) Invoke("ShowPage", Element<StackPanel>("ConnectionPanel"));
+            if (Element<FrameworkElement>("SettingsPanel").IsVisible) Invoke("ShowPage", Element<FrameworkElement>("ConnectionPanel"));
 
             phone.Throttle = 0;
             await WaitFor(() => firstHost.Status.Report.IsNeutral, "neutral after synthetic movement");

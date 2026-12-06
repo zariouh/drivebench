@@ -10,7 +10,7 @@
     <sys:Double x:Key="StatusGlyphSize">22</sys:Double>
     <sys:Double x:Key="IconStroke">1.55</sys:Double>
     <sys:Double x:Key="SmallGap">8</sys:Double>
-    <sys:Double x:Key="ContentMeasure">520</sys:Double>
+    <sys:Double x:Key="ContentMeasure">480</sys:Double>
     <sys:Double x:Key="PreviewTrackHeight">12</sys:Double>
     <sys:Double x:Key="PedalTrackHeight">6</sys:Double>
     <CornerRadius x:Key="ControlRadius">6</CornerRadius>
@@ -33,6 +33,7 @@
     <Thickness x:Key="IconGap">0,0,8,0</Thickness>
     <Thickness x:Key="ColumnGap">0,0,16,0</Thickness>
     <Thickness x:Key="GlyphAlignment">0,3,8,0</Thickness>
+    <Thickness x:Key="NoInset">0</Thickness>
     <Thickness x:Key="TopRule">0,1,0,0</Thickness>
     <Thickness x:Key="BottomRule">0,0,0,1</Thickness>
     <Thickness x:Key="HorizontalRules">0,1,0,1</Thickness>

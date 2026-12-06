@@ -32,11 +32,11 @@ public static class ReceiverCapture {
 }
 '@
 
-$referenceZip = Join-Path $env:RUNNER_TEMP 'receiver-0.3.43-reference.zip'
-$referenceUrl = 'https://github.com/zariouh/drivebench/releases/download/windows-receiver-redesign-v0.3.43/DriveBench-Windows-Receiver-0.3.43-Host-0.3.33-x64.zip'
+$referenceZip = Join-Path $env:RUNNER_TEMP 'receiver-0.3.44-reference.zip'
+$referenceUrl = 'https://github.com/zariouh/drivebench/releases/download/windows-receiver-redesign-v0.3.44/DriveBench-Windows-Receiver-0.3.44-Host-0.3.33-x64.zip'
 Invoke-WebRequest -UseBasicParsing $referenceUrl -OutFile $referenceZip
-if ((Get-FileHash -LiteralPath $referenceZip).Hash -ne '4dd4c14baaef71a3a75eba28d5dd8dda128ab8f8d80d79d762f48fab9fccfffb') {
-    throw 'The published 0.3.43 baseline failed checksum verification.'
+if ((Get-FileHash -LiteralPath $referenceZip).Hash -ne '5a3a8a757d74415b44b2c4698cf2ad26fde8c39340ff84ba4ebf3ae479051d38') {
+    throw 'The published 0.3.44 baseline failed checksum verification.'
 }
 $root = Join-Path $env:RUNNER_TEMP ('Receiver UI ' + [char]0x6E2C + ' ' + [guid]::NewGuid().ToString('N'))
 $reference = Join-Path $root 'Reference release'
@@ -44,7 +44,7 @@ $redesign = Join-Path $root 'Redesign candidate'
 $null = New-Item -ItemType Directory -Force -Path $root, $Evidence
 [IO.Compression.ZipFile]::ExtractToDirectory($referenceZip, $reference)
 [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $Candidate).Path, $redesign)
-if ((Get-Content -Raw "$reference/docs/SOURCE_COMMIT.txt").Trim() -ne '498e04b50e4422ecc3e8cc19ed46337c86df1a37') {
+if ((Get-Content -Raw "$reference/docs/SOURCE_COMMIT.txt").Trim() -ne '74583a5f8faf7352a7b6e90524e40c9526a144d9') {
     throw 'The baseline package source changed.'
 }
 $candidateSource = (Get-Content -Raw "$redesign/docs/SOURCE_COMMIT.txt").Trim()
@@ -150,7 +150,7 @@ try {
     $previous = Find-Receiver $reference
     $processes.Add($previous)
     Measure-Idle $previous 'baseline'
-    Save-Window $previous '00-published-0.3.43.png'
+    Save-Window $previous '00-published-0.3.44.png'
     if (!$previous.CloseMainWindow() -or !$previous.WaitForExit(12000)) { throw 'Baseline did not close normally.' }
     $null = Start-Process -FilePath "$redesign/DriveBench.exe" -PassThru
     $candidateReceiver = Find-Receiver $redesign
@@ -158,6 +158,7 @@ try {
     Measure-Idle $candidateReceiver 'redesign'
     Save-Window $candidateReceiver '01-packaged-redesign.png'
     Invoke-Control (Find-Element $candidateReceiver 'HelpButton' '')
+    Invoke-Control (Find-Element $candidateReceiver 'OpenTimingButton' '')
     Confirm-Restart $candidateReceiver 'Start and restart'
     $recording = Find-Receiver $redesign $candidateReceiver.Id
     $processes.Add($recording)
@@ -167,6 +168,7 @@ try {
         throw 'The restarted process did not start the intended recording profile.'
     }
     Invoke-Control (Find-Element $recording 'HelpButton' '')
+    Invoke-Control (Find-Element $recording 'OpenTimingButton' '')
     Save-Window $recording '02-packaged-recording.png'
     Confirm-Restart $recording 'Stop and restart'
     $normal = Find-Receiver $redesign $recording.Id

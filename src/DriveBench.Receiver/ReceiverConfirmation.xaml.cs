@@ -8,6 +8,8 @@ public partial class ReceiverConfirmation : Window
     {
         InitializeComponent();
         Owner = owner;
+        Width = Math.Min(Width, owner.ActualWidth > 0 ? owner.ActualWidth : Width);
+        ReceiverCaption.Attach(this);
         Title = Heading.Text = title;
         Explanation.Text = explanation;
         Accept.Content = action;

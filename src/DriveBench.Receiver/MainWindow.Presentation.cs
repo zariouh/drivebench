@@ -20,6 +20,8 @@ public partial class MainWindow
     private StatusTone? _tone;
     private OutputReadback? _lastReadback;
     private bool _darkCaption;
+    private FrameworkElement? _activeView;
+    private Size _preferredSize;
 
     private bool Confirm(string title, string description, string action, bool destructive = false) =>
         new ReceiverConfirmation(this, title, description, action, destructive).ShowDialog() == true;
@@ -37,10 +39,10 @@ public partial class MainWindow
                 area = new Rect(0, 0, maximum.X, maximum.Y);
             }
         }
-        MinWidth = Math.Min(424, area.Width);
-        MinHeight = Math.Min(380, area.Height);
-        Width = Math.Min(Width, area.Width);
-        Height = Math.Min(Height, area.Height);
+        var preferred = _preferredSize.IsEmpty || _preferredSize.Width <= 0
+            ? new Size(Width, Height) : _preferredSize;
+        Width = Math.Min(preferred.Width, area.Width);
+        Height = Math.Min(preferred.Height, area.Height);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -70,7 +72,7 @@ public partial class MainWindow
             var theme = (ReceiverTheme)ThemePicker.SelectedIndex;
             _darkCaption = ReceiverAppearance.Apply(Application.Current.Resources, theme);
             ApplyCaptionAppearance();
-            UpdatePairingLayout();
+            UpdateComposition();
             if (_preferences.Theme != theme) { _preferences = _preferences with { Theme = theme }; SavePreferences(); }
         }
     }
@@ -86,7 +88,7 @@ public partial class MainWindow
         {
             _darkCaption = ReceiverAppearance.Apply(Application.Current.Resources, (ReceiverTheme)ThemePicker.SelectedIndex);
             ApplyCaptionAppearance();
-            UpdatePairingLayout();
+            UpdateComposition();
         }
     }
 
@@ -97,40 +99,32 @@ public partial class MainWindow
 
     private void OnWindowSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        if (Body == null || !args.WidthChanged) return;
-        bool compact = ActualWidth < 550;
-        double gutter = compact ? 15 : 26;
-        Body.Margin = new Thickness(gutter, compact ? 15 : 22, gutter, 16);
-        BrandBar.Margin = new Thickness(gutter, 12, gutter, 12);
-        Footer.Padding = new Thickness(gutter - 9, 6, gutter - 8, 0);
-        SessionPanel.Margin = new Thickness(0, compact ? 13 : 20, 0, 0);
-        SessionBand.Padding = compact ? new Thickness(0, 8, 0, 4) : new Thickness(0, 14, 0, 10);
-        SessionFacts.Columns = compact ? 1 : 2;
-        PhoneFact.Margin = compact ? new Thickness(0, 0, 0, 6) : new Thickness(0, 0, 14, 8);
-        ControllerFact.Margin = new Thickness(0, 0, 0, compact ? 4 : 8);
-        SetVisible(BrandRole, ActualWidth >= 482);
-        SetVisible(SetupIllustration, !compact && _receiver == null);
-        HelpButton.Content = compact ? "Help" : "Help & diagnostics";
-        DisconnectButton.Content = compact ? "Disconnect" : "Disconnect phone";
-        var navPadding = new Thickness(compact ? 6 : 10, 8, compact ? 6 : 10, 8);
-        var navMargin = new Thickness(0, 0, compact ? 4 : 8, 6);
-        SettingsButton.Padding = HelpButton.Padding = navPadding;
-        SettingsButton.Margin = HelpButton.Margin = navMargin;
-        DisconnectButton.Padding = compact ? new Thickness(8, 8, 8, 8) : new Thickness(14, 8, 14, 8);
-        DisconnectButton.Margin = compact ? new Thickness(3, 0, 2, 5) : new Thickness(5, 0, 8, 5);
+        if (Body == null) return;
+        UpdateComposition();
+    }
+
+    private void UpdateComposition()
+    {
+        if (Body == null) return;
+        bool compact = ActualWidth < 480 || ActualHeight < 420 ||
+                       (double)FindResource("HeadlineSize") > 40;
+        Status.SetResourceReference(TextBlock.FontSizeProperty, compact ? "CompactHeadlineSize" : "HeadlineSize");
+        Body.SetResourceReference(FrameworkElement.MarginProperty, compact ? "SmallPageInset" : "PageInset");
+        Footer.SetResourceReference(FrameworkElement.MarginProperty, compact ? "SmallFooterInset" : "FooterInset");
+        SessionBand.SetResourceReference(Border.PaddingProperty, compact ? "CompactFactInset" : "FactInset");
+        SessionFacts.Columns = ActualWidth < 380 ? 1 : 2;
         UpdatePairingLayout();
     }
 
     private void UpdatePairingLayout()
     {
         if (QrCard == null || ActualWidth <= 0) return;
-        bool narrow = ActualWidth < 550;
-        bool stackPairing = ActualWidth < 390 || narrow && PairTitle.FontSize > 44;
-        Grid.SetColumn(QrCard, stackPairing ? 0 : 1);
-        Grid.SetRow(QrCard, stackPairing ? 1 : 0);
-        QrCard.Margin = stackPairing ? new Thickness(0, 12, 0, 0) : default;
-        PairStory.Margin = stackPairing ? default : new Thickness(0, 0, narrow ? 14 : 20, 0);
-        QrFrame.Width = narrow && !stackPairing ? 144 : 192;
+        bool stack = ActualWidth < 360 && ActualHeight >= 465;
+        Grid.SetColumn(QrCard, stack ? 0 : 1);
+        Grid.SetRow(QrCard, stack ? 1 : 0);
+        QrCard.SetResourceReference(FrameworkElement.MarginProperty, stack ? "ItemTop" : "NoInset");
+        PairStory.SetResourceReference(FrameworkElement.MarginProperty, stack ? "NoInset" : "ColumnGap");
+        QrFrame.Width = ActualWidth < 460 || ActualHeight < 410 ? 132 : 160;
     }
 
     private void ApplyStatusTone(StatusTone tone)
@@ -144,7 +138,6 @@ public partial class MainWindow
             StatusTone.Error => ("ErrorBrush", "FailureGlyph"),
             _ => ("TextBrush", null)
         };
-        Status.SetResourceReference(TextBlock.ForegroundProperty, brush);
         SetVisible(StatusIcon, icon != null);
         if (icon != null)
         {
@@ -168,9 +161,35 @@ public partial class MainWindow
         if (element.Visibility != value) element.Visibility = value;
     }
 
+    private ReceiverPage CurrentPage => _activeView as ReceiverPage ??
+        (SessionPanel.Visibility == Visibility.Visible ? SessionPanel : SetupPanel);
+
+    private void UpdatePagination()
+    {
+        var page = CurrentPage;
+        SetVisible(Pager, page.PageCount > 1);
+        SetText(PageNumber, $"{page.PageIndex + 1} / {page.PageCount}");
+        PreviousPage.IsEnabled = page.PageIndex > 0;
+        NextPage.IsEnabled = page.PageIndex < page.PageCount - 1;
+    }
+
+    private void OnPaginationChanged(object? sender, EventArgs args)
+    {
+        if (ReferenceEquals(sender, CurrentPage)) UpdatePagination();
+    }
+
+    private void OnPreviousPage(object sender, RoutedEventArgs args) => CurrentPage.SelectPage(CurrentPage.PageIndex - 1);
+    private void OnNextPage(object sender, RoutedEventArgs args) => CurrentPage.SelectPage(CurrentPage.PageIndex + 1);
+
     private void ShowPage(FrameworkElement page)
     {
-        foreach (var panel in new FrameworkElement[] { ConnectionPanel, PairPanel, SettingsPanel, TrustedPanel, HelpPanel })
+        if (!ReferenceEquals(_activeView, page))
+        {
+            _activeView = page;
+            CurrentPage.SelectPage(0);
+        }
+        foreach (var panel in new FrameworkElement[] { ConnectionPanel, AdapterPanel, PairPanel, PreviewPanel,
+                     SettingsPanel, TrustedPanel, HelpPanel, RecordingPanel, BuildPanel })
             SetVisible(panel, ReferenceEquals(panel, page));
         bool home = ReferenceEquals(page, ConnectionPanel) && !_editingConnection;
         SetVisible(BackButton, !home && page != PairPanel);
@@ -178,20 +197,41 @@ public partial class MainWindow
         SetVisible(HelpButton, home);
         SetVisible(CancelPairingButton, page == PairPanel);
         SetVisible(DisconnectButton, home && _receiver?.View.Connected == true);
-        BodyScroll.ScrollToTop();
         Refresh();
+        UpdatePagination();
     }
 
     private void OnSettings(object sender, RoutedEventArgs args) { _editingConnection = false; ShowPage(SettingsPanel); ThemePicker.Focus(); }
-    private void OnHelp(object sender, RoutedEventArgs args) { ShowPage(HelpPanel); RecordingButton.Focus(); }
+    private void OnHelp(object sender, RoutedEventArgs args) { ShowPage(HelpPanel); OpenTimingButton.Focus(); }
+    private void OnShowRecording(object sender, RoutedEventArgs args) { ShowPage(RecordingPanel); RecordingButton.Focus(); }
+    private void OnShowBuild(object sender, RoutedEventArgs args) => ShowPage(BuildPanel);
+    private void OnShowPreview(object sender, RoutedEventArgs args)
+    {
+        ShowPage(PreviewPanel);
+        PresentControls(_host?.CurrentObservation);
+        BackButton.Focus();
+    }
+
     private void OnBack(object sender, RoutedEventArgs args)
     {
+        if (AdapterPanel.IsVisible)
+        {
+            ShowPage(ConnectionPanel);
+            Adapters.Focus();
+            return;
+        }
+        if (RecordingPanel.IsVisible || BuildPanel.IsVisible)
+        {
+            OnHelp(sender, args);
+            return;
+        }
         bool settings = TrustedPanel.IsVisible || _editingConnection;
         _editingConnection = false;
         ShowPage(settings ? SettingsPanel : ConnectionPanel);
         if (settings) ThemePicker.Focus();
         else SettingsButton.Focus();
     }
+
     private async void OnConnectionSettings(object sender, RoutedEventArgs args)
     {
         _autoPreparePending = false;
@@ -200,15 +240,8 @@ public partial class MainWindow
         SetVisible(SetupPanel, true);
         SetVisible(SessionPanel, false);
         SetVisible(DisconnectButton, false);
+        UpdatePagination();
         await LoadAdaptersAsync();
-    }
-    private void OnPreviewChanged(object sender, RoutedEventArgs args)
-    {
-        Refresh();
-        Dispatcher.InvokeAsync(() =>
-        {
-            if (ControlsPreview.IsExpanded && PreviewDetails.IsVisible) PreviewDetails.BringIntoView();
-        }, System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     private void OnDriverHelp(object sender, RoutedEventArgs args)
@@ -246,13 +279,12 @@ public partial class MainWindow
     {
         if (_editingConnection || _stopping) return;
         SetVisible(SetupPanel, false);
-        SetVisible(SetupIllustration, false);
         SetVisible(TransportLabel, true);
         SetVisible(SessionPanel, true);
         SetVisible(NewQrButton, !view.Connected);
         SetVisible(DisconnectButton, ConnectionPanel.IsVisible && view.Connected);
-        bool usb = _boundAdapter?.Usb != null;
-        bool showComputer = !view.Connected && !view.Authenticating && !(_receiver?.UsbLost ?? false);
+        bool usb = state.UsbLost || _boundAdapter?.Usb != null;
+        bool showComputer = !view.Connected && !view.Authenticating && !state.UsbLost;
         SetText(TransportLabel, (usb, showComputer) switch
         {
             (true, true) => UsbConnectionSummary,
@@ -275,7 +307,7 @@ public partial class MainWindow
             ? $"{view.PhoneName ?? "Controller phone"} · Connected"
             : "Phone disconnected");
         ApplyStatusTone(state.Tone);
-        if (ConnectionPanel.IsVisible && ControlsPreview.IsExpanded) PresentControls(_host?.CurrentObservation);
+        if (PreviewPanel.IsVisible) PresentControls(_host?.CurrentObservation);
     }
 
     private void PresentControls(ObservedController? observed)
