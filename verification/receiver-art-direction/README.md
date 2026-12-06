@@ -1,0 +1,62 @@
+# DriveBench Receiver 0.3.44 · Artistic refinement
+
+| Identity | Revision |
+| --- | --- |
+| Required Windows reference · Receiver 0.3.42 / Host 0.3.33 | `55bfd90d933fc7165a508f0858db575b69496b87` |
+| Published redesign used for this refinement · Receiver 0.3.43 / Host 0.3.33 | `498e04b50e4422ecc3e8cc19ed46337c86df1a37` |
+| Approved functional proposal | `00a15c0` on `design/receiver-ui-proposal-v1` |
+| WPF composition study | `30d6420e321f188873ef1c9460e4fbf169fb2b2c` |
+| Refined Windows candidate · Receiver 0.3.44 / Host 0.3.33 | `74583a5f8faf7352a7b6e90524e40c9526a144d9` |
+
+[Implementation branch](https://github.com/zariouh/drivebench/tree/integration/receiver-ui-redesign) · [Original proposal](https://github.com/zariouh/drivebench/tree/design/receiver-ui-proposal-v1) · [Previous design and engineering report](../receiver-redesign/README.md) · [Acceptance results](ACCEPTANCE.md)
+
+## Three native WPF composition studies
+
+| Study | What the Windows render showed |
+| --- | --- |
+| Open status · 736 × 480 DIP | The headline is the first thing to read. Phone and controller stay distinct across one shared divider band. A single column preserves that reading order at compact width. |
+| Lightly grouped · 760 × 500 DIP | A single panel gives related facts strong grouping, but adds a visible perimeter around the same task and gives the status a heavier presence. |
+| Connection column · 800 × 520 DIP | A side rail provides room for persistent connection detail but separates facts that are usually read together. Its extra width becomes especially apparent during healthy, idle driving. |
+
+The shipped composition uses the 736 × 480 DIP open layout and retains the 424 × 380 DIP minimum when the Windows work area allows it. This gives the headings, interaction targets, and pairing instructions more room at everyday size. The window retains native chrome and uses one scrollable body with navigation and critical actions outside it. Below 550 DIP, phone and controller rows stack. At 424 DIP with default text, the code and instructions stay side by side. Very large text or a narrower available work area can stack pairing vertically while Cancel pairing stays in the footer. [Download the three compositions](DriveBench-Receiver-WPF-Composition-Studies.png) · [Native Windows study run](https://github.com/zariouh/drivebench/actions/runs/47649658885) · [Open](https://raw.githubusercontent.com/zariouh/drivebench/refs/heads/evidence/receiver-ui-47649658885/verification/receiver-ui/study-01-open.png) · [Lightly grouped](https://raw.githubusercontent.com/zariouh/drivebench/refs/heads/evidence/receiver-ui-47649658885/verification/receiver-ui/study-02-lightly-grouped.png) · [Connection column](https://raw.githubusercontent.com/zariouh/drivebench/refs/heads/evidence/receiver-ui-47649658885/verification/receiver-ui/study-03-connection-column.png)
+
+## Design and refinement
+
+The deep blue surrounds quieter midnight surfaces. Mint gives the drive-ready headline its visual position and is used sparingly on meaningful interactions. Amber and rose have different status glyphs and explicit text. A compact controller mark, DriveBench typography and the lighter Receiver label identify the app. The setup illustration appears where it explains the phone-to-controller concept. The healthy screen centers on **Controls active**, then reports the phone connection and Windows controller verification independently. The game still owns controller selection and bindings.
+
+The first actual WPF render exposed the compact QR below the fold, a bright native scrollbar against the dark theme, and a steering bar whose fill could be mistaken for pedal travel. The next pass brought the QR into the initial viewport, pinned Cancel pairing to the footer, gave the body viewport a themed scrollbar and replaced the steering fill with a position marker on a centered scale. That render revealed the partially clipped Copy pairing text button and a tight footer at 200% text size. The final pass shortened the pairing instructions, reduced compact-only action spacing, aligned the first-line status glyph, and made the diagnostics disclosure visible when its status messages are empty. The QR uses a white background and the generator's quiet zone. Settings and Help use the same alignment and spacing, with the recording action grouped by its task. Button labels use balanced padding, central horizontal and vertical arrangement, wrapping at larger text sizes, and a keyboard focus ring. Check controls is collapsed by default and shows current observed Windows output when available.
+
+| Token | Dark | Light |
+| --- | --- | --- |
+| Window / chrome | `#101820` / `#121D26` | `#F2F6F8` / `#F8FAFB` |
+| Surface / control | `#16232D` / `#1C2C37` | `#FFFFFF` / `#E7EFF3` |
+| Primary / supporting text | `#EDF3F7` / `#B0BCC8` | `#172C3B` / `#435D6D` |
+| Structural divider / interactive outline | `#2C3C48` / `#617987` | `#CBD8DF` / `#6C8793` |
+| Accent / accent label | `#87DCC3` / `#102820` | `#165D50` / `#FFFFFF` |
+| Verified / warning / failure | `#87DCC3` / `#F0CA8A` / `#F1A8AE` | `#176350` / `#815013` / `#94374A` |
+| Keyboard focus | `#A4D2EE` | `#125B97` |
+
+The type scale is 32 DIP status, 25 section, 19 wordmark, 15 instruction, 14 body and action, and 13 supporting information. Segoe UI Variable Text falls back to Segoe UI. Standard actions have a 40 DIP minimum height, 14 DIP horizontal and 8 DIP vertical padding, and a 6 DIP corner radius. The regular and compact gutters are 26 and 15 DIP. The primary button label measures 9.70:1 against mint and 7.73:1 against dark green. Supporting text on the window measures 9.27:1 dark and 6.38:1 light. Windows high-contrast resources come from system brushes. The rendering fixture exercises resource selection. Real Windows theme switching and Narrator are tracked separately.
+
+[Final XAML and resources](https://github.com/zariouh/drivebench/tree/74583a5f8faf7352a7b6e90524e40c9526a144d9/src/DriveBench.Receiver) · [First Windows refinement renders](https://github.com/zariouh/drivebench/tree/evidence/receiver-ui-47650110975/verification/receiver-ui) · [Final Windows render and application gates](https://github.com/zariouh/drivebench/actions/runs/47651014785)
+
+## Functionality and ownership
+
+The connection and recording architecture is inherited from the completed 0.3.43 implementation. The 0.3.44 source comparison shows no changes under Android, Host, Core or Transport. Pairing and saved preferences retain the same backing store and wire format. The UI work changes where information and actions appear, while the owners below retain authority.
+
+| Capability | Owner and precondition | Presentation and verification |
+| --- | --- | --- |
+| Connection preparation, adapter discovery, Stop and change | `MainWindow.Connection.cs`, `ReceiverAdapters` and `ReceiverPreferences`. Preparation revalidates transport, adapter and network identity. An explicit Stop persists until Start or a new run. A change that retires an active listener requires confirmation. | First launch and Settings. Packaged remembered-listener test and native identity/matching tests. |
+| QR invitation, copy, cancellation and expiry | `MainWindow.xaml.cs`, `MainWindow.Presentation.cs` and `RemoteReceiver`. A listener owns a time-limited invitation. Cancellation and expiry revoke the token through its existing owner. | Contextual pairing page, fixed Cancel action. Production TLS tests plus packaged interaction evidence. |
+| Reconnect, disconnect, forget and identity renewal | `RemoteReceiver` and `TrustStore`. Disconnect preserves trust. Forget and renewal use separate actions and established guards. | Main session and Settings → Saved phones. Persistent trust, pairing and reconnect suite. |
+| Controller readiness, verification and automatic activation | The Receiver owns network admission and neutral proof. The Host owns submission and observation. The display projects independent facts from the Receiver and current Host epoch. | Main facts and Help. Windows safety and readback tests, WPF warning states, authenticated active-window run. |
+| Recovery, minimize, normal window closure and Host retirement | The existing Receiver supervision tick drives recovery. Minimize skips visual work. Shutdown retires operational state before process replacement. | Native title bar and live recovery status. Active Windows minimized fault and retirement tests. |
+| Recording and Windows diagnostic export | Recording setup is scoped to a fresh process before Host startup. Bounded shutdown and process exclusion precede relaunch. Windows diagnostics are a separate action. | Help & diagnostics. Package verification starts/stops recording and checks contained files and actual destination. Coverage of native diagnostic Save is recorded separately. |
+
+See [individual acceptance results](ACCEPTANCE.md) for remaining checks. The Host still uses the production precise movement timer with managed fallback, dedicated native IPC, targeted upfront loop optimization and default Host tiering. The Receiver retains dedicated feedback and its own tiering suppression. Appearance changes do not select an execution mode.
+
+## Hardware verification and rollback
+
+Close the prior Receiver, extract the complete ZIP beside it, and open `DriveBench.exe`. Keep the existing Android 0.3.61-phase6 APK and saved pairing. Reconnect over direct USB. Check centered steering and pedals in Check controls, then drive using touch and gyro. Check minimize, disconnect and reconnect, and ordinary closure. A live ViGEm/game test, actual system scaling and high-contrast switching, Narrator and the full diagnostic Save flow remain separate from hosted automation.
+
+For present-day rollback, close 0.3.44 and run the existing 0.3.43 extraction. The original Windows precise-wait package remains available as a second rollback. [Receiver 0.3.43 / Host 0.3.33](https://github.com/zariouh/drivebench/releases/download/windows-receiver-redesign-v0.3.43/DriveBench-Windows-Receiver-0.3.43-Host-0.3.33-x64.zip) · [Receiver 0.3.42 / Host 0.3.33](https://github.com/zariouh/drivebench/releases/download/windows-precise-wait-v0.3.42/DriveBench-Windows-Receiver-0.3.42-Host-0.3.33-x64.zip)
