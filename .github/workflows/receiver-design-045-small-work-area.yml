@@ -1,0 +1,61 @@
+name: Receiver 0.3.45 unusually short work area layout probe
+on:
+  push:
+    branches: [evidence/receiver-design-system-v045]
+    paths: [.github/workflows/receiver-design-045-small-work-area.yml]
+permissions:
+  contents: write
+jobs:
+  native-compact:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 12ffdb91b588899d1496882e156bdd3c9554f0a7
+          path: product
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: product/global.json
+      - name: Check additional WPF work-area geometry without changing product or system settings
+        shell: pwsh
+        run: |
+          $folder = 'product/tests/DriveBench.ReceiverVisuals'
+          $main = Get-Content "$folder/Program.cs" -Raw
+          $point = '        CaptureAllPages("37-pairing-text-200", "PairPanel");'
+          if (!$main.Contains($point)) { throw 'Unable to find the pairing fixture.' }
+          $main = $main.Replace($point, $point + @'
+
+                  window.Width = 528;
+                  window.Height = 344;
+                  try { CaptureAllPages("40-short-pairing", "PairPanel"); }
+                  catch (Exception e) { Console.WriteLine(e.Message); }
+                  foreach (string panel in new[] { "HelpPanel", "SettingsPanel", "PreviewPanel", "ConnectionPanel" })
+                  {
+                      Page(panel);
+                      try { CaptureAllPages("40-short-" + panel, panel == "ConnectionPanel" ? "SessionPanel" : panel); }
+                      catch (Exception e) { Console.WriteLine(e.Message); }
+                  }
+                  Page("PairPanel");
+          '@)
+          Set-Content "$folder/Program.cs" $main
+          $output = 'verification/receiver-design-045/short-work-area'
+          $lines = dotnet run --project $folder -c Release -- $output 2>&1
+          $result = $LASTEXITCODE
+          $lines | Select-Object -Last 40 | Set-Content "$output/findings.txt"
+          $lines | ForEach-Object { Write-Output "::notice::$_" }
+          if ($result -ne 0) { exit $result }
+          Get-ChildItem -LiteralPath $output -Filter '*.png' | Where-Object Name -NotLike '40-*' | Remove-Item
+      - name: Store accessible native short-work-area evidence
+        if: always()
+        shell: pwsh
+        run: |
+          $output = 'verification/receiver-design-045/short-work-area'
+          if (!(Test-Path $output) -or !(Get-ChildItem $output -File)) { exit 0 }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- $output
+          git commit -m 'Store short work-area native WPF captures'
+          git push origin "HEAD:refs/heads/evidence/receiver-045-short-area-$env:GITHUB_RUN_ID"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
