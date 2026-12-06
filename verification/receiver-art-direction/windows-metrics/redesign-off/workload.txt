@@ -1,0 +1,1 @@
+start_us=1785131150 stop_us=1815136120 offered=1800 warmup_s=0 prior_active_cpu_ms=0.0 receiver_setup_ms=251.8 host_ready_ms=168.0 receiver_post_host_setup_ms=79.8 receive_allocated_bytes=2631232 receiver_gc=0/0/0 pressure_threads=0 activity=active armed_at_end=True last_applied=1816 valid_traffic=True
