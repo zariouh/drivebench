@@ -1,0 +1,8 @@
+Native WPF, authenticated loopback UDP, native named pipes, packaged Host, dry-run controller. CPU includes the local synthetic phone.
+listening,seconds=5.06,cpu_ms=46.9,rss_bytes=103895040,managed_allocated_bytes=367304,handles=590,threads=26,layout_updates=1,sender_sequences=0,accepted_sequence_delta=0
+active,seconds=12.02,cpu_ms=0.0,rss_bytes=107331584,managed_allocated_bytes=1347720,handles=795,threads=30,layout_updates=1,sender_sequences=721,accepted_sequence_delta=721
+minimized,seconds=12.06,cpu_ms=62.5,rss_bytes=107958272,managed_allocated_bytes=1304632,handles=795,threads=30,layout_updates=0,sender_sequences=724,accepted_sequence_delta=723
+preview,seconds=12.01,cpu_ms=15.6,rss_bytes=109891584,managed_allocated_bytes=1478720,handles=796,threads=31,layout_updates=1,sender_sequences=721,accepted_sequence_delta=721
+navigation-theme,seconds=12.04,cpu_ms=109.4,rss_bytes=115990528,managed_allocated_bytes=12731632,handles=793,threads=32,layout_updates=9,sender_sequences=723,accepted_sequence_delta=722
+connection-settings,seconds=6.04,cpu_ms=62.5,rss_bytes=118071296,managed_allocated_bytes=1225424,handles=825,threads=31,layout_updates=2,sender_sequences=363,accepted_sequence_delta=362
+PASS: authenticated automatic activation, active motion during minimize/preview/navigation/adapter inspection, minimized and modal Host recovery, and Host retirement before window closure.
