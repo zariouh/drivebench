@@ -1,0 +1,36 @@
+name: Inspect the intermediate Windows timing outliers
+on:
+  push:
+    branches: [evidence/receiver-ui-art-direction-v2]
+    paths: [.github/workflows/receiver-ui-intermediate-timing.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  admission-and-output:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: receiver-comparison
+          github-token: ${{ github.token }}
+          run-id: 47650110975
+          path: intermediate-timing
+      - name: Compare ingress and output distributions for the affected trial
+        run: |
+          destination=verification/receiver-art-direction/intermediate-timing
+          mkdir -p "$destination"
+          for trial in baseline-second redesign-second redesign-five-minutes; do
+            cp "intermediate-timing/$trial/report.txt" "$destination/$trial.txt"
+            {
+              echo "### $trial"
+              grep -E '^(socket-read-gap|queue|accept-to-write|frame-to-read|eligible-to-selection|post-wake|fresh-gap|coverage):?' "$destination/$trial.txt"
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- "$destination"
+          git commit -m 'Retain ingress and output evidence for the intermediate timing outliers'
+          git push origin HEAD:refs/heads/evidence/receiver-ui-intermediate-47650110975
