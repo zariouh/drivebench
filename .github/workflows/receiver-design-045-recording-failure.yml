@@ -1,0 +1,45 @@
+name: Receiver 0.3.45 recording destination failure
+on:
+  push:
+    branches: [evidence/receiver-design-system-v045]
+    paths: [.github/workflows/receiver-design-045-recording-failure.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  destination-failure:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: babfb4baf0a1090148765f4ce07ed7f8c626e9a3
+          path: product
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: product/global.json
+      - name: Wait for the exact Windows ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for ($i = 0; $i -lt 42; $i++) {
+            $assets = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/47671753656/artifacts" --jq '.artifacts[].name'
+            if ($assets -contains 'windows-release') { exit 0 }
+            Start-Sleep -Seconds 10
+          }
+          throw 'Exact-source Windows ZIP unavailable.'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          github-token: ${{ github.token }}
+          run-id: 47671753656
+          path: artifacts/windows-package
+      - name: Prove failed recording setup keeps the packaged Receiver running
+        shell: powershell
+        env:
+          DRIVEBENCH_PROBE_RECORDING_FAILURE: '1'
+        run: |
+          $zip = (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName
+          ./verification/receiver-design-045/check-interactions.ps1 -Candidate $zip

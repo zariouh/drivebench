@@ -116,6 +116,34 @@ try {
     } 'native Save dialog to close and the Receiver window to become enabled again'
     $save = $null
     Write-Output '::notice::PASS the real Windows diagnostic dialog opened with no phone connected and the owner was restored.'
+
+    if ($env:DRIVEBENCH_PROBE_RECORDING_FAILURE -eq '1') {
+        $recordings = Join-Path $env:LOCALAPPDATA 'DriveBench/recordings'
+        if (Test-Path -LiteralPath $recordings) { throw 'Recording failure probe expects a fresh CI preference directory.' }
+        [IO.File]::WriteAllText($recordings, 'Intentional file where the disposable test expects a recordings directory.')
+        try {
+            Invoke-Control (Find-Element $receiver 'OpenTimingButton' '')
+            Invoke-Control (Find-Element $receiver 'RecordingButton' '')
+            $dialogHandle = Wait-Condition {
+                $handle = [ReceiverCapture]::FindDialog($receiver.Id, $owner, 'Start timing recording?')
+                if ($handle -ne [IntPtr]::Zero) { $handle }
+            } 'recording confirmation'
+            $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($dialogHandle)
+            $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Start and restart')
+            $button = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+            if (!$button) { throw 'Missing recording confirmation action.' }
+            Invoke-Control $button
+            $null = Wait-Condition {
+                $receiver.Refresh()
+                if ($receiver.HasExited) { throw 'Receiver exited after failing to prepare a recording destination.' }
+                $window = [System.Windows.Automation.AutomationElement]::FromHandle($owner)
+                $diagnostic = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'DiagnosticStatus')
+                $status = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $diagnostic)
+                if ($status -and $status.Current.Name -match 'prepare the restart' -and (& $listener)) { $true }
+            } 'recording failure with the original Receiver still listening'
+            Write-Output '::notice::PASS destination creation failure preserved the original packaged Receiver and listener and showed a user-visible explanation.'
+        } finally { Remove-Item -LiteralPath $recordings }
+    }
 } catch {
     $primaryFailure = $_
     throw
