@@ -1,0 +1,8 @@
+432 ZIP entries and all 431 internal digests verified.
+ZIP dependencies identify Receiver 0.3.45-preview, Host 0.3.33.
+.NET 10.0.14 bundled runtime and the distinct Receiver / Host tiered compilation settings verified.
+All 68 downloadable PNGs match the exact-source Windows WPF captures byte for byte.
+Source babfb4baf0a1090148765f4ce07ed7f8c626e9a3 verified in the release asset and the ZIP.
+
+99365a107929442c3a702c6bd4c03e1630bc39b7682c67ef68f866c944559402  DriveBench-Windows-Receiver-0.3.45-Host-0.3.33-x64.zip
+2444c40a5f04ddb84628f92006d5a80db191b7d6830290a7d74078bf25f892eb  DriveBench-Receiver-WPF-Screenshots.zip
