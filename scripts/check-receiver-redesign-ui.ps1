@@ -114,6 +114,8 @@ function Measure-Idle([Diagnostics.Process] $Receiver, [string] $Name) {
 }
 
 function Confirm-Restart([Diagnostics.Process] $Receiver, [string] $Action) {
+    # Get-Process returns an observer. Keep its process handle open across the exit.
+    $null = $Receiver.Handle
     $old = $Receiver.MainWindowHandle
     Invoke-Control (Find-Element $Receiver 'RecordingButton' '')
     $title = if ($Action -eq 'Start and restart') { 'Start timing recording?' } else { 'Stop and save recording?' }
@@ -126,7 +128,12 @@ function Confirm-Restart([Diagnostics.Process] $Receiver, [string] $Action) {
     $button = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
     if (!$button) { throw "Confirmation action $Action not found." }
     Invoke-Control $button
-    if (!$Receiver.WaitForExit(20000) -or $Receiver.ExitCode -ne 0) { throw 'Receiver did not retire normally for recording restart.' }
+    $exited = $Receiver.WaitForExit(20000)
+    if (!$exited) {
+        $Receiver.Refresh()
+        throw "Receiver PID $($Receiver.Id) is still running after '$Action'. Window: '$($Receiver.MainWindowTitle)'."
+    }
+    if ($Receiver.ExitCode -ne 0) { throw "Receiver PID $($Receiver.Id) exited with code $($Receiver.ExitCode) after '$Action'." }
 }
 
 function Find-RememberableNetwork {
