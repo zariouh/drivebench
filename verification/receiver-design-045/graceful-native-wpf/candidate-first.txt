@@ -1,0 +1,8 @@
+Native WPF, authenticated loopback UDP, native named pipes, packaged Host, dry-run controller. CPU includes the local synthetic phone.
+listening,seconds=5.06,cpu_ms=46.9,rss_bytes=104620032,managed_allocated_bytes=367184,handles=591,threads=28,layout_updates=1,sender_sequences=0,accepted_sequence_delta=0
+active,seconds=12.02,cpu_ms=0.0,rss_bytes=107769856,managed_allocated_bytes=1360944,handles=798,threads=32,layout_updates=1,sender_sequences=722,accepted_sequence_delta=722
+minimized,seconds=12.04,cpu_ms=0.0,rss_bytes=108478464,managed_allocated_bytes=1242000,handles=798,threads=32,layout_updates=0,sender_sequences=722,accepted_sequence_delta=722
+preview,seconds=12.02,cpu_ms=15.6,rss_bytes=109944832,managed_allocated_bytes=1455008,handles=798,threads=32,layout_updates=1,sender_sequences=721,accepted_sequence_delta=721
+navigation-theme,seconds=12.04,cpu_ms=15.6,rss_bytes=116191232,managed_allocated_bytes=12746072,handles=795,threads=32,layout_updates=9,sender_sequences=723,accepted_sequence_delta=723
+connection-settings,seconds=6.05,cpu_ms=62.5,rss_bytes=118759424,managed_allocated_bytes=1220472,handles=823,threads=30,layout_updates=2,sender_sequences=363,accepted_sequence_delta=363
+PASS: measured active WPF scenarios completed before graceful retirement.

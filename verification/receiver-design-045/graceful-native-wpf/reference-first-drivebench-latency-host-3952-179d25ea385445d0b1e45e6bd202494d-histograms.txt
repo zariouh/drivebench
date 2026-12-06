@@ -1,0 +1,16 @@
+histogram_upper_bounds_exclusive_us,100,250,500,1000,2000,5000,10000,15000,20000,25000,30000,40000,50000,75000,100000,150000,200000,inf
+coverage,HostRead,2886,0,0,0,0,0,0,0,0,0,0
+metric,HostRead,0,1227,2881,3,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0
+metric,HostRead,1,274,2885,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+coverage,HostCompleted,3007,2886,1,0,0,0,0,0,2886,2606715354,2654796141
+metric,HostCompleted,0,17682,0,0,0,0,0,0,0,1,2884,0,0,0,0,0,0,0,0,0
+metric,HostCompleted,1,17682,0,0,0,0,0,0,0,1,2884,0,0,0,0,0,0,0,0,0
+metric,HostCompleted,2,15,3007,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+metric,HostCompleted,3,99,3007,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+metric,HostCompleted,4,227,2882,4,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+category,HostCompleted,1,3007
+coverage,HostGapAdmission,1,0,1,0,0,0,0,0,0,0,0
+coverage,HostGapWait,1,0,1,0,0,0,0,0,0,0,0
+coverage,HostGapPreviousWork,1,0,1,0,0,0,0,0,0,0,0
+coverage,HostGapSelectionWork,1,0,1,0,0,0,0,0,0,0,0
+coverage,HostGapPostWake,1,0,1,0,0,0,0,0,0,0,0
