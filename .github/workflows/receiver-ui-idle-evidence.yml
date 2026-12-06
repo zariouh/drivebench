@@ -1,0 +1,28 @@
+name: Measure packaged Receiver idle resource use
+on:
+  push:
+    branches: [evidence/receiver-ui-report-v1]
+    paths: [.github/workflows/receiver-ui-idle-evidence.yml, verification/receiver-redesign/measure-idle.ps1]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  idle:
+    runs-on: windows-2022
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          github-token: ${{ github.token }}
+          run-id: 47641038810
+          path: artifacts/windows-package
+      - shell: pwsh
+        run: |
+          $candidate = (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName
+          ./verification/receiver-redesign/measure-idle.ps1 -Candidate $candidate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warmed-packaged-receiver-idle
+          path: receiver-idle.csv
