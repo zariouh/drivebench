@@ -1,0 +1,6 @@
+PASS Dark: actual WPF hover
+PASS Dark: actual WPF press
+PASS Dark: WPF keyboard focus
+PASS Light: actual WPF hover
+PASS Light: actual WPF press
+PASS Light: WPF keyboard focus
