@@ -14,13 +14,14 @@ internal static class NativeCapture
         window.UpdateLayout();
         for (int attempt = 0; attempt < 4; attempt++)
         {
-            if (TrySave(window, file)) return;
-            // A newly shown HWND may not have been composited when PrintWindow first samples it.
+            // PrintWindow can return the preceding compositor frame after a synchronous page change.
             var frame = new DispatcherFrame();
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(55) };
             timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
             timer.Start();
             Dispatcher.PushFrame(frame);
+            _ = DwmFlush();
+            if (TrySave(window, file)) return;
         }
         throw new InvalidOperationException($"Windows returned a blank capture for {file}.");
     }
@@ -72,6 +73,7 @@ internal static class NativeCapture
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
 
+    [DllImport("dwmapi.dll")] private static extern int DwmFlush();
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);

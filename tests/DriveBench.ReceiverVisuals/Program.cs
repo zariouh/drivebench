@@ -64,7 +64,12 @@ internal static class Program
             adapter with { Id = $"nic-{i}", Name = i == 1 ? adapter.Name : $"Ethernet {i}" }).ToArray();
         Invoke("SetAdapterChoices", options, null);
         Invoke("OnShowAdapters", window, new RoutedEventArgs());
+        if (!Find<ReceiverPage>("AdapterPanel").IsVisible || !Find<Button>("UseAdapter").IsVisible)
+            throw new InvalidOperationException("The adapter chooser failed to open.");
         Capture("20-network-adapter-selection");
+        if (File.ReadAllBytes(Path.Combine(args[0], "20-network-adapter-selection.png")).AsSpan()
+            .SequenceEqual(File.ReadAllBytes(Path.Combine(args[0], "19-usb-awaiting-address.png"))))
+            throw new InvalidOperationException("The native adapter screenshot retained the preceding setup frame.");
         for (int i = 1; i < 40; i++) Invoke("OnNextAdapter", window, new RoutedEventArgs());
         if (Find<TextBlock>("AdapterCount").Text != "Adapter 40 of 40" || Find<Button>("NextAdapter").IsEnabled)
             throw new InvalidOperationException("A long adapter list could not reach its last page.");
@@ -114,7 +119,8 @@ internal static class Program
         State("11-controller-unavailable", true, false, OutputReadback.Unavailable, available: false);
         State("12-host-recovery", true, false, OutputReadback.Unavailable, available: false, hostRecovery: true);
         State("13-usb-disconnected", false, false, OutputReadback.Matches, usbLost: true);
-        if (Find<TextBlock>("TransportLabel").Text != "Direct USB")
+        if (Find<TextBlock>("TransportLabel").Text != "Direct USB" ||
+            !Find<Button>("FixConnectionButton").IsVisible || Find<Button>("NewQrButton").IsVisible)
             throw new InvalidOperationException("USB loss displayed the wrong transport.");
         Theme(ReceiverTheme.Light);
         State("14-light-controls-active", true, true, OutputReadback.Matches);

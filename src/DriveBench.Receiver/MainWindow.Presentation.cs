@@ -29,6 +29,7 @@ public partial class MainWindow
     private void FitWorkArea()
     {
         var area = SystemParameters.WorkArea;
+        (IntPtr Window, MonitorEdges Work)? monitor = null;
         if (PresentationSource.FromVisual(this) is HwndSource { CompositionTarget: { } target } hwnd)
         {
             var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
@@ -37,12 +38,26 @@ public partial class MainWindow
                 var work = info.Work;
                 var maximum = target.TransformFromDevice.Transform(new Point(work.Right - work.Left, work.Bottom - work.Top));
                 area = new Rect(0, 0, maximum.X, maximum.Y);
+                monitor = (hwnd.Handle, work);
             }
         }
         var preferred = _preferredSize.IsEmpty || _preferredSize.Width <= 0
             ? new Size(Width, Height) : _preferredSize;
         Width = Math.Min(preferred.Width, area.Width);
         Height = Math.Min(preferred.Height, area.Height);
+        if (monitor is { } targetMonitor)
+            Dispatcher.InvokeAsync(() => KeepCaptionOnScreen(targetMonitor.Window, targetMonitor.Work),
+                System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private static void KeepCaptionOnScreen(IntPtr window, MonitorEdges work)
+    {
+        if (!GetWindowRect(window, out var actual)) return;
+        int left = Math.Clamp(actual.Left, work.Left, Math.Max(work.Left, work.Right - (actual.Right - actual.Left)));
+        int top = Math.Clamp(actual.Top, work.Top, Math.Max(work.Top, work.Bottom - (actual.Bottom - actual.Top)));
+        const uint keepSize = 0x0001, keepZOrder = 0x0004, doNotActivate = 0x0010;
+        if (left != actual.Left || top != actual.Top)
+            _ = SetWindowPos(window, IntPtr.Zero, left, top, 0, 0, keepSize | keepZOrder | doNotActivate);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -52,6 +67,10 @@ public partial class MainWindow
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
     [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr window, out MonitorEdges rectangle);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr after, int left, int top, int width, int height, uint flags);
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
     private void OnWindowDpiChanged(object sender, DpiChangedEventArgs args) => Dispatcher.InvokeAsync(FitWorkArea);
@@ -306,7 +325,8 @@ public partial class MainWindow
             PlaceConnectionHeading(SessionPanel);
             if (ReferenceEquals(CurrentPage, SessionPanel)) UpdatePagination();
         }
-        SetVisible(NewQrButton, !view.Connected);
+        SetVisible(NewQrButton, !view.Connected && !state.UsbLost);
+        SetVisible(FixConnectionButton, state.UsbLost || _bindingChanged);
         SetVisible(DisconnectButton, ConnectionPanel.IsVisible && view.Connected);
         bool usb = state.UsbLost || _boundAdapter?.Usb != null;
         bool showComputer = !view.Connected && !view.Authenticating && !state.UsbLost;

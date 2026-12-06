@@ -382,7 +382,6 @@ public partial class MainWindow : Window
         var presentation = ReceiverPresentation.From(view, availability, readback, _startingOutput,
             !_startingOutput && _recovery.InFlight, _receiver.UsbLost, identityHealth);
         ApplyPresentation(presentation, view, readback);
-        SetVisible(FixConnectionButton, _receiver.UsbLost || _bindingChanged);
         SetText(ConnectionNotice, _bindingChanged && !_receiver.UsbLost
             ? "The selected adapter or address changed. Check the connection if the phone cannot reconnect." : "");
         SetVisible(ConnectionNotice, ConnectionNotice.Text.Length != 0);
@@ -403,7 +402,6 @@ public partial class MainWindow : Window
             SetText(DiscoveryStatus, _discovery?.Status ?? "");
         }
         NewQrButton.IsEnabled = !_receiver.UsbLost && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
-        SetVisible(NewQrButton, !view.Connected && !_receiver.UsbLost);
         if (_pairText != null)
         {
             long remaining = _qrUntil - MonoClock.Us;
