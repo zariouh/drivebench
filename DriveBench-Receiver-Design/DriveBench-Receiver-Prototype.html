@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="DriveBench Receiver interface concept and offline interactive prototype">
+<title>DriveBench Receiver · Design prototype</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--studio:#101419;--studio-panel:#151b20;--studio-line:#2b353c;--studio-dim:#a4b3ba;font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif}
+body{margin:0;background:var(--studio);color:#f1f5f3;font-size:14px}
+button,input,select{font:inherit}
+button{cursor:pointer}button:disabled{cursor:default}
+button:focus-visible,a:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--focus,#9bc8ff);outline-offset:3px}
+.ico{width:18px;height:18px;display:inline-block;flex:none;vertical-align:middle;stroke-width:1.65}
+.review{max-width:1336px;margin:auto;padding:35px 38px 44px}
+.review-head{display:flex;justify-content:space-between;align-items:end;gap:20px;border-bottom:1px solid var(--studio-line);padding:0 0 23px;margin-bottom:24px}
+.review-kicker{font-size:12px;letter-spacing:.12em;text-transform:uppercase;font-weight:650;color:#a4efbc;margin:0 0 8px}
+.review-head h1{font-size:30px;line-height:1.18;font-weight:660;letter-spacing:-.035em;margin:0}
+.review-head p:not(.review-kicker){color:var(--studio-dim);margin:7px 0 0}
+.review-actions{display:flex;flex-wrap:wrap;gap:7px}
+.review-actions a,.review-action{color:#e3ede8;text-decoration:none;background:#222c32;border:1px solid #465863;border-radius:6px;padding:9px 12px}
+.review-action:disabled{opacity:.5}
+.demo-layout{display:grid;grid-template-columns:225px minmax(0,1fr);gap:26px;align-items:start}
+.scenarios{background:var(--studio-panel);border:1px solid var(--studio-line);border-radius:10px;padding:10px}
+.scenarios h2{font-size:13px;margin:8px 8px 9px;font-weight:650;color:#dde7e3}
+.scenarios button{border:1px solid transparent;background:none;color:#bcc9cb;border-radius:6px;padding:7px 9px;width:100%;text-align:left;min-height:34px;line-height:1.2}
+.scenarios button:hover{background:#212a30;color:white}
+.scenarios button[aria-current="true"]{background:#22382e;color:#bbf3cb;border-color:#405e50}
+.scenario-sep{border:0;border-top:1px solid var(--studio-line);margin:8px}
+.demo-stage{min-width:0}
+.stage-controls{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#b7c4c8;font-size:12px;padding:0 2px 12px}
+.stage-controls select{background:#1c2429;color:#e5eeeb;padding:7px 10px;border:1px solid #506168;border-radius:6px}
+.stage{display:grid;place-items:center;min-height:510px;padding:28px;background:#191f24;border:1px solid var(--studio-line);border-radius:12px}
+.sim-actions{display:flex;align-items:center;gap:8px;min-height:34px;margin:12px 2px 0;color:var(--studio-dim);font-size:12px;flex-wrap:wrap}
+.sim-actions:empty{display:none}.sim-actions .button{background:#222e34;color:#edf4f1;border:1px solid #556e75}.sim-actions .button:hover{background:#30414a}
+body[data-art="true"]{background:transparent}
+body[data-art="true"] .review{padding:0;max-width:none}
+body[data-art="true"] .review-head,body[data-art="true"] .scenarios,body[data-art="true"] .stage-controls,body[data-art="true"] .sim-actions{display:none}
+body[data-art="true"] .demo-layout{display:block}
+body[data-art="true"] .stage{display:block;min-height:0;background:transparent;border:0;padding:0}
+.window{
+  --bg:#12191d;--header:#172126;--panel:#1b262b;--raised:#223139;--line:#34474d;--control:#70848a;
+  --fg:#edf4f1;--muted:#b3c2c4;--subtle:#9aafb1;--accent:#a6efbd;--accent-hover:#bdf6ce;--accent-pressed:#89dca7;--accent-ink:#12291b;
+  --good:#a6efbd;--good-bg:#243b32;--warn:#f2cf91;--warn-bg:#392f22;--error:#ffa9a8;--error-bg:#402e32;
+  --focus:#a1cdff;--diagram:#628489;--diagram-bg:#202d32;--dim:#8b9a9c;
+  color-scheme:dark;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:12px;
+  box-shadow:0 20px 50px #0006;display:grid;grid-template-rows:43px minmax(0,1fr) 55px;
+  position:relative;isolation:isolate;overflow:hidden;width:min(704px,100%);height:456px;font-size:14px;line-height:1.42;
+}
+.window[data-theme="light"]{
+  color-scheme:light;--bg:#f4f7f6;--header:#e8eeec;--panel:#ffffff;--raised:#edf3f0;--line:#bdccc7;--control:#65817b;
+  --fg:#182824;--muted:#405a54;--subtle:#4a6560;--accent:#226247;--accent-hover:#1b523b;--accent-pressed:#153d2d;--accent-ink:#fff;
+  --good:#205d44;--good-bg:#deefe3;--warn:#73501c;--warn-bg:#fbefd7;--error:#922d2b;--error-bg:#f7e3e0;
+  --focus:#125ea8;--diagram:#5d847b;--diagram-bg:#e6f0ec;--dim:#576c66;
+}
+.window[data-compact=true]{width:min(424px,100%);height:420px}
+.window[data-expanded=true]{width:min(820px,100%);height:520px}
+.titlebar{display:flex;align-items:center;justify-content:space-between;padding-left:16px;background:var(--header);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:660;letter-spacing:.002em}
+.brand-mark{width:22px;height:22px;display:grid;place-items:center;background:var(--accent);color:var(--accent-ink);border-radius:5px}
+.brand-mark svg{width:15px;height:15px}
+.chrome-controls{height:100%;display:flex}
+.chrome-controls button{width:40px;border:0;background:none;color:var(--muted);display:grid;place-items:center}
+.chrome-controls button:hover{background:var(--raised);color:var(--fg)}
+.chrome-controls button:focus-visible{outline-offset:-3px}
+.chrome-controls .ico{width:14px;height:14px}
+.content{padding:21px 23px 16px;overflow:auto;scrollbar-color:var(--control) transparent;overscroll-behavior:contain}
+.footer{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line);background:var(--header);padding:0 17px;gap:8px}
+.footer-group{display:flex;align-items:center;gap:3px}
+.footer .button{font-size:13px;min-height:36px;padding:7px 9px}
+.button{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:1px solid var(--control);color:var(--fg);background:var(--raised);min-height:40px;border-radius:6px;padding:8px 15px;font-size:13px;font-weight:650;text-decoration:none;line-height:1.3;text-align:center;max-width:100%}
+.button:hover{background:color-mix(in srgb,var(--raised) 78%,var(--fg))}
+.button:active{background:color-mix(in srgb,var(--raised) 87%,var(--fg));box-shadow:inset 0 0 0 1px var(--control)}
+.button:disabled{background:var(--header);color:var(--dim);border-color:var(--line);box-shadow:none}
+.button.primary{border-color:var(--accent);background:var(--accent);color:var(--accent-ink)}
+.button.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+.button.primary:active{background:var(--accent-pressed);border-color:var(--accent-pressed)}
+.button.ghost{border-color:transparent;background:none;color:var(--muted)}
+.button.ghost:hover,.button.ghost.current{color:var(--fg);background:var(--raised)}
+.button.danger{border-color:var(--control);background:var(--error-bg);color:var(--error)}
+.button.danger:hover{border-color:var(--error)}
+.text-button{min-height:36px;padding:5px 1px;color:var(--good);background:none;border:0;text-align:left;text-decoration:underline;text-underline-offset:3px;font-weight:600}
+.text-button:hover{color:var(--fg)}
+.actions,.detail-title{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
+.status-tag{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:650;padding:3px 8px;border-radius:4px;background:var(--raised);color:var(--muted);white-space:nowrap;line-height:1.42}
+.status-tag .ico{width:13px;height:13px}
+.status-tag.good{background:var(--good-bg);color:var(--good)}
+.status-tag.warn{background:var(--warn-bg);color:var(--warn)}
+.status-tag.error{background:var(--error-bg);color:var(--error)}
+h2,h3,p{margin:0}
+h2{font-size:29px;line-height:1.12;font-weight:680;letter-spacing:-.035em;overflow-wrap:anywhere}
+h3{font-size:14px;line-height:1.28;font-weight:670}
+.sub{color:var(--muted);margin-top:7px;max-width:45ch;line-height:1.4}
+.helper{color:var(--subtle);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.page-title{margin:0 0 15px}
+.page-title h2{font-size:26px}.page-title .sub{max-width:62ch}
+.eyebrow{color:var(--subtle);font-size:11px;line-height:1.2;letter-spacing:.095em;text-transform:uppercase;font-weight:700;margin:0 0 9px}
+.hero{background:var(--panel);border:1px solid var(--line);border-radius:9px;display:grid;grid-template-columns:minmax(0,1fr) 187px;min-height:136px;align-items:center;overflow:hidden}
+.hero-copy{padding:17px 17px 17px 19px;min-width:0}
+.hero-copy .status-tag{margin-bottom:8px}
+.hero .sub{margin-top:7px}
+.hero .art{height:100%;min-height:135px;display:grid;place-items:center;color:var(--diagram);background:var(--diagram-bg);border-left:1px solid var(--line)}
+.hero .art svg{width:164px;height:auto}
+.hero[data-tone=good] .art{color:var(--good);background:var(--good-bg)}
+.hero[data-tone=warn] .art{color:var(--warn);background:var(--warn-bg)}
+.hero[data-tone=error] .art{color:var(--error);background:var(--error-bg)}
+.options{border:0;margin:14px 0 12px;padding:0;min-width:0}
+.options legend{font-size:12px;font-weight:650;color:var(--muted);padding:0;margin-bottom:7px}
+.choice-list{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.choice{display:flex;align-items:center;gap:9px;cursor:pointer;min-height:51px;padding:7px 10px;border:1px solid var(--control);background:var(--bg);border-radius:7px;min-width:0}
+.choice:hover{background:var(--raised)}
+.choice:has(input:checked){border-color:var(--good);background:var(--good-bg)}
+.choice:has(input:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
+.choice input{accent-color:var(--accent);margin:0;width:15px;height:15px;flex:none}
+.choice span{display:block}
+.choice strong{display:block;font-size:13px;font-weight:670}
+.choice small{display:block;font-size:11px;color:var(--muted);line-height:1.26}
+.action-line{display:flex;align-items:center;gap:12px;margin-top:11px}
+.paired-block{margin-top:12px}
+.rows{border-bottom:1px solid var(--line)}
+.row{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:9px;align-items:center;padding:8px 3px;min-height:49px;border-top:1px solid var(--line)}
+.row>svg{color:var(--subtle)}
+.row strong{font-size:13px;font-weight:650;display:block;overflow-wrap:anywhere}
+.row .helper{margin-top:1px}
+.row select,.modal select{color:var(--fg);min-height:36px;padding:5px 9px;background:var(--raised);border:1px solid var(--control);border-radius:6px;max-width:100%}
+.footer .status-tag{color:var(--subtle);background:transparent;border:0}
+.footer .status-tag.warn{color:var(--warn)}
+.notice{padding:10px 12px;display:flex;align-items:flex-start;gap:9px;color:var(--muted);border:1px solid var(--line);border-radius:7px;background:var(--panel);margin-top:12px;font-size:13px}
+.notice.good{color:var(--good);background:var(--good-bg)}
+.notice.warn{color:var(--warn);background:var(--warn-bg)}
+.notice.error{color:var(--error);background:var(--error-bg)}
+.notice .ico{margin-top:1px}
+.pair-view{display:grid;grid-template-columns:minmax(0,1fr) 212px;gap:17px;align-items:start}
+.pair-steps{padding-left:19px;color:var(--muted);margin:13px 0 10px;font-size:13px}
+.pair-steps li{padding-left:2px;margin:6px 0}
+.qr-panel{background:var(--panel);border:1px solid var(--line);border-radius:9px;display:grid;justify-items:center;padding:11px 10px 9px;gap:6px}
+.qr-panel img,.qr-blank{width:176px;height:176px;display:block;border-radius:4px;image-rendering:pixelated}
+.qr-blank{display:grid;place-items:center;background:var(--raised);color:var(--muted)}
+.qr-panel .helper{font-size:11px}
+.qr-state{min-height:23px;display:flex;align-items:center;gap:6px;justify-content:center}
+.pair-footer{padding-top:9px;border-top:1px solid var(--line);margin-top:10px}
+.divider-copy{margin:11px 0 5px}
+.recording{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 13px;margin-bottom:11px}
+.recording-title{display:flex;align-items:center;justify-content:space-between;gap:7px;margin-bottom:5px}
+.recording .actions{margin-top:10px}
+.detail-list{margin-top:7px}.support-actions{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:8px}.support-actions .button{min-height:36px;padding:7px 10px}
+.link-row{background:none;color:var(--fg);border:0;text-align:left;width:100%;cursor:pointer;border-top:1px solid var(--line)}
+.link-row:hover{background:var(--panel)}
+.link-row>.ico:last-child{color:var(--subtle);width:16px;height:16px}
+.detail-list .link-row:last-child{border-bottom:1px solid var(--line)}
+.inline-action{font-size:12px;min-height:36px;margin-left:6px;padding:6px 9px}
+.toast{position:absolute;z-index:6;bottom:62px;right:14px;background:var(--raised);border:1px solid var(--control);color:var(--fg);box-shadow:0 9px 24px #0004;border-radius:7px;max-width:calc(100% - 28px);padding:9px 13px;font-size:13px}
+.toast:empty{display:none}
+.overlay{position:absolute;z-index:5;inset:0;background:#080c10b3;display:grid;place-items:center;padding:15px}
+.overlay[hidden]{display:none}
+.modal{width:min(388px,100%);max-height:100%;overflow:auto;background:var(--panel);border:1px solid var(--control);border-radius:10px;box-shadow:0 14px 36px #0006;padding:18px}
+.modal h2{font-size:22px}
+.modal .actions{margin-top:14px;justify-content:flex-end}
+.modal p+p{margin-top:8px}
+.modal dl{font-size:12px;display:grid;grid-template-columns:auto 1fr;gap:5px 12px;margin:13px 0 0}
+.modal dt{color:var(--subtle)}
+.modal dd{margin:0;overflow-wrap:anywhere}
+.modal .ext{color:var(--good);text-underline-offset:3px}
+.device-id{font-family:Consolas,monospace;font-size:11px}
+.review-note{margin:12px 2px 0;color:var(--studio-dim);font-size:12px}
+@media(max-width:1000px){
+  .review{padding:22px}.demo-layout{grid-template-columns:174px minmax(0,1fr);gap:14px}.stage{padding:15px}
+}
+@media(max-width:760px){
+  .review-head{align-items:start;flex-direction:column}.demo-layout{grid-template-columns:1fr}
+  .scenarios{display:flex;flex-wrap:wrap;gap:3px}.scenarios h2{width:100%}.scenarios button{width:auto}.scenario-sep{display:none}
+  .stage{place-items:start center;min-height:0}
+}
+.window{container-type:inline-size}
+@container (max-width:520px){
+  .content{padding:15px 15px 10px}
+  .hero{grid-template-columns:minmax(0,1fr) 76px;min-height:100px}
+  .hero-copy{padding:12px 9px 12px 12px}
+  .hero .art{height:100%;min-height:100px}.hero .art svg{width:65px}
+  h2{font-size:24px}.page-title h2{font-size:22px}.hero .sub{font-size:13px}.page-title{margin-bottom:11px}
+  .options{margin-top:11px}.choice{min-height:47px;padding:6px;gap:6px}.choice>svg{display:none}
+  .footer{padding:0 9px}.footer-group{gap:1px}.footer .button{padding:6px 7px}
+  .action-line{gap:8px;align-items:flex-start}
+  .pair-view{grid-template-columns:minmax(0,1fr) 134px;gap:9px}
+  .qr-panel{padding:7px;gap:4px}.qr-panel img,.qr-blank{width:118px;height:118px}
+  .pair-steps{margin-top:7px;font-size:12px}
+  .pair-steps li{margin:4px 0}
+  .qr-panel .status-tag{font-size:10px;padding:3px 4px}
+  .row{min-height:46px}.row select{font-size:12px}
+  .recording{padding:10px}.recording .helper{font-size:12px}
+  .status-tag{font-size:11px}.hero-copy .status-tag{margin-bottom:5px}
+}
+@container (max-width:350px){
+  .hero{grid-template-columns:1fr}.hero .art{display:none}.pair-view{grid-template-columns:1fr}.qr-panel{justify-self:start}
+  .footer .optional{display:none}.choice small{display:none}
+}
+@media(forced-colors:active){
+  .window,.window *, .window[data-theme="light"]{forced-color-adjust:auto}
+  .window{--bg:Canvas;--panel:Canvas;--raised:ButtonFace;--line:GrayText;--control:ButtonText;--fg:CanvasText;--muted:CanvasText;--good:CanvasText;--warn:CanvasText;--error:CanvasText;--focus:Highlight}
+  .window button:focus-visible,.window a:focus-visible,.window select:focus-visible,.choice:has(input:focus-visible){outline-color:Highlight}
+}
+</style>
+</head>
+<body>
+<main class="review">
+  <header class="review-head">
+    <div>
+      <p class="review-kicker">DriveBench Receiver · Interface proposal</p>
+      <h1>Connection and controller status</h1>
+      <p>Interactive design prototype. All names, device data and actions are illustrative.</p>
+    </div>
+    <div class="review-actions"><a href="gallery.html">View mockup gallery</a><a href="DriveBench-Receiver-Proposal.pdf">Read proposal</a></div>
+  </header>
+  <div class="demo-layout">
+    <nav class="scenarios" aria-label="Prototype scenarios" id="scenarios"></nav>
+    <section class="demo-stage" aria-label="Receiver preview">
+      <div class="stage-controls">
+        <span>Simulated Windows Receiver</span>
+        <label>Window size <select id="width"><option value="standard">704 × 456</option><option value="compact">424 × 420</option><option value="expanded">Expanded</option></select></label>
+      </div>
+      <div class="stage">
+        <section class="window" id="window" aria-label="DriveBench Receiver window">
+          <div class="titlebar" id="titlebar"></div>
+          <div class="content" id="content" tabindex="-1"></div>
+          <nav class="footer" id="footer" aria-label="Receiver navigation"></nav>
+          <div class="toast" id="toast" role="status" aria-atomic="true"></div>
+          <div class="overlay" id="overlay" hidden></div>
+        </section>
+      </div>
+      <div class="sim-actions" id="sim"></div>
+    </section>
+  </div>
+</main>
+<script>
+const qrImage = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAN4AAADeCAIAAADdBSngAAAD00lEQVR42u3dS07jUBBAUYJ6BT2E/S8Nhr0F9wIysUr1s33OGBESrt5Txb/XcRwfsM+njwBpgjSRJkgTaYI0QZpIE6SJNEGaIE2kCdJEmiBNpAnSBGkiTZAm0oQZf7J+0d/vr8G38e/nd/BdnHn1us/n/dXv8b+wamJDB2kiTZAmJvRtk1ps2n3/mTOTbNbPZE3xWZ/h7P/CqokNHaSJNEGaMDuhZ01zsemybtaOvVbd74l9Pp3/C6smNnSQJtIEacK2Cf0e3wbEfnNs1t52BrtVE6SJNEGaSBNM6BWz9pk5+szUnPWbnzN9WzWRJkgTaYI0YXZC7zxHOusa89hr1X0+na9l1QRpIk2QJtKEe0zo9zgiHJviY8fH6+4Ud8X/hVUTaYI0kSZIExN6zLZjsrE5um6u7/wM9x8ft2oiTZAm0gRpwpvXcRyDM2ls3tx2RLjuyvSs39P5M1ZNbOggTZAm0oTZCb1urq+7NrxzAo395tnvImaf4W7VxIYO0kSaIE1M6HWzdmwqzJriO4//7n/a+LYj5lZNbOggTaQJ0sSEXncMfXayzpqRs15925nw274xsGpiQwdpIk2QJo+37nnosXuex8w+W63zPPwrzvVWTWzoIE2kCdLkYS5wlnvs1bPuL7f/eWd1d9Kru+LAqokNHaSJNEGaUDeh75/r686Wn/02oPN9WTVBmkgTpIk0oUzhWe5nJsfOO6XXPW189qrz2TvS1831Vk1s6CBNpAnS5GEKz3LvfCp3bG6NTZedT0Dbdn91z0MHaSJNkCbShCtO6LH5t24qnH2+WN2V8rOTvuehY0MHaYI0kSYkKTzLvfOs8ropdfZpa7PH9DuvHbBqYkMHaSJNkCYm9M4Xmz2DvfN9dcqa/WfPMbBqYkMHaSJNkCYm9NmXj822dXcvn53HZ4+Yb7vm3aqJDR2kiTRBmjzM8NPWZmf/bc9Mj72vrOvHt83sVk1s6CBNpAnS5GHSjqFf8UzvrLPu6+b6znMM6j5nqyY2dJAm0gRpQueE3jnNdT6Ve9vx8c73PvttgFUTGzpIE2mCNDGhd05zdTNy59Pfssz+Pdu+DbBqYkMHaSJNkCYm9CeLHRHOOl+97tWzJv3OK9OtmtjQQZpIE6SJCf2u6qbLuuez110Fn/X3OIaODR2kCdJEmnDFCb3z+ui6mT12xLzzqeWxvyfrKnirJjZ0kCZIE2nCtgl99u7uWX9h533a98/j7uUO0kSaIE2kCWVu+zx0rJogTaQJ0gRpIk2QJtIEaYI0kSZIE2mCNJEmSBOkiTRBmkgTpAnSRJoQ8h8mlSdYAARatgAAAABJRU5ErkJggg==";
+"use strict";
+const paths = {
+  phone:'<rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M10 5h4m-3 13h2"/>',
+  usb:'<path d="M12 21V4m0 10 5-4V7m-5 10-5-4v-2m2-6 3-3 3 3"/><rect x="15" y="4" width="4" height="4" rx=".4"/><circle cx="7" cy="9" r="2"/><circle cx="12" cy="21" r="1"/>',
+  wifi:'<path d="M2.5 8.5a15 15 0 0 1 19 0M6 12a9.5 9.5 0 0 1 12 0m-8.5 3.5a4 4 0 0 1 5 0"/><circle cx="12" cy="19" r=".8" fill="currentColor"/>',
+  pad:'<path d="M7 7h10c2.6 0 4 2.2 4.7 5.5l.4 2.3c.3 1.8-1.4 3-2.7 1.8L16 14H8l-3.4 2.6c-1.3 1.2-3 0-2.7-1.8l.4-2.3C3 9.2 4.4 7 7 7Z"/><path d="M7.5 9v4m-2-2h4m7.5-1h.01M19 12h.01" stroke-linecap="round"/>',
+  check:'<path d="m5 12 4 4 10-10" stroke-linecap="round" stroke-linejoin="round"/>',
+  ring:'<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9" stroke-linecap="round" stroke-linejoin="round"/>',
+  warn:'<path d="m12 3 10 17H2L12 3Z" stroke-linejoin="round"/><path d="M12 9v4m0 3.4v.1" stroke-linecap="round"/>',
+  shield:'<path d="M12 2.8 20 6v5.5c0 4.5-3.8 8-8 9.5-4.2-1.5-8-5-8-9.5V6l8-3.2Z"/><path d="m8.5 12 2.4 2.3 4.7-5" stroke-linecap="round" stroke-linejoin="round"/>',
+  link:'<path d="m10 14 4-4m-5 7-1 1a4.2 4.2 0 0 1-6-6l4-4a4.2 4.2 0 0 1 6 0m3-1 1-1a4.2 4.2 0 0 1 6 6l-4 4a4.2 4.2 0 0 1-6 0" transform="translate(1 0) scale(.91 1)" stroke-linecap="round"/>',
+  gear:'<circle cx="12" cy="12" r="3"/><path d="M10 3h4l.5 2.2 1.7 1 2.2-.65 2 3.45-1.65 1.55v2l1.65 1.55-2 3.45-2.2-.65-1.7 1L14 20h-4l-.5-2.2-1.7-1-2.2.65-2-3.45 1.65-1.55v-2L3.6 9.9l2-3.45 2.2.65 1.7-1L10 3Z" stroke-linejoin="round"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.2" stroke-linecap="round"/>',
+  help:'<circle cx="12" cy="12" r="9"/><path d="M9 9.2a3 3 0 1 1 5 2.3c-1 .8-2 1.1-2 2.5m0 2.8v.2" stroke-linecap="round"/>',
+  arrow:'<path d="M4 12h15m-6-6 6 6-6 6" stroke-linecap="round" stroke-linejoin="round"/>',
+  back:'<path d="M20 12H5m6-6-6 6 6 6" stroke-linecap="round" stroke-linejoin="round"/>',
+  chevron:'<path d="m9 5 7 7-7 7" stroke-linecap="round" stroke-linejoin="round"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2" stroke-linecap="round" stroke-linejoin="round"/>',
+  qr:'<path d="M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm9-3h3v3m3-3h3v3h-3m-6 2v4h4m2-3h3v3" stroke-linejoin="round"/>',
+  copy:'<rect x="8" y="7" width="12" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2"/>',
+  folder:'<path d="M3 19V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z" stroke-linejoin="round"/>',
+  monitor:'<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+  cable:'<path d="M6 4v5m4-5v5M4 9h8v3a4 4 0 0 1-8 0V9Zm4 7v2a3 3 0 0 0 3 3h4a3 3 0 0 0 3-3v-5m-2 0h4m-4-4h4v4h-4z" stroke-linecap="round" stroke-linejoin="round"/>',
+  refresh:'<path d="M20 10a8 8 0 1 0-.8 6M20 4v6h-6" stroke-linecap="round" stroke-linejoin="round"/>',
+  stop:'<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  record:'<circle cx="12" cy="12" r="6" fill="currentColor" stroke="none"/>',
+  close:'<path d="m6 6 12 12M18 6 6 18" stroke-linecap="round"/>',
+  minimize:'<path d="M5 13h14" stroke-linecap="round"/>',
+  maximize:'<rect x="5" y="5" width="14" height="14" rx=".5"/>'
+};
+const icon = n => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">${paths[n] || paths.info}</svg>`;
+const brand = '<svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 13.7 7.1 5h8.2a1.8 1.8 0 0 1 1.6 2.5l-2.3 4.8a2.5 2.5 0 0 1-2.2 1.4H3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="m7.3 11.3 1.6-3.4h4.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M5 16h8.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+const examples = [
+  ["home","First launch"],["pairing","Pairing QR"],["returning","Saved phone"],["usb","USB setup"],["usb-ready","USB detected"],
+  ["preparing","Preparing controls"],["driving","Controls active"],["recovering","Input interruption"],["usb-lost","USB disconnected"],
+  ["driver","Driver unavailable"],["settings","Settings"],["diagnostics","Timing recording"],["compact","Compact window"]
+];
+const params = new URLSearchParams(location.search);
+const stateSet = new Set([...examples.map(([s]) => s), "pair-expired","auth-error","authenticating","host-recovery","verification","trust","saved-recording","closed"]);
+let page = "home", connection = "home", scenario = "home", transport = "wifi", preferred = "wifi", size = "standard";
+let theme = params.get("theme") || "dark", saved = false, recording = false, recordReady = false, stableClock = params.has("freeze");
+let expiry = 0, expiryInterval = 0, toastTimer = 0, priorFocus = null;
+const $ = id => document.getElementById(id);
+const windowNode = $("window");
+const pathLabel = () => transport === "usb" ? "Direct USB" : "Wi-Fi / LAN";
+const active = () => ["driving","preparing","recovering","driver","verification","host-recovery"].includes(connection);
+const btn = (label, action, style = "", symbol = "", disabled = false) => `<button type="button" class="button ${style}" data-action="${action}"${disabled ? " disabled" : ""}>${symbol ? icon(symbol) : ""}<span>${label}</span></button>`;
+const tag = (label, tone = "", symbol = "") => `<span class="status-tag ${tone}">${symbol ? icon(symbol) : ""}${label}</span>`;
+const row = (symbol, title, detail, end = "") => `<div class="row">${icon(symbol)}<div><strong>${title}</strong>${detail ? `<p class="helper">${detail}</p>` : ""}</div>${end}</div>`;
+const linkRow = (symbol,title,detail,action) => `<button type="button" class="row link-row" data-action="${action}">${icon(symbol)}<span><strong>${title}</strong><span class="helper">${detail}</span></span>${icon("chevron")}</button>`;
+const title = (name,detail) => `<header class="page-title"><h2 id="state-title">${name}</h2>${detail ? `<p class="sub">${detail}</p>` : ""}</header>`;
+const actions = (...content) => `<div class="actions">${content.join("")}</div>`;
+const notice = (content,tone="") => `<div class="notice ${tone}">${icon(tone === "warn" || tone === "error" ? "warn" : tone === "good" ? "check" : "info")}<span>${content}</span></div>`;
+
+function diagram(tone) {
+  const joined = tone === "good", interrupted = tone === "warn" || tone === "error";
+  const center = joined ? '<path d="m79 45 4 4 7-8"/>' : interrupted ? '<path d="M84 39v6m0 4v1"/>' :
+    transport === "usb" ? '<path d="M84 49V38m0 7 4-3v-2m-4 7-4-3v-2m2-2 2-2 2 2"/>' :
+    '<path d="M78 43a9 9 0 0 1 12 0m-9 3a5 5 0 0 1 6 0m-3 3h.01"/>';
+  return `<div class="art" aria-hidden="true"><svg viewBox="0 0 168 92" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 22h10M10 17v10m144 40h10m-5-5v10M38 74h7m-3.5-3.5v7m83-60h7m-3.5-3.5v7" opacity=".36"/>
+    <circle cx="84" cy="45" r="28" opacity=".16"/><circle cx="84" cy="45" r="20" opacity=".24"/>
+    <path d="M46 45h25m26 0h22" stroke-dasharray="${joined ? "none" : "2 4"}" opacity=".75"/>
+    <rect x="24" y="25" width="21" height="40" rx="4" fill="var(--panel)"/><path d="M31 31h7m-5.5 28h4"/>
+    <path d="M124 34h18c7 0 10.2 8.3 11.2 15.7.45 3.65-2.1 5.6-5.1 3l-7.4-6.3h-15.4l-7.4 6.3c-3 2.6-5.55.65-5.1-3C113.8 42.3 117 34 124 34Z" fill="var(--panel)"/>
+    <path d="M123 37.5v7m-3.5-3.5h7m12-1h.01m4 3h.01"/>
+    <circle cx="84" cy="45" r="11" fill="var(--panel)"/>${center}</svg></div>`;
+}
+const hero = (heading, detail, badge = "", tone = "") =>
+  `<section class="hero" data-tone="${tone}"><div class="hero-copy">${badge}<h2 id="state-title">${heading}</h2><p class="sub">${detail}</p></div>${diagram(tone)}</section>`;
+function choices() {
+  return `<fieldset class="options"><legend>Connection method</legend><div class="choice-list">
+    <label class="choice"><input name="method" value="wifi" type="radio" ${transport === "wifi" ? "checked" : ""}>${icon("wifi")}<span><strong>Wi-Fi / LAN</strong><small>Same local network</small></span></label>
+    <label class="choice"><input name="method" value="usb" type="radio" ${transport === "usb" ? "checked" : ""}>${icon("usb")}<span><strong>Direct USB</strong><small>Data cable and tethering</small></span></label>
+  </div></fieldset>`;
+}
+function connectedRows(controllerTitle, controllerDetail, controllerTag, phoneDetail = "Pixel 8 · Direct USB", phoneTag = tag("Connected","good","check")) {
+  return `<div class="rows paired-block">${row("phone","Phone connection",phoneDetail,phoneTag)}
+    ${row("pad",controllerTitle,controllerDetail,controllerTag)}</div>`;
+}
+function mainPage() {
+  switch(page) {
+    case "home":
+      return hero("Connect your phone","Use your Android phone as an Xbox controller on this PC.") + choices() +
+        `<div class="action-line">${btn("Pair a phone","pair","primary","qr")}<p class="helper">You’ll scan a code in DriveBench on Android.</p></div>`;
+    case "returning":
+      return hero("Reconnect your phone","On your phone, open DriveBench and select <b>SIM-RIG</b> from Saved PCs.",tag("Wi-Fi / LAN","","wifi")) +
+        `<div class="rows paired-block">${row("phone","Pixel 8","Saved on this PC",tag("Waiting for phone","","clock"))}
+        ${row("monitor","Controller output","DriveBench will check the virtual controller.",tag("Preparing","","clock"))}</div>` +
+        `<div class="action-line">${btn("Pair another phone","pair","","qr")}${btn("Connection help","connection-help","ghost","help")}</div>`;
+    case "usb":
+    case "usb-ready": {
+      const detected = page === "usb-ready";
+      return hero("Connect over USB",detected ? "Continue, then select USB in DriveBench on your phone." :
+        "Use a data cable and enable USB tethering in your phone’s settings.",tag("Direct USB","","usb")) +
+        `<div class="rows paired-block">${row("cable","USB tethering",detected ? "Tethering interface found on this PC." : "Waiting for Windows to find your phone.",detected ? tag("Detected","good","check") : tag("Waiting","","clock"))}</div>` +
+        `<div class="action-line">${detected ? btn("Continue with USB","usb-continue","primary","arrow") : btn("Check USB connection","usb-detect","primary","refresh")}${btn("Use Wi-Fi / LAN","wifi","ghost")}</div>`;
+    }
+    case "pairing":
+    case "pair-expired": {
+      const expired = page === "pair-expired";
+      return `<div class="pair-view"><div>
+        ${tag(pathLabel(),"",transport === "usb" ? "usb" : "wifi")}
+        <h2 id="state-title" style="margin-top:8px">${expired ? "Pairing code expired" : "Pair a phone"}</h2>
+        <p class="sub">${expired ? "Generate a new code to continue pairing." : "Scan this code in DriveBench on your phone."}</p>
+        <ol class="pair-steps"><li>Open DriveBench and tap <b>Connect</b>.</li><li>Select ${transport === "usb" ? "<b>USB</b>" : "<b>Wi-Fi</b>"} and tap <b>Scan QR code</b>.</li></ol>
+        ${expired ? btn("Generate a new code","new-code","primary","qr") : btn("Copy pairing code","copy-code","","copy")}
+        ${!expired ? '<p class="helper" style="margin-top:5px">On Android, choose Paste pairing code instead.</p>' : ""}
+        </div><div class="qr-panel">${expired ? `<div class="qr-blank">${icon("clock")}</div>` : `<img src="${qrImage}" alt="Illustrative QR code. Use Copy pairing code for the text alternative in the real Receiver.">`}
+        <div class="qr-state">${expired ? tag("Expired","warn","clock") : '<span class="status-tag" role="timer" aria-live="off" id="qr-timer"></span>'}</div>
+        <p class="helper">${expired ? "Previous code invalid" : "Demo code · does not pair"}</p></div></div>
+        <div class="pair-footer">${btn("Cancel pairing","cancel-pair","ghost","back")}</div>`;
+    }
+    case "authenticating":
+      return hero("Checking pairing","Verifying the phone’s pairing credentials.",tag(pathLabel(),"","shield")) +
+        notice("Keep DriveBench open on your phone. This check completes automatically.");
+    case "auth-error":
+      return hero("Pairing couldn’t be verified","Check that you selected this PC and the right connection method.",tag("Pairing problem","warn","warn"),"warn") +
+        notice("If the saved entry is outdated, create a new pairing code. Existing saved phones stay in place.","warn") +
+        `<div class="action-line">${btn("Create pairing code","pair","primary","qr")}${btn("Connection help","connection-help","ghost","help")}</div>`;
+    case "preparing":
+      return hero("Preparing controls","Release the pedals and center your steering on the phone. Controls activate automatically.",tag("Phone connected","","clock")) +
+        connectedRows("Controller output","Windows is checking the virtual controller.",tag("Verifying","","clock")) +
+        `<div class="action-line">${btn("Connection help","connection-help","ghost","help")}</div>`;
+    case "driving":
+      return hero("Ready to drive","Select the Xbox controller in your game if needed.",tag("Controls active","good","ring"),"good") +
+        connectedRows("Virtual Xbox controller","Windows verified controller output.",tag("Verified","good","check")) +
+        `<div class="action-line">${btn("Game setup help","game-help","ghost","help")}</div>`;
+    case "recovering":
+      return hero("Controls temporarily released","The phone is still connected. DriveBench is waiting for fresh input.",tag("Recovering","warn","refresh"),"warn") +
+        connectedRows("Virtual Xbox controller","Controller output is neutral.",tag("Neutral","warn")) +
+        `<div class="action-line">${btn("Connection help","connection-help","ghost","help")}</div>`;
+    case "host-recovery":
+      return hero("Restoring the controller","DriveBench is restarting the virtual controller. Controls stay released while it checks output.",tag("Recovering","warn","refresh"),"warn") +
+        connectedRows("Virtual Xbox controller","Waiting for the replacement controller.",tag("Restarting","warn","clock"));
+    case "verification":
+      return hero("Controller check unavailable","Windows could not confirm controller output. Your phone is still connected.",tag("Readback unavailable","warn","warn"),"warn") +
+        connectedRows("Virtual Xbox controller","Check your game’s controller list or open diagnostics.",tag("Unverified","warn")) +
+        `<div class="action-line">${btn("Open diagnostics","diagnostics","","info")}</div>`;
+    case "usb-lost":
+      return hero("USB connection lost","Reconnect the data cable and turn USB tethering back on.",tag("Disconnected","warn","cable"),"warn") +
+        notice("Controls are released. Your saved pairing is still available.","warn") +
+        `<div class="action-line">${btn("Reconnect USB","usb-detect","primary","refresh")}${btn("Connection help","connection-help","ghost","help")}</div>`;
+    case "driver":
+      return hero("Virtual controller unavailable","The ViGEmBus driver is missing. Install it to use your phone as a controller.",tag("Driver required","error","warn"),"error") +
+        connectedRows("Virtual Xbox controller","Windows could not start the controller.",tag("Unavailable","error"),"Pixel 8 · Direct USB") +
+        `<div class="action-line">${btn("Driver setup","driver-help","primary","arrow")}${btn("Retry controller","retry-controller","ghost","refresh")}</div>`;
+    case "settings":
+      return title("Settings","Manage how DriveBench looks and connects on this PC.") +
+        `<div class="rows">
+          ${row("monitor","Appearance","Follow Windows or choose a theme.",'<select id="theme" aria-label="Appearance"><option value="system">Windows default</option><option value="dark">Dark</option><option value="light">Light</option></select>')}
+          ${row("link","Preferred connection","Applies the next time Receiver starts.",'<select id="preferred" aria-label="Preferred connection"><option value="wifi">Wi-Fi / LAN</option><option value="usb">Direct USB</option></select>')}
+          ${linkRow("shield","Saved phones","Manage phones that can reconnect to this PC.","trust")}
+          ${linkRow("wifi","Network options","Choose a specific adapter if connection fails.","network-options")}
+        </div>`;
+    case "trust":
+      return title("Saved phones","Remove access for a phone or manage this PC’s pairing identity.") +
+        `<div class="rows">
+           ${saved ? row("phone","Pixel 8",`Saved phone · <span class="device-id">8C41B72D</span>`,btn("Remove","remove-phone","inline-action","",active())) : row("phone","No saved phones","Paired phones appear here.")}
+           ${linkRow("shield","Pairing identity","Renew the PC’s identity if it expires or needs replacing.","identity")}
+         </div>` + (active() ? notice("Disconnect the active phone before changing access.") :
+           saved ? `<div class="action-line">${btn("Remove all saved phones","remove-all","ghost")}</div>` : "");
+    case "diagnostics":
+    case "saved-recording":
+      return title("Help & diagnostics","Record timing or gather details after a connection problem.") +
+        `<section class="recording"><div class="recording-title"><h3>Compact timing recording</h3>
+          ${recording ? tag("Recording","warn","record") : recordReady ? tag("Saved","good","check") : tag("Off")}</div>
+          <p class="helper">${recording ? "Finish driving before saving. Saving restarts Receiver." : recordReady ? "Receiver and Host timing files are ready to review." : "Captures Receiver and controller timing for troubleshooting. Starting restarts Receiver."}</p>
+          ${recording ? actions(btn("Stop and save","stop-record","primary","stop")) :
+            recordReady ? actions(btn("Open recording folder","open-folder","primary","folder"),btn("Record again","start-record","ghost","record")) :
+            actions(btn("Start recording","start-record","primary","record"))}</section>
+          <div class="detail-list">
+            <div class="support-actions">
+              ${btn("Copy connection summary","copy-summary","","copy")}
+              ${btn("Open logs folder","open-folder","","folder")}
+            </div>
+            ${linkRow("info","Build & runtime details","Versions, worker configuration and capture details.","runtime")}
+          </div>`;
+    case "closed":
+      return title("Receiver closed","You can reopen the demo to explore another connection.") + btn("Open Receiver","reset","primary","arrow");
+  }
+  return "";
+}
+function beginExpiry() {
+  expiry = Date.now() + (stableClock ? 57_000 : 60_000);
+}
+function openPage(next, focus = true) {
+  if (!stateSet.has(next)) next = "home";
+  if (next === "pairing" && expiry === 0) beginExpiry();
+  if (!["settings","diagnostics","trust","saved-recording","closed"].includes(next)) connection = next;
+  page = next;
+  draw();
+  if (focus) {
+    const h = $("state-title");
+    if (h) { h.tabIndex = -1; h.focus({preventScroll:true}); }
+  }
+}
+function chooseScene(id) {
+  scenario = id;
+  expiry = 0;
+  transport = ["usb","usb-ready","usb-lost","preparing","driving","recovering","host-recovery","driver","verification","compact"].includes(id) ? "usb" : "wifi";
+  preferred = transport;
+  size = id === "compact" || params.get("size") === "compact" ? "compact" : params.get("size") === "expanded" ? "expanded" : "standard";
+  saved = !["home","pairing","pair-expired","usb","usb-ready","authenticating","auth-error"].includes(id);
+  recording = id === "diagnostics" && params.get("recording") !== "off";
+  recordReady = false;
+  connection = id === "diagnostics" ? "driving" : id === "settings" ? "returning" : id;
+  openPage(id === "compact" ? "driving" : id, false);
+}
+function syncTheme() {
+  const light = theme === "light" || (theme === "system" && matchMedia("(prefers-color-scheme: light)").matches);
+  windowNode.dataset.theme = light ? "light" : "dark";
+  windowNode.dataset.compact = String(size === "compact");
+  windowNode.dataset.expanded = String(size === "expanded");
+  $("width").value = size;
+}
+function updatePairTimer() {
+  const node = $("qr-timer");
+  if (!node) return;
+  const seconds = stableClock ? 57 : Math.max(0, Math.ceil((expiry - Date.now()) / 1000));
+  if (seconds === 0) {
+    openPage("pair-expired");
+    return;
+  }
+  const value = `Expires in 0:${String(seconds).padStart(2,"0")}`;
+  if (node.textContent !== value) node.textContent = value;
+}
+function draw() {
+  syncTheme();
+  $("titlebar").innerHTML = `<div class="brand"><span class="brand-mark">${brand}</span>DriveBench</div>
+    <div class="chrome-controls">
+      <button type="button" aria-label="Show compact preview" title="Compact preview" data-action="compact">${icon("minimize")}</button>
+      <button type="button" aria-label="Toggle expanded preview" title="Expand preview" data-action="expand">${icon("maximize")}</button>
+      <button type="button" aria-label="Close Receiver preview" title="Close preview" data-action="close">${icon("close")}</button>
+    </div>`;
+  $("content").innerHTML = mainPage();
+  $("content").scrollTop = 0;
+  const secondary = ["settings","trust","diagnostics","saved-recording"].includes(page);
+  $("footer").innerHTML = `<div class="footer-group">
+    ${secondary ? btn(page === "trust" ? "Back to settings" : "Connection",page === "trust" ? "settings" : "connection","ghost","back") : btn("Settings","settings","ghost optional","gear")}
+    ${page !== "diagnostics" && page !== "saved-recording" ? btn("Help & diagnostics","diagnostics","ghost","help") : ""}
+    </div><div class="footer-group">
+    ${active() && !secondary ? btn("Disconnect","disconnect","","") : recording && secondary ? tag("Recording","warn","record") : ""}
+    </div>`;
+  if (page === "settings") { $("theme").value = theme; $("preferred").value = preferred; }
+  clearInterval(expiryInterval);
+  if (page === "pairing") {
+    updatePairTimer();
+    if (!stableClock) expiryInterval = setInterval(updatePairTimer, 1000);
+  }
+  $("sim").innerHTML = ({
+    home: 'Preview either connection method or open a pairing code.',
+    pairing: `Demo actions ${btn("Simulate scan","simulate-scan")}${btn("Expire code","expire")}${btn("Fail authentication","fail-auth")}`,
+    authenticating: `Demo actions ${btn("Accept pairing","accept-pair")}${btn("Fail authentication","fail-auth")}`,
+    returning: `Demo action ${btn("Reconnect from phone","accept-pair")}`,
+    preparing: `Demo action ${btn("Confirm neutral and verify output","confirm-ready")}${btn("Simulate failed verification","fail-verification")}`,
+    driving: `Demo actions ${btn("Interrupt input","interrupt")}${btn("Simulate Host recovery","simulate-host")}${btn("Unplug USB","unplug")}`,
+    recovering: `Demo action ${btn("Restore fresh input","confirm-ready")}`,
+    "host-recovery": `Demo action ${btn("Restore controller","confirm-ready")}`
+  })[page] || "";
+  for (const el of $("scenarios").querySelectorAll("button")) {
+    const selected = el.dataset.scene === scenario;
+    if (selected) el.setAttribute("aria-current","true");
+    else el.removeAttribute("aria-current");
+  }
+}
+function showToast(message) {
+  $("toast").textContent = message;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").textContent = "", 3400);
+}
+function dialog(heading, body, pair) {
+  priorFocus = document.activeElement;
+  const overlay = $("overlay");
+  overlay.innerHTML = `<section class="modal" role="dialog" aria-modal="true" aria-labelledby="dialog-title"><h2 id="dialog-title" tabindex="-1">${heading}</h2>
+    <div class="sub">${body}</div>${actions(...pair)}</section>`;
+  overlay.hidden = false;
+  ["titlebar","content","footer"].forEach(id => $(id).inert = true);
+  $("dialog-title").focus();
+}
+function dismiss(restore = true) {
+  $("overlay").hidden = true;
+  $("overlay").innerHTML = "";
+  ["titlebar","content","footer"].forEach(id => $(id).inert = false);
+  if (restore && priorFocus?.isConnected) priorFocus.focus();
+}
+function copySummary(message) {
+  const summary = "DriveBench Receiver design example\nPhone: Pixel 8\nConnection: " + pathLabel() + "\nController: simulated\nNo live session data.";
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(summary).then(() => showToast(message), () => showToast("Demo summary prepared. Clipboard access is unavailable here."));
+  else showToast("Demo summary prepared. Clipboard access is unavailable here.");
+}
+function perform(action) {
+  switch(action) {
+    case "pair": case "new-code": beginExpiry(); openPage("pairing"); break;
+    case "usb-detect": transport = "usb"; openPage("usb-ready"); break;
+    case "wifi": transport = "wifi"; openPage(saved ? "returning" : "home"); break;
+    case "usb-continue": openPage(saved ? "returning" : "pairing"); break;
+    case "cancel-pair": expiry = 0; openPage(transport === "usb" ? "usb-ready" : saved ? "returning" : "home"); break;
+    case "copy-code": showToast("The demo QR contains no pairing credential."); break;
+    case "simulate-scan": openPage("authenticating"); break;
+    case "accept-pair": expiry = 0; saved = true; openPage("preparing"); break;
+    case "fail-auth": openPage("auth-error"); break;
+    case "fail-verification": openPage("verification"); break;
+    case "expire": openPage("pair-expired"); break;
+    case "confirm-ready": saved = true; openPage("driving"); break;
+    case "interrupt": openPage("recovering"); break;
+    case "simulate-host": openPage("host-recovery"); break;
+    case "unplug": openPage("usb-lost"); break;
+    case "retry-controller": openPage("host-recovery"); break;
+    case "settings": case "diagnostics": case "trust": openPage(action); break;
+    case "connection": openPage(connection); break;
+    case "compact": size = size === "compact" ? "standard" : "compact"; syncTheme(); break;
+    case "expand": size = size === "expanded" ? "standard" : "expanded"; syncTheme(); break;
+    case "disconnect":
+      dialog("Disconnect Pixel 8?","<p>Controls will be released. This phone will stay saved for next time.</p>",
+        [btn("Keep connected","dismiss","ghost"),btn("Disconnect","disconnect-now","danger")]); break;
+    case "disconnect-now": dismiss(false); openPage("returning"); break;
+    case "close":
+      dialog("Close Receiver?","<p>Closing releases controller output and ends the phone connection.</p>",
+        [btn("Keep open","dismiss","ghost"),btn("Close Receiver","close-now","danger")]); break;
+    case "close-now": dismiss(false); openPage("closed"); break;
+    case "reset": chooseScene("home"); break;
+    case "driver-help":
+      dialog("Set up the Xbox controller","<p>Download the official ViGEmBus installer. Complete installation, follow any Windows restart prompt, then reopen DriveBench.</p><p><a class='ext' href='https://github.com/nefarius/ViGEmBus/releases' target='_blank' rel='noopener'>Open ViGEmBus releases</a></p>",[btn("Done","dismiss","primary")]); break;
+    case "game-help":
+      dialog("Choose the controller in your game","<p>Open the game’s controller settings and select the Xbox controller. Bind steering, pedals and Start/Menu in the game.</p>",[btn("Done","dismiss","primary")]); break;
+    case "connection-help":
+      dialog("Check your connection",transport === "usb" ? "<p>Use a data cable and enable USB tethering on your phone. Select USB in both apps. If the saved address no longer works, use the Receiver’s USB QR to refresh it.</p>" : "<p>Connect both devices to the same local network. Select Wi-Fi in both apps and allow Receiver on the local network if Windows asks.</p>",[btn("Done","dismiss","primary")]); break;
+    case "start-record":
+      dialog("Restart Receiver to record?","<p>DriveBench will release controls and close the phone connection before restarting with timing recording enabled. Saved pairing stays available.</p>",[btn("Cancel","dismiss","ghost"),btn("Restart and record","record-now","primary","record")]); break;
+    case "record-now": dismiss(false); recording = true; recordReady = false; connection = "returning"; openPage("diagnostics"); break;
+    case "stop-record":
+      dialog("Stop and save the recording?","<p>Receiver will release controls, close the phone connection and save the timing files before reopening.</p>",[btn("Keep recording","dismiss","ghost"),btn("Stop and save","save-record","primary","stop")]); break;
+    case "save-record": dismiss(false); recording = false; recordReady = true; connection = "returning"; openPage("saved-recording"); break;
+    case "open-folder": showToast("In Receiver, this opens the local folder in Windows Explorer."); break;
+    case "copy-summary": copySummary("Illustrative connection summary copied."); break;
+    case "runtime":
+      dialog("Build & runtime details",
+        "<dl><dt>Receiver</dt><dd>0.3.42</dd><dt>Host</dt><dd>0.3.33</dd><dt>Runtime</dt><dd>.NET 10.0.14</dd><dt>Movement IPC</dt><dd>Dedicated</dd><dt>Capture</dt><dd>Compact timing</dd></dl><p class='helper' style='margin-top:8px'>Illustrative release information.</p>",[btn("Done","dismiss","primary")]); break;
+    case "network-options":
+      dialog("Network adapter","<p>Automatic selects the available adapter for the chosen connection. Choose a specific adapter only when troubleshooting.</p><p style='margin-top:10px'><select aria-label='Network adapter'><option>Automatic</option><option>Wi-Fi · Adapter 1</option><option>USB tethering · Adapter 2</option></select></p>",[btn("Done","dismiss","primary")]); break;
+    case "remove-phone":
+      dialog("Remove Pixel 8?","<p>This phone will need a new pairing code before it can reconnect.</p>",[btn("Keep phone","dismiss","ghost"),btn("Remove phone","remove-now","danger")]); break;
+    case "remove-all":
+      dialog("Remove all saved phones?","<p>Each saved phone will need a new pairing code. This PC keeps its existing identity.</p>",
+        [btn("Keep phones","dismiss","ghost"),btn("Remove all phones","remove-all-now","danger")]); break;
+    case "remove-now": dismiss(false); saved = false; openPage("trust"); showToast("Pixel 8 removed from the demo."); break;
+    case "remove-all-now": dismiss(false); saved = false; openPage("trust"); showToast("Saved phones removed from the demo."); break;
+    case "identity":
+      dialog("Renew pairing identity",active() ? "<p>Disconnect the active phone before renewing this PC’s identity.</p>" : "<p>Renewal replaces this PC’s identity. Every saved phone will need to scan a new code.</p>",
+        active() ? [btn("Done","dismiss","primary")] : [btn("Cancel","dismiss","ghost"),btn("Renew identity","renew-now","danger")]); break;
+    case "renew-now": dismiss(false); saved = false; openPage("trust"); showToast("Identity renewed in the demo."); break;
+    case "dismiss": dismiss(); break;
+  }
+}
+$("scenarios").innerHTML = "<h2>Preview scenarios</h2>" + examples.map(([id, label], index) =>
+  `${index === 5 || index === 10 ? '<hr class="scenario-sep">' : ''}<button type="button" data-scene="${id}">${label}</button>`).join("");
+document.addEventListener("click", event => {
+  const sceneControl = event.target.closest("[data-scene]");
+  if (sceneControl) chooseScene(sceneControl.dataset.scene);
+  const control = event.target.closest("[data-action]");
+  if (control && !control.disabled) perform(control.dataset.action);
+});
+document.addEventListener("change", event => {
+  if (event.target.id === "width") { size = event.target.value; syncTheme(); }
+  if (event.target.id === "theme") { theme = event.target.value; syncTheme(); }
+  if (event.target.id === "preferred") { preferred = event.target.value; showToast("Preference applies the next time Receiver starts."); }
+  if (event.target.name === "method") { transport = event.target.value; openPage(transport === "usb" ? "usb" : "home"); }
+});
+document.addEventListener("keydown", event => {
+  if ($("overlay").hidden) return;
+  if (event.key === "Escape") { event.preventDefault(); dismiss(); }
+  if (event.key !== "Tab") return;
+  const focusable = Array.from($("overlay").querySelectorAll("button:not(:disabled),a[href],select"));
+  if (!focusable.length) return;
+  const start = focusable[0], end = focusable.at(-1), current = document.activeElement;
+  if (event.shiftKey && (current === start || !focusable.includes(current))) { event.preventDefault(); end.focus(); }
+  else if (!event.shiftKey && current === end) { event.preventDefault(); start.focus(); }
+});
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", syncTheme);
+if (params.has("art")) document.body.dataset.art = "true";
+chooseScene(params.get("state") || "home");
+</script>
+</body>
+</html>
