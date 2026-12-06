@@ -1,0 +1,4 @@
+D:\a\drivebench\drivebench\product\src\DriveBench.Receiver\MainWindow.xaml.cs(490,18): warning CS0162: Unreachable code detected [D:\a\drivebench\drivebench\product\src\DriveBench.Receiver\DriveBench.Receiver_hq5nebav_wpftmp.csproj]
+D:\a\drivebench\drivebench\product\src\DriveBench.Receiver\MainWindow.xaml.cs(490,18): warning CS0162: Unreachable code detected [D:\a\drivebench\drivebench\product\src\DriveBench.Receiver\DriveBench.Receiver.csproj]
+PairPanel contains a 256.0 DIP section in 226.0 DIP.
+Normal recording confirmation at 200% text measures 438 x 502 DIP with a 344 DIP owner work-area limit.
