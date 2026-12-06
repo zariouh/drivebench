@@ -15,7 +15,7 @@ $root = Join-Path $env:RUNNER_TEMP 'Receiver interactions'
 $null = New-Item -ItemType Directory -Force $root
 $bundle = Join-Path $root 'candidate'
 [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $Candidate).Path, $bundle)
-if ((Get-Content -Raw "$bundle/docs/SOURCE_COMMIT.txt").Trim() -ne 'b8fc101f4f99a642e73694a1c222c6fac8b666af') { throw 'Unexpected candidate source.' }
+if ((Get-Content -Raw "$bundle/docs/SOURCE_COMMIT.txt").Trim() -ne '378a66db7ce827986634d8f428c9870099f1b5a2') { throw 'Unexpected candidate source.' }
 
 # Reuse the checked-in Windows UI Automation test primitives with the same candidate package.
 $tokens = $null
