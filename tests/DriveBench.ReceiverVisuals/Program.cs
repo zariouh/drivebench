@@ -64,9 +64,12 @@ internal static class Program
             adapter with { Id = $"nic-{i}", Name = i == 1 ? adapter.Name : $"Ethernet {i}" }).ToArray();
         Invoke("SetAdapterChoices", options, null);
         Invoke("OnShowAdapters", window, new RoutedEventArgs());
-        if (!Find<ReceiverPage>("AdapterPanel").IsVisible || !Find<Button>("UseAdapter").IsVisible)
-            throw new InvalidOperationException("The adapter chooser failed to open.");
         Capture("20-network-adapter-selection");
+        var adapterPage = Find<ReceiverPage>("AdapterPanel");
+        var useAdapter = Find<Button>("UseAdapter");
+        if (!adapterPage.IsVisible || !useAdapter.IsVisible)
+            throw new InvalidOperationException($"Adapter chooser after layout: {adapterPage.Visibility}, {adapterPage.IsVisible}, " +
+                $"page {adapterPage.PageIndex + 1}/{adapterPage.PageCount}, action {useAdapter.Visibility}, {useAdapter.IsVisible}.");
         if (File.ReadAllBytes(Path.Combine(args[0], "20-network-adapter-selection.png")).AsSpan()
             .SequenceEqual(File.ReadAllBytes(Path.Combine(args[0], "19-usb-awaiting-address.png"))))
             throw new InvalidOperationException("The native adapter screenshot retained the preceding setup frame.");
