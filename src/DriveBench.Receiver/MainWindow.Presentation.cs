@@ -19,6 +19,7 @@ public partial class MainWindow
     private bool _darkCaption;
     private FrameworkElement? _activeView;
     private bool _selectingNavigation;
+    private bool _compactWarningLayout;
 
     private bool Confirm(string title, string description, string action, bool destructive = false) =>
         ShowReceiverDialog(new ReceiverConfirmation(this, title, description, action, destructive));
@@ -360,6 +361,7 @@ public partial class MainWindow
         SetVisible(SetupPanel, !session);
         SetVisible(SessionPanel, session);
         SetVisible(DisconnectButton, view.Connected);
+        SetWarningLayout(session && warning);
 
         if (!session)
         {
@@ -374,7 +376,7 @@ public partial class MainWindow
             view.Recovering || view.ControlsInterrupted ? "Input interrupted" : "Preparing controls");
         ApplyStatusTone(state.Tone);
         SetText(Output, state.Controller);
-        if (!Equals(Output.Tag, state.Tone))
+        if (Output.Tag is not StatusTone previous || previous != state.Tone)
         {
             Output.Tag = state.Tone;
             Output.SetResourceReference(TextBlock.ForegroundProperty, ToneBrush(state.Tone));
@@ -393,6 +395,17 @@ public partial class MainWindow
         }
         if (ConnectionPanel.IsVisible && SessionPanel.IsVisible)
             PresentControls(_host?.CurrentObservation, view.Armed && warning ? _host?.Status : null);
+    }
+
+    private void SetWarningLayout(bool shown)
+    {
+        if (shown == _compactWarningLayout) return;
+        _compactWarningLayout = shown;
+        ConnectionHeading.Margin = new Thickness(0, 0, 0, shown ? 24 : 34);
+        ConnectedStrip.Margin = new Thickness(0, 0, 0, shown ? 18 : 24);
+        PreviewCard.Padding = shown ? new Thickness(26, 22, 26, 18) : new Thickness(28, 28, 28, 24);
+        PreviewCard.MinHeight = shown ? 240 : 278;
+        SessionActions.Margin = new Thickness(0, shown ? 20 : 27, 0, 0);
     }
 
     private void PresentHealth(ReceiverView view, ReceiverPresentation state)

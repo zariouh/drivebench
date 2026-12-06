@@ -37,8 +37,15 @@ public partial class MainWindow
         }
     }
 
-    private async void OnRefreshAdapters(object sender, RoutedEventArgs args) =>
+    private async void OnRefreshAdapters(object sender, RoutedEventArgs args)
+    {
+        if (_receiver?.UsbLost == true && !_editingConnection)
+        {
+            OnConnectionSettings(sender, args);
+            return;
+        }
         await LoadAdaptersAsync(prepareRemembered: _autoPreparePending && !_editingConnection);
+    }
 
     private void OnNetworkAddressChanged(object? sender, EventArgs args)
     {
@@ -177,11 +184,11 @@ public partial class MainWindow
             available ? "Ready to pair" : "Connection needed");
         SetVisible(Adapters, available && _adapterChoices.Length > 0);
         SetVisible(ChooseAdapterButton, choose && !_scanning);
-        SetVisible(RefreshAdapters, !available && !choose && !usbLost);
+        SetVisible(RefreshAdapters, usbLost || !available && !choose);
         SetVisible(StartButton, available && (stopped || _editingConnection));
         SetVisible(ExplicitPairButton, available && !stopped && !listening && !_editingConnection);
         SetVisible(NewQrButton, available && listening);
-        SetVisible(FixConnectionButton, usbLost || _bindingChanged);
+        SetVisible(FixConnectionButton, _bindingChanged && !usbLost);
         StartButton.Content = _editingConnection && !stopped ? "Apply connection" : "Start Receiver";
         bool canStart = available && !_closing && !_connectionBusy && !_connectionNeedsCleanup && !_scanning;
         StartButton.IsEnabled = ExplicitPairButton.IsEnabled = canStart;

@@ -99,7 +99,8 @@ internal static class Program
             Present(active with { Armed = false, WaitingForNeutralProof = true });
             Invoke("PresentControls", new ObservedController(), null);
             Capture(prefix + "neutral");
-            Present(active with { Armed = false, ControlsInterrupted = true });
+            Present(active with { Armed = false, Recovering = true });
+            Invoke("PresentControls", new ObservedController(), null);
             Capture(prefix + "input-interrupted");
             Present(active with { Armed = false }, available: false);
             Capture(prefix + "controller-unavailable");
@@ -232,7 +233,7 @@ internal static class Program
             Paint();
             NativeCapture.Save(window, Path.Combine(output, name + ".png"));
             geometry[name] = new[] { "Caption", "Rail", "Workspace", "Status", "StatusHint", "TransportPicker", "LocalChoice", "ConnectionCardGrid",
-                "SessionPanel", "PreviewValues", "PairLayout", "SettingsPanel", "TrustedPanel", "HelpPanel" }
+                "SessionPanel", "ConnectedStrip", "PreviewCard", "OutputWarning", "PreviewValues", "PairLayout", "SettingsPanel", "TrustedPanel", "HelpPanel" }
                 .Select(Find<FrameworkElement>).Where(item => item.IsVisible)
                 .ToDictionary(item => item.Name, item =>
                 {
