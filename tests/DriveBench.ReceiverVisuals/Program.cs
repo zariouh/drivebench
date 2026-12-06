@@ -134,6 +134,12 @@ internal static class Program
         window.Width = 424;
         window.Height = 380;
         Capture("33-compact-pairing");
+        var compactQr = Find<Border>("QrFrame");
+        var compactScroll = Find<ScrollViewer>("BodyScroll");
+        var qrBottom = compactQr.TranslatePoint(new Point(0, compactQr.ActualHeight), compactScroll).Y;
+        if (qrBottom > compactScroll.ViewportHeight || !Find<Button>("CancelPairingButton").IsVisible)
+            throw new InvalidOperationException("Compact pairing hid the QR or its fixed cancel action.");
+        AssertCentred(Find<Button>("CancelPairingButton"));
         window.Width = 736;
         window.Height = 480;
         Find<Border>("QrFrame").Visibility = Visibility.Collapsed;

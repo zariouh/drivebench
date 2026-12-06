@@ -216,4 +216,53 @@
             </Grid>
         </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <Style x:Key="SteeringPosition" TargetType="ProgressBar" BasedOn="{StaticResource {x:Type ProgressBar}}">
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ProgressBar">
+            <Grid Margin="5,0">
+                <Border Height="3" Background="{TemplateBinding Background}" CornerRadius="1.5"/>
+                <Border Width="2" Height="8" Background="{DynamicResource FocusBrush}" HorizontalAlignment="Center"/>
+                <Grid x:Name="PART_Track">
+                    <Border x:Name="PART_Indicator" HorizontalAlignment="Left">
+                        <Canvas Width="0" Height="0" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Ellipse Width="10" Height="10" Canvas.Left="-5" Canvas.Top="-5"
+                                     Fill="{TemplateBinding Foreground}"/>
+                        </Canvas>
+                    </Border>
+                </Grid>
+            </Grid>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="BodyScrollPage" TargetType="RepeatButton">
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton">
+            <Border Background="Transparent"/>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="BodyScrollBar" TargetType="ScrollBar">
+        <Setter Property="Width" Value="12"/>
+        <Setter Property="Background" Value="{DynamicResource WindowBrush}"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+            <Border Background="{TemplateBinding Background}">
+                <Track x:Name="PART_Track" IsDirectionReversed="True">
+                    <Track.DecreaseRepeatButton>
+                        <RepeatButton Command="ScrollBar.PageUpCommand" Style="{StaticResource BodyScrollPage}"/>
+                    </Track.DecreaseRepeatButton>
+                    <Track.IncreaseRepeatButton>
+                        <RepeatButton Command="ScrollBar.PageDownCommand" Style="{StaticResource BodyScrollPage}"/>
+                    </Track.IncreaseRepeatButton>
+                    <Track.Thumb>
+                        <Thumb MinHeight="24">
+                            <Thumb.Template><ControlTemplate TargetType="Thumb">
+                                <Border x:Name="ThumbFill" Background="{DynamicResource OutlineBrush}" CornerRadius="3" Margin="3,2"/>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ThumbFill" Property="Background" Value="{DynamicResource FocusBrush}"/></Trigger>
+                                    <Trigger Property="IsDragging" Value="True"><Setter TargetName="ThumbFill" Property="Background" Value="{DynamicResource AccentBrush}"/></Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate></Thumb.Template>
+                        </Thumb>
+                    </Track.Thumb>
+                </Track>
+            </Border>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
 </ResourceDictionary>

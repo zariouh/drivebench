@@ -20,6 +20,9 @@
             </DockPanel>
         </Border>
         <ScrollViewer x:Name="BodyScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <ScrollViewer.Resources>
+                <Style TargetType="ScrollBar" BasedOn="{StaticResource BodyScrollBar}"/>
+            </ScrollViewer.Resources>
             <Grid x:Name="Body" Margin="26,22,26,16">
                 <StackPanel x:Name="ConnectionPanel">
                     <Grid>
@@ -89,10 +92,9 @@
                             <StackPanel x:Name="PreviewDetails" Margin="0,3,0,10">
                                 <TextBlock x:Name="PreviewSource" Style="{StaticResource SecondaryText}"/>
                                 <TextBlock x:Name="SteeringText"/>
-                                <Grid Margin="0,2,0,4">
-                                    <ProgressBar x:Name="SteeringPreview" Height="7" Minimum="-100" Maximum="100" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="Steering"/>
-                                    <Border Width="2" Background="{DynamicResource FocusBrush}" HorizontalAlignment="Center" IsHitTestVisible="False"/>
-                                </Grid>
+                                <ProgressBar x:Name="SteeringPreview" Height="12" Margin="0,1,0,3"
+                                             Minimum="-100" Maximum="100" Style="{StaticResource SteeringPosition}"
+                                             AutomationProperties.Name="Steering position"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
                                     <StackPanel>
@@ -115,8 +117,7 @@
                         </WrapPanel>
                     </StackPanel>
                 </StackPanel>
-                <StackPanel x:Name="PairPanel" Visibility="Collapsed">
-                    <Grid x:Name="PairLayout" Margin="0,1,0,0">
+                <Grid x:Name="PairPanel" Visibility="Collapsed" Margin="0,1,0,0">
                         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <StackPanel x:Name="PairStory" Margin="0,0,20,0">
@@ -133,17 +134,14 @@
                         </StackPanel>
                         <Border x:Name="QrCard" Grid.Column="1" CornerRadius="6" Padding="0" VerticalAlignment="Top" HorizontalAlignment="Left">
                             <StackPanel>
-                                <Border x:Name="QrFrame" Width="192" Height="192" Background="White" CornerRadius="4" HorizontalAlignment="Center">
+                                <Border x:Name="QrFrame" Width="192" Height="{Binding Width, RelativeSource={RelativeSource Self}}"
+                                        Background="White" CornerRadius="4" HorizontalAlignment="Center">
                                     <Image x:Name="PairQr" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" AutomationProperties.Name="Pairing QR code"/>
                                 </Border>
                                 <TextBlock x:Name="QrCaption" Margin="0,7,0,0" Style="{StaticResource SecondaryText}" AutomationProperties.LiveSetting="Off" TextAlignment="Center"/>
                             </StackPanel>
                         </Border>
-                    </Grid>
-                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,8,0,0">
-                        <Button Content="Cancel pairing" Click="OnCancelPair" Style="{StaticResource QuietButton}" HorizontalAlignment="Left"/>
-                    </Border>
-                </StackPanel>
+                </Grid>
                 <StackPanel x:Name="SettingsPanel" Visibility="Collapsed">
                     <TextBlock Text="Settings" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
                     <TextBlock Text="Appearance" Style="{StaticResource GroupTitle}" Margin="0,8,0,6"/>
@@ -205,6 +203,7 @@
                 <TextBlock x:Name="RecordingIndicator" DockPanel.Dock="Right" Text="Recording" Foreground="{DynamicResource WarningBrush}" Visibility="Collapsed" Margin="6,0,10,5" VerticalAlignment="Center"/>
                 <WrapPanel>
                     <Button x:Name="BackButton" Content="Back" Click="OnBack" Visibility="Collapsed" Style="{StaticResource QuietButton}"/>
+                    <Button x:Name="CancelPairingButton" Content="Cancel pairing" Click="OnCancelPair" Visibility="Collapsed" Style="{StaticResource QuietButton}"/>
                     <Button x:Name="SettingsButton" Content="Settings" Click="OnSettings" Style="{StaticResource QuietButton}"/>
                     <Button x:Name="HelpButton" Content="Help &amp; diagnostics" Click="OnHelp" Style="{StaticResource QuietButton}" AutomationProperties.Name="Help and diagnostics"/>
                 </WrapPanel>

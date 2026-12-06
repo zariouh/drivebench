@@ -15,6 +15,8 @@ namespace DriveBench.Receiver;
 
 public partial class MainWindow
 {
+    private static readonly string LocalConnectionSummary = $"{Environment.MachineName} · Local network";
+    private static readonly string UsbConnectionSummary = $"{Environment.MachineName} · Direct USB";
     private StatusTone? _tone;
     private OutputReadback? _lastReadback;
     private bool _darkCaption;
@@ -68,6 +70,7 @@ public partial class MainWindow
             var theme = (ReceiverTheme)ThemePicker.SelectedIndex;
             _darkCaption = ReceiverAppearance.Apply(Application.Current.Resources, theme);
             ApplyCaptionAppearance();
+            UpdatePairingLayout();
             if (_preferences.Theme != theme) { _preferences = _preferences with { Theme = theme }; SavePreferences(); }
         }
     }
@@ -83,6 +86,7 @@ public partial class MainWindow
         {
             _darkCaption = ReceiverAppearance.Apply(Application.Current.Resources, (ReceiverTheme)ThemePicker.SelectedIndex);
             ApplyCaptionAppearance();
+            UpdatePairingLayout();
         }
     }
 
@@ -95,7 +99,6 @@ public partial class MainWindow
     {
         if (Body == null || !args.WidthChanged) return;
         bool compact = ActualWidth < 550;
-        bool stackPairing = ActualWidth < 482;
         double gutter = compact ? 15 : 26;
         Body.Margin = new Thickness(gutter, compact ? 15 : 22, gutter, 16);
         BrandBar.Margin = new Thickness(gutter, 12, gutter, 12);
@@ -105,10 +108,19 @@ public partial class MainWindow
         SetVisible(SetupIllustration, !compact && _receiver == null);
         HelpButton.Content = compact ? "Help" : "Help & diagnostics";
         DisconnectButton.Content = compact ? "Disconnect" : "Disconnect phone";
+        UpdatePairingLayout();
+    }
+
+    private void UpdatePairingLayout()
+    {
+        if (QrCard == null || ActualWidth <= 0) return;
+        bool narrow = ActualWidth < 550;
+        bool stackPairing = ActualWidth < 390 || narrow && PairTitle.FontSize > 44;
         Grid.SetColumn(QrCard, stackPairing ? 0 : 1);
         Grid.SetRow(QrCard, stackPairing ? 1 : 0);
         QrCard.Margin = stackPairing ? new Thickness(0, 12, 0, 0) : default;
-        PairStory.Margin = stackPairing ? default : new Thickness(0, 0, 20, 0);
+        PairStory.Margin = stackPairing ? default : new Thickness(0, 0, narrow ? 14 : 20, 0);
+        QrFrame.Width = narrow && !stackPairing ? 144 : 192;
     }
 
     private void ApplyStatusTone(StatusTone tone)
@@ -148,13 +160,13 @@ public partial class MainWindow
 
     private void ShowPage(FrameworkElement page)
     {
-        foreach (var panel in new[] { ConnectionPanel, PairPanel, SettingsPanel, TrustedPanel, HelpPanel })
+        foreach (var panel in new FrameworkElement[] { ConnectionPanel, PairPanel, SettingsPanel, TrustedPanel, HelpPanel })
             SetVisible(panel, ReferenceEquals(panel, page));
         bool home = ReferenceEquals(page, ConnectionPanel) && !_editingConnection;
         SetVisible(BackButton, !home && page != PairPanel);
         SetVisible(SettingsButton, home);
         SetVisible(HelpButton, home);
-        SetVisible(Footer, page != PairPanel);
+        SetVisible(CancelPairingButton, page == PairPanel);
         SetVisible(DisconnectButton, home && _receiver?.View.Connected == true);
         BodyScroll.ScrollToTop();
         Refresh();
@@ -229,9 +241,15 @@ public partial class MainWindow
         SetVisible(SessionPanel, true);
         SetVisible(NewQrButton, !view.Connected);
         SetVisible(DisconnectButton, ConnectionPanel.IsVisible && view.Connected);
-        var link = _boundAdapter?.Usb != null ? "Direct USB" : "Local network";
-        SetText(TransportLabel, !view.Connected && !view.Authenticating && !(_receiver?.UsbLost ?? false)
-            ? $"{Environment.MachineName} · {link}" : link);
+        bool usb = _boundAdapter?.Usb != null;
+        bool showComputer = !view.Connected && !view.Authenticating && !(_receiver?.UsbLost ?? false);
+        SetText(TransportLabel, (usb, showComputer) switch
+        {
+            (true, true) => UsbConnectionSummary,
+            (true, false) => "Direct USB",
+            (false, true) => LocalConnectionSummary,
+            _ => "Local network"
+        });
         SetText(Status, state.Headline);
         string controls = view.Connected && view.Armed && readback is OutputReadback.VerificationUnavailable or OutputReadback.PersistentMismatch
             ? " Controls remain active." : "";
@@ -254,7 +272,7 @@ public partial class MainWindow
     {
         SetText(PreviewSource, observed.HasValue ? "Observed Windows controller output" : "Windows controller observation unavailable");
         SetVisible(SteeringText, observed.HasValue);
-        SetVisible(SteeringPreview.Parent as UIElement ?? SteeringPreview, observed.HasValue);
+        SetVisible(SteeringPreview, observed.HasValue);
         SetVisible(ThrottleText, observed.HasValue);
         SetVisible(ThrottlePreview, observed.HasValue);
         SetVisible(BrakeText, observed.HasValue);

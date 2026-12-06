@@ -14,7 +14,7 @@ internal static class ReceiverAppearance
         ("Surface", "#16232D", "#FFFFFF"), ("Control", "#1C2C37", "#E7EFF3"),
         ("Hover", "#273B48", "#D9E7ED"), ("Pressed", "#304552", "#CFDFE7"),
         ("Selection", "#1C3637", "#DBECE7"), ("Disabled", "#26333D", "#E4EBEE"),
-        ("DisabledText", "#90A2B0", "#627783"),
+        ("DisabledText", "#90A2B0", "#526876"),
         ("Divider", "#2C3C48", "#CBD8DF"), ("Outline", "#617987", "#6C8793"),
         ("Text", "#EDF3F7", "#172C3B"), ("Muted", "#B0BCC8", "#435D6D"),
         ("Accent", "#87DCC3", "#165D50"), ("AccentText", "#102820", "#FFFFFF"),
