@@ -149,7 +149,7 @@ public partial class MainWindow
             PairInstructionsSection.Content = null;
             PairLayout.Children.Add(PairStory);
         }
-        SetVisible(PairScanHeading, separateInstructions && QrCard.Visibility == Visibility.Visible);
+        SetVisible(PairScanHeading, separateInstructions && ActualHeight >= 372 && QrCard.Visibility == Visibility.Visible);
         Grid.SetColumn(QrCard, separateInstructions ? 0 : 1);
         PairStory.SetResourceReference(FrameworkElement.MarginProperty, separateInstructions ? "NoInset" : "ColumnGap");
         QrCard.Width = QrFrame.Width = ActualWidth < 460 || ActualHeight < 410 ? 144 : 160;

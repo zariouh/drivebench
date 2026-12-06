@@ -193,6 +193,12 @@ internal static class Program
         ReceiverAppearance.Apply(app.Resources, ReceiverTheme.Dark, scale: 200);
         Invoke("UpdateComposition");
         CaptureAllPages("37-pairing-text-200", "PairPanel");
+        window.Width = 528;
+        window.Height = 344;
+        CaptureAllPages("40-pairing-short-work-area", "PairPanel");
+        Paint();
+        if (!Find<Image>("PairQr").IsVisible || !Find<Button>("CancelPairingButton").IsVisible)
+            throw new InvalidOperationException("Short work area hid the pairing QR or cancellation.");
         Theme(ReceiverTheme.Dark);
         Invoke("UpdateComposition");
         window.Width = 528;
