@@ -73,9 +73,17 @@ jobs:
             }
             if ($result -ne 0) { throw "Native WPF workload $trial failed with exit code $result." }
             Get-ChildItem -LiteralPath $output -Filter 'drivebench-latency-*.csv' | ForEach-Object {
-              Copy-Item -LiteralPath $_.FullName -Destination "$destination/$trial-$($_.Name)"
+              Get-Content -LiteralPath $_.FullName |
+                Where-Object { $_ -match '^(metric,|coverage,|category,|histogram_upper_bounds_exclusive_us,)' } |
+                Set-Content "$destination/$trial-$($_.BaseName)-histograms.txt"
             }
           }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: paired-native-wpf
+          path: verification/receiver-design-045/paired-native-wpf
+          if-no-files-found: warn
       - name: Preserve the paired reports
         if: always()
         shell: pwsh
@@ -85,6 +93,12 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -- $destination
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to stage the native WPF workload reports.' }
           git commit -m 'Store paired authenticated native WPF workloads'
-          git push origin "HEAD:refs/heads/evidence/receiver-045-native-paired-$env:GITHUB_RUN_ID"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to commit the native WPF workload reports.' }
+          $push = git push --porcelain origin "HEAD:refs/heads/evidence/receiver-045-native-paired-$env:GITHUB_RUN_ID" 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            $details = (($push | Out-String).Trim()).Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Evidence branch push::$details"
+            exit $LASTEXITCODE
+          }
