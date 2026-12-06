@@ -26,6 +26,7 @@ internal static class Program
 
         var output = args[0];
         Directory.CreateDirectory(output);
+        using var display = ReferenceDisplay.Prepare();
         var app = new Application();
         app.Resources.MergedDictionaries.Add(new ResourceDictionary
         {
@@ -35,10 +36,6 @@ internal static class Program
         window.Show();
         Paint();
         VerifyWindowCommands(window);
-        // The Windows runner desktop is narrower than the 1280-DIP reference. Force only
-        // this fixture's minimum bounds so PrintWindow can capture the full logical canvas.
-        window.MinWidth = 1280;
-        window.MinHeight = 820;
         window.Width = 1280;
         window.Height = 820;
         window.Left = window.Top = 0;
