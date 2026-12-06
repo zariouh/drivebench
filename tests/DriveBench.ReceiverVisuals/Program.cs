@@ -17,6 +17,7 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is ["--drive", var host, var results]) { ReceiverUiWorkload.Run(host, results); return; }
         if (args.Length != 1) throw new ArgumentException("Provide the screenshot directory.");
         Directory.CreateDirectory(args[0]);
         var app = new Application();

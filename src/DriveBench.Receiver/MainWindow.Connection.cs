@@ -16,6 +16,7 @@ public partial class MainWindow
     private int _networkUpdateQueued, _scanRevision;
     private bool _initializing = true;
     private bool _bindingChanged, _connectionNeedsCleanup;
+    private int _networkRevision;
 
     private async void OnLoaded(object sender, RoutedEventArgs args)
     {
@@ -35,22 +36,39 @@ public partial class MainWindow
 
     private void OnNetworkAddressChanged(object? sender, EventArgs args)
     {
+        Interlocked.Increment(ref _networkRevision);
         if (Interlocked.Exchange(ref _networkUpdateQueued, 1) != 0) return;
         Dispatcher.InvokeAsync(async () =>
         {
-            Interlocked.Exchange(ref _networkUpdateQueued, 0);
-            if (_closing || _connectionBusy) return;
-            if (_boundAdapter is { } binding)
+            int processed = Volatile.Read(ref _networkRevision);
+            try
             {
-                try
+                if (_closing || _connectionBusy) return;
+                if (_boundAdapter is { } binding)
                 {
-                    bool current = await Task.Run(() => ReceiverAdapter.Enumerate(binding.Usb != null).Candidates.Contains(binding));
-                    if (!_closing && ReferenceEquals(_boundAdapter, binding)) { _bindingChanged = !current; Refresh(); }
+                    try
+                    {
+                        var remembered = _preferences.Connection;
+                        bool current = await Task.Run(() => ReceiverAdapter.Enumerate(binding.Usb != null).Candidates.Contains(binding) &&
+                            (binding.Usb != null || remembered?.NetworkId == null || ReceiverAdapter.ReadNetworkId(binding.Id) == remembered.NetworkId));
+                        if (!_closing && ReferenceEquals(_boundAdapter, binding)) { _bindingChanged = !current; Refresh(); }
+                    }
+                    catch (NetworkInformationException) { }
                 }
-                catch (NetworkInformationException) { }
+                if (_receiver == null || _editingConnection) await LoadAdaptersAsync();
             }
-            if (_receiver == null || _editingConnection) await LoadAdaptersAsync();
+            finally
+            {
+                Interlocked.Exchange(ref _networkUpdateQueued, 0);
+                if (!_closing && processed != Volatile.Read(ref _networkRevision)) OnNetworkAddressChanged(null, EventArgs.Empty);
+            }
         });
+    }
+
+    private void OnAdapterSelected(object sender, SelectionChangedEventArgs args)
+    {
+        StartButton.IsEnabled = ExplicitPairButton.IsEnabled = !_closing && !_connectionBusy && !_connectionNeedsCleanup &&
+            Adapters.SelectedItem is ReceiverAdapter;
     }
 
     private async Task LoadAdaptersAsync(bool prepareRemembered = false)
@@ -79,7 +97,7 @@ public partial class MainWindow
             SetVisible(Adapters, result.adapters.Length > 1 || result.adapters.Length == 1 && (choice == null || _editingConnection));
             SetVisible(ExplicitPairButton, !_editingConnection && !_explicitlyStopped);
             StartButton.Content = _editingConnection ? "Apply connection" : "Prepare Receiver";
-            StartButton.IsEnabled = ExplicitPairButton.IsEnabled = result.adapters.Length > 0;
+            StartButton.IsEnabled = ExplicitPairButton.IsEnabled = choice != null;
             SetText(TransportLabel, usb ? "DIRECT USB" : "LOCAL NETWORK");
             if (_receiver == null || _editingConnection)
             {
@@ -88,7 +106,7 @@ public partial class MainWindow
                 SetText(Status, _editingConnection ? "Connection settings" : _explicitlyStopped ? "Receiver stopped" :
                     usb ? "Connect over USB" : "Connect your phone");
                 SetText(StatusHint, usb ? "Connect the phone directly with a data cable and enable USB tethering."
-                    : "Use your Android phone as an Xbox controller. Connect both devices to the same network or hotspot.");
+                    : "Use your Android phone as an Xbox controller on this PC.");
             }
             string hint = result.adapters.Length == 0
                 ? usb ? result.present
@@ -182,29 +200,33 @@ public partial class MainWindow
         try
         {
             _address = adapter.Address;
-            string executable = Path.Combine(AppContext.BaseDirectory, "DriveBench.Host.exe");
-            if (!File.Exists(executable)) throw new IOException("Extract the full portable package.");
+            if (!File.Exists(HostExecutable)) throw new IOException("Extract the full portable package.");
             var prepared = await Task.Run(() =>
             {
+                if (_testHostExecutable != null) return new RemoteReceiver(_output);
                 var trust = TrustedDeviceStore.OpenUserStore();
                 try { return new RemoteReceiver(_output, trust, _admissionTrace); }
                 catch { trust.Dispose(); throw; }
             });
             _receiver = prepared;
             if (_closing) return;
-            _receiver.Start(adapter.Address, usb: adapter.Usb);
+            if (_testHostExecutable != null) _receiver.Start(adapter.Address, 0, 0);
+            else _receiver.Start(adapter.Address, usb: adapter.Usb);
             _recordingConnectionStarted = _recording.ActiveDirectory != null;
             _boundAdapter = adapter;
             _bindingChanged = false;
             _explicitlyStopped = false;
-            if (adapter.Usb == null)
+            if (adapter.Usb == null && _testHostExecutable == null)
             {
                 _wifiLatency = new WifiLatencyController(adapter.Address);
                 _discovery = new ReceiverDiscovery(adapter.Address, _receiver.ControlPort, _receiver.Fingerprint, Environment.MachineName);
             }
-            _preferences = _preferences with { Connection = new(adapter.Usb != null, adapter.Id,
-                adapter.Usb == null ? await Task.Run(() => ReceiverAdapter.ReadNetworkId(adapter.Id)) : null, adapter.Address.IsIPv6LinkLocal) };
-            SavePreferences();
+            if (_testHostExecutable == null)
+            {
+                _preferences = _preferences with { Connection = new(adapter.Usb != null, adapter.Id,
+                    adapter.Usb == null ? await Task.Run(() => ReceiverAdapter.ReadNetworkId(adapter.Id)) : null, adapter.Address.IsIPv6LinkLocal) };
+                SavePreferences();
+            }
             if (_closing) return;
             _recovery.TryBeginManual();
             _timer.Start();
@@ -227,7 +249,7 @@ public partial class MainWindow
             {
                 SetText(Status, "Couldn’t prepare Receiver");
                 SetText(StatusHint, errors.Count == 0 ? "Check your selected connection and try again." : "Close Receiver to finish cleaning up the connection.");
-                SetText(SetupHint, ex is IOException && !File.Exists(Path.Combine(AppContext.BaseDirectory, "DriveBench.Host.exe"))
+                SetText(SetupHint, ex is IOException && !File.Exists(HostExecutable)
                     ? "Extract the complete portable ZIP and open DriveBench.exe from that folder."
                     : "Review Help & diagnostics for troubleshooting.");
                 SetText(DiagnosticStatus, $"Connection setup failed ({ex.GetType().Name}).");
@@ -243,7 +265,8 @@ public partial class MainWindow
     private void SetSetupActions(bool enabled)
     {
         TransportPicker.IsEnabled = Adapters.IsEnabled = RefreshAdapters.IsEnabled = enabled;
-        StartButton.IsEnabled = ExplicitPairButton.IsEnabled = enabled && !_connectionNeedsCleanup && Adapters.HasItems;
+        StartButton.IsEnabled = ExplicitPairButton.IsEnabled = enabled && !_connectionNeedsCleanup && Adapters.SelectedItem is ReceiverAdapter;
+        RecordingButton.IsEnabled = enabled && !_recordingRestart && !_connectionNeedsCleanup;
         StopButton.IsEnabled = enabled && !_connectionNeedsCleanup;
         StopButton.Content = _receiver == null ? "Start Receiver" : "Stop Receiver";
     }
@@ -319,6 +342,7 @@ public partial class MainWindow
 
     private void SavePreferences()
     {
+        if (_testHostExecutable != null) return;
         try { _preferences.Save(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { SetText(DiagnosticStatus, "Couldn’t save your Receiver preferences."); }

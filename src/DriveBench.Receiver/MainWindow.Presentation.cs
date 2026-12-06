@@ -81,7 +81,7 @@ public partial class MainWindow
         bool compact = ActualWidth < 530;
         Body.Margin = compact ? new Thickness(14, 10, 14, 7) : new Thickness(23, 16, 23, 10);
         StatusSurface.Padding = compact ? new Thickness(13, 9, 13, 8) : new Thickness(17, 11, 17, 11);
-        SetVisible(TransportLabel, !compact || SetupPanel.IsVisible);
+        SetVisible(TransportLabel, !compact && SessionPanel.IsVisible);
         SetVisible(SetupIllustration, !compact && _receiver == null);
         HelpButton.Content = compact ? "Help" : "Help & diagnostics";
         DisconnectButton.Content = compact ? "Disconnect" : "Disconnect phone";

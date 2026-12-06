@@ -56,3 +56,5 @@ Invoke-Trial candidate redesign-second 60 $true
 Invoke-Trial reference baseline-second 60 $true
 Invoke-Trial reference baseline-off 30 $false
 Invoke-Trial candidate redesign-off 30 $false
+Invoke-Trial candidate redesign-five-minutes 300 $true
+Invoke-Trial reference baseline-five-minutes 300 $true

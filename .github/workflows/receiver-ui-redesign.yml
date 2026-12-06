@@ -128,3 +128,37 @@ jobs:
           name: receiver-comparison
           path: artifacts/receiver-comparison
           if-no-files-found: warn
+  active-ui:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          path: artifacts/windows-package
+      - name: Drive with WPF visible, minimized, expanded and navigating
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'WPF active control'
+          Expand-Archive -LiteralPath (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName -DestinationPath $root
+          $results = Join-Path $PWD 'artifacts/active-ui'
+          $log = Join-Path $env:RUNNER_TEMP 'active-ui.log'
+          dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- --drive "$root/app/DriveBench.Host.exe" $results 2>&1 | Tee-Object $log
+          $result = $LASTEXITCODE
+          foreach ($line in (Get-Content "$results/ui-workload.txt" -ErrorAction SilentlyContinue)) { Write-Output "::notice::$line" }
+          if ($result -ne 0) {
+            $details = ((Get-Content $log | Select-Object -Last 20) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Active WPF::$details"
+            exit $result
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: active-ui-evidence
+          path: artifacts/active-ui
+          if-no-files-found: warn

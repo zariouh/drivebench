@@ -4,6 +4,7 @@
     <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../src/DriveBench.Transport/DriveBench.Transport.csproj" /></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="DriveBench.ReceiverVisuals"/></ItemGroup>
   <ItemGroup>
     <Compile Include="../../src/DriveBench.Host/HostFrameReader.cs" Link="HostFrameReader.cs"/>
     <Compile Include="../../src/DriveBench.Host/GameButtonPulse.cs" Link="GameButtonPulse.cs"/><Compile Include="../../src/DriveBench.Host/OutputLoop.cs" Link="OutputLoop.cs"/>

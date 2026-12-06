@@ -8,10 +8,27 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, Sy
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class ReceiverCapture {
+    private delegate bool EnumWindow(IntPtr window, IntPtr data);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rectangle);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr context, uint flags);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindow callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder text, int capacity);
+    public static IntPtr FindDialog(uint process, IntPtr main, string title) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((window, data) => {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner != process || window == main) return true;
+            var text = new StringBuilder(200);
+            if (GetWindowText(window, text, text.Capacity) > 0 && text.ToString() == title) { found = window; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
 }
 '@
 
@@ -89,13 +106,12 @@ function Save-Window([Diagnostics.Process] $Receiver, [string] $File) {
 function Confirm-Restart([Diagnostics.Process] $Receiver, [string] $Action) {
     $old = $Receiver.MainWindowHandle
     Invoke-Control (Find-Element $Receiver 'RecordingButton' '')
-    $dialog = Wait-Condition {
-        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
-        $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $Receiver.Id)
-        $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $condition) | Where-Object {
-            $_.Current.NativeWindowHandle -ne $old.ToInt64() -and $_.Current.Name -like '*recording?'
-        } | Select-Object -First 1
-    } 'recording confirmation'
+    $title = if ($Action -eq 'Start and restart') { 'Start timing recording?' } else { 'Stop and save recording?' }
+    $dialogHandle = Wait-Condition {
+        $handle = [ReceiverCapture]::FindDialog($Receiver.Id, $old, $title)
+        if ($handle -ne [IntPtr]::Zero) { $handle }
+    } $title
+    $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($dialogHandle)
     $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $Action)
     $button = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
     if (!$button) { throw "Confirmation action $Action not found." }

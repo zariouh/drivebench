@@ -10,6 +10,12 @@
       "drivebench.core": {
         "type": "Project"
       },
+      "drivebench.networktests": {
+        "type": "Project",
+        "dependencies": {
+          "DriveBench.Transport": "[0.3.18, )"
+        }
+      },
       "drivebench.receiver": {
         "type": "Project",
         "dependencies": {

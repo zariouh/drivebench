@@ -1,0 +1,145 @@
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using DriveBench.Core;
+using DriveBench.Receiver;
+using DriveBench.Transport;
+
+internal static class ReceiverUiWorkload
+{
+    internal static void Run(string host, string directory)
+    {
+        Directory.CreateDirectory(directory);
+        Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, directory);
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/DriveBench.Receiver;component/Themes/Controls.xaml", UriKind.Relative)
+        });
+        var window = new MainWindow(new(directory, null, null), false, Path.GetFullPath(host));
+        Exception? failed = null;
+        var report = new List<string> { "Native WPF, authenticated loopback UDP, native named pipes, packaged Host, dry-run controller. CPU includes the local synthetic phone." };
+        int layouts = 0;
+        window.LayoutUpdated += (_, _) => layouts++;
+        app.Startup += async (_, _) =>
+        {
+            try { await Exercise(); }
+            catch (Exception ex) { failed = ex; }
+            finally
+            {
+                if (window.IsLoaded)
+                {
+                    var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    window.Closed += (_, _) => closed.TrySetResult();
+                    window.Close();
+                    try { await closed.Task.WaitAsync(TimeSpan.FromSeconds(12)); }
+                    catch (TimeoutException ex) { failed ??= ex; }
+                }
+                File.WriteAllLines(Path.Combine(directory, "ui-workload.txt"), report);
+                app.Shutdown(failed == null ? 0 : 1);
+            }
+        };
+        app.Run();
+        if (failed != null) throw new InvalidOperationException("Native WPF workload failed", failed);
+
+        async Task Exercise()
+        {
+            window.Show();
+            var loopback = new ReceiverAdapter("wpf-fixture", IPAddress.Loopback, "WPF engineering peer", null);
+            var preparing = (Task)Invoke("QueueConnection", loopback, false, true)!;
+            await preparing.WaitAsync(TimeSpan.FromSeconds(15));
+            var receiver = Field<RemoteReceiver>("_receiver") ?? throw new InvalidOperationException("Receiver did not bind.");
+            var firstHost = Field<HostConnection>("_host") ?? throw new InvalidOperationException("Host did not start.");
+            await WaitFor(() => firstHost.CanArm, "neutral controller readiness");
+
+            using var metrics = Process.GetCurrentProcess();
+            await Measure("listening", TimeSpan.FromSeconds(5), null, null);
+            string token = receiver.OpenPairing(loopback.Address)!.Value.Text.Split("token=")[1];
+            await using var phone = await TestPhone.Connect(receiver, token, false, buttonVersion: 2, automatic: true,
+                dedicatedInput: true, dedicatedFeedbackReader: true);
+            phone.SendPeriodUs = 16_667;
+            phone.AutoActivate = true;
+            await WaitFor(() => receiver.View.Armed && phone.Armed, "automatic neutral activation");
+            await Measure("active", TimeSpan.FromSeconds(12), phone, null);
+            window.WindowState = WindowState.Minimized;
+            await Measure("minimized", TimeSpan.FromSeconds(12), phone, null);
+            window.WindowState = WindowState.Normal;
+            Element<Expander>("ControlsPreview").IsExpanded = true;
+            await Measure("preview", TimeSpan.FromSeconds(12), phone, null);
+            Element<Expander>("ControlsPreview").IsExpanded = false;
+            await Measure("navigation-theme", TimeSpan.FromSeconds(12), phone, iteration =>
+            {
+                if (iteration % 2 == 0)
+                {
+                    Element<Button>("SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Element<ComboBox>("ThemePicker").SelectedIndex = iteration % 4 == 0 ? 1 : 2;
+                }
+                else Element<Button>("BackButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            if (Element<StackPanel>("SettingsPanel").IsVisible) Invoke("ShowPage", Element<StackPanel>("ConnectionPanel"));
+
+            phone.Throttle = 0;
+            await WaitFor(() => firstHost.Status.Report.IsNeutral, "neutral after synthetic movement");
+            window.WindowState = WindowState.Minimized;
+            using var failedHost = Process.GetProcessById(ProcessId(firstHost));
+            failedHost.Kill();
+            await failedHost.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await WaitFor(() => Field<HostConnection>("_host") is { } replacement && replacement != firstHost && replacement.CanArm,
+                "minimized automatic recovery after previous Host exit");
+            var replacement = Field<HostConnection>("_host")!;
+            using var liveHost = Process.GetProcessById(ProcessId(replacement));
+            var shutdown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.Closed += (_, _) => shutdown.TrySetResult();
+            window.Close();
+            await shutdown.Task.WaitAsync(TimeSpan.FromSeconds(12));
+            if (!liveHost.HasExited) throw new InvalidOperationException("Window closed before replacement Host retirement.");
+            report.Add("PASS: authenticated automatic activation, active motion during minimize/preview/navigation, minimized Host recovery, and Host retirement before window closure.");
+
+            async Task Measure(string name, TimeSpan duration, TestPhone? driving, Action<int>? interact)
+            {
+                TimeSpan cpu = metrics.TotalProcessorTime;
+                int beforeLayouts = layouts;
+                long allocation = GC.GetTotalAllocatedBytes(false);
+                ulong sent = driving?.SentInputSequence ?? 0;
+                int iteration = 0;
+                var timer = Stopwatch.StartNew();
+                var initial = receiver.View;
+                while (timer.Elapsed < duration)
+                {
+                    int i = iteration++;
+                    if (driving != null) driving.Throttle = (ushort)(i % 2 == 0 ? 21_000 : 46_000);
+                    if (i % 24 == 0) interact?.Invoke(i / 24);
+                    await Task.Delay(50);
+                    if (driving != null && (!receiver.View.Armed || !firstHost.Ready))
+                        throw new InvalidOperationException($"Driving authority or Host readiness lost during {name}.");
+                }
+                metrics.Refresh();
+                var view = receiver.View;
+                if (driving != null && (view.AcceptedSequence <= initial.AcceptedSequence || firstHost.Status.Report.Throttle == 0))
+                    throw new InvalidOperationException($"No authenticated movement delivered during {name}.");
+                report.Add(FormattableString.Invariant($"{name},seconds={timer.Elapsed.TotalSeconds:F2},cpu_ms={(metrics.TotalProcessorTime - cpu).TotalMilliseconds:F1},rss_bytes={metrics.WorkingSet64},managed_allocated_bytes={GC.GetTotalAllocatedBytes(false) - allocation},handles={metrics.HandleCount},threads={metrics.Threads.Count},layout_updates={layouts - beforeLayouts},sender_sequences={(driving?.SentInputSequence ?? 0) - sent},accepted_sequence_delta={view.AcceptedSequence - initial.AcceptedSequence}"));
+            }
+        }
+
+        T? Field<T>(string name) where T : class => typeof(MainWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(window) as T;
+        T Element<T>(string name) => (T)window.FindName(name);
+        object? Invoke(string method, params object[] values) => typeof(MainWindow).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, values);
+    }
+
+    private static async Task WaitFor(Func<bool> condition, string description)
+    {
+        var until = Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (until.Elapsed > TimeSpan.FromSeconds(12)) throw new TimeoutException($"Timed out waiting for {description}.");
+            await Task.Delay(20);
+        }
+    }
+
+    private static int ProcessId(HostConnection host) => (int)(typeof(HostConnection)
+        .GetProperty("ProcessId", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(host)
+        ?? throw new InvalidOperationException("No Host process ID."));
+}

@@ -3,6 +3,10 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
+    <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../../src/DriveBench.Receiver/DriveBench.Receiver.csproj"/></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/DriveBench.Receiver/DriveBench.Receiver.csproj"/>
+    <ProjectReference Include="../DriveBench.NetworkTests/DriveBench.NetworkTests.csproj"/>
+  </ItemGroup>
 </Project>

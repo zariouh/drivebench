@@ -32,6 +32,8 @@ public partial class MainWindow : Window
     private ReceiverDiscovery? _discovery;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private readonly string? _testHostExecutable;
+    private string HostExecutable => _testHostExecutable ?? Path.Combine(AppContext.BaseDirectory, "DriveBench.Host.exe");
     private IPAddress? _address;
     private string? _pairText;
     private long _qrUntil;
@@ -89,9 +91,10 @@ public partial class MainWindow : Window
 
     public MainWindow() : this(new(null, null, null)) { }
 
-    internal MainWindow(ReceiverRecording recording, bool loadConnection = true)
+    internal MainWindow(ReceiverRecording recording, bool loadConnection = true, string? testHostExecutable = null)
     {
         _recording = recording;
+        _testHostExecutable = testHostExecutable;
         _preferences = ReceiverPreferences.Load();
         ReceiverAppearance.Apply(System.Windows.Application.Current.Resources, _preferences.Theme);
         InitializeComponent();
@@ -148,7 +151,7 @@ public partial class MainWindow : Window
             var host = starting = new HostConnection(); _host = host;
             host.Interrupted += reason => _receiver?.OutputHostInterrupted(host, reason, host.WatchdogTiming ?? host.Identity);
             host.SourceLeaseExpired += deadline => _receiver?.OutputSourceExpired(deadline, host);
-            await host.StartAsync(Path.Combine(AppContext.BaseDirectory,"DriveBench.Host.exe"),true,_lifetime.Token);
+            await host.StartAsync(HostExecutable, _testHostExecutable == null, _lifetime.Token);
             if (_recording.ActiveDirectory != null) _recordingHostCount++;
             _lifetime.Token.ThrowIfCancellationRequested();
             if (_stopping) return;
