@@ -1,0 +1,16 @@
+drivebench-latency-minimal-v1,host
+build,0.3.33-optimized-loop+74583a5f8faf7352a7b6e90524e40c9526a144d9,minimal
+ipc_mode,both
+execution_profile,process=host,build=0.3.33-optimized-loop+74583a5f8faf7352a7b6e90524e40c9526a144d9,runtime=.NET 10.0.14,tiering-config=default,tiering-env=default,tiering-env-legacy=default,host-tiering=default,feedback=dedicated,ipc=both,diagnostics=minimal,recording=on,source=74583a5f8faf7352a7b6e90524e40c9526a144d9
+worker,controller-output,3716
+worker,ipc-reader,5956
+host_runtime,.NET 10.0.14,optimized-loop,tiering-env=default,pgo-env=default,quickjit-loops-env=default
+host_movement_wait,precise; high-resolution timer created
+host_worker_start,1024262114
+process,1672,10000000,1024217218,1024311750
+histogram_upper_bounds_exclusive_us,100,250,500,1000,2000,5000,10000,15000,20000,25000,30000,40000,50000,75000,100000,150000,200000,inf
+coverage,HostCompleted,1,0,0,0,0,0,0,0,0,0,0
+identity,HostCompleted,0,DriveBench-cdd8a43f926d4095b04cbd5dc9ec033e
+metric,HostCompleted,2,25,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+metric,HostCompleted,3,134,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+category,HostCompleted,1,1

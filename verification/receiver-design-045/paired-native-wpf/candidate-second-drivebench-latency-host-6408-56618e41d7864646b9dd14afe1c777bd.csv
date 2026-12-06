@@ -1,0 +1,32 @@
+drivebench-latency-minimal-v1,host
+build,0.3.33-optimized-loop+12ffdb91b588899d1496882e156bdd3c9554f0a7,minimal
+ipc_mode,both
+execution_profile,process=host,build=0.3.33-optimized-loop+12ffdb91b588899d1496882e156bdd3c9554f0a7,runtime=.NET 10.0.14,tiering-config=default,tiering-env=default,tiering-env-legacy=default,host-tiering=default,feedback=dedicated,ipc=both,diagnostics=minimal,recording=on,source=12ffdb91b588899d1496882e156bdd3c9554f0a7
+worker,controller-output,1404
+worker,ipc-reader,580
+host_runtime,.NET 10.0.14,optimized-loop,tiering-env=default,pgo-env=default,quickjit-loops-env=default
+host_movement_wait,precise; high-resolution timer created
+host_worker_start,967261457
+process,6408,10000000,967214039,967319581
+histogram_upper_bounds_exclusive_us,100,250,500,1000,2000,5000,10000,15000,20000,25000,30000,40000,50000,75000,100000,150000,200000,inf
+coverage,HostCompleted,2,0,1,0,0,0,0,0,0,0,0
+identity,HostCompleted,0,DriveBench-c6c3b76241554ae990f05ccc8247f9f8
+metric,HostCompleted,2,26,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+metric,HostCompleted,3,152,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+category,HostCompleted,1,2
+outlier,HostCompleted,0,0,DriveBench-c6c3b76241554ae990f05ccc8247f9f8,967313152,967313153,967313154,967313151,0,50742,0,256
+coverage,HostGapAdmission,1,0,1,0,0,0,0,0,0,0,0
+identity,HostGapAdmission,0,DriveBench-c6c3b76241554ae990f05ccc8247f9f8
+outlier,HostGapAdmission,1,0,DriveBench-c6c3b76241554ae990f05ccc8247f9f8,967313151,967262412,0,0,0,967270234,0,5
+coverage,HostGapWait,1,0,1,0,0,0,0,0,0,0,0
+identity,HostGapWait,0,DriveBench-c6c3b76241554ae990f05ccc8247f9f8
+outlier,HostGapWait,1,0,DriveBench-c6c3b76241554ae990f05ccc8247f9f8,967313151,967302412,967265639,967313142,967313154,967313174,0,20
+coverage,HostGapPreviousWork,1,0,1,0,0,0,0,0,0,0,0
+identity,HostGapPreviousWork,0,DriveBench-c6c3b76241554ae990f05ccc8247f9f8
+outlier,HostGapPreviousWork,1,0,DriveBench-c6c3b76241554ae990f05ccc8247f9f8,967313151,967262412,967262465,967262465,967262466,967263714,967265362,0
+coverage,HostGapSelectionWork,1,0,1,0,0,0,0,0,0,0,0
+identity,HostGapSelectionWork,0,DriveBench-c6c3b76241554ae990f05ccc8247f9f8
+outlier,HostGapSelectionWork,1,0,DriveBench-c6c3b76241554ae990f05ccc8247f9f8,967313151,967265362,967313144,967313144,967313145,967313152,967313152,0
+coverage,HostGapPostWake,1,0,1,0,0,0,0,0,0,0,0
+identity,HostGapPostWake,0,DriveBench-c6c3b76241554ae990f05ccc8247f9f8
+outlier,HostGapPostWake,1,0,DriveBench-c6c3b76241554ae990f05ccc8247f9f8,967313151,967313142,967313142,967313143,967313143,967313144,4,1
