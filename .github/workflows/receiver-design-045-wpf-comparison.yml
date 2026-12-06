@@ -18,7 +18,7 @@ jobs:
           path: reference
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: 378a66db7ce827986634d8f428c9870099f1b5a2
+          ref: 12ffdb91b588899d1496882e156bdd3c9554f0a7
           path: candidate
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
@@ -36,7 +36,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for ($i = 0; $i -lt 36; $i++) {
-            $assets = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/47668266904/artifacts" --jq '.artifacts[].name'
+            $assets = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/47669534325/artifacts" --jq '.artifacts[].name'
             if ($assets -contains 'windows-release') { exit 0 }
             Start-Sleep -Seconds 10
           }
@@ -45,7 +45,7 @@ jobs:
         with:
           name: windows-release
           github-token: ${{ github.token }}
-          run-id: 47668266904
+          run-id: 47669534325
           path: artifacts/windows-package
       - name: Compare both native Receiver windows on one runner
         shell: pwsh
@@ -58,7 +58,7 @@ jobs:
           if ((Get-FileHash -LiteralPath $reference).Hash -ne '5a3a8a757d74415b44b2c4698cf2ad26fde8c39340ff84ba4ebf3ae479051d38') { throw 'Wrong 0.3.44 reference.' }
           Expand-Archive -LiteralPath $reference -DestinationPath "$root/reference"
           Expand-Archive -LiteralPath (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName -DestinationPath "$root/candidate"
-          if ((Get-Content -Raw "$root/candidate/docs/SOURCE_COMMIT.txt").Trim() -ne '378a66db7ce827986634d8f428c9870099f1b5a2') { throw 'Wrong 0.3.45 source.' }
+          if ((Get-Content -Raw "$root/candidate/docs/SOURCE_COMMIT.txt").Trim() -ne '12ffdb91b588899d1496882e156bdd3c9554f0a7') { throw 'Wrong 0.3.45 source.' }
           foreach ($trial in 'reference-first', 'candidate-first', 'candidate-second', 'reference-second') {
             $directory = $trial.Split('-')[0]
             $preferences = Join-Path $env:LOCALAPPDATA 'DriveBench/receiver-preferences.json'

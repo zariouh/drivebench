@@ -9,7 +9,7 @@ Invoke-WebRequest $release -OutFile $baseline
 if ((Get-FileHash -LiteralPath $baseline).Hash -ne '5a3a8a757d74415b44b2c4698cf2ad26fde8c39340ff84ba4ebf3ae479051d38') { throw 'Baseline checksum differs.' }
 Expand-Archive -LiteralPath $baseline -DestinationPath "$root/baseline"
 Expand-Archive -LiteralPath $Candidate -DestinationPath "$root/redesign"
-if ((Get-Content -Raw "$root/redesign/docs/SOURCE_COMMIT.txt").Trim() -ne '378a66db7ce827986634d8f428c9870099f1b5a2') { throw 'Unexpected redesign revision.' }
+if ((Get-Content -Raw "$root/redesign/docs/SOURCE_COMMIT.txt").Trim() -ne '12ffdb91b588899d1496882e156bdd3c9554f0a7') { throw 'Unexpected redesign revision.' }
 
 function Measure-Run([string] $Name, [string] $Label) {
     $executable = Join-Path $root "$Name/app/DriveBench.Receiver.exe"
