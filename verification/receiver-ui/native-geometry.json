@@ -1,0 +1,1566 @@
+{
+  "dark-ready": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      788,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      788,
+      27
+    ],
+    "TransportPicker": [
+      280,
+      211,
+      960,
+      128
+    ],
+    "LocalChoice": [
+      280,
+      211,
+      470,
+      128
+    ],
+    "ConnectionCardGrid": [
+      281,
+      394,
+      958,
+      172
+    ]
+  },
+  "dark-adapter-choice": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      741,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      741,
+      27
+    ],
+    "TransportPicker": [
+      280,
+      211,
+      960,
+      128
+    ],
+    "LocalChoice": [
+      280,
+      211,
+      470,
+      128
+    ],
+    "ConnectionCardGrid": [
+      281,
+      394,
+      958,
+      172
+    ]
+  },
+  "dark-no-network": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      741,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      741,
+      27
+    ],
+    "TransportPicker": [
+      280,
+      211,
+      960,
+      128
+    ],
+    "LocalChoice": [
+      280,
+      211,
+      470,
+      128
+    ],
+    "ConnectionCardGrid": [
+      281,
+      394,
+      958,
+      172
+    ]
+  },
+  "dark-usb-waiting": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      741,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      741,
+      27
+    ],
+    "TransportPicker": [
+      280,
+      211,
+      960,
+      128
+    ],
+    "LocalChoice": [
+      280,
+      211,
+      470,
+      128
+    ],
+    "ConnectionCardGrid": [
+      281,
+      394,
+      958,
+      172
+    ]
+  },
+  "dark-usb-address": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      741,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      741,
+      27
+    ],
+    "TransportPicker": [
+      280,
+      211,
+      960,
+      128
+    ],
+    "LocalChoice": [
+      280,
+      211,
+      470,
+      128
+    ],
+    "ConnectionCardGrid": [
+      281,
+      394,
+      958,
+      172
+    ]
+  },
+  "dark-usb-ready": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      741,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      741,
+      27
+    ],
+    "TransportPicker": [
+      280,
+      211,
+      960,
+      128
+    ],
+    "LocalChoice": [
+      280,
+      211,
+      470,
+      128
+    ],
+    "ConnectionCardGrid": [
+      281,
+      394,
+      958,
+      172
+    ]
+  },
+  "dark-usb-disconnected": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      771,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      771,
+      27
+    ],
+    "TransportPicker": [
+      280,
+      211,
+      943,
+      128
+    ],
+    "LocalChoice": [
+      280,
+      211,
+      462,
+      128
+    ],
+    "ConnectionCardGrid": [
+      281,
+      394,
+      941,
+      172
+    ]
+  },
+  "dark-stopped": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      839,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      839,
+      27
+    ],
+    "TransportPicker": [
+      280,
+      211,
+      960,
+      128
+    ],
+    "LocalChoice": [
+      280,
+      211,
+      470,
+      128
+    ],
+    "ConnectionCardGrid": [
+      281,
+      394,
+      958,
+      172
+    ]
+  },
+  "dark-active": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      762,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      762,
+      27
+    ],
+    "SessionPanel": [
+      280,
+      211,
+      943,
+      499
+    ],
+    "PreviewValues": [
+      309,
+      450,
+      885,
+      150
+    ]
+  },
+  "dark-neutral": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      757,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      757,
+      27
+    ],
+    "SessionPanel": [
+      280,
+      211,
+      943,
+      499
+    ],
+    "PreviewValues": [
+      309,
+      450,
+      885,
+      150
+    ]
+  },
+  "dark-input-interrupted": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      785,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      785,
+      27
+    ],
+    "SessionPanel": [
+      280,
+      211,
+      960,
+      493
+    ]
+  },
+  "dark-controller-unavailable": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      773,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      773,
+      27
+    ],
+    "SessionPanel": [
+      280,
+      211,
+      960,
+      493
+    ]
+  },
+  "dark-recovering": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      773,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      773,
+      27
+    ],
+    "SessionPanel": [
+      280,
+      211,
+      960,
+      493
+    ]
+  },
+  "dark-verification-unavailable": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      769,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      769,
+      27
+    ],
+    "SessionPanel": [
+      280,
+      211,
+      943,
+      600
+    ],
+    "PreviewValues": [
+      309,
+      551,
+      885,
+      150
+    ]
+  },
+  "dark-mismatch": {
+    "Rail": [
+      0,
+      52,
+      240,
+      768
+    ],
+    "Workspace": [
+      240,
+      52,
+      1040,
+      768
+    ],
+    "Status": [
+      280,
+      92,
+      769,
+      46
+    ],
+    "StatusHint": [
+      280,
+      150,
+      769,
+      27
+    ],
+    "SessionPanel": [
+      280,
+      211,
+      943,
+      600
+    ],
+    "PreviewValues": [
+      309,
+      551,
+      885,
+      150
+    ]
+  },
+  "dark-pairing": {
+    "Rail": [
+      0,
+      52,
+      208,
+      676
+    ],
+    "Workspace": [
+      208,
+      52,
+      816,
+      676
+    ],
+    "PairLayout": [
+      269,
+      244,
+      677,
+      367
+    ]
+  },
+  "dark-pairing-expired": {
+    "Rail": [
+      0,
+      52,
+      208,
+      676
+    ],
+    "Workspace": [
+      208,
+      52,
+      816,
+      676
+    ],
+    "PairLayout": [
+      269,
+      244,
+      677,
+      367
+    ]
+  },
+  "dark-settings": {
+    "Rail": [
+      0,
+      52,
+      208,
+      676
+    ],
+    "Workspace": [
+      208,
+      52,
+      816,
+      676
+    ],
+    "SettingsPanel": [
+      236,
+      92,
+      743,
+      784
+    ]
+  },
+  "dark-saved": {
+    "Rail": [
+      0,
+      52,
+      208,
+      676
+    ],
+    "Workspace": [
+      208,
+      52,
+      816,
+      676
+    ],
+    "TrustedPanel": [
+      236,
+      92,
+      743,
+      687
+    ]
+  },
+  "dark-saved-empty": {
+    "Rail": [
+      0,
+      52,
+      208,
+      676
+    ],
+    "Workspace": [
+      208,
+      52,
+      816,
+      676
+    ],
+    "TrustedPanel": [
+      236,
+      92,
+      743,
+      715
+    ]
+  },
+  "dark-diagnostics": {
+    "Rail": [
+      0,
+      52,
+      208,
+      676
+    ],
+    "Workspace": [
+      208,
+      52,
+      816,
+      676
+    ],
+    "HelpPanel": [
+      236,
+      92,
+      743,
+      1059
+    ]
+  },
+  "dark-diagnostics-details": {
+    "Rail": [
+      0,
+      52,
+      208,
+      676
+    ],
+    "Workspace": [
+      208,
+      52,
+      816,
+      676
+    ],
+    "HelpPanel": [
+      236,
+      -143,
+      743,
+      1235
+    ]
+  },
+  "light-ready": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      591,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      591,
+      27
+    ],
+    "TransportPicker": [
+      236,
+      211,
+      763,
+      128
+    ],
+    "LocalChoice": [
+      236,
+      211,
+      372,
+      128
+    ],
+    "ConnectionCardGrid": [
+      237,
+      394,
+      761,
+      172
+    ]
+  },
+  "light-adapter-choice": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      544,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      544,
+      27
+    ],
+    "TransportPicker": [
+      236,
+      211,
+      763,
+      128
+    ],
+    "LocalChoice": [
+      236,
+      211,
+      372,
+      128
+    ],
+    "ConnectionCardGrid": [
+      237,
+      394,
+      761,
+      172
+    ]
+  },
+  "light-no-network": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      544,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      544,
+      27
+    ],
+    "TransportPicker": [
+      236,
+      211,
+      763,
+      128
+    ],
+    "LocalChoice": [
+      236,
+      211,
+      372,
+      128
+    ],
+    "ConnectionCardGrid": [
+      237,
+      394,
+      761,
+      172
+    ]
+  },
+  "light-usb-waiting": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      544,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      544,
+      27
+    ],
+    "TransportPicker": [
+      236,
+      211,
+      763,
+      128
+    ],
+    "LocalChoice": [
+      236,
+      211,
+      372,
+      128
+    ],
+    "ConnectionCardGrid": [
+      237,
+      394,
+      761,
+      172
+    ]
+  },
+  "light-usb-address": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      544,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      544,
+      27
+    ],
+    "TransportPicker": [
+      236,
+      211,
+      763,
+      128
+    ],
+    "LocalChoice": [
+      236,
+      211,
+      372,
+      128
+    ],
+    "ConnectionCardGrid": [
+      237,
+      394,
+      761,
+      172
+    ]
+  },
+  "light-usb-ready": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      544,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      544,
+      27
+    ],
+    "TransportPicker": [
+      236,
+      211,
+      763,
+      128
+    ],
+    "LocalChoice": [
+      236,
+      211,
+      372,
+      128
+    ],
+    "ConnectionCardGrid": [
+      237,
+      394,
+      761,
+      172
+    ]
+  },
+  "light-usb-disconnected": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      591,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      591,
+      27
+    ],
+    "TransportPicker": [
+      236,
+      211,
+      763,
+      128
+    ],
+    "LocalChoice": [
+      236,
+      211,
+      372,
+      128
+    ],
+    "ConnectionCardGrid": [
+      237,
+      394,
+      761,
+      172
+    ]
+  },
+  "light-stopped": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      642,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      642,
+      27
+    ],
+    "TransportPicker": [
+      236,
+      211,
+      763,
+      128
+    ],
+    "LocalChoice": [
+      236,
+      211,
+      372,
+      128
+    ],
+    "ConnectionCardGrid": [
+      237,
+      394,
+      761,
+      172
+    ]
+  },
+  "light-active": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      582,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      582,
+      27
+    ],
+    "SessionPanel": [
+      236,
+      211,
+      763,
+      499
+    ],
+    "PreviewValues": [
+      265,
+      450,
+      705,
+      150
+    ]
+  },
+  "light-neutral": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      577,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      577,
+      54
+    ],
+    "SessionPanel": [
+      236,
+      238,
+      763,
+      499
+    ],
+    "PreviewValues": [
+      265,
+      477,
+      705,
+      150
+    ]
+  },
+  "light-input-interrupted": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      588,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      588,
+      27
+    ],
+    "SessionPanel": [
+      236,
+      211,
+      763,
+      488
+    ]
+  },
+  "light-controller-unavailable": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      576,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      576,
+      27
+    ],
+    "SessionPanel": [
+      236,
+      211,
+      763,
+      488
+    ]
+  },
+  "light-recovering": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      576,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      576,
+      54
+    ],
+    "SessionPanel": [
+      236,
+      238,
+      763,
+      488
+    ]
+  },
+  "light-verification-unavailable": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      589,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      589,
+      27
+    ],
+    "SessionPanel": [
+      236,
+      211,
+      763,
+      600
+    ],
+    "PreviewValues": [
+      265,
+      551,
+      705,
+      150
+    ]
+  },
+  "light-mismatch": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      589,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      589,
+      54
+    ],
+    "SessionPanel": [
+      236,
+      238,
+      763,
+      621
+    ],
+    "PreviewValues": [
+      265,
+      599,
+      705,
+      150
+    ]
+  },
+  "light-pairing": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "PairLayout": [
+      269,
+      244,
+      697,
+      367
+    ]
+  },
+  "light-pairing-expired": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "PairLayout": [
+      269,
+      244,
+      697,
+      367
+    ]
+  },
+  "light-settings": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "SettingsPanel": [
+      236,
+      92,
+      763,
+      784
+    ]
+  },
+  "light-saved": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "TrustedPanel": [
+      236,
+      92,
+      763,
+      687
+    ]
+  },
+  "light-saved-empty": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "TrustedPanel": [
+      236,
+      92,
+      763,
+      715
+    ]
+  },
+  "light-diagnostics": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "HelpPanel": [
+      236,
+      92,
+      763,
+      1059
+    ]
+  },
+  "light-diagnostics-details": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "HelpPanel": [
+      236,
+      -143,
+      763,
+      1235
+    ]
+  },
+  "high-contrast-ready": {
+    "Rail": [
+      0,
+      52,
+      208,
+      736
+    ],
+    "Workspace": [
+      208,
+      52,
+      836,
+      736
+    ],
+    "Status": [
+      236,
+      92,
+      544,
+      46
+    ],
+    "StatusHint": [
+      236,
+      150,
+      544,
+      27
+    ],
+    "TransportPicker": [
+      236,
+      211,
+      763,
+      128
+    ],
+    "LocalChoice": [
+      236,
+      211,
+      372,
+      128
+    ],
+    "ConnectionCardGrid": [
+      237,
+      394,
+      761,
+      172
+    ]
+  },
+  "enlarged-text-pairing": {
+    "Rail": [
+      0,
+      59,
+      72,
+      401
+    ],
+    "Workspace": [
+      72,
+      59,
+      528,
+      401
+    ],
+    "PairLayout": [
+      125,
+      840,
+      405,
+      1111
+    ]
+  },
+  "enlarged-text-pairing-bottom": {
+    "Rail": [
+      0,
+      59,
+      72,
+      401
+    ],
+    "Workspace": [
+      72,
+      59,
+      528,
+      401
+    ],
+    "PairLayout": [
+      125,
+      -996,
+      405,
+      1111
+    ]
+  }
+}
