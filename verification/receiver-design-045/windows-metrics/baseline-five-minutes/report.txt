@@ -1,0 +1,43 @@
+profile=integrated feedback=dedicated collector=False measurement_ms=300757.3 launch_us=858595250 retirement_ms=114.4 receiver_cpu_ms=109.4 receiver_rss_bytes=32673792 host_cpu_ms=0.0 host_rss_bytes=16789504 idle_ms=3015.3 receiver_idle_cpu_ms=15.6 host_idle_cpu_ms=15.6 receiver_cycles=25895605970 host_cycles=2101590556 receiver_idle_cycles=181614732 host_idle_cycles=116668552 host_handles_start=283 host_handles_end=280
+start_us=862416639 stop_us=1162424210 offered=18001 warmup_s=0 prior_active_cpu_ms=0.0 receiver_setup_ms=231.2 host_ready_ms=153.3 receiver_post_host_setup_ms=74.6 receive_allocated_bytes=26367816 receiver_gc=1/0/0 pressure_threads=0 activity=active armed_at_end=True last_applied=18016 valid_traffic=True
+execution_profile,process=receiver,build=0.3.5+4fad4817243dc828d8ff802c61969dcdd51745bb,runtime=.NET 10.0.14,tiering-config=false,tiering-env=default,tiering-env-legacy=default,host-tiering=default,feedback=dedicated,ipc=both,diagnostics=minimal,recording=on,source=4fad4817243dc828d8ff802c61969dcdd51745bb
+worker,udp-feedback,7224
+worker,udp-admission,5564
+worker,ipc-writer,6316
+worker,udp-ingress,4388
+process,6576,10000000,858880577,1163243741
+socket-read-gap: n=18047 p50/p95/p99_us=15000..20000/15000..20000/15000..20000 max_us=17252 count_ge_10/20/50ms=18047,0,0
+queue: n=18063 p50/p95/p99_us=0..100/0..100/0..100 max_us=4410 count_ge_10/20/50ms=0,0,0
+state-gate: n=18063 p50/p95/p99_us=0..100/0..100/0..100 max_us=890 count_ge_10/20/50ms=0,0,0
+decode-auth: n=18063 p50/p95/p99_us=0..100/0..100/0..100 max_us=2932 count_ge_10/20/50ms=0,0,0
+admission: n=18063 p50/p95/p99_us=0..100/0..100/0..100 max_us=1712 count_ge_10/20/50ms=0,0,0
+accept-to-write: n=18048 p50/p95/p99_us=0..100/0..100/0..100 max_us=2093 count_ge_10/20/50ms=0,0,0
+pipe-write: n=18048 p50/p95/p99_us=0..100/0..100/0..100 max_us=76 count_ge_10/20/50ms=0,0,0
+send-gap: n=4955 p50/p95/p99_us=50000..75000/50000..75000/50000..75000 max_us=72132 count_ge_10/20/50ms=4955,4955,4949
+generation-to-send: n=4956 p50/p95/p99_us=0..100/0..100/15000..20000 max_us=49767 count_ge_10/20/50ms=59,34,0
+socket-send: n=4956 p50/p95/p99_us=0..100/0..100/0..100 max_us=2395 count_ge_10/20/50ms=0,0,0
+generation-to-worker: n=4956 p50/p95/p99_us=0..100/0..100/0..100 max_us=2419 count_ge_10/20/50ms=0,0,0
+send-deadline-late: n=4956 p50/p95/p99_us=0..100/0..100/5000..10000 max_us=22132 count_ge_10/20/50ms=35,1,0
+intentional-pacing: n=4956 p50/p95/p99_us=0..100/0..100/2000..5000 max_us=45928 count_ge_10/20/50ms=39,16,0
+feedback sent=4956 replaced_by_worker=0 replaced_in_channel=0 replacement_pct=0.00
+armed_admission_category code=0 count=18048
+receiver_ingress_total read=18065 overflow=0 invalid=0 suspended=0 recovered=0
+coverage Receiver=18063/omitted:0/overwritten:0 Bridge=18048/omitted:0/overwritten:0 FeedbackSent=4956/omitted:0/overwritten:0 FeedbackProcessing=4956/omitted:0/overwritten:0
+execution_profile,process=host,build=0.3.33-optimized-loop+74583a5f8faf7352a7b6e90524e40c9526a144d9,runtime=.NET 10.0.14,tiering-config=default,tiering-env=default,tiering-env-legacy=default,host-tiering=default,feedback=dedicated,ipc=both,diagnostics=minimal,recording=on,source=74583a5f8faf7352a7b6e90524e40c9526a144d9
+worker,controller-output,5752
+worker,ipc-reader,7232
+host_runtime,.NET 10.0.14,optimized-loop,tiering-env=default,pgo-env=default,quickjit-loops-env=default
+host_movement_wait,precise; high-resolution timer created
+process,5156,10000000,858835238,1163276994
+frame-to-read: n=18048 p50/p95/p99_us=0..100/0..100/0..100 max_us=1381 count_ge_10/20/50ms=0,0,0
+read-to-admission-return: n=18048 p50/p95/p99_us=0..100/0..100/0..100 max_us=297 count_ge_10/20/50ms=0,0,0
+completion-gap: n=18047 p50/p95/p99_us=15000..20000/15000..20000/15000..20000 max_us=17802 count_ge_10/20/50ms=18047,0,0
+fresh-gap: n=18047 p50/p95/p99_us=15000..20000/15000..20000/15000..20000 max_us=17802 count_ge_10/20/50ms=18047,0,0
+backend-submit: n=18128 p50/p95/p99_us=0..100/0..100/0..100 max_us=18 count_ge_10/20/50ms=0,0,0
+verification: n=18128 p50/p95/p99_us=0..100/0..100/0..100 max_us=102 count_ge_10/20/50ms=0,0,0
+eligible-to-selection: n=18048 p50/p95/p99_us=0..100/0..100/0..100 max_us=243 count_ge_10/20/50ms=0,0,0
+host_verification_category code=1 count=18128
+pending-eligible: retained_n=0 retained_max_us=0
+post-wake: retained_n=1 retained_max_us=1
+coverage HostRead=18048/omitted:0/overwritten:0 HostCompleted=18128/omitted:0/overwritten:0
+peer-receipt n=4936 p95_us=66920 p99_us=67043 max_us=72189
