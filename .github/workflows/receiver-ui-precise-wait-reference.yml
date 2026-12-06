@@ -1,0 +1,46 @@
+name: Compare Receiver refinement directly with the precise-wait reference
+on:
+  push:
+    branches: [evidence/receiver-ui-art-direction-v2]
+    paths: [.github/workflows/receiver-ui-precise-wait-reference.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  matched-reference:
+    runs-on: windows-2022
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 74583a5f8faf7352a7b6e90524e40c9526a144d9
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          github-token: ${{ github.token }}
+          run-id: 47651014785
+          path: artifacts/windows-package
+      - name: Compare alternating recorded one-minute runs per build
+        shell: pwsh
+        run: |
+          $source = '74583a5f8faf7352a7b6e90524e40c9526a144d9'
+          if ((git rev-parse HEAD) -ne $source) { throw 'Mismatched Receiver source checkout.' }
+          $script = Get-Content -Raw scripts/compare-receiver-redesign.ps1
+          $hash = '4dd4c14baaef71a3a75eba28d5dd8dda128ab8f8d80d79d762f48fab9fccfffb'
+          if (!$script.Contains($hash)) { throw 'The comparison harness no longer matches its expected revision.' }
+          $script = $script.Replace('windows-receiver-redesign-v0.3.43/DriveBench-Windows-Receiver-0.3.43-', 'windows-precise-wait-v0.3.42/DriveBench-Windows-Receiver-0.3.42-')
+          $script = $script.Replace($hash, '34da8307d37bbe180609cd74d74f600fc26f53a4845907c3f156238171f2e1de')
+          $script = $script.Replace('498e04b50e4422ecc3e8cc19ed46337c86df1a37', '55bfd90d933fc7165a508f0858db575b69496b87')
+          $script = $script.Replace('$env:GITHUB_SHA', "'$source'")
+          $script = $script.Replace('published 0.3.43', 'published 0.3.42')
+          $script = ($script -split '\r?\n' | Where-Object { $_ -notmatch '^Invoke-Trial (reference|candidate) \S+(off|five-minutes) ' }) -join "`n"
+          $candidate = (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName
+          & ([scriptblock]::Create($script)) -Candidate $candidate -Evidence (Join-Path $PWD 'artifacts/precise-wait-reference')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: receiver-precise-wait-reference
+          path: artifacts/precise-wait-reference
+          if-no-files-found: error
