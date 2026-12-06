@@ -16,9 +16,11 @@ internal static class Program
     {
         if (args.Length != 1) throw new ArgumentException("Provide the screenshot directory.");
         Directory.CreateDirectory(args[0]);
-        var app = new App();
-        app.InitializeComponent();
-        app.StartupUri = null;
+        var app = new Application();
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/DriveBench.Receiver;component/Themes/Controls.xaml", UriKind.Relative)
+        });
         var window = new MainWindow();
         window.Show();
         Paint();
