@@ -36,6 +36,8 @@ internal readonly record struct ReceiverPresentation(string Headline, string Det
             return new("Controls active", readback == OutputReadback.Matches
                 ? "Select the Xbox controller in your game if needed." : "Windows controller verification is shown below.", controller,
                 readback == OutputReadback.Matches ? StatusTone.Good : StatusTone.Neutral);
+        if (view.Authenticating)
+            return new("Completing connection", "Confirming the authenticated connection with the phone.", controller, StatusTone.Neutral);
         if (view.Connected)
             return new("Preparing controls", "Controls activate automatically when the phone and controller are ready.", controller, StatusTone.Neutral);
         return new("Waiting for your phone", "Open DriveBench on Android. Select this PC from Saved PCs, or pair a new phone.", controller, StatusTone.Neutral);

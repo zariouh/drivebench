@@ -12,6 +12,7 @@ internal static class ReceiverAppearance
     [
         ("Window", "#12191D", "#F4F7F6"), ("Chrome", "#172126", "#E8EEEC"),
         ("Surface", "#1B262B", "#FFFFFF"), ("Control", "#223139", "#EDF3F0"),
+        ("Selection", "#233B32", "#DCEFE5"),
         ("Divider", "#34474D", "#BDCCC7"), ("Outline", "#70848A", "#65817B"),
         ("Text", "#EDF4F1", "#182824"), ("Muted", "#B3C2C4", "#405A54"),
         ("Accent", "#A6EFBD", "#226247"), ("AccentText", "#12291B", "#FFFFFF"),
@@ -28,7 +29,7 @@ internal static class ReceiverAppearance
             if (SystemParameters.HighContrast)
                 brush = key switch
                 {
-                    "Window" or "Chrome" or "Surface" or "Control" => SystemColors.WindowBrush,
+                    "Window" or "Chrome" or "Surface" or "Control" or "Selection" => SystemColors.WindowBrush,
                     "Accent" or "Focus" => SystemColors.HighlightBrush,
                     "AccentText" => SystemColors.HighlightTextBrush,
                     _ => SystemColors.WindowTextBrush

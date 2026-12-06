@@ -16,7 +16,7 @@ using QRCoder;
 namespace DriveBench.Receiver;
 public partial class MainWindow : Window
 {
-    private bool UsbSelected => TransportPicker.SelectedIndex == 1;
+    private bool UsbSelected => UsbChoice.IsChecked == true;
     private Task _timingWrite = Task.CompletedTask;
     private Task _startupCleanup = Task.CompletedTask;
     private bool _startingOutput;
@@ -115,9 +115,10 @@ public partial class MainWindow : Window
     }
     public MainWindow()
     {
-        ReceiverAppearance.Apply(System.Windows.Application.Current.Resources, ReceiverTheme.System);
+        _preferences = ReceiverPreferences.Load();
+        ReceiverAppearance.Apply(System.Windows.Application.Current.Resources, _preferences.Theme);
         InitializeComponent();
-        ThemePicker.SelectedIndex = 0;
+        ThemePicker.SelectedIndex = (int)_preferences.Theme;
         SystemParameters.StaticPropertyChanged += OnSystemAppearanceChanged;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
         Closed += (_, _) =>
@@ -125,7 +126,9 @@ public partial class MainWindow : Window
             SystemParameters.StaticPropertyChanged -= OnSystemAppearanceChanged;
             Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         };
-        Loaded += (_, _) => { FitWorkArea(); LoadAdapters(); };
+        Loaded += OnLoaded;
+        NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+        Closed += (_, _) => NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
         BuildStatus.Text = LatencyTrace.MinimalBuild
             ? $"Receiver {RemoteReceiver.Version} · Minimal diagnostics" : $"Receiver {RemoteReceiver.Version}";
         if (FlightRecording.Enabled && Environment.GetEnvironmentVariable(AdmissionTrace.EnvironmentVariable) == "1")
@@ -137,99 +140,19 @@ public partial class MainWindow : Window
         _flightJournal = FlightRecording.Enabled ? new FlightJournal(FlightRecorder.Receiver,
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench", "flight"),
             () => Volatile.Read(ref _host)?.FlightSnapshot()) : null;
-        TransportPicker.SelectedIndex = 0;
+        if (_preferences.Connection?.Usb == true) UsbChoice.IsChecked = true;
+        else LocalChoice.IsChecked = true;
         SetText(TransportLabel, "WI-FI / LOCAL NETWORK");
         _timer.Tick += (_, _) => TickReceiver();
     }
 
-    private void OnTransportChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
-    {
-        if (Adapters != null && IsLoaded) LoadAdapters();
-    }
-
-    private void OnRefreshAdapters(object sender, RoutedEventArgs e) => LoadAdapters();
-    private void LoadAdapters()
-    {
-        if (_receiver != null || _closing) return;
-        try
-        {
-            var adapters = ReceiverAdapter.Enumerate(UsbSelected);
-            Adapters.ItemsSource = adapters;
-            Adapters.SelectedIndex = adapters.Length > 0 ? 0 : -1;
-            StartButton.IsEnabled = adapters.Length > 0;
-            SetText(Status, UsbSelected ? "Connect over USB" : "Connect your phone");
-            SetText(StatusHint, UsbSelected ? "Use a data cable and enable USB tethering on your phone."
-                : "Use your Android phone as an Xbox controller on this PC.");
-            SetText(TransportLabel, UsbSelected ? "DIRECT USB" : "WI-FI / LOCAL NETWORK");
-            SetText(SetupHint, adapters.Length > 0 ? "Choose how this PC joins the phone’s connection."
-                : UsbSelected ? "Waiting for a USB tethering adapter. Use Check again after enabling tethering."
-                : "Connect the PC to the same local network or hotspot as the phone.");
-            SetVisible(Adapters, adapters.Length > 0);
-        }
-        catch (NetworkInformationException)
-        {
-            Adapters.ItemsSource = null;
-            StartButton.IsEnabled = false;
-            Status.Text = "Windows could not list network adapters. Check the connection and click Refresh.";
-        }
-    }
-    private async void OnStart(object sender, RoutedEventArgs e)
-    {
-        if (_receiver != null || Adapters.SelectedItem is not ReceiverAdapter adapter) return;
-        var oldApps = Process.GetProcessesByName("DriveBench.App");
-        bool oldOpen = oldApps.Length > 0; foreach (var app in oldApps) app.Dispose();
-        if (oldOpen) { Status.Text = "Close the old DriveBench PC test application, then click Start receiver again."; return; }
-        StartButton.IsEnabled = Adapters.IsEnabled = TransportPicker.IsEnabled = RefreshAdapters.IsEnabled = false;
-        Status.Text = UsbSelected ? "Starting USB Receiver…" : "Starting Wi-Fi Receiver…";
-        try
-        {
-            _address = adapter.Address;
-            string executable = Path.Combine(AppContext.BaseDirectory, "DriveBench.Host.exe");
-            if (!File.Exists(executable)) throw new IOException("Extract the complete Receiver ZIP into its own folder first.");
-            var trust = TrustedDeviceStore.OpenUserStore();
-            try { _receiver = new RemoteReceiver(_output, trust, _admissionTrace); }
-            catch { trust.Dispose(); throw; }
-            _receiver.Start(_address, usb: adapter.Usb);
-            if (adapter.Usb == null)
-            {
-                _wifiLatency = new WifiLatencyController(_address);
-                _discovery = new ReceiverDiscovery(_address, _receiver.ControlPort, _receiver.Fingerprint, Environment.MachineName);
-            }
-            _recovery.TryBeginManual(); // Serialize the initial start with later recovery polls.
-            _timer.Start();
-            NewQrButton.IsEnabled = true;
-            Refresh();
-            _startingOutput = true;
-            try { await ReplaceController(trigger: "startup"); }
-            catch (OperationCanceledException) when (_closing) { }
-            catch (Exception) { /* Keep pairing available; the bounded recovery policy retries output startup. */ }
-            finally
-            {
-                _startingOutput = false;
-                _recovery.Complete();
-                if (!_closing) { RestartButton.IsEnabled = true; Refresh(); }
-            }
-        }
-        catch (Exception ex)
-        {
-            _timer.Stop();
-            var errors = new List<string>();
-            _startupCleanup = StopNetworkAsync(errors);
-            await _startupCleanup;
-            if (_closing) return;
-            bool retry = _receiver == null && _wifiLatency == null && _discovery == null;
-            StartButton.IsEnabled = Adapters.IsEnabled = TransportPicker.IsEnabled = RefreshAdapters.IsEnabled = retry;
-            Status.Text = "Could not start Receiver. " + ex.Message +
-                (retry ? " Check the network and ports, then retry." : " Close Receiver to finish cleanup.") +
-                (errors.Count == 0 ? "" : " " + string.Join(" ", errors));
-        }
-    }
     private async Task ReplaceController(bool automatic = false, string trigger = "manual")
     {
         await _controllerGate.WaitAsync(_lifetime.Token);
         HostConnection? starting = null;
         try
         {
+            if (_stopping) return;
             if (_receiver != null)
             {
                 if (!_receiver.TryPrepareOutputRecovery(() => _output.Replace(null),allowArmed:!automatic)) return;
@@ -248,6 +171,7 @@ public partial class MainWindow : Window
             host.SourceLeaseExpired += deadline => _receiver?.OutputSourceExpired(deadline, host);
             await host.StartAsync(Path.Combine(AppContext.BaseDirectory,"DriveBench.Host.exe"),true,_lifetime.Token);
             _lifetime.Token.ThrowIfCancellationRequested();
+            if (_stopping) return;
             if (_receiver != null) _receiver.InstallOutput(host);
             else _output.Replace(host);
             long until = MonoClock.Us + 2_000_000;
@@ -282,7 +206,7 @@ public partial class MainWindow : Window
     }
     private async void OnRestartController(object sender, RoutedEventArgs e)
     {
-        if (_closing || !_recovery.TryBeginManual()) return;
+        if (_closing || _connectionBusy || _receiver == null || !_recovery.TryBeginManual()) return;
         RestartButton.IsEnabled = false;
         try { await ReplaceController(); }
         catch (OperationCanceledException) when (_closing) { }
@@ -312,6 +236,7 @@ public partial class MainWindow : Window
         var bitmap = new BitmapImage(); bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = stream; bitmap.EndInit(); bitmap.Freeze();
         PairQr.Source = bitmap;
         SetText(PairTitle, "Pair a phone");
+        SetText(PairMethod, _boundAdapter?.Usb != null ? "DIRECT USB" : "WI-FI / LOCAL NETWORK");
         SetVisible(QrFrame, true);
         SetVisible(CopyButton, true);
         SetVisible(RegenerateButton, false);
@@ -384,7 +309,7 @@ public partial class MainWindow : Window
         try { await _identityDiscoveryCleanup; }
         catch (Exception ex) { DiagnosticStatus.Text = "Could not stop the old discovery announcement. " + ex.Message; }
         if (_closing || !ReferenceEquals(_receiver, receiver)) return;
-        if (!UsbSelected) _discovery = new ReceiverDiscovery(address, receiver.ControlPort, receiver.Fingerprint, Environment.MachineName);
+        if (_boundAdapter?.Usb == null) _discovery = new ReceiverDiscovery(address, receiver.ControlPort, receiver.Fingerprint, Environment.MachineName);
         Refresh();
     }
     private void OnCopy(object sender, RoutedEventArgs e)
@@ -409,7 +334,7 @@ public partial class MainWindow : Window
 
     private void RunReceiverOperations()
     {
-        if (_receiver == null || _closing) return;
+        if (_receiver == null || _closing || _stopping) return;
         if (!_reportedAdmissionIncident && _admissionTrace?.HasIncident == true)
         {
             _reportedAdmissionIncident = true;
@@ -438,15 +363,25 @@ public partial class MainWindow : Window
         var presentation = ReceiverPresentation.From(view, availability, readback, _startingOutput,
             !_startingOutput && _recovery.InFlight, _receiver.UsbLost, identityHealth);
         ApplyPresentation(presentation, view, readback);
+        SetVisible(FixConnectionButton, _receiver.UsbLost || _bindingChanged);
+        SetText(ConnectionNotice, _receiver.UsbLost ? "Check the USB connection to start again." : _bindingChanged
+            ? "The selected adapter or address changed. Check the connection if the phone cannot reconnect." : "");
+        SetVisible(ConnectionNotice, _receiver.UsbLost || _bindingChanged);
         SetText(RecoveryStatus, !availability.Ready && _recovery.Exhausted && !_recovery.InFlight
             ? "Automatic recovery has ended. You can retry the controller in Help & diagnostics." : "");
+        SetVisible(RecoveryStatus, RecoveryStatus.Text.Length != 0);
         if (TrustedPanel.IsVisible)
         {
             if (_trustedWasConnected != view.Connected) PopulateTrusted();
             SetText(IdentityStatus, $"Pairing identity expires {_receiver.IdentityExpires.LocalDateTime:d}.");
             RenewIdentityButton.IsEnabled = !view.Connected && _identityDiscoveryCleanup.IsCompleted;
         }
-        if (SettingsPanel.IsVisible) SetText(DiscoveryStatus, UsbSelected ? "Using direct USB." : _discovery?.Status ?? "");
+        if (SettingsPanel.IsVisible)
+        {
+            StopButton.IsEnabled = !_connectionBusy;
+            SetText(ConnectionSettingsStatus, _boundAdapter?.Usb != null ? "Receiver listening on direct USB." : "Receiver listening on the local network.");
+            SetText(DiscoveryStatus, _discovery?.Status ?? "");
+        }
         NewQrButton.IsEnabled = !_receiver.UsbLost && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
         SetVisible(NewQrButton, !view.Connected);
         if (_pairText != null)
@@ -455,6 +390,7 @@ public partial class MainWindow : Window
             if (view.Connected || view.PairingExpiresUs != _qrUntil || remaining <= 0 ||
                 identityHealth == ReceiverIdentityHealth.Expired)
             {
+                if (remaining <= 0) _receiver.CancelPairing(_qrUntil);
                 ClearPairingVisual();
                 if (view.Connected && PairPanel.IsVisible) ShowPage(ConnectionPanel);
                 else if (PairPanel.IsVisible)
@@ -464,7 +400,12 @@ public partial class MainWindow : Window
                     SetVisible(RegenerateButton, NewQrButton.IsEnabled);
                 }
             }
-            else SetText(QrCaption, $"Expires in {(remaining + 999_999) / 1_000_000} seconds");
+            else
+            {
+                long seconds = (remaining + 999_999) / 1_000_000;
+                SetText(QrCaption, $"Expires in {seconds / 60}:{seconds % 60:00}");
+                SetText(PairTitle, view.PairingAttemptFailed ? "Pairing couldn’t finish" : "Pair a phone");
+            }
         }
     }
     private Task SaveReceiveTiming(string report) => Task.Run(() =>
@@ -497,6 +438,7 @@ public partial class MainWindow : Window
         // Cleanup can complete synchronously. Return from WPF's first Closing event
         // before the second Close, while keeping subsequent close requests guarded.
         await Task.Yield();
+        await _connectionWork;
         await _startupCleanup;
         var receiver = _receiver;
         var wifi = _wifiLatency;
@@ -528,7 +470,7 @@ public partial class MainWindow : Window
         _powerNotification = IntPtr.Zero;
         _powerSource?.RemoveHook(PowerMessage);
         _powerSource = null;
-        if (_host != null || _receiver != null || _wifiLatency != null)
+        if (_host != null || _receiver != null || _wifiLatency != null || _discovery != null)
         {
             Status.Text = "Shutdown is incomplete. Close this window again to retry. " + string.Join(" ", errors);
             _closing = false;

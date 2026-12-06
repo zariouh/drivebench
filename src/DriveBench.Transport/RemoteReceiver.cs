@@ -18,6 +18,9 @@ public sealed record ReceiverView(string Message, bool Connected, bool Armed, bo
 {
     public long PairingExpiresUs { get; init; }
     public ulong AcceptedSequence { get; init; }
+    public string? PhoneName { get; init; }
+    public bool Authenticating { get; init; }
+    public bool PairingAttemptFailed { get; init; }
 }
 
 public enum ReceiverIdentityHealth { Valid, ExpiringSoon, Expired }
@@ -47,6 +50,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
         public ulong Id = BinaryPrimitives.ReadUInt64LittleEndian(RandomNumberGenerator.GetBytes(8)) & 0x7fff_ffff_ffff_ffff;
         public readonly byte[] InKey = RandomNumberGenerator.GetBytes(32), OutKey = RandomNumberGenerator.GetBytes(32);
         public required IPAddress Address;
+        public string? PhoneName;
+        public bool WelcomeSent;
         public IPEndPoint? Endpoint;
         public int Samples;
         public long LastCommand;
@@ -153,6 +158,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private Session? _active;
     private string? _bootstrap, _credential;
     private long _pairUntil;
+    private long _failedPairingInvitation;
     private string? _message;
     public const int DefaultControlPort = 49174, DefaultInputPort = 49173;
     public int ControlPort => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
@@ -278,13 +284,27 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 IdentityHealth == ReceiverIdentityHealth.Expired) return null;
             _output.Disarm();
             _credential = null;
-            _bootstrap = Wire.Token(); _pairUntil = MonoClock.Us + 60_000_000;
+            _bootstrap = Wire.Token(); _pairUntil = Math.Max(_pairUntil + 1, MonoClock.Us + 60_000_000);
+            _failedPairingInvitation = 0;
             _message = "Scan this QR in DriveBench within 60 seconds";
             string link = _usb == null ? "" : "&link=usb";
             string host = address.IsIPv6LinkLocal ? new IPAddress(address.GetAddressBytes()).ToString() : address.ToString();
             return ($"drivebench://pair?v=1&host={host}&port={ControlPort}&pin={Fingerprint}&token={_bootstrap}{link}", _pairUntil);
         }
     }
+    public bool CancelPairing(long expiresUs)
+    {
+        lock (_gate)
+        {
+            // A delayed cancel must never revoke a different invitation or an established session.
+            if (_active != null || _bootstrap == null || _pairUntil != expiresUs) return false;
+            _bootstrap = null;
+            _pairUntil = 0;
+            _message = "Pairing cancelled";
+            return true;
+        }
+    }
+
     public void StopInput(string reason, bool includeTiming = false, string? timingDetail = null, bool terminal = false)
     {
         lock (_gate)
@@ -401,12 +421,16 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     var output = _output.Availability;
                     string message = _message ?? (output.CanArm ? "Waiting for phone" : output.Reason);
                     return new(message,
-                        false, false, false, 0, 0, 0, 0) { PairingExpiresUs = _pairUntil };
+                        false, false, false, 0, 0, 0, 0)
+                    {
+                        PairingExpiresUs = _pairUntil,
+                        PairingAttemptFailed = _pairUntil != 0 && _pairUntil == _failedPairingInvitation
+                    };
                 }
                 bool sync = s.Samples >= 8 && s.Input.Clock.Valid(MonoClock.Us);
                 return new(ConnectionReason(s, sync, _output.Availability), true, s.Input.Armed, sync, s.Input.Epoch,
                     sync ? s.Input.Clock.Uncertainty(MonoClock.Us) / 1000 : 0, s.Input.Sequence, _output.AppliedNetworkSequence, s.Input.Recovering)
-                    { AcceptedSequence = s.AcceptedSequence };
+                    { AcceptedSequence = s.AcceptedSequence, PhoneName = s.WelcomeSent ? s.PhoneName : null, Authenticating = !s.WelcomeSent };
             }
         }
     }
@@ -452,6 +476,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         X509Certificate2? serverCertificate = null;
         string endReason = "retired";
         int controlStage = 1;
+        long invitationAttempt = 0;
         FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, a: controlStage, reason: FlightReason.START);
         try
         {
@@ -531,6 +556,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     ? persistent ? _trust!.Verify(deviceId, nonce, Fingerprint, proof) : Wire.EqualToken(presented, _credential)
                     : MonoClock.Us < _pairUntil && Wire.EqualToken(presented, _bootstrap);
                 if (!valid) throw new InvalidDataException("Pairing expired; scan a new QR");
+                if (!resume) invitationAttempt = _pairUntil;
                 if (persistent && resume) _trust!.RememberName(deviceId, phoneName);
                 if (persistent && !resume)
                 {
@@ -542,7 +568,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 // A valid invitation grants one session. Check and consume it before releasing the gate.
                 _bootstrap = null; _pairUntil = 0;
                 if (!persistent) _credential = credential;
-                session = new Session(_stop.Token) { Address = address, ButtonProtocol = buttons, AutomaticControls = automatic }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
+                session = new Session(_stop.Token) { Address = address, PhoneName = string.IsNullOrWhiteSpace(phoneName) ? null : TrustedDeviceStore.FriendlyName(phoneName), ButtonProtocol = buttons, AutomaticControls = automatic }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
                 _active = session; _output.Disarm();
                 FreezeReceive((resume ? "Phone reconnected" : "Phone paired") + (_usb == null ? "" : " over USB"));
                 FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch,
@@ -553,6 +579,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 inputKey = Convert.ToBase64String(session.InKey), statusKey = Convert.ToBase64String(session.OutKey), credential,
                 auth = persistent ? 2 : 1, device = deviceId,
                 receiverVersion = Version, link = _usb != null ? "usb" : "wifi", recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, automaticControls = automatic ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
+            lock (_gate) session.WelcomeSent = true;
             while (!session.Stop.IsCancellationRequested)
             {
                 using var step = CancellationTokenSource.CreateLinkedTokenSource(session.Stop.Token); step.CancelAfter(TimeSpan.FromSeconds(2));
@@ -616,6 +643,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 string detail = ex is InvalidDataException ? $": {ex.Message}" : "";
                 lock (_gate)
                 {
+                    if (_pairUntil != 0 && _pairUntil == invitationAttempt && _active == null)
+                        _failedPairingInvitation = invitationAttempt;
                     LastHandshakeFailure = $"Control stage {controlStage}: {endReason}{detail}";
                     FreezeReceive(LastHandshakeFailure);
                 }

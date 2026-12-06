@@ -118,6 +118,16 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     {
         get { lock (_gate) return _ready && !_fault ? _observedReadback : OutputReadback.Unavailable; }
     }
+    public ObservedController? CurrentObservation
+    {
+        get
+        {
+            lock (_gate)
+                return _ready && !_fault && !_closing && _status.Epoch == _epoch &&
+                    _observedReadback is OutputReadback.Matches or OutputReadback.PersistentMismatch
+                    ? _status.Verification.Observed : null;
+        }
+    }
     private static OutputReadback ClassifyReadback(HostStatus status, long since)
     {
         if (!status.RealDriver) return OutputReadback.DryRun;

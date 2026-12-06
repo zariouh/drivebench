@@ -27,9 +27,16 @@ internal static class AutomaticPairingChecks
         Check(server.View.PairingExpiresUs == 0 && !server.View.Connected,
             "starting the listener alone authorizes no phone");
 
-        string superseded = GetInvitation(server).Token;
+        var cancelled = GetInvitation(server);
+        Check(server.CancelPairing(cancelled.ExpiresUs) && server.View.PairingExpiresUs == 0,
+            "cancelling the displayed invitation revokes it in the Receiver");
+        await Reject(server, Hello(cancelled.Token));
+
+        var superseded = GetInvitation(server);
         var invitation = GetInvitation(server);
-        await Reject(server, Hello(superseded));
+        Check(!server.CancelPairing(superseded.ExpiresUs) && server.View.PairingExpiresUs == invitation.ExpiresUs,
+            "stale cancellation cannot revoke a newer invitation");
+        await Reject(server, Hello(superseded.Token));
         await Reject(server, Hello(Wire.Token()));
         await Reject(server, new { v = 1, recovery = 4, token = invitation.Token, resume = "false", name = "Test" });
         await Reject(server, new { v = 1, recovery = 4, token = invitation.Token, resume = false });
@@ -49,6 +56,8 @@ internal static class AutomaticPairingChecks
         await phone.Wait(() => server.View.Sync && phone.NeutralFeedback, "sync and authenticated neutral feedback");
         Check(server.View.Connected && !server.View.Armed && server.View.PairingExpiresUs == 0,
             "a valid invitation establishes an authenticated session automatically and consumes the QR");
+        Check(!server.CancelPairing(invitation.ExpiresUs) && server.View.Connected,
+            "cancelling a redeemed invitation cannot disconnect a phone");
         phone.Arm();
         await phone.Wait(() => server.View.Armed && phone.Armed, "explicit Resume");
         phone.Throttle = 65535;

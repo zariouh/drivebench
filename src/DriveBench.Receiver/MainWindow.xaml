@@ -6,7 +6,7 @@
         FontSize="14" Foreground="{DynamicResource TextBrush}" Background="{DynamicResource WindowBrush}"
         Closing="OnClosing" PreviewKeyDown="OnKeyDown" SizeChanged="OnWindowSizeChanged"
         StateChanged="OnWindowStateChanged">
-    <Grid>
+    <Grid Background="{DynamicResource WindowBrush}">
         <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <Border Background="{DynamicResource ChromeBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" Margin="18,0" VerticalAlignment="Center">
@@ -14,7 +14,7 @@
                     <Path StrokeThickness="1.5" StrokeLineJoin="Round" Stroke="{DynamicResource AccentTextBrush}"
                           Width="15" Height="15" Stretch="Uniform" Data="M2,12 L6,3 L15,3 L17,5 L14,11 L12,12 Z M7,9 L9,6 L13,6 M4,15 L13,15"/>
                 </Border>
-                <TextBlock Text="DriveBench Receiver" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock Text="DriveBench" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
             </StackPanel>
         </Border>
         <ScrollViewer x:Name="BodyScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -41,13 +41,22 @@
                     </Border>
                     <StackPanel x:Name="SetupPanel" Margin="0,12,0,0">
                         <TextBlock Text="Connection method" FontWeight="SemiBold"/>
-                        <ComboBox x:Name="TransportPicker" AutomationProperties.Name="Connection method" SelectionChanged="OnTransportChanged">
-                            <ComboBoxItem Content="Wi-Fi / local network"/><ComboBoxItem Content="USB cable"/>
-                        </ComboBox>
-                        <TextBlock x:Name="SetupHint" Style="{StaticResource SecondaryText}"/>
+                        <Grid x:Name="TransportPicker" Margin="0,6,0,7">
+                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            <RadioButton x:Name="LocalChoice" GroupName="Transport" Style="{StaticResource TransportOption}" Checked="OnTransportChanged"
+                                         AutomationProperties.Name="Wi-Fi or local network">
+                                <StackPanel><TextBlock Text="Wi-Fi / local network" FontWeight="SemiBold"/><TextBlock Text="Same local network" Style="{StaticResource SecondaryText}"/></StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="UsbChoice" Grid.Column="2" GroupName="Transport" Style="{StaticResource TransportOption}" Checked="OnTransportChanged"
+                                         AutomationProperties.Name="Direct USB cable">
+                                <StackPanel><TextBlock Text="Direct USB" FontWeight="SemiBold"/><TextBlock Text="Data cable and tethering" Style="{StaticResource SecondaryText}"/></StackPanel>
+                            </RadioButton>
+                        </Grid>
+                        <TextBlock x:Name="SetupHint" Margin="0,0,0,6" Style="{StaticResource SecondaryText}"/>
                         <ComboBox x:Name="Adapters" AutomationProperties.Name="Network adapter"/>
                         <WrapPanel>
-                            <Button x:Name="StartButton" Content="Prepare Receiver" Click="OnStart" Style="{StaticResource PrimaryButton}"/>
+                            <Button x:Name="ExplicitPairButton" Content="Pair a phone" Click="OnPrepareAndPair" Style="{StaticResource PrimaryButton}"/>
+                            <Button x:Name="StartButton" Content="Prepare Receiver" Click="OnStart"/>
                             <Button x:Name="RefreshAdapters" Content="Check again" Click="OnRefreshAdapters" Style="{StaticResource QuietButton}"/>
                         </WrapPanel>
                     </StackPanel>
@@ -73,24 +82,37 @@
                                 <TextBlock x:Name="ButtonsPreview" Style="{StaticResource SecondaryText}"/>
                             </StackPanel>
                         </Expander>
-                        <TextBlock x:Name="RecoveryStatus" Foreground="{DynamicResource WarningBrush}" Margin="2,4,0,4"/>
+                        <TextBlock x:Name="RecoveryStatus" Foreground="{DynamicResource WarningBrush}" Margin="2,4,0,4" Visibility="Collapsed"/>
+                        <TextBlock x:Name="ConnectionNotice" Style="{StaticResource SecondaryText}" Visibility="Collapsed"/>
                         <WrapPanel Margin="0,4,0,0">
                             <Button x:Name="NewQrButton" Content="Pair a new phone" Click="OnNewQr" Style="{StaticResource PrimaryButton}"/>
+                            <Button x:Name="FixConnectionButton" Content="Check connection" Click="OnConnectionSettings" Visibility="Collapsed"/>
                         </WrapPanel>
                     </StackPanel>
                 </StackPanel>
                 <StackPanel x:Name="PairPanel" Visibility="Collapsed">
-                    <TextBlock x:Name="PairTitle" Text="Pair a phone" Style="{StaticResource Headline}"/>
-                    <TextBlock Text="Open DriveBench on your phone. Tap Connect, select the same connection method, then scan this code." Style="{StaticResource SecondaryText}" Margin="0,6,0,10"/>
-                    <Border x:Name="QrFrame" Width="180" Height="180" Background="White" HorizontalAlignment="Left" CornerRadius="5">
-                        <Image x:Name="PairQr" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" AutomationProperties.Name="Pairing QR code"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock x:Name="PairMethod" Style="{StaticResource SecondaryText}" Margin="0,0,0,6"/>
+                            <TextBlock x:Name="PairTitle" Text="Pair a phone" Style="{StaticResource Headline}"/>
+                            <TextBlock Text="Open DriveBench on your phone and tap Connect." Style="{StaticResource SecondaryText}" Margin="0,9,0,6"/>
+                            <TextBlock Text="Select the same connection method and tap Scan QR code." Style="{StaticResource SecondaryText}" Margin="0,0,0,12"/>
+                            <Button x:Name="CopyButton" Content="Copy pairing text" Click="OnCopy" HorizontalAlignment="Left"/>
+                            <Button x:Name="RegenerateButton" Content="Generate a new code" Click="OnNewQr" Visibility="Collapsed" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left"/>
+                        </StackPanel>
+                        <Border x:Name="QrCard" Grid.Column="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1" CornerRadius="9" Padding="10" VerticalAlignment="Top">
+                            <StackPanel>
+                                <Border x:Name="QrFrame" Width="180" Height="180" Background="White" CornerRadius="5">
+                                    <Image x:Name="PairQr" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" AutomationProperties.Name="Pairing QR code"/>
+                                </Border>
+                                <TextBlock x:Name="QrCaption" Margin="0,7,0,0" Style="{StaticResource SecondaryText}" AutomationProperties.LiveSetting="Off" TextAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,8,0,0">
+                        <Button Content="Cancel pairing" Click="OnCancelPair" Style="{StaticResource QuietButton}" HorizontalAlignment="Left"/>
                     </Border>
-                    <TextBlock x:Name="QrCaption" Margin="0,7,0,7" Style="{StaticResource SecondaryText}" AutomationProperties.LiveSetting="Off"/>
-                    <WrapPanel>
-                        <Button x:Name="CopyButton" Content="Copy pairing text" Click="OnCopy"/>
-                        <Button x:Name="RegenerateButton" Content="Generate a new code" Click="OnNewQr" Visibility="Collapsed" Style="{StaticResource PrimaryButton}"/>
-                        <Button Content="Cancel pairing" Click="OnCancelPair" Style="{StaticResource QuietButton}"/>
-                    </WrapPanel>
                 </StackPanel>
                 <StackPanel x:Name="SettingsPanel" Visibility="Collapsed">
                     <TextBlock Text="Settings" Style="{StaticResource SectionTitle}"/>
@@ -102,7 +124,9 @@
                     <WrapPanel>
                         <Button Content="Saved phones" Click="OnTrustedDevices"/>
                         <Button Content="Connection settings" Click="OnConnectionSettings"/>
+                        <Button x:Name="StopButton" Content="Stop Receiver" Click="OnStopReceiver" IsEnabled="False"/>
                     </WrapPanel>
+                    <TextBlock x:Name="ConnectionSettingsStatus" Style="{StaticResource SecondaryText}"/>
                     <TextBlock x:Name="DiscoveryStatus" Style="{StaticResource SecondaryText}"/>
                 </StackPanel>
                 <StackPanel x:Name="TrustedPanel" Visibility="Collapsed">
