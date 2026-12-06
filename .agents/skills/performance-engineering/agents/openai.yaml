@@ -1,0 +1,3 @@
+interface:
+  display_name: Performance Engineering
+  short_description: Trace analysis, experiments and runtime optimization
