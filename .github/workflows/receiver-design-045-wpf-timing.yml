@@ -1,0 +1,116 @@
+name: Receiver 0.3.45 native WPF timing with graceful retirement
+on:
+  push:
+    branches: [evidence/receiver-design-system-v045]
+    paths: [.github/workflows/receiver-design-045-wpf-timing.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  paired-wpf:
+    runs-on: windows-2022
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 74583a5f8faf7352a7b6e90524e40c9526a144d9
+          path: reference
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 12ffdb91b588899d1496882e156bdd3c9554f0a7
+          path: candidate
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: candidate/global.json
+      - name: Build the matched workload fixtures
+        shell: pwsh
+        run: |
+          foreach ($directory in 'reference', 'candidate') {
+            $fixture = "$directory/tests/DriveBench.ReceiverVisuals/ReceiverUiWorkload.cs"
+            $code = Get-Content -Raw -LiteralPath $fixture
+            $split = '            phone.Throttle = 0;'
+            if ([regex]::Matches($code, [regex]::Escape($split)).Count -ne 1) { throw "Unexpected workload fixture for $directory." }
+            # The separate recovery workload already verifies forced exits. Let this run flush the measured Host.
+            $finish = 'if (Environment.GetEnvironmentVariable("DRIVEBENCH_NATIVE_UI_GRACEFUL_MEASUREMENT") == "1") { report.Add("PASS: measured active WPF scenarios completed before graceful retirement."); return; }'
+            $code = $code.Replace($split, "            $finish" + "`n" + $split)
+            Set-Content -LiteralPath $fixture $code
+            dotnet build "$directory/tests/DriveBench.ReceiverVisuals" -c Release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Wait for the exact-source package under verification
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for ($i = 0; $i -lt 36; $i++) {
+            $assets = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/47669534325/artifacts" --jq '.artifacts[].name'
+            if ($assets -contains 'windows-release') { exit 0 }
+            Start-Sleep -Seconds 10
+          }
+          throw 'Exact-source Windows ZIP unavailable.'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          github-token: ${{ github.token }}
+          run-id: 47669534325
+          path: artifacts/windows-package
+      - name: Compare both native Receiver windows on one runner
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'Native WPF paired workloads'
+          $destination = Join-Path $PWD 'verification/receiver-design-045/graceful-native-wpf'
+          $null = New-Item -ItemType Directory -Force -Path $root, $destination
+          $reference = "$root/previous.zip"
+          Invoke-WebRequest 'https://github.com/zariouh/drivebench/releases/download/windows-receiver-redesign-v0.3.44/DriveBench-Windows-Receiver-0.3.44-Host-0.3.33-x64.zip' -OutFile $reference
+          if ((Get-FileHash -LiteralPath $reference).Hash -ne '5a3a8a757d74415b44b2c4698cf2ad26fde8c39340ff84ba4ebf3ae479051d38') { throw 'Wrong 0.3.44 reference.' }
+          Expand-Archive -LiteralPath $reference -DestinationPath "$root/reference"
+          Expand-Archive -LiteralPath (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName -DestinationPath "$root/candidate"
+          if ((Get-Content -Raw "$root/candidate/docs/SOURCE_COMMIT.txt").Trim() -ne '12ffdb91b588899d1496882e156bdd3c9554f0a7') { throw 'Wrong 0.3.45 source.' }
+          $env:DRIVEBENCH_NATIVE_UI_GRACEFUL_MEASUREMENT = '1'
+          foreach ($trial in 'reference-first', 'candidate-first', 'candidate-second', 'reference-second') {
+            $directory = $trial.Split('-')[0]
+            $preferences = Join-Path $env:LOCALAPPDATA 'DriveBench/receiver-preferences.json'
+            if (Test-Path -LiteralPath $preferences) { Remove-Item -LiteralPath $preferences }
+            $output = Join-Path $root $trial
+            $log = Join-Path $destination "$trial.log"
+            dotnet run --project "$directory/tests/DriveBench.ReceiverVisuals" -c Release --no-build -- --drive "$root/$directory/app/DriveBench.Host.exe" $output 2>&1 | Tee-Object -FilePath $log
+            $result = $LASTEXITCODE
+            if (Test-Path "$output/ui-workload.txt") {
+              Copy-Item "$output/ui-workload.txt" "$destination/$trial.txt"
+              foreach ($line in (Get-Content "$destination/$trial.txt")) { Write-Output "::notice title=${trial}::$line" }
+            }
+            if ($result -ne 0) { throw "Native WPF workload $trial failed with exit code $result." }
+            $captures = @(Get-ChildItem -LiteralPath $output -Filter 'drivebench-latency-*.csv')
+            $hostTrace = @($captures | Where-Object { $_.Name -like 'drivebench-latency-host-*' } | ForEach-Object { Get-Content -LiteralPath $_.FullName })
+            if (!($hostTrace -match '^metric,HostCompleted,1,')) { throw "No active Host completion intervals were saved for $trial." }
+            $captures | ForEach-Object {
+              Get-Content -LiteralPath $_.FullName |
+                Where-Object { $_ -match '^(metric,|coverage,|category,|histogram_upper_bounds_exclusive_us,)' } |
+                Set-Content "$destination/$trial-$($_.BaseName)-histograms.txt"
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: graceful-native-wpf
+          path: verification/receiver-design-045/graceful-native-wpf
+          if-no-files-found: warn
+      - name: Preserve the paired reports
+        if: always()
+        shell: pwsh
+        run: |
+          $destination = 'verification/receiver-design-045/graceful-native-wpf'
+          if (!(Test-Path $destination) -or !(Get-ChildItem $destination -File)) { exit 0 }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- $destination
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to stage the native WPF workload reports.' }
+          git commit -m 'Store paired authenticated native WPF workloads'
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to commit the native WPF workload reports.' }
+          $push = git push --porcelain origin "HEAD:refs/heads/evidence/receiver-045-native-timing-$env:GITHUB_RUN_ID" 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            $details = (($push | Out-String).Trim()).Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Evidence branch push::$details"
+            exit $LASTEXITCODE
+          }
