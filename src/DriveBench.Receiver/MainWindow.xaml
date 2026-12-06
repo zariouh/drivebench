@@ -54,8 +54,14 @@
                                 <RowDefinition/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <DockPanel Margin="0,0,0,34">
-                                <StackPanel DockPanel.Dock="Right" Margin="20,5,0,0" VerticalAlignment="Top">
+                            <Grid x:Name="ConnectionHeading" Margin="0,0,0,34">
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <StackPanel>
+                                    <TextBlock x:Name="Status" Text="Connect your phone" Style="{StaticResource Headline}"/>
+                                    <TextBlock x:Name="StatusHint" Text="Choose how your phone connects to this PC." Style="{StaticResource Subtitle}" Margin="0,12,0,0"/>
+                                </StackPanel>
+                                <StackPanel x:Name="ConnectionHeadingBadge" Grid.Column="1" Margin="20,5,0,0" HorizontalAlignment="Right" VerticalAlignment="Top">
                                     <Border Style="{StaticResource Badge}" x:Name="StatusBadge">
                                         <StackPanel Orientation="Horizontal">
                                             <local:ReceiverIcon x:Name="StatusBadgeIcon" Content="{StaticResource CircleIcon}" Width="16" Height="16" Foreground="{DynamicResource MutedBrush}" Margin="0,0,7,0"/>
@@ -63,11 +69,7 @@
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
-                                <StackPanel>
-                                    <TextBlock x:Name="Status" Text="Connect your phone" Style="{StaticResource Headline}"/>
-                                    <TextBlock x:Name="StatusHint" Text="Choose how your phone connects to this PC." Style="{StaticResource Subtitle}" Margin="0,12,0,0"/>
-                                </StackPanel>
-                            </DockPanel>
+                            </Grid>
                             <StackPanel x:Name="SetupPanel" Grid.Row="1">
                                 <Grid x:Name="TransportPicker" Margin="0,0,0,28">
                                     <Grid.ColumnDefinitions>
@@ -310,20 +312,22 @@
                                 <RowDefinition/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <DockPanel Margin="0,0,0,34">
-                                <StackPanel DockPanel.Dock="Right" Margin="20,5,0,0" VerticalAlignment="Top">
-                                    <Border Style="{StaticResource Badge}">
-                                        <StackPanel Orientation="Horizontal">
-                                            <local:ReceiverIcon Content="{StaticResource WifiIcon}" Width="16" Height="16" Foreground="{DynamicResource MutedBrush}" Margin="0,0,7,0"/>
-                                            <TextBlock x:Name="PairMethod" Text="Wi-Fi / LAN" Style="{StaticResource BadgeText}"/>
-                                        </StackPanel>
-                                    </Border>
-                                </StackPanel>
+                            <Grid x:Name="PairHeading" Margin="0,0,0,34">
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                 <StackPanel>
                                     <TextBlock x:Name="PairTitle" Text="Let’s connect your phone" Style="{StaticResource Headline}"/>
                                     <TextBlock Text="Pair once. Your phone will remember this PC." Style="{StaticResource Subtitle}" Margin="0,12,0,0"/>
                                 </StackPanel>
-                            </DockPanel>
+                                <StackPanel x:Name="PairHeadingBadge" Grid.Column="1" Margin="20,5,0,0" HorizontalAlignment="Right" VerticalAlignment="Top">
+                                    <Border Style="{StaticResource Badge}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <local:ReceiverIcon x:Name="PairMethodIcon" Content="{StaticResource WifiIcon}" Width="16" Height="16" Foreground="{DynamicResource MutedBrush}" Margin="0,0,7,0"/>
+                                            <TextBlock x:Name="PairMethod" Text="Wi-Fi / LAN" Style="{StaticResource BadgeText}"/>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Grid>
                             <StackPanel Grid.Row="1">
                                 <Border Style="{StaticResource Panel}" Padding="32" MinHeight="414">
                                     <Grid x:Name="PairLayout">
@@ -353,7 +357,7 @@
                                                 </Border>
                                                 <StackPanel>
                                                     <TextBlock x:Name="PairTransportStep" Text="Choose Wi-Fi / LAN" Style="{StaticResource SectionTitle}"/>
-                                                    <TextBlock Text="Use the same connection as this PC." Style="{StaticResource Supporting}" Margin="0,4,0,0"/>
+                                                    <TextBlock x:Name="PairTransportHint" Text="Use the same network as this PC." Style="{StaticResource Supporting}" Margin="0,4,0,0"/>
                                                 </StackPanel>
                                             </DockPanel>
                                             <DockPanel Margin="0,0,0,23">
@@ -376,11 +380,11 @@
                                             </Border>
                                         </StackPanel>
                                         <Border x:Name="QrRegion" Grid.Column="2" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource LeftRule}" Padding="24,0,0,0">
-                                            <StackPanel x:Name="QrCard" HorizontalAlignment="Center" VerticalAlignment="Top" Width="246">
+                                            <StackPanel x:Name="QrCard" VerticalAlignment="Top">
                                                 <Border x:Name="QrFrame" Width="246" Height="246" CornerRadius="10" Padding="8" Background="White">
                                                     <Image x:Name="PairQr" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" AutomationProperties.Name="Pairing QR code"/>
                                                 </Border>
-                                                <Border x:Name="ExpiredCode" Height="246" CornerRadius="10" Background="{DynamicResource ControlBrush}" Visibility="Collapsed">
+                                                <Border x:Name="ExpiredCode" Width="246" Height="246" CornerRadius="10" Background="{DynamicResource ControlBrush}" Visibility="Collapsed">
                                                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                                                         <local:ReceiverIcon Content="{StaticResource ScanLineIcon}" Width="60" Height="60" Foreground="{DynamicResource MutedBrush}"/>
                                                         <TextBlock Text="Code expired" Style="{StaticResource SectionTitle}" Margin="0,16,0,0" HorizontalAlignment="Center"/>
@@ -392,10 +396,10 @@
                                                     <TextBlock x:Name="QrCaption" Style="{StaticResource CaptionText}"/>
                                                 </StackPanel>
                                                 <Button AutomationProperties.Name="Copy pairing text" x:Name="CopyButton" Style="{StaticResource QuietButton}" Click="OnCopy" HorizontalAlignment="Center">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <local:ReceiverIcon Content="{StaticResource CopyIcon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                                    <DockPanel>
+                                                        <local:ReceiverIcon Content="{StaticResource CopyIcon}" Width="18" Height="18" DockPanel.Dock="Left" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
                                                         <AccessText Text="Copy pairing text" TextWrapping="Wrap"/>
-                                                    </StackPanel>
+                                                    </DockPanel>
                                                 </Button>
                                                 <Button Content="New pairing code" x:Name="RegenerateButton" Style="{StaticResource PrimaryButton}" Click="OnNewQr" Visibility="Collapsed" HorizontalAlignment="Center"/>
                                                 <TextBlock x:Name="PairCopyStatus" Style="{StaticResource OptionalCaption}" TextAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
@@ -403,18 +407,18 @@
                                         </Border>
                                     </Grid>
                                 </Border>
-                                <DockPanel Margin="0,26,0,0" MinHeight="54">
-                                    <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
-                                        <Button Content="Cancel pairing" x:Name="CancelPairingButton" Click="OnCancelPair"/>
-                                    </StackPanel>
+                                <Grid x:Name="PairActions" Margin="0,26,0,0" MinHeight="54">
+                                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                     <TextBlock Text="Only share a pairing code with a phone you trust." Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
-                                </DockPanel>
+                                    <Button Content="Cancel pairing" x:Name="CancelPairingButton" Grid.Column="1" Margin="20,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center" Click="OnCancelPair"/>
+                                </Grid>
                             </StackPanel>
                             <Border Grid.Row="2" Margin="0,24,0,0" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}" Padding="0,23,0,0" MinHeight="64">
-                                <StackPanel Orientation="Horizontal">
-                                    <local:ReceiverIcon Content="{StaticResource ShieldCheckIcon}" Width="18" Height="18" Foreground="{DynamicResource MutedBrush}" Margin="0,0,9,0"/>
+                                <DockPanel>
+                                    <local:ReceiverIcon Content="{StaticResource ShieldCheckIcon}" DockPanel.Dock="Left" Width="18" Height="18" Foreground="{DynamicResource MutedBrush}" Margin="0,0,9,0"/>
                                     <TextBlock Text="Pairing creates a trusted connection" Style="{StaticResource CaptionText}"/>
-                                </StackPanel>
+                                </DockPanel>
                             </Border>
                         </Grid>
                         <StackPanel x:Name="TrustedPanel" Visibility="Collapsed">

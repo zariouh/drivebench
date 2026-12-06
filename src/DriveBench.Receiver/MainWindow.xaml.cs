@@ -235,7 +235,9 @@ public partial class MainWindow : Window
         var usb = _boundAdapter?.Usb != null;
         SetText(PairTitle, "Let’s connect your phone");
         SetText(PairMethod, usb ? "Direct USB" : "Wi-Fi / LAN");
+        PairMethodIcon.Content = FindResource(usb ? "CableIcon" : "WifiIcon");
         SetText(PairTransportStep, usb ? "Choose USB" : "Choose Wi-Fi / LAN");
+        SetText(PairTransportHint, usb ? "Keep USB tethering switched on." : "Use the same network as this PC.");
         SetText(PairComputer, Environment.MachineName);
         SetText(PairAdapter, _boundAdapter?.Name ?? "Selected connection");
         SetVisible(QrFrame, true);

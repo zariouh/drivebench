@@ -135,8 +135,11 @@ public partial class MainWindow
         bool available = adapter != null && !usbLost;
         bool stopped = _explicitlyStopped && !listening && !_editingConnection;
         var title = stopped ? "Receiver stopped" : _editingConnection ? "Connection settings" : "Connect your phone";
+        string hint = stopped ? "Start the receiver when you’re ready to connect." : "Choose how your phone connects to this PC.";
+        if (listening && state is { ShowBeforeConnection: true } operationalState)
+            (title, hint) = (operationalState.Headline, operationalState.Detail);
         SetText(Status, title);
-        SetText(StatusHint, stopped ? "Start the receiver when you’re ready to connect." : "Choose how your phone connects to this PC.");
+        SetText(StatusHint, hint);
         SetText(TransportLabel, usb ? "USB CONNECTION" : "LOCAL CONNECTION");
         bool missing = usbLost || !available && _scanned;
         var iconKey = (usb, missing) switch

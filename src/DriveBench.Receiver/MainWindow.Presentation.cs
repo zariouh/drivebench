@@ -126,8 +126,9 @@ public partial class MainWindow
     private void UpdateComposition()
     {
         if (WorkspaceFrame == null) return;
-        bool iconRail = ActualWidth < 920;
-        Caption.Compact = ActualWidth < 580;
+        bool enlarged = (double)FindResource("BodySize") > 20;
+        bool iconRail = ActualWidth < 920 || enlarged && ActualWidth < 1280;
+        Caption.Compact = ActualWidth < 580 || enlarged && ActualWidth < 780;
         bool narrow = ActualWidth < 780;
         RailColumn.Width = new GridLength(iconRail ? 72 : ActualWidth < 1200 ? 208 : 240);
         Rail.SetResourceReference(System.Windows.Controls.Border.PaddingProperty, iconRail ? "CompactRailInset" : "RailInset");
@@ -140,6 +141,11 @@ public partial class MainWindow
         var labelInset = iconRail ? new Thickness(16, 14, 0, 14) : new Thickness(20, 14, 20, 14);
         ConnectionButton.Padding = SavedPhonesButton.Padding = HelpButton.Padding = SettingsButton.Padding = labelInset;
         AppearanceOptions.Columns = narrow ? 1 : 3;
+        bool stackedHeading = narrow || enlarged && ActualWidth < 1120;
+        ArrangeHeading(ConnectionHeading, ConnectionHeadingBadge, stackedHeading);
+        ArrangeHeading(PairHeading, PairHeadingBadge, stackedHeading);
+        Reflow(PairActions, CancelPairingButton, stackedHeading);
+        CancelPairingButton.Margin = stackedHeading ? new Thickness(0, 14, 0, 0) : new Thickness(20, 0, 0, 0);
         Reflow(TransportPicker, UsbChoice, ActualWidth < 660);
         Reflow(Pedals, BrakeInstrument, ActualWidth < 660);
         Reflow(PairLayout, QrRegion, ActualWidth < 900);
@@ -149,6 +155,13 @@ public partial class MainWindow
         QrRegion.BorderThickness = ActualWidth < 900 ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
         SetupController.BorderThickness = narrow ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
         SetupController.Margin = narrow ? new Thickness(24, 18, 24, 0) : default;
+    }
+
+    private static void ArrangeHeading(Grid heading, FrameworkElement badge, bool stacked)
+    {
+        Reflow(heading, badge, stacked);
+        badge.Margin = stacked ? new Thickness(0, 14, 0, 0) : new Thickness(20, 5, 0, 0);
+        badge.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Right;
     }
 
     private static void Reflow(Grid grid, FrameworkElement trailing, bool stacked)
@@ -355,7 +368,7 @@ public partial class MainWindow
         }
 
         SetText(Status, state.Headline);
-        SetText(StatusHint, view.Armed && !warning ? "Your phone is connected and sending controls to Windows." : state.Detail);
+        SetText(StatusHint, state.Detail);
         SetText(StatusBadgeText, warning ? "Check controller" : view.Armed ? "Phone connected" :
             view.WaitingForNeutralProof ? "Waiting for neutral" : view.Authenticating ? "Authenticating" :
             view.Recovering || view.ControlsInterrupted ? "Input interrupted" : "Preparing controls");

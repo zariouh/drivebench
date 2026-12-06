@@ -59,7 +59,15 @@ internal static class ReceiverUiWorkload
 
             using var metrics = Process.GetCurrentProcess();
             await Measure("listening", TimeSpan.FromSeconds(5), null, null);
-            string token = receiver.OpenPairing(loopback.Address)!.Value.Text.Split("token=")[1];
+            Invoke("OnNewQr", window, new RoutedEventArgs());
+            var invitation = Field<string>("_pairText") ?? throw new InvalidOperationException("Pairing action did not create a live invitation.");
+            if (!Element<FrameworkElement>("PairPanel").IsVisible || Element<Image>("PairQr").Source == null)
+                throw new InvalidOperationException("The live invitation was not rendered in the pairing workspace.");
+            Element<RadioButton>("SettingsButton").IsChecked = true;
+            Element<RadioButton>("ConnectionButton").IsChecked = true;
+            if (!Element<FrameworkElement>("PairPanel").IsVisible || Field<string>("_pairText") != invitation)
+                throw new InvalidOperationException("Navigation replaced the current pairing invitation.");
+            string token = invitation.Split("token=")[1];
             await using var phone = await TestPhone.Connect(receiver, token, false, buttonVersion: 2, automatic: true,
                 dedicatedInput: true, dedicatedFeedbackReader: true);
             phone.SendPeriodUs = 16_667;
