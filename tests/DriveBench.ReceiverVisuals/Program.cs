@@ -35,10 +35,15 @@ internal static class Program
         window.Show();
         Paint();
         VerifyWindowCommands(window);
+        // The Windows runner desktop is narrower than the 1280-DIP reference. Force only
+        // this fixture's minimum bounds so PrintWindow can capture the full logical canvas.
+        window.MinWidth = 1280;
+        window.MinHeight = 820;
         window.Width = 1280;
         window.Height = 820;
         window.Left = window.Top = 0;
         var geometry = new Dictionary<string, object>();
+        var failures = new List<string>();
 
         var lan = new ReceiverAdapter("engineering-lan", IPAddress.Parse("192.168.137.1"), "PC hotspot", null);
         var usbAddress = IPAddress.Parse("192.168.42.2");
@@ -151,6 +156,8 @@ internal static class Program
         Setup(lan, false);
         Capture("high-contrast-ready");
         ReceiverAppearance.Apply(app.Resources, ReceiverTheme.Dark, scale: 200);
+        window.MinWidth = 440;
+        window.MinHeight = 320;
         window.Width = 600;
         window.Height = 460;
         Pairing();
@@ -161,6 +168,7 @@ internal static class Program
             throw new InvalidOperationException("Enlarged text on a constrained window lost access to the workspace scroll path.");
         File.WriteAllText(Path.Combine(output, "native-geometry.json"), JsonSerializer.Serialize(geometry, new JsonSerializerOptions { WriteIndented = true }));
         window.Close();
+        if (failures.Count > 0) throw new InvalidOperationException(string.Join(" | ", failures));
 
         T Find<T>(string name) where T : class => (T)window.FindName(name);
         void Set(string name, string value) => Find<TextBlock>(name).Text = value;
@@ -212,7 +220,10 @@ internal static class Program
             if (Math.Abs(window.ActualWidth - 1280) > 2 || Math.Abs(window.ActualHeight - 820) > 2 ||
                 Math.Abs(rail.ActualWidth - 240) > 2 || Math.Abs(title.TranslatePoint(default, window).X - 280) > 3 ||
                 title.FontSize != 38 || Math.Abs(choice.ActualHeight - 128) > 3)
-                throw new InvalidOperationException("The reference desktop proportions changed.");
+                failures.Add($"Reference desktop width={window.ActualWidth} height={window.ActualHeight} rail={rail.ActualWidth} titleLeft={title.TranslatePoint(default, window).X} titleSize={title.FontSize} transportHeight={choice.ActualHeight}.");
+            var typeface = new Typeface(title.FontFamily, title.FontStyle, title.FontWeight, title.FontStretch);
+            if (typeface.TryGetGlyphTypeface(out var glyphs))
+                Console.WriteLine($"Reference heading uses {string.Join(", ", glyphs.FamilyNames.Values)} ({glyphs.FontUri}).");
             if (new RadioButtonAutomationPeer(choice).GetName() != "Wi-Fi / LAN" || choice.IsChecked != true)
                 throw new InvalidOperationException("The transport selection is not exposed to accessibility.");
         }

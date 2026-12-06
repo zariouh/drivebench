@@ -35,8 +35,10 @@ public partial class MainWindow
         if (WindowState != WindowState.Normal) return;
         var monitor = ReadMonitorWorkArea(this);
         var maximum = monitor?.Size ?? SystemParameters.WorkArea.Size;
-        if (Width > maximum.Width) Width = Math.Max(MinWidth, maximum.Width);
-        if (Height > maximum.Height) Height = Math.Max(MinHeight, maximum.Height);
+        MinWidth = Math.Min(MinWidth, maximum.Width);
+        MinHeight = Math.Min(MinHeight, maximum.Height);
+        if (Width > maximum.Width) Width = maximum.Width;
+        if (Height > maximum.Height) Height = maximum.Height;
         if (monitor is { } targetMonitor)
             Dispatcher.InvokeAsync(() => KeepCaptionOnScreen(targetMonitor.Window, targetMonitor.Work),
                 System.Windows.Threading.DispatcherPriority.Loaded);
@@ -125,11 +127,12 @@ public partial class MainWindow
     {
         if (WorkspaceFrame == null) return;
         bool iconRail = ActualWidth < 920;
+        Caption.Compact = ActualWidth < 580;
         bool narrow = ActualWidth < 780;
         RailColumn.Width = new GridLength(iconRail ? 72 : ActualWidth < 1200 ? 208 : 240);
         Rail.SetResourceReference(System.Windows.Controls.Border.PaddingProperty, iconRail ? "CompactRailInset" : "RailInset");
         WorkspaceFrame.SetResourceReference(System.Windows.Controls.Border.PaddingProperty,
-            narrow ? "NarrowWorkspaceInset" : ActualWidth < 1200 ? "CompactWorkspaceInset" : "WorkspaceInset");
+            narrow ? "NarrowWorkspaceInset" : iconRail ? "CompactWorkspaceInset" : ActualWidth < 1200 ? "ReducedWorkspaceInset" : "WorkspaceInset");
         SetVisible(ConnectionButtonLabel, !iconRail);
         SetVisible(SavedPhonesButtonLabel, !iconRail);
         SetVisible(HelpButtonLabel, !iconRail);
@@ -163,6 +166,9 @@ public partial class MainWindow
     {
         if (StatusBadge.Tag is StatusTone previous && previous == tone) return;
         ApplyBadge(StatusBadge, StatusBadgeText, tone);
+        StatusBadgeIcon.Content = FindResource(tone == StatusTone.Good ? "CheckIcon" :
+            tone is StatusTone.Warning or StatusTone.Error ? "AlertTriangleIcon" : "CircleIcon");
+        StatusBadgeIcon.SetResourceReference(ForegroundProperty, ToneBrush(tone));
         SetupOutputIcon.Content = FindResource(tone == StatusTone.Good ? "CheckCircle2Icon" :
             tone is StatusTone.Warning or StatusTone.Error ? "AlertTriangleIcon" : "CircleIcon");
         SetupOutputIcon.SetResourceReference(ForegroundProperty, ToneBrush(tone));
@@ -207,11 +213,6 @@ public partial class MainWindow
     {
         if (!ReferenceEquals(_activeView, page))
         {
-            if (_activeView == PairPanel && page != PairPanel)
-            {
-                _receiver?.CancelPairing(_qrUntil);
-                ClearPairingVisual();
-            }
             _activeView = page;
             Workspace.ScrollToTop();
         }
@@ -247,7 +248,7 @@ public partial class MainWindow
             _selectedAdapter = adapter;
             _syncingTransport = false;
         }
-        ShowPage(ConnectionPanel);
+        ShowPage(_pairingPage ? PairPanel : ConnectionPanel);
         if (_receiver == null) UpdateSetup();
     }
 
@@ -305,12 +306,18 @@ public partial class MainWindow
     private void ClearPairingVisual()
     {
         _pairText = null;
+        _pairingPage = false;
         PairQr.Source = null;
         SetVisible(QrFrame, false);
         SetVisible(CopyButton, false);
     }
 
-    private void OnCancelPair(object sender, RoutedEventArgs args) => ShowPage(ConnectionPanel);
+    private void OnCancelPair(object sender, RoutedEventArgs args)
+    {
+        _receiver?.CancelPairing(_qrUntil);
+        ClearPairingVisual();
+        ShowPage(ConnectionPanel);
+    }
 
     private void OnKeyDown(object sender, KeyEventArgs args)
     {

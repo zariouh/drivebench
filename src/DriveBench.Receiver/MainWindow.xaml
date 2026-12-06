@@ -7,7 +7,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition/>
         </Grid.RowDefinitions>
-        <local:ReceiverCaption/>
+        <local:ReceiverCaption x:Name="Caption"/>
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="RailColumn" Width="240"/>
@@ -58,7 +58,7 @@
                                 <StackPanel DockPanel.Dock="Right" Margin="20,5,0,0" VerticalAlignment="Top">
                                     <Border Style="{StaticResource Badge}" x:Name="StatusBadge">
                                         <StackPanel Orientation="Horizontal">
-                                            <local:ReceiverIcon Content="{StaticResource CircleIcon}" Width="16" Height="16" Foreground="{DynamicResource MutedBrush}" Margin="0,0,7,0"/>
+                                            <local:ReceiverIcon x:Name="StatusBadgeIcon" Content="{StaticResource CircleIcon}" Width="16" Height="16" Foreground="{DynamicResource MutedBrush}" Margin="0,0,7,0"/>
                                             <TextBlock x:Name="StatusBadgeText" Text="Controller not prepared" Style="{StaticResource BadgeText}"/>
                                         </StackPanel>
                                     </Border>

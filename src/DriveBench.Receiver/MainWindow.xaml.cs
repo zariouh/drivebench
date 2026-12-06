@@ -37,6 +37,7 @@ public partial class MainWindow : Window
     private string HostExecutable => _testHostExecutable ?? Path.Combine(AppContext.BaseDirectory, "DriveBench.Host.exe");
     private IPAddress? _address;
     private string? _pairText;
+    private bool _pairingPage;
     private long _qrUntil;
     private bool _closing, _closed;
     private FlightJournal? _flightJournal;
@@ -224,6 +225,7 @@ public partial class MainWindow : Window
         if (_closing || _receiver == null || _address == null) return;
         if (_receiver.OpenPairing(_address) is not { } invitation) return;
         (_pairText, _qrUntil) = invitation;
+        _pairingPage = true;
         using var data = QRCodeGenerator.GenerateQrCode(_pairText, QRCodeGenerator.ECCLevel.Q);
         using var qr = new PngByteQRCode(data);
         using var stream = new MemoryStream(qr.GetGraphic(6));
@@ -417,8 +419,9 @@ public partial class MainWindow : Window
                 if (remaining <= 0) _receiver.CancelPairing(_qrUntil);
                 ClearPairingVisual();
                 if (view.Connected && PairPanel.IsVisible) ShowPage(ConnectionPanel);
-                else if (PairPanel.IsVisible)
+                else if (!view.Connected)
                 {
+                    _pairingPage = true;
                     SetText(PairTitle, "Your pairing code expired");
                     SetText(QrCaption, "This code is no longer valid");
                     SetVisible(ExpiredCode, true);

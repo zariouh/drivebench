@@ -6,6 +6,15 @@ namespace DriveBench.Receiver;
 
 public sealed class ReceiverCaption : Control
 {
+    public static readonly DependencyProperty CompactProperty =
+        DependencyProperty.Register(nameof(Compact), typeof(bool), typeof(ReceiverCaption));
+
+    public bool Compact
+    {
+        get => (bool)GetValue(CompactProperty);
+        set => SetValue(CompactProperty, value);
+    }
+
     public static RoutedCommand ToggleMaximize { get; } = new(nameof(ToggleMaximize), typeof(ReceiverCaption));
 
     internal static void Attach(Window window)

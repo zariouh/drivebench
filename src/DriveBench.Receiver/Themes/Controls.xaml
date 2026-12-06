@@ -251,7 +251,7 @@
     <Style x:Key="CaptionButton" TargetType="Button" BasedOn="{StaticResource QuietButton}">
         <Setter Property="Width" Value="{StaticResource CaptionActionWidth}"/>
         <Setter Property="Padding" Value="0"/>
-        <Setter Property="MinHeight" Value="{StaticResource CaptionHeight}"/>
+        <Setter Property="MinHeight" Value="{StaticResource CaptionActionHeight}"/>
         <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
     </Style>
     <Style x:Key="CloseCaptionButton" TargetType="Button" BasedOn="{StaticResource CaptionButton}">
@@ -279,11 +279,17 @@
                         <StackPanel Orientation="Horizontal" Margin="26,0,0,0" VerticalAlignment="Center">
                             <local:ReceiverIcon Width="27" Height="27" Content="{StaticResource Gamepad2Icon}" Margin="0,0,13,0"/>
                             <TextBlock Text="DriveBench" Style="{StaticResource StrongText}" FontSize="{DynamicResource BrandSize}" VerticalAlignment="Center"/>
-                            <Border Width="1" Height="23" Background="{DynamicResource DividerBrush}" Margin="17,0"/>
-                            <TextBlock Text="Receiver" Style="{StaticResource Subtitle}" VerticalAlignment="Center"/>
+                            <Border x:Name="ProductDivider" Width="1" Height="23" Background="{DynamicResource DividerBrush}" Margin="17,0"/>
+                            <TextBlock x:Name="ProductLabel" Text="Receiver" Style="{StaticResource Subtitle}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </DockPanel>
                 </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="Compact" Value="True">
+                        <Setter TargetName="ProductDivider" Property="Visibility" Value="Collapsed"/>
+                        <Setter TargetName="ProductLabel" Property="Visibility" Value="Collapsed"/>
+                    </Trigger>
+                </ControlTemplate.Triggers>
             </ControlTemplate></Setter.Value>
         </Setter>
     </Style>

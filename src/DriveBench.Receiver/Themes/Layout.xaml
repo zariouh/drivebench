@@ -6,6 +6,7 @@
     <FontFamily x:Key="StrongFont">../Assets/Fonts/#Inter SemiBold, Segoe UI Semibold</FontFamily>
     <sys:Double x:Key="CaptionHeight">52</sys:Double>
     <sys:Double x:Key="CaptionActionWidth">48</sys:Double>
+    <sys:Double x:Key="CaptionActionHeight">51</sys:Double>
     <sys:Double x:Key="ActionHeight">44</sys:Double>
     <sys:Double x:Key="PrimaryHeight">50</sys:Double>
     <sys:Double x:Key="RailItemHeight">54</sys:Double>
@@ -16,6 +17,7 @@
     <CornerRadius x:Key="DialogRadius">14</CornerRadius>
     <CornerRadius x:Key="BadgeRadius">6</CornerRadius>
     <Thickness x:Key="WorkspaceInset">40,40,40,28</Thickness>
+    <Thickness x:Key="ReducedWorkspaceInset">28,40,28,28</Thickness>
     <Thickness x:Key="CompactWorkspaceInset">28,32,28,28</Thickness>
     <Thickness x:Key="NarrowWorkspaceInset">20,28,20,28</Thickness>
     <Thickness x:Key="RailInset">8,32,16,54</Thickness>
