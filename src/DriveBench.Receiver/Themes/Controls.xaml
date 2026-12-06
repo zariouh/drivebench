@@ -144,4 +144,13 @@
         <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
         <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     </Style>
+    <Style TargetType="ProgressBar">
+        <Setter Property="Background" Value="{DynamicResource ControlBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ProgressBar">
+            <Grid x:Name="PART_Track" Background="{TemplateBinding Background}" ClipToBounds="True">
+                <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}"/>
+            </Grid>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
 </ResourceDictionary>
