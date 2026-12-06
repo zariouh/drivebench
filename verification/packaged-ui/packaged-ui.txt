@@ -1,0 +1,1 @@
+PASS: baseline and candidate launched from actual ZIPs, captured native windows, completed both recording restarts, and exited normally.
