@@ -1,0 +1,8 @@
+Published source 498e04b50e4422ecc3e8cc19ed46337c86df1a37
+Downloaded application and gallery checksums match the published SHA256SUMS.txt and the Windows-tested application.
+Checked all 431 internal file digests and all 432 archive entries.
+Receiver and Host have distinct verified .NET 10.0.14 runtime configurations.
+All 28 released PNGs identically match the native Windows verification run.
+
+4dd4c14baaef71a3a75eba28d5dd8dda128ab8f8d80d79d762f48fab9fccfffb  DriveBench-Windows-Receiver-0.3.43-Host-0.3.33-x64.zip
+988b3d4cadc596b345a9fe42431c2ae6956ae66e856c264ae8088e610dd2939a  DriveBench-Receiver-WPF-Screenshots.zip
