@@ -104,6 +104,19 @@ internal static class Program
         Capture("29-light-help");
         Page("SettingsPanel");
         Capture("30-light-settings");
+        ReceiverAppearance.Apply(app.Resources, ReceiverTheme.System, highContrast: true);
+        var appearance = Find<ComboBox>("ThemePicker");
+        appearance.IsDropDownOpen = true;
+        Paint();
+        foreach (ComboBoxItem item in appearance.Items)
+        {
+            var marker = (System.Windows.Shapes.Path)item.Template.FindName("SelectionMark", item);
+            bool shown = marker.Visibility == Visibility.Visible;
+            if (shown != item.IsSelected || !ReferenceEquals(marker.Stroke, SystemColors.HighlightBrush))
+                throw new InvalidOperationException("Appearance did not distinguish the selected option in high contrast.");
+        }
+        NativeCapture.SavePopup((ComboBoxItem)appearance.SelectedItem, Path.Combine(args[0], "39-appearance-menu-contrast.png"));
+        appearance.IsDropDownOpen = false;
         Theme(ReceiverTheme.Dark);
         Page("ConnectionPanel");
         State("05-waiting", false, false, OutputReadback.Matches);

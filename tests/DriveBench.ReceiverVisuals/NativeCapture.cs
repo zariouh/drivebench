@@ -12,6 +12,18 @@ internal static class NativeCapture
     {
         window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         window.UpdateLayout();
+        SaveHandle(new WindowInteropHelper(window).Handle, file);
+    }
+
+    internal static void SavePopup(FrameworkElement item, string file)
+    {
+        var source = PresentationSource.FromVisual(item) as HwndSource
+            ?? throw new InvalidOperationException("The WPF item is not in an open native popup.");
+        SaveHandle(source.Handle, file);
+    }
+
+    private static void SaveHandle(IntPtr hwnd, string file)
+    {
         for (int attempt = 0; attempt < 4; attempt++)
         {
             // PrintWindow can return the preceding compositor frame after a synchronous page change.
@@ -21,14 +33,13 @@ internal static class NativeCapture
             timer.Start();
             Dispatcher.PushFrame(frame);
             _ = DwmFlush();
-            if (TrySave(window, file)) return;
+            if (TrySave(hwnd, file)) return;
         }
         throw new InvalidOperationException($"Windows returned a blank capture for {file}.");
     }
 
-    private static bool TrySave(Window window, string file)
+    private static bool TrySave(IntPtr hwnd, string file)
     {
-        var hwnd = new WindowInteropHelper(window).Handle;
         if (!GetWindowRect(hwnd, out var rect))
             throw new InvalidOperationException("The WPF test did not create a native window.");
         int width = rect.Right - rect.Left, height = rect.Bottom - rect.Top;
