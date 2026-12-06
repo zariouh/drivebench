@@ -1,0 +1,56 @@
+name: Check active Receiver connection settings and modal recovery
+on:
+  push:
+    branches: [evidence/receiver-ui-art-direction-v2]
+    paths: [.github/workflows/receiver-ui-connection-modal-evidence.yml, verification/receiver-art-direction/connection-and-modal-verification.patch]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  connection-and-modal:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 74583a5f8faf7352a7b6e90524e40c9526a144d9
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          github-token: ${{ github.token }}
+          run-id: 47651014785
+          path: artifacts/windows-package
+      - name: Check live adapter discovery and Host replacement under a modal
+        shell: pwsh
+        run: |
+          $source = '74583a5f8faf7352a7b6e90524e40c9526a144d9'
+          if ((git rev-parse HEAD) -ne $source) { throw 'Mismatched product source.' }
+          $destination = Join-Path $env:RUNNER_TEMP 'Windows portable UI'
+          Expand-Archive -LiteralPath (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName -DestinationPath $destination
+          if ((Get-Content -Raw "$destination/docs/SOURCE_COMMIT.txt").Trim() -ne $source) { throw 'Mismatched package source.' }
+          $patch = Join-Path $env:RUNNER_TEMP 'workload.patch'
+          $encoded = @(gh api "repos/$env:GITHUB_REPOSITORY/contents/verification/receiver-art-direction/connection-and-modal-verification.patch?ref=$env:GITHUB_SHA" --jq '.content') -join ''
+          if ($LASTEXITCODE -ne 0 -or !$encoded) { throw 'The exact engineering verification input is unavailable.' }
+          [IO.File]::WriteAllBytes($patch, [Convert]::FromBase64String($encoded))
+          git apply $patch
+          if ($LASTEXITCODE -ne 0) { throw 'The engineering verification extension did not apply.' }
+          $results = Join-Path $PWD 'artifacts/connection-modal'
+          $log = Join-Path $env:RUNNER_TEMP 'modal-workload.log'
+          dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- --drive "$destination/app/DriveBench.Host.exe" $results 2>&1 | Tee-Object $log
+          $result = $LASTEXITCODE
+          foreach ($line in (Get-Content "$results/ui-workload.txt" -ErrorAction SilentlyContinue)) { Write-Output "::notice::$line" }
+          if ($result -ne 0) {
+            $details = ((Get-Content $log | Select-Object -Last 20) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Connection and modal recovery::$details"
+            exit $result
+          }
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: receiver-ui-connection-modal
+          path: artifacts/connection-modal

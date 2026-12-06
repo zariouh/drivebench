@@ -1,0 +1,59 @@
+--- a/tests/DriveBench.ReceiverVisuals/ReceiverUiWorkload.cs
++++ b/tests/DriveBench.ReceiverVisuals/ReceiverUiWorkload.cs
+@@ -83,14 +83,42 @@
+             });
+             if (Element<StackPanel>("SettingsPanel").IsVisible) Invoke("ShowPage", Element<StackPanel>("ConnectionPanel"));
+ 
++            Element<Button>("SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
++            Invoke("OnConnectionSettings", window, new RoutedEventArgs());
++            if (!Element<StackPanel>("SetupPanel").IsVisible)
++                throw new InvalidOperationException("Connection settings did not expose the adapter selection.");
++            Invoke("OnRefreshAdapters", window, new RoutedEventArgs());
++            await Measure("connection-settings", TimeSpan.FromSeconds(6), phone, null);
++            if (!ReferenceEquals(receiver, Field<RemoteReceiver>("_receiver")))
++                throw new InvalidOperationException("Inspecting adapters replaced the active Receiver.");
++            Element<Button>("BackButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
++            if (!Element<StackPanel>("SettingsPanel").IsVisible)
++                throw new InvalidOperationException("Connection settings did not return to Settings.");
++            report.Add("PASS: inspecting and refreshing connection settings preserved the authenticated listener and movement.");
++
+             phone.Throttle = 0;
+             await WaitFor(() => firstHost.Status.Report.IsNeutral, "neutral after synthetic movement");
+-            window.WindowState = WindowState.Minimized;
+             using var failedHost = Process.GetProcessById(ProcessId(firstHost));
+-            failedHost.Kill();
+-            await failedHost.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+-            await WaitFor(() => Field<HostConnection>("_host") is { } replacement && replacement != firstHost && replacement.CanArm,
+-                "minimized automatic recovery after previous Host exit");
++            Exception? modalFault = null;
++            var dialog = new ReceiverConfirmation(window, "Stop Receiver?",
++                "Stop listening and disconnect the phone? Saved pairing will be retained.", "Stop Receiver");
++            dialog.Loaded += async (_, _) =>
++            {
++                try
++                {
++                    failedHost.Kill();
++                    await failedHost.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
++                    await WaitFor(() => Field<HostConnection>("_host") is { } replacement && replacement != firstHost && replacement.CanArm,
++                        "automatic recovery while a Settings confirmation is modal");
++                    if (!dialog.IsVisible || !Element<StackPanel>("SettingsPanel").IsVisible)
++                        throw new InvalidOperationException("Recovery changed the user's current page or dismissed the modal dialog.");
++                }
++                catch (Exception ex) { modalFault = ex; }
++                finally { dialog.Close(); }
++            };
++            dialog.ShowDialog();
++            if (modalFault != null) throw new InvalidOperationException("Recovery during the modal confirmation failed.", modalFault);
++            report.Add("PASS: after confirmed Host exit the Receiver recovered while Settings and a modal confirmation were visible.");
+             var replacement = Field<HostConnection>("_host")!;
+             using var liveHost = Process.GetProcessById(ProcessId(replacement));
+             var shutdown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+@@ -98,7 +126,7 @@
+             window.Close();
+             await shutdown.Task.WaitAsync(TimeSpan.FromSeconds(12));
+             if (!liveHost.HasExited) throw new InvalidOperationException("Window closed before replacement Host retirement.");
+-            report.Add("PASS: authenticated automatic activation, active motion during minimize/preview/navigation, minimized Host recovery, and Host retirement before window closure.");
++            report.Add("PASS: authenticated activation, motion throughout navigations, and replacement Host retirement before window closure.");
+ 
+             async Task Measure(string name, TimeSpan duration, TestPhone? driving, Action<int>? interact)
+             {
