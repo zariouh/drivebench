@@ -1,0 +1,89 @@
+name: Receiver 0.3.45 paired native WPF workload
+on:
+  push:
+    branches: [evidence/receiver-design-system-v045]
+    paths: [.github/workflows/receiver-design-045-wpf-comparison.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  paired-wpf:
+    runs-on: windows-2022
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 74583a5f8faf7352a7b6e90524e40c9526a144d9
+          path: reference
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 378a66db7ce827986634d8f428c9870099f1b5a2
+          path: candidate
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: candidate/global.json
+      - name: Build the matched workload fixtures
+        shell: pwsh
+        run: |
+          foreach ($directory in 'reference', 'candidate') {
+            dotnet build "$directory/tests/DriveBench.ReceiverVisuals" -c Release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Wait for the exact-source package under verification
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for ($i = 0; $i -lt 36; $i++) {
+            $assets = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/47668266904/artifacts" --jq '.artifacts[].name'
+            if ($assets -contains 'windows-release') { exit 0 }
+            Start-Sleep -Seconds 10
+          }
+          throw 'Exact-source Windows ZIP unavailable.'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          github-token: ${{ github.token }}
+          run-id: 47668266904
+          path: artifacts/windows-package
+      - name: Compare both native Receiver windows on one runner
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'Native WPF paired workloads'
+          $destination = Join-Path $PWD 'verification/receiver-design-045/paired-native-wpf'
+          $null = New-Item -ItemType Directory -Force -Path $root, $destination
+          $reference = "$root/previous.zip"
+          Invoke-WebRequest 'https://github.com/zariouh/drivebench/releases/download/windows-receiver-redesign-v0.3.44/DriveBench-Windows-Receiver-0.3.44-Host-0.3.33-x64.zip' -OutFile $reference
+          if ((Get-FileHash -LiteralPath $reference).Hash -ne '5a3a8a757d74415b44b2c4698cf2ad26fde8c39340ff84ba4ebf3ae479051d38') { throw 'Wrong 0.3.44 reference.' }
+          Expand-Archive -LiteralPath $reference -DestinationPath "$root/reference"
+          Expand-Archive -LiteralPath (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName -DestinationPath "$root/candidate"
+          if ((Get-Content -Raw "$root/candidate/docs/SOURCE_COMMIT.txt").Trim() -ne '378a66db7ce827986634d8f428c9870099f1b5a2') { throw 'Wrong 0.3.45 source.' }
+          foreach ($trial in 'reference-first', 'candidate-first', 'candidate-second', 'reference-second') {
+            $directory = $trial.Split('-')[0]
+            $preferences = Join-Path $env:LOCALAPPDATA 'DriveBench/receiver-preferences.json'
+            if (Test-Path -LiteralPath $preferences) { Remove-Item -LiteralPath $preferences }
+            $output = Join-Path $root $trial
+            $log = Join-Path $destination "$trial.log"
+            dotnet run --project "$directory/tests/DriveBench.ReceiverVisuals" -c Release --no-build -- --drive "$root/$directory/app/DriveBench.Host.exe" $output 2>&1 | Tee-Object -FilePath $log
+            $result = $LASTEXITCODE
+            if (Test-Path "$output/ui-workload.txt") {
+              Copy-Item "$output/ui-workload.txt" "$destination/$trial.txt"
+              foreach ($line in (Get-Content "$destination/$trial.txt")) { Write-Output "::notice title=$trial::$line" }
+            }
+            if ($result -ne 0) { throw "Native WPF workload $trial failed with exit code $result." }
+            python candidate/tools/latency/phase4_report.py $output | Set-Content "$destination/$trial-timing.txt"
+            if ($LASTEXITCODE -ne 0) { throw "Recording analysis for $trial failed." }
+          }
+      - name: Preserve the paired reports
+        if: always()
+        shell: pwsh
+        run: |
+          $destination = 'verification/receiver-design-045/paired-native-wpf'
+          if (!(Test-Path $destination) -or !(Get-ChildItem $destination -File)) { exit 0 }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- $destination
+          git commit -m 'Store paired authenticated native WPF workloads'
+          git push origin "HEAD:refs/heads/evidence/receiver-045-native-paired-$env:GITHUB_RUN_ID"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
