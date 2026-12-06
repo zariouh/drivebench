@@ -1,307 +1,775 @@
-<Window x:Class="DriveBench.Receiver.MainWindow"
-        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:local="clr-namespace:DriveBench.Receiver"
-        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Title="DriveBench" Width="528" Height="428" ResizeMode="CanMinimize"
-        WindowStartupLocation="CenterScreen" UseLayoutRounding="True"
-        FontFamily="{StaticResource InterfaceFont}" FontSize="{DynamicResource BodySize}"
-        Foreground="{DynamicResource TextBrush}" Background="{DynamicResource WindowBrush}"
-        Closing="OnClosing" PreviewKeyDown="OnKeyDown" SizeChanged="OnWindowSizeChanged"
-        StateChanged="OnWindowStateChanged" DpiChanged="OnWindowDpiChanged">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:DriveBench.Receiver" xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework" x:Class="DriveBench.Receiver.MainWindow" Title="DriveBench" Width="1280" Height="820" MinWidth="440" MinHeight="320" ResizeMode="CanResize" WindowStartupLocation="CenterScreen" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal" FontFamily="{StaticResource InterfaceFont}" FontSize="{DynamicResource BodySize}" Foreground="{DynamicResource TextBrush}" Background="{DynamicResource WindowBrush}" Closing="OnClosing" PreviewKeyDown="OnKeyDown" SizeChanged="OnWindowSizeChanged" StateChanged="OnWindowStateChanged" DpiChanged="OnWindowDpiChanged">
     <shell:WindowChrome.WindowChrome>
-        <shell:WindowChrome CaptionHeight="{StaticResource CaptionHeight}" ResizeBorderThickness="0" GlassFrameThickness="0" CornerRadius="0"/>
+        <shell:WindowChrome CaptionHeight="{StaticResource CaptionHeight}" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0"/>
     </shell:WindowChrome.WindowChrome>
-    <Grid>
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Grid x:Name="Shell">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition/>
+        </Grid.RowDefinitions>
         <local:ReceiverCaption/>
-        <Grid x:Name="Body" Grid.Row="1" Margin="{StaticResource PageInset}" MaxWidth="{StaticResource ContentMeasure}">
-            <Grid x:Name="ConnectionPanel">
-                <local:ReceiverPage x:Name="SetupPanel" PaginationChanged="OnPaginationChanged">
-                    <ContentControl x:Name="ConnectionHeading" HorizontalContentAlignment="Stretch">
-                        <StackPanel Margin="{StaticResource PageTitleGap}">
-                            <DockPanel>
-                                <Path x:Name="StatusIcon" DockPanel.Dock="Left" Style="{StaticResource LineIcon}" Visibility="Collapsed"
-                                      Width="{StaticResource StatusGlyphSize}" Height="{StaticResource StatusGlyphSize}"
-                                      Margin="{StaticResource GlyphAlignment}" VerticalAlignment="Top"/>
-                                <TextBlock x:Name="Status" Text="Connect your phone" Style="{StaticResource Headline}"
-                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.HeadingLevel="Level1"/>
-                            </DockPanel>
-                            <TextBlock x:Name="StatusHint" Text="Use your phone as an Xbox controller."
-                                       Style="{StaticResource Instruction}" Margin="{StaticResource RelatedTop}"/>
-                        </StackPanel>
-                    </ContentControl>
-                    <ContentControl HorizontalContentAlignment="Stretch">
-                        <WrapPanel x:Name="TransportPicker" KeyboardNavigation.DirectionalNavigation="Contained">
-                            <RadioButton x:Name="LocalChoice" GroupName="Transport" Content="Local network" Style="{StaticResource TransportOption}"
-                                         Checked="OnTransportChanged" AutomationProperties.Name="Wi-Fi or local network"/>
-                            <RadioButton x:Name="UsbChoice" GroupName="Transport" Content="Direct USB" Style="{StaticResource TransportOption}"
-                                         Checked="OnTransportChanged" AutomationProperties.Name="Direct USB cable"/>
-                        </WrapPanel>
-                    </ContentControl>
-                    <ContentControl HorizontalContentAlignment="Stretch">
-                        <TextBlock x:Name="SetupHint" Style="{StaticResource SecondaryText}" Margin="{StaticResource ItemTop}"/>
-                    </ContentControl>
-                    <ContentControl HorizontalContentAlignment="Stretch">
-                        <Button x:Name="Adapters" Content="Choose an adapter" Click="OnShowAdapters" Visibility="Collapsed"
-                                HorizontalAlignment="Left" Margin="{StaticResource ItemTop}"/>
-                    </ContentControl>
-                    <ContentControl HorizontalContentAlignment="Stretch">
-                        <WrapPanel Margin="{StaticResource ItemTop}">
-                            <Button x:Name="ExplicitPairButton" Content="Pair a phone" Click="OnPrepareAndPair" Style="{StaticResource PrimaryButton}"/>
-                            <Button x:Name="StartButton" Content="Prepare Receiver" Click="OnStart"/>
-                            <Button x:Name="RefreshAdapters" Content="Check again" Click="OnRefreshAdapters" Style="{StaticResource QuietButton}"/>
-                        </WrapPanel>
-                    </ContentControl>
-                </local:ReceiverPage>
-                <local:ReceiverPage x:Name="SessionPanel" Visibility="Collapsed" PaginationChanged="OnPaginationChanged">
-                    <ContentControl HorizontalContentAlignment="Stretch">
-                        <Border x:Name="SessionBand" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource HorizontalRules}"
-                                Padding="{StaticResource FactInset}">
-                            <UniformGrid x:Name="SessionFacts" Columns="2">
-                                <StackPanel Margin="{StaticResource BetweenFacts}">
-                                    <TextBlock x:Name="PhoneLabel" Text="Phone" Style="{StaticResource SecondaryText}" TextTrimming="CharacterEllipsis"
-                                               TextWrapping="NoWrap" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                                    <TextBlock x:Name="Details" Style="{StaticResource StatusValue}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="RailColumn" Width="240"/>
+                <ColumnDefinition/>
+            </Grid.ColumnDefinitions>
+            <Border x:Name="Rail" Background="{DynamicResource NavBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,0,1,0" Padding="{StaticResource RailInset}">
+                <DockPanel>
+                    <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}" Padding="0,12,0,0">
+                        <RadioButton x:Name="SettingsButton" Style="{StaticResource RailItem}" GroupName="Navigation" Checked="OnNavigate" Tag="OnSettings" AutomationProperties.Name="Settings" ToolTip="Settings">
+                            <StackPanel Orientation="Horizontal">
+                                <local:ReceiverIcon Content="{StaticResource Settings2Icon}" Width="22" Height="22"/>
+                                <TextBlock x:Name="SettingsButtonLabel" Text="Settings" Margin="16,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+                    </Border>
+                    <StackPanel>
+                        <RadioButton x:Name="ConnectionButton" Style="{StaticResource RailItem}" GroupName="Navigation" Checked="OnNavigate" Tag="OnShowConnection" AutomationProperties.Name="Connection" ToolTip="Connection">
+                            <StackPanel Orientation="Horizontal">
+                                <local:ReceiverIcon Content="{StaticResource Link2Icon}" Width="22" Height="22"/>
+                                <TextBlock x:Name="ConnectionButtonLabel" Text="Connection" Margin="16,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="SavedPhonesButton" Style="{StaticResource RailItem}" GroupName="Navigation" Checked="OnNavigate" Tag="OnTrustedDevices" AutomationProperties.Name="Saved phones" ToolTip="Saved phones" Margin="0,8,0,0">
+                            <StackPanel Orientation="Horizontal">
+                                <local:ReceiverIcon Content="{StaticResource SmartphoneIcon}" Width="22" Height="22"/>
+                                <TextBlock x:Name="SavedPhonesButtonLabel" Text="Saved phones" Margin="16,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="HelpButton" Style="{StaticResource RailItem}" GroupName="Navigation" Checked="OnNavigate" Tag="OnHelp" AutomationProperties.Name="Diagnostics" ToolTip="Diagnostics" Margin="0,8,0,0">
+                            <StackPanel Orientation="Horizontal">
+                                <local:ReceiverIcon Content="{StaticResource ActivityIcon}" Width="22" Height="22"/>
+                                <TextBlock x:Name="HelpButtonLabel" Text="Diagnostics" Margin="16,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+            <ScrollViewer Grid.Column="1" x:Name="Workspace" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" PanningMode="VerticalOnly" AutomationProperties.Name="Receiver workspace">
+                <Border x:Name="WorkspaceFrame" Padding="{StaticResource WorkspaceInset}" MinHeight="{Binding ViewportHeight, ElementName=Workspace}">
+                    <Grid>
+                        <Grid x:Name="ConnectionPanel">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <DockPanel Margin="0,0,0,34">
+                                <StackPanel DockPanel.Dock="Right" Margin="20,5,0,0" VerticalAlignment="Top">
+                                    <Border Style="{StaticResource Badge}" x:Name="StatusBadge">
+                                        <StackPanel Orientation="Horizontal">
+                                            <local:ReceiverIcon Content="{StaticResource CircleIcon}" Width="16" Height="16" Foreground="{DynamicResource MutedBrush}" Margin="0,0,7,0"/>
+                                            <TextBlock x:Name="StatusBadgeText" Text="Controller not prepared" Style="{StaticResource BadgeText}"/>
+                                        </StackPanel>
+                                    </Border>
                                 </StackPanel>
                                 <StackPanel>
-                                    <TextBlock Text="Windows controller" Style="{StaticResource SecondaryText}"/>
-                                    <TextBlock x:Name="Output" Style="{StaticResource StatusValue}"/>
+                                    <TextBlock x:Name="Status" Text="Connect your phone" Style="{StaticResource Headline}"/>
+                                    <TextBlock x:Name="StatusHint" Text="Choose how your phone connects to this PC." Style="{StaticResource Subtitle}" Margin="0,12,0,0"/>
                                 </StackPanel>
-                            </UniformGrid>
-                        </Border>
-                    </ContentControl>
-                    <ContentControl HorizontalContentAlignment="Stretch">
-                        <StackPanel Margin="{StaticResource ItemTop}">
-                            <TextBlock x:Name="TransportLabel" Style="{StaticResource SecondaryText}" Visibility="Collapsed"/>
-                            <TextBlock x:Name="RecoveryStatus" Style="{StaticResource SecondaryText}" Foreground="{DynamicResource WarningBrush}"
-                                       Margin="{StaticResource RelatedTop}" Visibility="Collapsed"/>
-                            <TextBlock x:Name="ConnectionNotice" Style="{StaticResource SecondaryText}" Visibility="Collapsed"/>
-                        </StackPanel>
-                    </ContentControl>
-                    <ContentControl HorizontalContentAlignment="Stretch">
-                        <WrapPanel Margin="{StaticResource ItemTop}">
-                            <Button x:Name="NewQrButton" Content="Pair a new phone" Click="OnNewQr" Style="{StaticResource PrimaryButton}"/>
-                            <Button x:Name="ControlsPreview" Content="Check controls" Click="OnShowPreview" Style="{StaticResource NavigationButton}"/>
-                            <Button x:Name="FixConnectionButton" Content="Check connection" Click="OnConnectionSettings" Visibility="Collapsed"/>
-                            <Button x:Name="DisconnectButton" Content="Disconnect" Click="OnDisconnect" Visibility="Collapsed"
-                                    AutomationProperties.Name="Disconnect phone" Style="{StaticResource QuietButton}"/>
-                        </WrapPanel>
-                    </ContentControl>
-                </local:ReceiverPage>
-            </Grid>
-            <local:ReceiverPage x:Name="AdapterPanel" Visibility="Collapsed" PaginationChanged="OnPaginationChanged">
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <TextBlock Text="Network adapter" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <StackPanel>
-                        <TextBlock x:Name="AdapterCount" Style="{StaticResource SecondaryText}" AutomationProperties.LiveSetting="Polite"/>
-                        <TextBlock x:Name="AdapterName" Style="{StaticResource StatusValue}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                   Focusable="True" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                        <TextBlock x:Name="AdapterAddress" Style="{StaticResource TechnicalDetail}"/>
-                    </StackPanel>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <WrapPanel Margin="{StaticResource ItemTop}">
-                        <Button x:Name="UseAdapter" Content="Use this adapter" Click="OnUseAdapter" Style="{StaticResource PrimaryButton}"/>
-                        <Button x:Name="PreviousAdapter" Content="Previous" Click="OnPreviousAdapter" Style="{StaticResource QuietButton}"/>
-                        <Button x:Name="NextAdapter" Content="Next" Click="OnNextAdapter" Style="{StaticResource QuietButton}"/>
-                    </WrapPanel>
-                </ContentControl>
-            </local:ReceiverPage>
-            <local:ReceiverPage x:Name="PairPanel" Visibility="Collapsed" PaginationChanged="OnPaginationChanged">
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <Grid x:Name="PairLayout">
-                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                        <TextBlock x:Name="PairScanHeading" Grid.ColumnSpan="2" Text="Scan code" Visibility="Collapsed"
-                                   Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
-                        <StackPanel x:Name="PairStory" Grid.Row="1" Margin="{StaticResource ColumnGap}">
-                            <TextBlock x:Name="PairMethod" Style="{StaticResource SecondaryText}"/>
-                            <TextBlock x:Name="PairTitle" Text="Pair a phone" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
-                            <StackPanel x:Name="PairInstructions">
-                                <TextBlock Text="Open Connect on your phone and scan this code." Style="{StaticResource Instruction}"/>
+                            </DockPanel>
+                            <StackPanel x:Name="SetupPanel" Grid.Row="1">
+                                <Grid x:Name="TransportPicker" Margin="0,0,0,28">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition/>
+                                        <ColumnDefinition Width="20"/>
+                                        <ColumnDefinition/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <RadioButton x:Name="LocalChoice" GroupName="Transport" Grid.Column="0" Checked="OnTransportChanged" Style="{StaticResource TransportOption}" AutomationProperties.Name="Wi-Fi / LAN" AutomationProperties.HelpText="On the same local network">
+                                        <DockPanel>
+                                            <local:ReceiverIcon Content="{StaticResource WifiIcon}" Width="34" Height="34" DockPanel.Dock="Left" Margin="0,0,22,0"/>
+                                            <StackPanel>
+                                                <TextBlock Text="Wi-Fi / LAN" Style="{StaticResource PanelTitle}"/>
+                                                <TextBlock Text="On the same local network" Style="{StaticResource Supporting}" Margin="0,3,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </RadioButton>
+                                    <RadioButton x:Name="UsbChoice" GroupName="Transport" Grid.Column="2" Checked="OnTransportChanged" Style="{StaticResource TransportOption}" AutomationProperties.Name="Direct USB" AutomationProperties.HelpText="A wired connection to your PC">
+                                        <DockPanel>
+                                            <local:ReceiverIcon Content="{StaticResource CableIcon}" Width="34" Height="34" DockPanel.Dock="Left" Margin="0,0,22,0"/>
+                                            <StackPanel>
+                                                <TextBlock Text="Direct USB" Style="{StaticResource PanelTitle}"/>
+                                                <TextBlock Text="A wired connection to your PC" Style="{StaticResource Supporting}" Margin="0,3,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </RadioButton>
+                                </Grid>
+                                <Border Style="{StaticResource Panel}" Padding="0,26" MinHeight="226" Margin="0,0,0,32">
+                                    <Grid x:Name="ConnectionCardGrid">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="1.8*"/>
+                                            <ColumnDefinition Width="*" MinWidth="220"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <Grid Margin="28,0">
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+                                            <TextBlock x:Name="TransportLabel" Text="LOCAL CONNECTION" Style="{StaticResource Eyebrow}"/>
+                                            <DockPanel Grid.Row="1" Margin="0,12,0,12" VerticalAlignment="Center">
+                                                <Button Content="Change" x:Name="Adapters" Style="{StaticResource GhostButton}" Click="OnShowAdapters" DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                                <Border x:Name="AdapterIconBox" DockPanel.Dock="Left" Width="64" Height="64" Margin="0,0,17,0" CornerRadius="11" Background="{DynamicResource ControlBrush}">
+                                                    <local:ReceiverIcon Content="{StaticResource WifiIcon}" Width="31" Height="31" x:Name="SetupAdapterIcon"/>
+                                                </Border>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock x:Name="AdapterName" Text="Checking available connections…" Style="{StaticResource PanelTitle}"/>
+                                                    <TextBlock x:Name="AdapterAddress" Style="{StaticResource OptionalCaption}" Margin="0,5,0,0"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                            <TextBlock x:Name="SetupHint" Style="{StaticResource Supporting}" Grid.Row="2"/>
+                                        </Grid>
+                                        <Border x:Name="SetupController" Grid.Column="1" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource LeftRule}" Padding="20,0">
+                                            <StackPanel HorizontalAlignment="Center">
+                                                <TextBlock Text="WINDOWS CONTROLLER" Style="{StaticResource Eyebrow}" HorizontalAlignment="Center"/>
+                                                <local:ReceiverIcon Content="{StaticResource Gamepad2Icon}" Width="80" Height="80" Foreground="{DynamicResource MutedBrush}" Margin="0,16,0,16"/>
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                                    <local:ReceiverIcon Content="{StaticResource CircleIcon}" Width="20" Height="20" Foreground="{DynamicResource MutedBrush}" x:Name="SetupOutputIcon" Margin="0,0,8,0"/>
+                                                    <TextBlock x:Name="SetupOutput" Text="Controller not prepared" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </Grid>
+                                </Border>
+                                <DockPanel MinHeight="54">
+                                    <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                        <WrapPanel HorizontalAlignment="Right">
+                                            <Button AutomationProperties.Name="Check again" x:Name="RefreshAdapters" Style="{StaticResource PrimaryButton}" Click="OnRefreshAdapters" MinWidth="196">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <local:ReceiverIcon Content="{StaticResource RefreshCwIcon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                                    <AccessText Text="Check again" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                            </Button>
+                                            <Button x:Name="ChooseAdapterButton" Style="{StaticResource PrimaryButton}" Content="Choose adapter" Click="OnShowAdapters" Visibility="Collapsed" MinWidth="196"/>
+                                        <Button Content="Prepare Receiver" x:Name="StartButton" Style="{StaticResource PrimaryButton}" Click="OnStart" Visibility="Collapsed" MinWidth="196"/>
+                                            <Button AutomationProperties.Name="Pair a phone" x:Name="ExplicitPairButton" Style="{StaticResource PrimaryButton}" Click="OnPrepareAndPair" IsEnabled="False" MinWidth="196" Visibility="Collapsed">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <local:ReceiverIcon Content="{StaticResource ScanLineIcon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                                    <AccessText Text="Pair a phone" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                            </Button>
+                                            <Button Content="Pair a phone" x:Name="NewQrButton" Style="{StaticResource PrimaryButton}" Click="OnNewQr" Visibility="Collapsed" MinWidth="196"/>
+                                        </WrapPanel>
+                                    </StackPanel>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock x:Name="SetupActionTitle" Text="Already paired?" Style="{StaticResource StrongText}"/>
+                                        <TextBlock x:Name="SetupActionHint" Text="Choose this PC in DriveBench on your phone." Style="{StaticResource Supporting}" Margin="0,5,0,0"/>
+                                    </StackPanel>
+                                </DockPanel>
                             </StackPanel>
-                            <TextBlock x:Name="PairNotice" Style="{StaticResource Instruction}" Visibility="Collapsed"/>
-                            <Button x:Name="CopyButton" Content="Copy pairing text" Click="OnCopy" HorizontalAlignment="Left"
-                                    Margin="{StaticResource ItemTop}"/>
-                            <TextBlock x:Name="PairCopyStatus" Style="{StaticResource OptionalSecondaryText}" AutomationProperties.LiveSetting="Polite"/>
-                            <Button x:Name="RegenerateButton" Content="New pairing code" Click="OnNewQr" Visibility="Collapsed"
-                                    Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="{StaticResource ItemTop}"/>
-                        </StackPanel>
-                        <StackPanel x:Name="QrCard" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <Border x:Name="QrFrame" Width="160" Height="{Binding Width, RelativeSource={RelativeSource Self}}" Background="White">
-                                <Image x:Name="PairQr" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" AutomationProperties.Name="Pairing QR code"/>
-                            </Border>
-                            <TextBlock x:Name="QrCaption" Style="{StaticResource SecondaryText}" Margin="{StaticResource RelatedTop}" TextAlignment="Center"/>
-                        </StackPanel>
-                    </Grid>
-                </ContentControl>
-                <ContentControl x:Name="PairInstructionsSection" HorizontalContentAlignment="Stretch"/>
-            </local:ReceiverPage>
-            <local:ReceiverPage x:Name="PreviewPanel" Visibility="Collapsed" PaginationChanged="OnPaginationChanged">
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <StackPanel>
-                        <TextBlock Text="Check controls" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
-                        <TextBlock x:Name="PreviewSource" Style="{StaticResource Instruction}"/>
-                    </StackPanel>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <StackPanel x:Name="PreviewDetails" Margin="{StaticResource GroupTop}">
-                        <TextBlock x:Name="SteeringText" Style="{StaticResource StatusValue}"/>
-                        <ProgressBar x:Name="SteeringPreview" Height="{StaticResource PreviewTrackHeight}" Margin="{StaticResource RelatedTop}"
-                                     Minimum="-100" Maximum="100" Style="{StaticResource SteeringPosition}" AutomationProperties.Name="Steering position"/>
-                        <Grid Margin="{StaticResource GroupTop}">
-                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="{StaticResource SmallColumnGap}"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                            <StackPanel>
-                                <TextBlock x:Name="ThrottleText"/>
-                                <ProgressBar x:Name="ThrottlePreview" Height="{StaticResource PedalTrackHeight}" Margin="{StaticResource RelatedTop}"
-                                             AutomationProperties.Name="Throttle"/>
+                            <StackPanel x:Name="SessionPanel" Grid.Row="1" Visibility="Collapsed">
+                                <Border Style="{StaticResource Panel}" Padding="26,22" MinHeight="105" Margin="0,0,0,24">
+                                    <DockPanel>
+                                        <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                            <Border Padding="24,0,0,0" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource LeftRule}">
+                                                <DockPanel>
+                                                    <local:ReceiverIcon Content="{StaticResource Gamepad2Icon}" Width="25" Height="25" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left" Margin="0,0,12,0"/>
+                                                    <StackPanel>
+                                                        <TextBlock Text="Windows controller" Style="{StaticResource CaptionText}"/>
+                                                        <TextBlock x:Name="Output" Style="{StaticResource StrongText}" Margin="0,4,0,0"/>
+                                                    </StackPanel>
+                                                </DockPanel>
+                                            </Border>
+                                        </StackPanel>
+                                        <DockPanel VerticalAlignment="Center">
+                                            <Border DockPanel.Dock="Left" Width="48" Height="48" CornerRadius="11" Background="{DynamicResource ControlBrush}" Margin="0,0,16,0">
+                                                <local:ReceiverIcon Content="{StaticResource SmartphoneIcon}" Width="26" Height="26" Foreground="{DynamicResource MutedBrush}"/>
+                                            </Border>
+                                            <StackPanel>
+                                                <TextBlock x:Name="PhoneLabel" Text="Controller phone" Style="{StaticResource StripTitle}"/>
+                                                <TextBlock x:Name="Details" Style="{StaticResource Supporting}" Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </DockPanel>
+                                </Border>
+                                <Border x:Name="OutputWarning" Visibility="Collapsed" Background="{DynamicResource WarningSurfaceBrush}" BorderBrush="{DynamicResource WarningLineBrush}" BorderThickness="1" Padding="20,17" CornerRadius="10" Margin="0,0,0,20">
+                                    <DockPanel>
+                                        <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                            <Button Content="View details" Style="{StaticResource GhostButton}" Click="OnHelp"/>
+                                        </StackPanel>
+                                        <DockPanel>
+                                            <local:ReceiverIcon Content="{StaticResource AlertTriangleIcon}" Width="22" Height="22" Foreground="{DynamicResource WarningBrush}" DockPanel.Dock="Left" Margin="0,1,13,0" VerticalAlignment="Top"/>
+                                            <StackPanel>
+                                                <TextBlock x:Name="WarningTitle" Style="{StaticResource StrongText}"/>
+                                                <TextBlock x:Name="WarningDetail" Style="{StaticResource CaptionText}" Margin="0,5,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </DockPanel>
+                                </Border>
+                                <Border Style="{StaticResource Panel}" Padding="28" MinHeight="278">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                <Border Style="{StaticResource Badge}" x:Name="MenuBadge">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <local:ReceiverIcon Content="{StaticResource Gamepad2Icon}" Width="16" Height="16" Foreground="{DynamicResource MutedBrush}" Margin="0,0,7,0"/>
+                                                        <TextBlock x:Name="MenuState" Text="Menu released" Style="{StaticResource BadgeText}"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </StackPanel>
+                                            <StackPanel>
+                                                <TextBlock Text="Controller preview" Style="{StaticResource StripTitle}"/>
+                                                <TextBlock x:Name="PreviewSource" Style="{StaticResource CaptionText}" Margin="0,5,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <StackPanel x:Name="PreviewValues" Margin="0,26,0,0">
+                                            <StackPanel Grid.Column="0" x:Name="SteeringInstrument">
+                                                <DockPanel>
+                                                    <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                        <TextBlock x:Name="SteeringText" Style="{StaticResource MeterValue}"/>
+                                                    </StackPanel>
+                                                    <TextBlock Text="Steering" Style="{StaticResource Supporting}" VerticalAlignment="Center"/>
+                                                </DockPanel>
+                                                <local:ReceiverMeter x:Name="SteeringPreview" Margin="0,7,0,0" Height="16" Minimum="-100" Maximum="100" Foreground="{DynamicResource AccentBrush}" Background="{DynamicResource ControlBrush}" BorderBrush="{DynamicResource DimBrush}" AutomationProperties.Name="Steering" Focusable="False" Template="{StaticResource MeterTemplate}"/>
+                                                <Grid Margin="0,7,0,0">
+                                                    <TextBlock Text="Left" Style="{StaticResource MetaText}"/>
+                                                    <TextBlock Text="Center" Style="{StaticResource MetaText}" HorizontalAlignment="Center"/>
+                                                    <TextBlock Text="Right" Style="{StaticResource MetaText}" HorizontalAlignment="Right"/>
+                                                </Grid>
+                                            </StackPanel>
+                                            <Grid x:Name="Pedals" Margin="0,22,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition/>
+                                                    <ColumnDefinition Width="32"/>
+                                                    <ColumnDefinition/>
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <StackPanel Grid.Column="0" x:Name="ThrottleInstrument">
+                                                    <DockPanel>
+                                                        <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                            <TextBlock x:Name="ThrottleText" Style="{StaticResource MeterValue}"/>
+                                                        </StackPanel>
+                                                        <TextBlock Text="Throttle" Style="{StaticResource Supporting}" VerticalAlignment="Center"/>
+                                                    </DockPanel>
+                                                    <local:ReceiverMeter x:Name="ThrottlePreview" Margin="0,7,0,0" Height="16" Minimum="0" Maximum="100" Foreground="{DynamicResource AccentBrush}" Background="{DynamicResource ControlBrush}" BorderBrush="{DynamicResource DimBrush}" AutomationProperties.Name="Throttle" Focusable="False" Template="{StaticResource MeterTemplate}"/>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2" x:Name="BrakeInstrument">
+                                                    <DockPanel>
+                                                        <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                            <TextBlock x:Name="BrakeText" Style="{StaticResource MeterValue}"/>
+                                                        </StackPanel>
+                                                        <TextBlock Text="Brake" Style="{StaticResource Supporting}" VerticalAlignment="Center"/>
+                                                    </DockPanel>
+                                                    <local:ReceiverMeter x:Name="BrakePreview" Margin="0,7,0,0" Height="16" Minimum="0" Maximum="100" Foreground="{DynamicResource WarningBrush}" Background="{DynamicResource ControlBrush}" BorderBrush="{DynamicResource DimBrush}" AutomationProperties.Name="Brake" Focusable="False" Template="{StaticResource MeterTemplate}"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </StackPanel>
+                                        <StackPanel x:Name="PreviewUnavailable" HorizontalAlignment="Center" Margin="0,24,0,0">
+                                            <local:ReceiverIcon Content="{StaticResource Gamepad2Icon}" Width="42" Height="42" Foreground="{DynamicResource MutedBrush}"/>
+                                            <TextBlock Text="No controller preview" Style="{StaticResource SectionTitle}" HorizontalAlignment="Center" Margin="0,12"/>
+                                            <Button Content="Open diagnostics" Click="OnHelp" HorizontalAlignment="Center"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                                <DockPanel MinHeight="54" Margin="0,27,0,0">
+                                    <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                        <Button AutomationProperties.Name="Disconnect" x:Name="DisconnectButton" Style="{StaticResource GhostButton}" Click="OnDisconnect" Visibility="Collapsed">
+                                            <StackPanel Orientation="Horizontal">
+                                                <local:ReceiverIcon Content="{StaticResource UnplugIcon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                                <AccessText Text="Disconnect" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock x:Name="SessionActionTitle" Text="You’re connected." Style="{StaticResource StrongText}"/>
+                                        <TextBlock x:Name="SessionActionHint" Text="Minimize DriveBench and return to your game." Style="{StaticResource Supporting}" Margin="0,5,0,0"/>
+                                    </StackPanel>
+                                </DockPanel>
                             </StackPanel>
-                            <StackPanel Grid.Column="2">
-                                <TextBlock x:Name="BrakeText"/>
-                                <ProgressBar x:Name="BrakePreview" Height="{StaticResource PedalTrackHeight}" Margin="{StaticResource RelatedTop}"
-                                             AutomationProperties.Name="Brake"/>
+                            <StackPanel Grid.Row="2">
+                                <TextBlock x:Name="ConnectionNotice" Style="{StaticResource OptionalCaption}"/>
+                                <TextBlock x:Name="RecoveryStatus" Style="{StaticResource OptionalCaption}"/>
+                                <Button Content="Check connection" x:Name="FixConnectionButton" Style="{StaticResource GhostButton}" Click="OnConnectionSettings" Visibility="Collapsed" HorizontalAlignment="Left"/>
+                                <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}" Padding="0,23,0,0" MinHeight="64" Margin="0,24,0,0">
+                                    <DockPanel>
+                                        <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                            <Button Content="Connection details" Style="{StaticResource QuietButton}" Click="OnConnectionDetails"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <local:ReceiverIcon Content="{StaticResource CircleIcon}" Width="17" Height="17" Foreground="{DynamicResource MutedBrush}" Margin="0,0,9,0"/>
+                                            <TextBlock x:Name="ConnectionFooter" Text="Waiting for a phone" Style="{StaticResource CaptionText}"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
                             </StackPanel>
                         </Grid>
-                    </StackPanel>
-                </ContentControl>
-            </local:ReceiverPage>
-            <local:ReceiverPage x:Name="SettingsPanel" Visibility="Collapsed" PaginationChanged="OnPaginationChanged">
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <TextBlock Text="Settings" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <StackPanel>
-                        <TextBlock Text="Appearance" Style="{StaticResource GroupTitle}"/>
-                        <ComboBox x:Name="ThemePicker" HorizontalAlignment="Left" SelectionChanged="OnThemeChanged" AutomationProperties.Name="Appearance">
-                            <ComboBoxItem Content="Windows default"/><ComboBoxItem Content="Dark"/><ComboBoxItem Content="Light"/>
-                        </ComboBox>
-                    </StackPanel>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <StackPanel Margin="{StaticResource GroupTop}">
-                        <TextBlock Text="Connection and controller" Style="{StaticResource GroupTitle}"/>
-                        <TextBlock x:Name="ConnectionSettingsStatus" Style="{StaticResource OptionalSecondaryText}"/>
-                        <WrapPanel Margin="{StaticResource RelatedTop}">
-                            <Button Content="Connection settings" Click="OnConnectionSettings"/>
-                            <Button Content="Saved phones" Click="OnTrustedDevices"/>
-                            <Button x:Name="StopButton" Content="Start Receiver" Click="OnStopReceiver" Style="{StaticResource QuietButton}"/>
-                        </WrapPanel>
-                    </StackPanel>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <TextBlock x:Name="DiscoveryStatus" Style="{StaticResource OptionalSecondaryText}"/>
-                </ContentControl>
-            </local:ReceiverPage>
-            <local:ReceiverPage x:Name="TrustedPanel" Visibility="Collapsed" PaginationChanged="OnPaginationChanged">
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <TextBlock Text="Saved phones" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <StackPanel>
-                        <TextBlock x:Name="TrustedCount" Style="{StaticResource SecondaryText}" AutomationProperties.LiveSetting="Polite"/>
-                        <TextBlock x:Name="TrustedName" Style="{StaticResource StatusValue}"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                        <WrapPanel Margin="{StaticResource ItemTop}">
-                            <Button x:Name="ForgetPhoneButton" Content="Forget phone" Click="OnForgetPhone" Style="{StaticResource DestructiveButton}"/>
-                            <Button x:Name="PreviousPhone" Content="Previous" Click="OnPreviousPhone" Style="{StaticResource QuietButton}"/>
-                            <Button x:Name="NextPhone" Content="Next" Click="OnNextPhone" Style="{StaticResource QuietButton}"/>
-                        </WrapPanel>
-                    </StackPanel>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <StackPanel Margin="{StaticResource GroupTop}">
-                        <TextBlock x:Name="IdentityStatus" Style="{StaticResource OptionalSecondaryText}"/>
-                        <TextBlock x:Name="TrustStatus" Style="{StaticResource OptionalSecondaryText}" AutomationProperties.LiveSetting="Polite"/>
-                        <WrapPanel Margin="{StaticResource ItemTop}">
-                            <Button x:Name="ForgetTrustedButton" Content="Forget all phones" Click="OnForgetTrusted" Style="{StaticResource QuietButton}"/>
-                            <Button x:Name="RenewIdentityButton" Content="Renew pairing identity" Click="OnRenewIdentity" Style="{StaticResource QuietButton}"/>
-                        </WrapPanel>
-                    </StackPanel>
-                </ContentControl>
-            </local:ReceiverPage>
-            <local:ReceiverPage x:Name="HelpPanel" Visibility="Collapsed" PaginationChanged="OnPaginationChanged">
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <TextBlock Text="Help &amp; diagnostics" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <StackPanel>
-                        <TextBlock Text="Controller" Style="{StaticResource GroupTitle}"/>
-                        <TextBlock x:Name="HelpControllerStatus" Style="{StaticResource OptionalSecondaryText}"/>
-                        <WrapPanel>
-                            <Button x:Name="RestartButton" Content="Retry controller" Click="OnRestartController" IsEnabled="False"/>
-                            <Button Content="Driver setup" Click="OnDriverHelp" Style="{StaticResource QuietButton}"/>
-                        </WrapPanel>
-                    </StackPanel>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <StackPanel Margin="{StaticResource GroupTop}">
-                        <TextBlock Text="Diagnostics" Style="{StaticResource GroupTitle}"/>
-                        <WrapPanel>
-                            <Button x:Name="OpenTimingButton" Content="Timing recording" Click="OnShowRecording"/>
-                            <Button x:Name="DiagnosticsButton" Content="Export diagnostics" Click="OnExportDiagnostics"/>
-                        </WrapPanel>
-                    </StackPanel>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <WrapPanel Margin="{StaticResource ItemTop}">
-                        <Button x:Name="OpenBuildButton" Content="Build information" Click="OnShowBuild" Style="{StaticResource NavigationButton}"/>
-                        <Button Content="Copy connection info" Click="OnCopyConnectionInfo" Style="{StaticResource QuietButton}"/>
-                    </WrapPanel>
-                </ContentControl>
-            </local:ReceiverPage>
-            <local:ReceiverPage x:Name="RecordingPanel" Visibility="Collapsed" PaginationChanged="OnPaginationChanged">
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <StackPanel>
-                        <TextBlock Text="Timing recording" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
-                        <TextBlock x:Name="RecordingStatus" Style="{StaticResource Instruction}" AutomationProperties.LiveSetting="Polite"/>
-                    </StackPanel>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <WrapPanel Margin="{StaticResource GroupTop}">
-                        <Button x:Name="RecordingButton" Content="Start recording" Click="OnRecording" Style="{StaticResource PrimaryButton}"/>
-                        <Button Content="Open recordings folder" Click="OnOpenRecordings"/>
-                    </WrapPanel>
-                </ContentControl>
-            </local:ReceiverPage>
-            <local:ReceiverPage x:Name="BuildPanel" Visibility="Collapsed" PaginationChanged="OnPaginationChanged">
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <TextBlock Text="Build information" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <TextBlock x:Name="BuildStatus" Style="{StaticResource TechnicalDetail}"/>
-                </ContentControl>
-                <ContentControl HorizontalContentAlignment="Stretch">
-                    <Button Content="Copy build information" Click="OnCopyBuild" HorizontalAlignment="Left" Margin="{StaticResource ItemTop}"/>
-                </ContentControl>
-            </local:ReceiverPage>
+                        <Grid x:Name="PairPanel" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <DockPanel Margin="0,0,0,34">
+                                <StackPanel DockPanel.Dock="Right" Margin="20,5,0,0" VerticalAlignment="Top">
+                                    <Border Style="{StaticResource Badge}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <local:ReceiverIcon Content="{StaticResource WifiIcon}" Width="16" Height="16" Foreground="{DynamicResource MutedBrush}" Margin="0,0,7,0"/>
+                                            <TextBlock x:Name="PairMethod" Text="Wi-Fi / LAN" Style="{StaticResource BadgeText}"/>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock x:Name="PairTitle" Text="Let’s connect your phone" Style="{StaticResource Headline}"/>
+                                    <TextBlock Text="Pair once. Your phone will remember this PC." Style="{StaticResource Subtitle}" Margin="0,12,0,0"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <StackPanel Grid.Row="1">
+                                <Border Style="{StaticResource Panel}" Padding="32" MinHeight="414">
+                                    <Grid x:Name="PairLayout">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition/>
+                                            <ColumnDefinition Width="24"/>
+                                            <ColumnDefinition Width="310"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <StackPanel x:Name="PairInstructions">
+                                            <TextBlock Text="ON YOUR PHONE" Style="{StaticResource Eyebrow}" Margin="0,0,0,24"/>
+                                            <DockPanel Margin="0,0,0,23">
+                                                <Border DockPanel.Dock="Left" Width="27" Height="27" CornerRadius="14" Margin="0,1,15,0" VerticalAlignment="Top" Background="{DynamicResource ControlBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1">
+                                                    <TextBlock Text="1" Style="{StaticResource MetaText}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <StackPanel>
+                                                    <TextBlock Text="Open DriveBench" Style="{StaticResource SectionTitle}"/>
+                                                    <TextBlock Text="Tap Connect in the app." Style="{StaticResource Supporting}" Margin="0,4,0,0"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                            <DockPanel Margin="0,0,0,23">
+                                                <Border DockPanel.Dock="Left" Width="27" Height="27" CornerRadius="14" Margin="0,1,15,0" VerticalAlignment="Top" Background="{DynamicResource ControlBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1">
+                                                    <TextBlock Text="2" Style="{StaticResource MetaText}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <StackPanel>
+                                                    <TextBlock x:Name="PairTransportStep" Text="Choose Wi-Fi / LAN" Style="{StaticResource SectionTitle}"/>
+                                                    <TextBlock Text="Use the same connection as this PC." Style="{StaticResource Supporting}" Margin="0,4,0,0"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                            <DockPanel Margin="0,0,0,23">
+                                                <Border DockPanel.Dock="Left" Width="27" Height="27" CornerRadius="14" Margin="0,1,15,0" VerticalAlignment="Top" Background="{DynamicResource ControlBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1">
+                                                    <TextBlock Text="3" Style="{StaticResource MetaText}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <StackPanel>
+                                                    <TextBlock Text="Scan this code" Style="{StaticResource SectionTitle}"/>
+                                                    <TextBlock Text="Controls activate automatically when ready." Style="{StaticResource Supporting}" Margin="0,4,0,0"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                            <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}" Padding="0,22,0,0">
+                                                <DockPanel>
+                                                    <local:ReceiverIcon Content="{StaticResource MonitorIcon}" Width="19" Height="19" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left" Margin="0,0,12,0"/>
+                                                    <StackPanel>
+                                                        <TextBlock x:Name="PairComputer" Style="{StaticResource StrongText}"/>
+                                                        <TextBlock x:Name="PairAdapter" Style="{StaticResource CaptionText}"/>
+                                                    </StackPanel>
+                                                </DockPanel>
+                                            </Border>
+                                        </StackPanel>
+                                        <Border x:Name="QrRegion" Grid.Column="2" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource LeftRule}" Padding="24,0,0,0">
+                                            <StackPanel x:Name="QrCard" HorizontalAlignment="Center" VerticalAlignment="Center" Width="246">
+                                                <Border x:Name="QrFrame" Width="246" Height="246" CornerRadius="10" Padding="8" Background="White">
+                                                    <Image x:Name="PairQr" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" AutomationProperties.Name="Pairing QR code"/>
+                                                </Border>
+                                                <Border x:Name="ExpiredCode" Height="246" CornerRadius="10" Background="{DynamicResource ControlBrush}" Visibility="Collapsed">
+                                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                        <local:ReceiverIcon Content="{StaticResource ScanLineIcon}" Width="60" Height="60" Foreground="{DynamicResource MutedBrush}"/>
+                                                        <TextBlock Text="Code expired" Style="{StaticResource SectionTitle}" Margin="0,16,0,0" HorizontalAlignment="Center"/>
+                                                        <TextBlock Text="Generate a new one to continue." Style="{StaticResource CaptionText}" Margin="0,13,0,0"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,16,0,8">
+                                                    <local:ReceiverIcon Content="{StaticResource CircleIcon}" Width="13" Height="13" Foreground="{DynamicResource MutedBrush}" Margin="0,0,7,0"/>
+                                                    <TextBlock x:Name="QrCaption" Style="{StaticResource CaptionText}"/>
+                                                </StackPanel>
+                                                <Button AutomationProperties.Name="Copy pairing text" x:Name="CopyButton" Style="{StaticResource QuietButton}" Click="OnCopy" HorizontalAlignment="Center">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <local:ReceiverIcon Content="{StaticResource CopyIcon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                                        <AccessText Text="Copy pairing text" TextWrapping="Wrap"/>
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button Content="New pairing code" x:Name="RegenerateButton" Style="{StaticResource PrimaryButton}" Click="OnNewQr" Visibility="Collapsed" HorizontalAlignment="Center"/>
+                                                <TextBlock x:Name="PairCopyStatus" Style="{StaticResource OptionalCaption}" TextAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </Grid>
+                                </Border>
+                                <DockPanel Margin="0,26,0,0" MinHeight="54">
+                                    <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                        <Button Content="Cancel pairing" x:Name="CancelPairingButton" Click="OnCancelPair"/>
+                                    </StackPanel>
+                                    <TextBlock Text="Only share a pairing code with a phone you trust." Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                                </DockPanel>
+                            </StackPanel>
+                            <Border Grid.Row="2" Margin="0,24,0,0" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}" Padding="0,23,0,0" MinHeight="64">
+                                <StackPanel Orientation="Horizontal">
+                                    <local:ReceiverIcon Content="{StaticResource ShieldCheckIcon}" Width="18" Height="18" Foreground="{DynamicResource MutedBrush}" Margin="0,0,9,0"/>
+                                    <TextBlock Text="Pairing creates a trusted connection" Style="{StaticResource CaptionText}"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                        <StackPanel x:Name="TrustedPanel" Visibility="Collapsed">
+                            <DockPanel Margin="0,0,0,30">
+                                <StackPanel DockPanel.Dock="Right" Margin="20,5,0,0" VerticalAlignment="Top">
+                                    <Button AutomationProperties.Name="Pair another phone" x:Name="SavedPairButton" Click="OnPairFromSaved">
+                                        <StackPanel Orientation="Horizontal">
+                                            <local:ReceiverIcon Content="{StaticResource ScanLineIcon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                            <AccessText Text="Pair another phone" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock Text="Saved phones" Style="{StaticResource Headline}"/>
+                                    <TextBlock Text="Pair once. Reconnect when you are ready to drive." Style="{StaticResource Subtitle}"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource Panel}" Padding="20" x:Name="TrustWarning" Visibility="Collapsed" Margin="0,0,0,24">
+                                <TextBlock Text="Disconnect before changing access. Saved pairing is kept when you disconnect." Style="{StaticResource Supporting}"/>
+                            </Border>
+                            <ItemsControl x:Name="TrustedPhones" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource Panel}" Padding="26,26,26,0" Margin="0,0,0,24">
+                                            <StackPanel>
+                                                <DockPanel Margin="0,0,0,28">
+                                                    <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                        <Border Style="{StaticResource Badge}">
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <local:ReceiverIcon Content="{StaticResource ShieldCheckIcon}" Width="16" Height="16" Foreground="{DynamicResource MutedBrush}" Margin="0,0,7,0"/>
+                                                                <TextBlock Text="Trusted" Style="{StaticResource BadgeText}"/>
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <DockPanel>
+                                                        <Border DockPanel.Dock="Left" Width="64" Height="64" CornerRadius="12" Background="{DynamicResource ControlBrush}" Margin="0,0,20,0">
+                                                            <local:ReceiverIcon Content="{StaticResource SmartphoneIcon}" Width="30" Height="30" Foreground="{DynamicResource AccentBrush}"/>
+                                                        </Border>
+                                                        <StackPanel VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Name}" Style="{StaticResource StripTitle}"/>
+                                                            <TextBlock Text="Saved on this PC" Style="{StaticResource CaptionText}" Margin="0,6,0,0"/>
+                                                        </StackPanel>
+                                                    </DockPanel>
+                                                </DockPanel>
+                                                <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}" Padding="0,16">
+                                                    <DockPanel>
+                                                        <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                            <Button AutomationProperties.Name="Forget phone" Style="{StaticResource GhostButton}" Click="OnForgetPhone" IsEnabled="{Binding CanEdit}">
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <local:ReceiverIcon Content="{StaticResource Trash2Icon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                                                    <AccessText Text="Forget phone" TextWrapping="Wrap"/>
+                                                                </StackPanel>
+                                                            </Button>
+                                                        </StackPanel>
+                                                        <TextBlock Text="Wi-Fi and USB use the same saved identity." Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                                                    </DockPanel>
+                                                </Border>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <Border Style="{StaticResource Panel}" Padding="24,40" x:Name="EmptyPhones" Margin="0,0,0,24">
+                                <StackPanel HorizontalAlignment="Center">
+                                    <local:ReceiverIcon Content="{StaticResource SmartphoneIcon}" Width="38" Height="38" Foreground="{DynamicResource MutedBrush}"/>
+                                    <TextBlock Text="No saved phones" Style="{StaticResource StripTitle}"/>
+                                    <TextBlock Text="Pair your phone to connect securely." Style="{StaticResource Supporting}"/>
+                                    <Button AutomationProperties.Name="Pair a phone" x:Name="EmptyPair" Style="{StaticResource PrimaryButton}" Click="OnPairFromSaved">
+                                        <StackPanel Orientation="Horizontal">
+                                            <local:ReceiverIcon Content="{StaticResource ScanLineIcon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                            <AccessText Text="Pair a phone" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource Panel}" Padding="26,24">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <local:ReceiverIcon Content="{StaticResource KeyRoundIcon}" Width="23" Height="23" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left" Margin="0,3,14,0" VerticalAlignment="Top"/>
+                                        <StackPanel>
+                                            <TextBlock Text="Pairing &amp; access" Style="{StaticResource SectionTitle}"/>
+                                            <TextBlock Text="Manage which phones can recognize and reconnect to this PC." Style="{StaticResource Supporting}" Margin="0,4,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <StackPanel Margin="0,22,0,0">
+                                        <Border Padding="0,21" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
+                                            <DockPanel>
+                                                <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                    <Button Content="Forget all phones" x:Name="ForgetTrustedButton" Click="OnForgetTrusted"/>
+                                                </StackPanel>
+                                                <StackPanel>
+                                                    <TextBlock Text="Remove saved phones" Style="{StaticResource StrongText}"/>
+                                                    <TextBlock Text="All saved phones will need to pair again. This PC’s pairing identity stays the same." Style="{StaticResource Supporting}" Margin="0,5,0,0"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </Border>
+                                        <Border Padding="0,21" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
+                                            <DockPanel>
+                                                <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                    <Button Content="Renew identity" x:Name="RenewIdentityButton" Click="OnRenewIdentity"/>
+                                                </StackPanel>
+                                                <StackPanel>
+                                                    <TextBlock Text="Replace this PC’s identity" Style="{StaticResource StrongText}"/>
+                                                    <TextBlock Text="Renew only when needed. The existing identity is replaced and all saved phones must pair again." Style="{StaticResource Supporting}" Margin="0,5,0,0"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock x:Name="IdentityStatus" Style="{StaticResource OptionalCaption}"/>
+                                    <TextBlock x:Name="TrustStatus" Style="{StaticResource OptionalCaption}"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                        <StackPanel x:Name="HelpPanel" Visibility="Collapsed">
+                            <StackPanel Margin="0,0,0,30">
+                                <TextBlock Text="Diagnostics" Style="{StaticResource Headline}"/>
+                                <TextBlock Text="A clearer view of what each part is reporting." Style="{StaticResource Subtitle}"/>
+                            </StackPanel>
+                            <Border Style="{StaticResource Panel}" Padding="24,24,24,0">
+                                <StackPanel>
+                                    <TextBlock Text="Connection health" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="Phone input and Windows output are checked separately." Style="{StaticResource Supporting}" Margin="0,5,0,10"/>
+                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,20">
+                                        <DockPanel>
+                                            <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                <Border Style="{StaticResource Badge}" x:Name="HealthPhoneBadge">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock x:Name="HealthPhoneValue" Style="{StaticResource BadgeText}"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </StackPanel>
+                                            <DockPanel>
+                                                <local:ReceiverIcon Content="{StaticResource SmartphoneIcon}" Width="22" Height="22" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left" Margin="7,0,21,0"/>
+                                                <StackPanel>
+                                                    <TextBlock Text="Phone connection" Style="{StaticResource StrongText}"/>
+                                                    <TextBlock x:Name="HealthPhoneDetail" Text="Waiting for a phone to connect." Style="{StaticResource CaptionText}"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </DockPanel>
+                                    </Border>
+                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,20">
+                                        <DockPanel>
+                                            <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                <Border Style="{StaticResource Badge}" x:Name="HealthInputBadge">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock x:Name="HealthInputValue" Style="{StaticResource BadgeText}"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </StackPanel>
+                                            <DockPanel>
+                                                <local:ReceiverIcon Content="{StaticResource ActivityIcon}" Width="22" Height="22" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left" Margin="7,0,21,0"/>
+                                                <StackPanel>
+                                                    <TextBlock Text="Control input" Style="{StaticResource StrongText}"/>
+                                                    <TextBlock x:Name="HealthInputDetail" Text="No controls are being accepted from a phone." Style="{StaticResource CaptionText}"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </DockPanel>
+                                    </Border>
+                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,20">
+                                        <DockPanel>
+                                            <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                <Border Style="{StaticResource Badge}" x:Name="HealthOutputBadge">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock x:Name="HealthOutputValue" Style="{StaticResource BadgeText}"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </StackPanel>
+                                            <DockPanel>
+                                                <local:ReceiverIcon Content="{StaticResource Gamepad2Icon}" Width="22" Height="22" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left" Margin="7,0,21,0"/>
+                                                <StackPanel>
+                                                    <TextBlock Text="Windows controller" Style="{StaticResource StrongText}"/>
+                                                    <TextBlock x:Name="HealthOutputDetail" Text="Start Receiver to prepare the controller." Style="{StaticResource CaptionText}"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </DockPanel>
+                                    </Border>
+                                    <Expander x:Name="BuildDetails" Margin="0,12,0,14" Header="Build &amp; runtime details">
+                                        <StackPanel Margin="30,12,0,0">
+                                            <TextBlock x:Name="BuildStatus" Style="{StaticResource CaptionText}"/>
+                                            <Button Content="Copy build information" Style="{StaticResource QuietButton}" Click="OnCopyBuild" HorizontalAlignment="Left"/>
+                                            <Button Content="View connection details" Style="{StaticResource QuietButton}" Click="OnConnectionDetails" HorizontalAlignment="Left"/>
+                                        </StackPanel>
+                                    </Expander>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource Panel}" Padding="24" Margin="{StaticResource PanelGap}">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                            <Border Style="{StaticResource Badge}" x:Name="RecordingIndicator">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="Recording" Style="{StaticResource BadgeText}"/>
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                        <DockPanel>
+                                            <local:ReceiverIcon Content="{StaticResource FileTextIcon}" Width="24" Height="24" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left" Margin="8,0,24,0"/>
+                                            <StackPanel>
+                                                <TextBlock Text="Record an issue" Style="{StaticResource SectionTitle}"/>
+                                                <TextBlock x:Name="RecordingStatus" Text="Capture compact timing for a troubleshooting session." Style="{StaticResource Supporting}" Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </DockPanel>
+                                    <Border Margin="0,23,0,0" Padding="0,20,0,0" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
+                                        <WrapPanel>
+                                            <TextBlock Text="Starting or stopping recording restarts Receiver and disconnects the phone." Style="{StaticResource CaptionText}" MaxWidth="310" VerticalAlignment="Center" Margin="0,0,20,8"/>
+                                            <Button Content="Start recording" x:Name="RecordingButton" Click="OnRecording" Margin="0,0,10,8"/>
+                                            <Button AutomationProperties.Name="Recordings folder" Click="OnOpenRecordings" Margin="0,0,0,8">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <local:ReceiverIcon Content="{StaticResource FolderOpenIcon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                                    <AccessText Text="Recordings folder" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                            </Button>
+                                        </WrapPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource Panel}" Padding="24" Margin="{StaticResource PanelGap}">
+                                <StackPanel>
+                                    <TextBlock Text="Troubleshooting tools" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="Keep useful details close, even after a connection ends." Style="{StaticResource Supporting}" Margin="0,5,0,22"/>
+                                    <WrapPanel>
+                                        <Button AutomationProperties.Name="Export diagnostics" x:Name="DiagnosticsButton" Click="OnExportDiagnostics" Margin="0,0,12,10">
+                                            <StackPanel Orientation="Horizontal">
+                                                <local:ReceiverIcon Content="{StaticResource DownloadIcon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                                <AccessText Text="Export diagnostics" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button AutomationProperties.Name="Copy connection info" Click="OnCopyConnectionInfo" Margin="0,0,12,10">
+                                            <StackPanel Orientation="Horizontal">
+                                                <local:ReceiverIcon Content="{StaticResource CopyIcon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                                <AccessText Text="Copy connection info" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button AutomationProperties.Name="Driver setup" Click="OnDriverHelp" Margin="0,0,12,10">
+                                            <StackPanel Orientation="Horizontal">
+                                                <local:ReceiverIcon Content="{StaticResource WrenchIcon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                                <AccessText Text="Driver setup" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button Content="Retry controller" x:Name="RestartButton" Click="OnRestartController" IsEnabled="False"/>
+                                    </WrapPanel>
+                                    <TextBlock Text="Retry becomes available when the Windows controller is unavailable." Style="{StaticResource CaptionText}" Margin="0,8,0,0"/>
+                                    <TextBlock x:Name="HelpControllerStatus" Style="{StaticResource OptionalCaption}"/>
+                                </StackPanel>
+                            </Border>
+                            <Expander Margin="2,24,0,0" Header="Why can the phone be connected while output needs attention?">
+                                <TextBlock Text="The phone connection carries your controls. Windows controller output is verified separately." Style="{StaticResource Supporting}" Margin="0,12,0,0"/>
+                            </Expander>
+                        </StackPanel>
+                        <StackPanel x:Name="SettingsPanel" Visibility="Collapsed">
+                            <StackPanel Margin="0,0,0,30">
+                                <TextBlock Text="Settings" Style="{StaticResource Headline}"/>
+                                <TextBlock Text="A familiar setup, every time you return." Style="{StaticResource Subtitle}"/>
+                            </StackPanel>
+                            <Border Style="{StaticResource Panel}" Padding="24">
+                                <StackPanel>
+                                    <TextBlock Text="Appearance" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="Choose the look that feels right on your desktop." Style="{StaticResource Supporting}" Margin="0,5,0,22"/>
+                                    <UniformGrid x:Name="AppearanceOptions" Columns="3" KeyboardNavigation.DirectionalNavigation="Contained">
+                                        <RadioButton x:Name="DarkTheme" GroupName="Appearance" Style="{StaticResource AppearanceOption}" Margin="0,0,16,0" Checked="OnThemeChanged" Tag="Dark" AutomationProperties.Name="Dark">
+                                            <StackPanel>
+                                                <local:ThemeSample Theme="Dark" Height="79"/>
+                                                <StackPanel Orientation="Horizontal" Margin="2,12,21,0">
+                                                    <local:ReceiverIcon Content="{StaticResource MoonIcon}" Width="17" Height="17" Margin="0,0,9,0"/>
+                                                    <TextBlock Text="Dark" Style="{StaticResource StrongText}"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </RadioButton>
+                                        <RadioButton x:Name="LightTheme" GroupName="Appearance" Style="{StaticResource AppearanceOption}" Margin="0,0,16,0" Checked="OnThemeChanged" Tag="Light" AutomationProperties.Name="Light">
+                                            <StackPanel>
+                                                <local:ThemeSample Theme="Light" Height="79"/>
+                                                <StackPanel Orientation="Horizontal" Margin="2,12,21,0">
+                                                    <local:ReceiverIcon Content="{StaticResource SunIcon}" Width="17" Height="17" Margin="0,0,9,0"/>
+                                                    <TextBlock Text="Light" Style="{StaticResource StrongText}"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </RadioButton>
+                                        <RadioButton x:Name="SystemTheme" GroupName="Appearance" Style="{StaticResource AppearanceOption}" Margin="0,0,0,0" Checked="OnThemeChanged" Tag="System" AutomationProperties.Name="System">
+                                            <StackPanel>
+                                                <local:ThemeSample Theme="System" Height="79"/>
+                                                <StackPanel Orientation="Horizontal" Margin="2,12,21,0">
+                                                    <local:ReceiverIcon Content="{StaticResource LaptopIcon}" Width="17" Height="17" Margin="0,0,9,0"/>
+                                                    <TextBlock Text="System" Style="{StaticResource StrongText}"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </RadioButton>
+                                    </UniformGrid>
+                                    <DockPanel Margin="0,18,0,0">
+                                        <local:ReceiverIcon Content="{StaticResource MonitorIcon}" Width="17" Height="17" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left" Margin="0,0,8,0"/>
+                                        <TextBlock Text="Resize or maximize the window. The content stays comfortably readable." Style="{StaticResource CaptionText}"/>
+                                    </DockPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource Panel}" Padding="24,24,24,3" Margin="{StaticResource PanelGap}">
+                                <StackPanel>
+                                    <TextBlock Text="Connection" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="Your connection and trusted devices, in one place." Style="{StaticResource Supporting}" Margin="0,5,0,6"/>
+                                    <Border Padding="0,21" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
+                                        <DockPanel>
+                                            <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                <Button Content="View connection" Click="OnConnectionSettings"/>
+                                            </StackPanel>
+                                            <StackPanel>
+                                                <TextBlock Text="Connection settings" Style="{StaticResource StrongText}"/>
+                                                <TextBlock Text="Choose Wi-Fi or USB and check the selected adapter." Style="{StaticResource Supporting}" Margin="0,5,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                    <Border Padding="0,21" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
+                                        <DockPanel>
+                                            <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                <Button Content="Manage phones" Click="OnTrustedDevices"/>
+                                            </StackPanel>
+                                            <StackPanel>
+                                                <TextBlock Text="Saved phones" Style="{StaticResource StrongText}"/>
+                                                <TextBlock Text="Manage the phones that can reconnect to this PC." Style="{StaticResource Supporting}" Margin="0,5,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                    <TextBlock x:Name="ConnectionSettingsStatus" Style="{StaticResource OptionalCaption}"/>
+                                    <TextBlock x:Name="DiscoveryStatus" Style="{StaticResource OptionalCaption}"/>
+                                </StackPanel>
+                            </Border>
+                            <DockPanel Margin="2,24,2,8">
+                                <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                    <Button Content="Start Receiver" x:Name="StopButton" Click="OnStopReceiver"/>
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock Text="Receiver controls" Style="{StaticResource StrongText}"/>
+                                    <TextBlock Text="Stopping Receiver disconnects the current phone." Style="{StaticResource Supporting}"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </ScrollViewer>
         </Grid>
-        <Border Grid.Row="2" Background="{DynamicResource ChromeBrush}" BorderBrush="{DynamicResource DividerBrush}"
-                BorderThickness="{StaticResource TopRule}">
-            <Grid x:Name="Footer" Margin="{StaticResource FooterInset}" MaxWidth="{StaticResource ContentMeasure}">
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                <TextBlock x:Name="DiagnosticStatus" Style="{StaticResource OptionalSecondaryText}" TextWrapping="NoWrap"
-                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
-                           AutomationProperties.LiveSetting="Polite"/>
-                <DockPanel Grid.Row="1">
-                    <WrapPanel x:Name="Pager" DockPanel.Dock="Right" Visibility="Collapsed" HorizontalAlignment="Right">
-                        <Button x:Name="PreviousPage" Content="‹" AutomationProperties.Name="Previous section" Click="OnPreviousPage" Style="{StaticResource QuietButton}"/>
-                        <TextBlock x:Name="PageNumber" Style="{StaticResource SecondaryText}" VerticalAlignment="Center"/>
-                        <Button x:Name="NextPage" Content="›" AutomationProperties.Name="Next section" Click="OnNextPage" Style="{StaticResource QuietButton}"/>
-                    </WrapPanel>
-                    <WrapPanel>
-                        <Button x:Name="BackButton" Content="Back" Click="OnBack" Visibility="Collapsed" Style="{StaticResource QuietButton}"/>
-                        <Button x:Name="CancelPairingButton" Content="Cancel pairing" Click="OnCancelPair" Visibility="Collapsed" Style="{StaticResource QuietButton}"/>
-                        <Button x:Name="SettingsButton" Content="Settings" Click="OnSettings" Style="{StaticResource QuietButton}"/>
-                        <Button x:Name="HelpButton" Content="Help" Click="OnHelp" Style="{StaticResource QuietButton}" AutomationProperties.Name="Help and diagnostics"/>
-                        <TextBlock x:Name="RecordingIndicator" Text="Recording" Foreground="{DynamicResource WarningBrush}" Visibility="Collapsed" VerticalAlignment="Center"/>
-                    </WrapPanel>
-                </DockPanel>
-            </Grid>
+        <Border Grid.Row="1" Background="{DynamicResource ControlBrush}" Margin="260,0,24,22" Padding="16,12" VerticalAlignment="Bottom" Panel.ZIndex="1">
+            <Border.Style>
+                <Style TargetType="Border" BasedOn="{StaticResource Panel}">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Text, ElementName=DiagnosticStatus}" Value="">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                    <Button Content="Dismiss" Style="{StaticResource QuietButton}" Click="OnDismissMessage"/>
+                </StackPanel>
+                <TextBlock x:Name="DiagnosticStatus" Style="{StaticResource CaptionText}" AutomationProperties.LiveSetting="Polite"/>
+            </DockPanel>
         </Border>
+        <Border x:Name="ModalShade" Grid.RowSpan="2" Style="{StaticResource ModalShade}" Visibility="Collapsed" Panel.ZIndex="2"/>
     </Grid>
 </Window>

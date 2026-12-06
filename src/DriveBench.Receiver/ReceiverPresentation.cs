@@ -13,7 +13,7 @@ internal readonly record struct ReceiverPresentation(string Headline, string Det
         string controller = starting ? "Preparing controller" : recoveringHost ? "Restoring controller" :
             !output.Ready ? "Controller unavailable" : readback switch
         {
-            OutputReadback.Matches => "Controller output verified",
+            OutputReadback.Matches => "Output verified",
             OutputReadback.Verifying => "Verifying controller output",
             OutputReadback.VerificationUnavailable => "Controller verification unavailable",
             OutputReadback.PersistentMismatch => "Confirmed controller output mismatch",
@@ -26,18 +26,18 @@ internal readonly record struct ReceiverPresentation(string Headline, string Det
         if (!output.Ready)
         {
             string remedy = output.Reason.Contains("ViGEmBus driver", StringComparison.Ordinal)
-                ? "Check the ViGEmBus installation in Help & diagnostics, then retry the controller."
-                : "Open Help & diagnostics to check the controller or retry.";
-            return new("Virtual controller unavailable", remedy, controller, StatusTone.Error);
+                ? "Check the ViGEmBus installation in Diagnostics, then retry the controller."
+                : "Open Diagnostics to check the controller or retry.";
+            return new("Controller unavailable", remedy, controller, StatusTone.Error);
         }
         if (!view.Connected && identity == ReceiverIdentityHealth.Expired)
-            return new("Pairing identity expired", "Open Saved phones in Settings to renew this PC’s pairing identity.", controller, StatusTone.Warning);
+            return new("Pairing identity expired", "Open Saved phones to renew this PC’s pairing identity.", controller, StatusTone.Warning);
         if (readback == OutputReadback.PersistentMismatch)
-            return new("Controller output mismatch", "Windows observed controller output that differs from what DriveBench submitted.", controller, StatusTone.Error);
+            return new("Check controller output", "Windows observed controller output that differs from what DriveBench submitted.", controller, StatusTone.Error);
         if (readback == OutputReadback.VerificationUnavailable)
-            return new("Controller check unavailable", "Windows could not verify the controller output.", controller, StatusTone.Warning);
+            return new("Check controller output", "Windows could not verify the controller output.", controller, StatusTone.Warning);
         if (view.Connected && view.Recovering)
-            return new("Controls temporarily inactive", "The phone is still connected. DriveBench is waiting for fresh input.", controller, StatusTone.Warning);
+            return new("Waiting for fresh input", "The phone is still connected. DriveBench is waiting for fresh input.", controller, StatusTone.Warning);
         if (view.Connected && view.ControlsInterrupted)
             return new("Controls inactive", "Open DriveBench on the phone to check the connection.", controller, StatusTone.Warning);
         if (view.Connected && view.Armed)
@@ -47,7 +47,7 @@ internal readonly record struct ReceiverPresentation(string Headline, string Det
         if (view.Authenticating)
             return new(view.Resuming ? "Reconnecting your phone" : "Completing connection", "Confirming the authenticated connection with the phone.", controller, StatusTone.Neutral);
         if (view.Connected && view.WaitingForNeutralProof)
-            return new("Waiting for neutral controls", "Release the pedals and center steering. Controls will activate automatically.", controller, StatusTone.Neutral);
+            return new("Almost ready to drive", "Release the pedals and center steering. Controls will activate automatically.", controller, StatusTone.Neutral);
         if (view.Connected)
             return new("Preparing controls", "Controls activate automatically when the phone and controller are ready.", controller, StatusTone.Neutral);
         if (view.Message == "Pairing cancelled")

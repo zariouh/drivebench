@@ -56,8 +56,6 @@ jobs:
             Write-Output "::error title=WPF render::$details"
             exit 1
           }
-      - name: Render three WPF composition studies
-        run: dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- --study artifacts/receiver-wpf
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -71,7 +69,7 @@ jobs:
           if (!(Get-ChildItem artifacts/receiver-wpf -Filter "*.png" -ErrorAction SilentlyContinue)) { exit 0 }
           $dir = 'verification/receiver-ui'
           New-Item -ItemType Directory -Force $dir | Out-Null
-          Copy-Item artifacts/receiver-wpf/*.png $dir/
+          Copy-Item artifacts/receiver-wpf/*.png,artifacts/receiver-wpf/native-geometry.json $dir/ -ErrorAction SilentlyContinue
           Set-Content "$dir/SOURCE_COMMIT.txt" $env:GITHUB_SHA
           Compress-Archive -LiteralPath @((Get-ChildItem $dir -File).FullName) -DestinationPath "$dir/DriveBench-Receiver-WPF-Screenshots.zip"
           git config user.name 'github-actions[bot]'
@@ -230,15 +228,15 @@ jobs:
           RUN_ID: ${{ inputs.verification_run }}
         run: |
           set -eu
-          tag=windows-receiver-redesign-v0.3.45
-          zip=DriveBench-Windows-Receiver-0.3.45-Host-0.3.33-x64.zip
+          tag=windows-receiver-redesign-v0.3.46
+          zip=DriveBench-Windows-Receiver-0.3.46-Host-0.3.33-x64.zip
           screenshots=DriveBench-Receiver-WPF-Screenshots.zip
           test "$(tr -d '\r' < WINDOWS_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           test "$(unzip -p "$zip" docs/SOURCE_COMMIT.txt | tr -d '\r')" = "$GITHUB_SHA"
-          (cd ../screenshots && zip -q "../assets/$screenshots" ./[0-9]*.png ./study-*.png)
+          (cd ../screenshots && zip -q "../assets/$screenshots" ./*.png native-geometry.json)
           sha256sum "$zip" "$screenshots" > SHA256SUMS.txt
           cat > notes.md <<NOTES
-          Receiver 0.3.45 and Host 0.3.33. Extract the complete package and open DriveBench.exe. Keep your existing Android APK and saved pairing. Optional compact recording is under Help & diagnostics.
+          Receiver 0.3.46 and Host 0.3.33. Extract the complete package and open DriveBench.exe. Keep your existing Android APK and saved pairing. Optional compact recording is under Help & diagnostics.
 
           Source: $GITHUB_SHA
           Verification: https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN_ID
@@ -246,7 +244,7 @@ jobs:
           Windows WPF screenshots in this release use controlled states. For rollback, close Receiver and open the separately extracted Receiver 0.3.44 / Host 0.3.33 package.
           NOTES
           gh release create "$tag" "$zip" "$screenshots" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --draft --prerelease --latest=false --title 'DriveBench Windows 0.3.45 · Receiver design system' --notes-file notes.md
+            --target "$GITHUB_SHA" --draft --prerelease --latest=false --title 'DriveBench Windows 0.3.46 · approved native Receiver' --notes-file notes.md
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,targetCommitish,assets |
             jq -e --arg bundle "$zip" --arg gallery "$screenshots" --arg sha "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha and
               ([.assets[] | select(.size > 0) | .name] | sort) == ([$bundle,$gallery,"SHA256SUMS.txt","WINDOWS_SOURCE_COMMIT.txt"] | sort)'

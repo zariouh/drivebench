@@ -29,9 +29,10 @@ public partial class MainWindow
 
     private async void OnTransportChanged(object sender, RoutedEventArgs args)
     {
-        if (_tracksConnection && IsLoaded && !_connectionBusy)
+        if (_tracksConnection && IsLoaded && !_connectionBusy && !_syncingTransport)
         {
             _autoPreparePending = false;
+            if (_boundAdapter is { } bound && (bound.Usb != null) != UsbSelected) _editingConnection = true;
             await LoadAdaptersAsync();
         }
     }
@@ -72,49 +73,105 @@ public partial class MainWindow
 
     private ReceiverAdapter[] _adapterChoices = [];
     private ReceiverAdapter? _selectedAdapter;
-    private int _adapterIndex;
+    private bool _scanning, _scanned, _usbLinkPresent, _syncingTransport;
 
     private void SetAdapterChoices(ReceiverAdapter[] choices, ReceiverAdapter? selected)
     {
         _adapterChoices = choices;
         _selectedAdapter = selected;
-        if (selected != null) _adapterIndex = Array.IndexOf(choices, selected);
-        SetVisible(Adapters, choices.Length > 1 || choices.Length == 1 && (selected == null || _editingConnection));
-        Adapters.Content = selected == null ? "Choose an adapter" : "Change adapter";
-        bool start = selected != null && !_closing && !_connectionBusy && !_connectionNeedsCleanup;
-        StartButton.IsEnabled = ExplicitPairButton.IsEnabled = start;
-        if (AdapterPanel.IsVisible) DisplayAdapter();
-    }
-
-    private void DisplayAdapter()
-    {
-        _adapterIndex = Math.Clamp(_adapterIndex, 0, Math.Max(0, _adapterChoices.Length - 1));
-        var adapter = _adapterChoices.ElementAtOrDefault(_adapterIndex);
-        SetText(AdapterName, adapter?.Name ?? "No adapter is available");
-        SetText(AdapterAddress, adapter == null ? "" : adapter.Address.ToString());
-        SetText(AdapterCount, adapter == null ? "" : $"Adapter {_adapterIndex + 1} of {_adapterChoices.Length}");
-        UseAdapter.IsEnabled = adapter != null;
-        PreviousAdapter.IsEnabled = _adapterIndex > 0;
-        NextAdapter.IsEnabled = _adapterIndex + 1 < _adapterChoices.Length;
-        SetVisible(PreviousAdapter, _adapterChoices.Length > 1);
-        SetVisible(NextAdapter, _adapterChoices.Length > 1);
+        UpdateSetup();
     }
 
     private void OnShowAdapters(object sender, RoutedEventArgs args)
     {
-        DisplayAdapter();
-        ShowPage(AdapterPanel);
-        UseAdapter.Focus();
+        if (_closing || _connectionBusy || _adapterChoices.Length == 0) return;
+        var content = new StackPanel();
+        var guidance = new TextBlock { Text = "Choose the connection your phone can reach. Changing it does not switch Windows networks.",
+            Margin = new Thickness(0, 0, 0, 20), Style = (Style)FindResource("Supporting") };
+        content.Children.Add(guidance);
+        var dialog = new ReceiverConfirmation(this, "Choose a connection", content);
+        var choices = _adapterChoices;
+        ReceiverAdapter? choice = null;
+        foreach (var adapter in choices)
+        {
+            var label = new StackPanel();
+            label.Children.Add(new TextBlock { Text = adapter.Name, Style = (Style)FindResource("StrongText") });
+            label.Children.Add(new TextBlock { Text = adapter.Address.ToString(), Style = (Style)FindResource("CaptionText") });
+            var row = new DockPanel();
+            var glyph = new ReceiverIcon { Content = FindResource(UsbSelected ? "CableIcon" : "WifiIcon"),
+                Width = 24, Height = 24, Margin = new Thickness(0, 0, 14, 0) };
+            DockPanel.SetDock(glyph, Dock.Left);
+            row.Children.Add(glyph);
+            if (_selectedAdapter == adapter)
+            {
+                var check = new ReceiverIcon { Content = FindResource("CheckIcon"), Margin = new Thickness(14, 0, 0, 0) };
+                check.SetResourceReference(ForegroundProperty, "AccentBrush");
+                DockPanel.SetDock(check, Dock.Right);
+                row.Children.Add(check);
+            }
+            row.Children.Add(label);
+            var button = new Button { Content = row, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(16), Margin = new Thickness(0, 0, 0, 10) };
+            System.Windows.Automation.AutomationProperties.SetName(button, $"{adapter.Name}, {adapter.Address}");
+            if (_selectedAdapter == adapter)
+            {
+                button.SetResourceReference(System.Windows.Controls.Control.BackgroundProperty, "AccentSurfaceBrush");
+                button.SetResourceReference(System.Windows.Controls.Control.BorderBrushProperty, "AccentLineBrush");
+            }
+            button.Click += (_, _) => { choice = adapter; dialog.Choose(); };
+            content.Children.Add(button);
+        }
+        if (!ShowReceiverDialog(dialog) || choice == null || !_adapterChoices.Contains(choice)) return;
+        if (_boundAdapter != null && _boundAdapter != choice) _editingConnection = true;
+        SetAdapterChoices(_adapterChoices, choice);
     }
-    private void OnPreviousAdapter(object sender, RoutedEventArgs args) { _adapterIndex--; DisplayAdapter(); }
-    private void OnNextAdapter(object sender, RoutedEventArgs args) { _adapterIndex++; DisplayAdapter(); }
-    private void OnUseAdapter(object sender, RoutedEventArgs args)
+
+    private void UpdateSetup(bool usbLost = false, ReceiverPresentation? state = null, OutputReadback readback = OutputReadback.Unavailable)
     {
-        if (_adapterChoices.ElementAtOrDefault(_adapterIndex) is not { } adapter) return;
-        SetAdapterChoices(_adapterChoices, adapter);
-        SetText(SetupHint, _editingConnection ? "The selected adapter is available." : "Scan a pairing code in DriveBench on Android.");
-        ShowPage(ConnectionPanel);
-        (ExplicitPairButton.IsVisible ? ExplicitPairButton : StartButton).Focus();
+        bool usb = usbLost || (_editingConnection || _boundAdapter == null ? UsbSelected : _boundAdapter.Usb != null);
+        var adapter = _editingConnection ? _selectedAdapter : _boundAdapter ?? _selectedAdapter;
+        bool listening = _receiver != null && !_editingConnection && !usbLost;
+        bool choose = adapter == null && _adapterChoices.Length > 0;
+        bool available = adapter != null && !usbLost;
+        bool stopped = _explicitlyStopped && !listening && !_editingConnection;
+        var title = stopped ? "Receiver stopped" : _editingConnection ? "Connection settings" : "Connect your phone";
+        SetText(Status, title);
+        SetText(StatusHint, stopped ? "Start the receiver when you’re ready to connect." : "Choose how your phone connects to this PC.");
+        SetText(TransportLabel, usb ? "USB CONNECTION" : "LOCAL CONNECTION");
+        SetupAdapterIcon.Content = FindResource(usbLost || !available && _scanned ? (usb ? "UnplugIcon" : "WifiOffIcon") :
+            usb ? "CableIcon" : "WifiIcon");
+        AdapterIconBox.SetResourceReference(Border.BackgroundProperty, usbLost || !available && _scanned ? "WarningSurfaceBrush" : "ControlBrush");
+        SetText(AdapterName, usbLost ? "USB connection ended" : _scanning ? "Checking available connections…" :
+            adapter?.Name ?? (choose ? "Choose a network adapter" : !_scanned ? "Checking available connections…" :
+                usb ? (_usbLinkPresent ? "Waiting for a USB address" : "Waiting for USB tethering") : "No network connection found"));
+        SetText(AdapterAddress, usbLost ? "Reconnect the data cable and enable USB tethering." : adapter?.Address.ToString() ??
+            (choose ? "More than one local connection is available." : !_scanned ? "" : usb ?
+                (_usbLinkPresent ? "Windows is preparing the tethering link." : "Connect your controller phone to this PC.") : "Connect this PC to Wi-Fi or Ethernet."));
+        SetText(SetupHint, usbLost ? "Keep USB tethering enabled, then check the connection again." :
+            choose ? "Choose the connection that your phone can reach." : stopped ? "Your previous connection is remembered." :
+            usb ? "Keep the data cable connected and USB tethering enabled." : "Connect your phone to this network before pairing.");
+        SetText(SetupActionTitle, stopped ? "Pairing stays saved." : available ? "Already paired?" : usb ? "Using a USB data cable?" : "Already connected?");
+        SetText(SetupActionHint, stopped ? "Your saved phone can reconnect after startup." : available ?
+            "Choose this PC in DriveBench on your phone." : usb ? "A charging-only cable cannot carry your controls." :
+            "Check again after Windows shows the connection.");
+        var controllerText = state?.Controller ?? (stopped ? "Not running" : "Controller not prepared");
+        SetText(SetupOutput, controllerText);
+        bool verified = readback == OutputReadback.Matches && !stopped;
+        SetText(StatusBadgeText, stopped ? "Stopped" : verified ? "Controller ready" : controllerText);
+        ApplyStatusTone(verified ? StatusTone.Good : state?.Tone ?? StatusTone.Neutral);
+        SetText(ConnectionFooter, stopped ? "Receiver is not listening" : listening ? "Waiting for a phone" :
+            available ? "Ready to pair" : "Connection needed");
+        SetVisible(Adapters, available && _adapterChoices.Length > 0);
+        SetVisible(ChooseAdapterButton, choose && !_scanning);
+        SetVisible(RefreshAdapters, !available && !choose && !usbLost);
+        SetVisible(StartButton, available && (stopped || _editingConnection));
+        SetVisible(ExplicitPairButton, available && !stopped && !listening && !_editingConnection);
+        SetVisible(NewQrButton, available && listening);
+        SetVisible(FixConnectionButton, usbLost || _bindingChanged);
+        StartButton.Content = _editingConnection && !stopped ? "Apply connection" : "Start Receiver";
+        bool canStart = available && !_closing && !_connectionBusy && !_connectionNeedsCleanup && !_scanning;
+        StartButton.IsEnabled = ExplicitPairButton.IsEnabled = canStart;
+        RefreshAdapters.IsEnabled = !_scanning && !_closing && !_connectionBusy;
     }
 
     private async Task LoadAdaptersAsync(bool prepareRemembered = false)
@@ -124,8 +181,8 @@ public partial class MainWindow
         bool usb = UsbSelected;
         var saved = _preferences.Connection;
         var selected = _selectedAdapter;
-        StartButton.IsEnabled = ExplicitPairButton.IsEnabled = false;
-        SetText(SetupHint, "Checking available connections…");
+        _scanning = true;
+        UpdateSetup();
         try
         {
             var result = await Task.Run(() =>
@@ -138,29 +195,12 @@ public partial class MainWindow
             ReceiverAdapter? choice = result.remembered ?? result.adapters.FirstOrDefault(a => a == selected);
             if (choice == null && result.adapters.Length == 1 && (!prepareRemembered || saved == null))
                 choice = result.adapters[0];
+            _scanning = false;
+            _scanned = true;
+            _usbLinkPresent = result.present;
             SetAdapterChoices(result.adapters, choice);
-            SetVisible(ExplicitPairButton, !_editingConnection && !_explicitlyStopped);
-            StartButton.Content = _editingConnection ? "Apply connection" : "Prepare Receiver";
-            StartButton.IsEnabled = ExplicitPairButton.IsEnabled = choice != null;
-            SetText(TransportLabel, usb ? "DIRECT USB" : "LOCAL NETWORK");
-            if (_receiver == null || _editingConnection)
-            {
-                ApplyStatusTone(StatusTone.Neutral);
-                SetText(Status, _editingConnection ? "Connection settings" : _explicitlyStopped ? "Receiver stopped" :
-                    usb ? "Connect over USB" : "Connect your phone");
-                SetText(StatusHint, usb ? "Use a data cable and enable USB tethering."
-                    : "Connect both devices to the same network.");
-            }
-            string hint = result.adapters.Length == 0
-                ? usb ? result.present
-                    ? "USB adapter detected. Waiting for a usable tethering address."
-                    : "Connect a USB data cable and enable USB tethering on your phone."
-                    : "Windows has no suitable local network adapter. Connect using Wi-Fi or Ethernet, then check again."
-                : prepareRemembered && saved != null && result.remembered == null
-                    ? "The remembered connection could not be verified. Select the intended adapter to continue."
-                    : choice == null ? "Choose the adapter connected to the phone’s network."
-                    : _editingConnection || _explicitlyStopped ? "The selected adapter is available." : "Scan a pairing code in DriveBench on Android.";
-            SetText(SetupHint, hint);
+            if (prepareRemembered && saved != null && result.remembered == null)
+                SetText(SetupHint, "The remembered connection could not be verified. Select the intended adapter to continue.");
             if (prepareRemembered && result.remembered is { } adapter && !_explicitlyStopped)
                 await QueueConnection(adapter, pair: false, navigate: false);
         }
@@ -168,6 +208,8 @@ public partial class MainWindow
         {
             if (scan == _scanRevision && !_closing)
             {
+                _scanning = false;
+                _scanned = true;
                 SetAdapterChoices([], null);
                 SetText(SetupHint, "Windows could not list adapters. Check the connection and try again.");
             }
@@ -308,7 +350,7 @@ public partial class MainWindow
 
     private void SetSetupActions(bool enabled)
     {
-        TransportPicker.IsEnabled = Adapters.IsEnabled = RefreshAdapters.IsEnabled = enabled;
+        TransportPicker.IsEnabled = Adapters.IsEnabled = RefreshAdapters.IsEnabled = ChooseAdapterButton.IsEnabled = enabled;
         StartButton.IsEnabled = ExplicitPairButton.IsEnabled = enabled && !_connectionNeedsCleanup && _selectedAdapter != null;
         RecordingButton.IsEnabled = enabled && !_recordingRestart && !_connectionNeedsCleanup;
         StopButton.IsEnabled = enabled && !_connectionNeedsCleanup;
@@ -318,7 +360,13 @@ public partial class MainWindow
     private async void OnStopReceiver(object sender, RoutedEventArgs args)
     {
         if (_closing || _connectionBusy || _connectionNeedsCleanup) return;
-        if (_receiver == null) { OnConnectionSettings(sender, args); return; }
+        if (_receiver == null)
+        {
+            OnShowConnection(sender, args);
+            if (_selectedAdapter != null) await RequestConnection(pair: false);
+            else await LoadAdaptersAsync();
+            return;
+        }
         if (_receiver.View.Connected && !Confirm("Stop Receiver?", "Stop listening and disconnect the phone? Saved pairing will be retained.", "Stop Receiver")) return;
         _connectionWork = StopByRequestAsync();
         await _connectionWork;
@@ -336,18 +384,16 @@ public partial class MainWindow
                 _editingConnection = false;
                 SetVisible(SetupPanel, true);
                 SetVisible(SessionPanel, false);
-                PlaceConnectionHeading(SetupPanel);
                 SetVisible(DisconnectButton, false);
                 ShowPage(ConnectionPanel);
-                SetText(Status, "Receiver stopped");
-                SetText(StatusHint, "Prepare Receiver when you want this PC to listen again.");
-                SetText(SetupHint, "Saved pairing will still be available.");
+                UpdateSetup();
+                PresentHealth(new("",false,false,false,0,0,0,0,false), new("Receiver stopped", "Start Receiver to prepare the controller.", "Not running", StatusTone.Neutral));
             }
         }
         finally
         {
             _connectionBusy = false;
-            if (!_closing) SetSetupActions(true);
+            if (!_closing) { SetSetupActions(true); UpdateSetup(); }
         }
     }
 

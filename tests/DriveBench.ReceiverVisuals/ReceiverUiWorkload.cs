@@ -69,20 +69,27 @@ internal static class ReceiverUiWorkload
             window.WindowState = WindowState.Minimized;
             await Measure("minimized", TimeSpan.FromSeconds(12), phone, null);
             window.WindowState = WindowState.Normal;
-            Element<Button>("ControlsPreview").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            await Measure("preview", TimeSpan.FromSeconds(12), phone, null);
-            Element<Button>("BackButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Measure("preview", TimeSpan.FromSeconds(12), phone, iteration =>
+            {
+                // Exercise the actual meter renderer in the dry-run fixture.
+                Invoke("PresentControls", new ObservedController((ushort)(iteration % 2 * 0x10),
+                    0, (byte)(iteration % 2 == 0 ? 64 : 140), (short)(iteration % 2 == 0 ? -5900 : 5900), 0, 0, 0, 0), null);
+            }, interactionStride: 2);
             await Measure("navigation-theme", TimeSpan.FromSeconds(12), phone, iteration =>
             {
                 if (iteration % 2 == 0)
                 {
-                    Element<Button>("SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    Element<ComboBox>("ThemePicker").SelectedIndex = iteration % 4 == 0 ? 1 : 2;
+                    Element<RadioButton>("SettingsButton").IsChecked = true;
+                    Element<RadioButton>(iteration % 4 == 0 ? "LightTheme" : "DarkTheme").IsChecked = true;
                 }
-                else Element<Button>("BackButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                else Element<RadioButton>("ConnectionButton").IsChecked = true;
             });
-            if (!Element<FrameworkElement>("SettingsPanel").IsVisible)
-                Element<Button>("SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Measure("resize", TimeSpan.FromSeconds(6), phone, iteration =>
+            {
+                window.Width = iteration % 2 == 0 ? 820 : 1280;
+                window.Height = iteration % 2 == 0 ? 610 : 820;
+            }, interactionStride: 12);
+            Element<RadioButton>("SettingsButton").IsChecked = true;
             Invoke("OnConnectionSettings", window, new RoutedEventArgs());
             if (!Element<FrameworkElement>("SetupPanel").IsVisible)
                 throw new InvalidOperationException("The connection settings did not expose the setup workflow.");
@@ -90,9 +97,7 @@ internal static class ReceiverUiWorkload
             await Measure("connection-settings", TimeSpan.FromSeconds(6), phone, null);
             if (!ReferenceEquals(receiver, Field<RemoteReceiver>("_receiver")))
                 throw new InvalidOperationException("Adapter inspection replaced the active Receiver.");
-            Element<Button>("BackButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            if (!Element<FrameworkElement>("SettingsPanel").IsVisible)
-                throw new InvalidOperationException("Connection settings did not return to Settings.");
+            Element<RadioButton>("SettingsButton").IsChecked = true;
 
             phone.Throttle = 0;
             await WaitFor(() => firstHost.Status.Report.IsNeutral, "neutral after synthetic movement");
@@ -132,7 +137,7 @@ internal static class ReceiverUiWorkload
             if (!liveHost.HasExited) throw new InvalidOperationException("Window closed before replacement Host retirement.");
             report.Add("PASS: authenticated automatic activation, active motion during minimize/preview/navigation/adapter inspection, minimized and modal Host recovery, and Host retirement before window closure.");
 
-            async Task Measure(string name, TimeSpan duration, TestPhone? driving, Action<int>? interact)
+            async Task Measure(string name, TimeSpan duration, TestPhone? driving, Action<int>? interact, int interactionStride = 24)
             {
                 TimeSpan cpu = metrics.TotalProcessorTime;
                 int beforeLayouts = layouts;
@@ -145,7 +150,7 @@ internal static class ReceiverUiWorkload
                 {
                     int i = iteration++;
                     if (driving != null) driving.Throttle = (ushort)(i % 2 == 0 ? 21_000 : 46_000);
-                    if (i % 24 == 0) interact?.Invoke(i / 24);
+                    if (i % interactionStride == 0) interact?.Invoke(i / interactionStride);
                     await Task.Delay(50);
                     if (driving != null && (!receiver.View.Armed || !firstHost.Ready))
                         throw new InvalidOperationException($"Driving authority or Host readiness lost during {name}.");
@@ -160,7 +165,7 @@ internal static class ReceiverUiWorkload
 
         T? Field<T>(string name) where T : class => typeof(MainWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(window) as T;
         T Element<T>(string name) => (T)window.FindName(name);
-        object? Invoke(string method, params object[] values) => typeof(MainWindow).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, values);
+        object? Invoke(string method, params object?[] values) => typeof(MainWindow).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, values);
     }
 
     private static async Task WaitFor(Func<bool> condition, string description)

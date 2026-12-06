@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -19,11 +20,12 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args is ["--study", var study]) { CompositionStudy.Render(study); return; }
         if (args is ["--drive", var host, var results]) { ReceiverUiWorkload.Run(host, results); return; }
-        if (args is ["--find-network", var path]) { FindNetwork(path); return; }
-        if (args.Length != 1) throw new ArgumentException("Provide the screenshot directory.");
-        Directory.CreateDirectory(args[0]);
+        if (args is ["--find-network", var network]) { FindNetwork(network); return; }
+        if (args.Length != 1) throw new ArgumentException("Provide the native screenshot directory.");
+
+        var output = args[0];
+        Directory.CreateDirectory(output);
         var app = new Application();
         app.Resources.MergedDictionaries.Add(new ResourceDictionary
         {
@@ -33,317 +35,240 @@ internal static class Program
         window.Show();
         Paint();
         VerifyWindowCommands(window);
-        Theme(ReceiverTheme.Dark);
-        Find<TextBlock>("TransportLabel").Text = "LOCAL NETWORK";
-        Find<TextBlock>("SetupHint").Text = "Scan a pairing code in DriveBench on Android.";
-        Find<Button>("Adapters").Visibility = Visibility.Collapsed;
-        Capture("01-first-launch");
-        AssertCentred(Find<Button>("ExplicitPairButton"));
-        AssertPrimaryInk(Find<Button>("ExplicitPairButton"));
-        Theme(ReceiverTheme.Light);
-        Capture("38-light-first-launch");
-        AssertPrimaryInk(Find<Button>("ExplicitPairButton"));
-        Theme(ReceiverTheme.Dark);
-        AssertCentred(Find<Button>("StartButton"));
-        Find<RadioButton>("UsbChoice").IsChecked = true;
-        Find<TextBlock>("TransportLabel").Text = "DIRECT USB";
-        Find<TextBlock>("Status").Text = "Connect over USB";
-        Find<TextBlock>("StatusHint").Text = "Connect the phone directly with a data cable and enable USB tethering.";
-        Find<TextBlock>("SetupHint").Text = "No USB tethering adapter detected. Check the cable and phone settings.";
-        Find<Button>("ExplicitPairButton").IsEnabled = false;
-        Capture("18-usb-setup");
-        Find<TextBlock>("SetupHint").Text = "USB adapter detected. Waiting for a usable tethering address.";
-        Capture("19-usb-awaiting-address");
-        Find<RadioButton>("LocalChoice").IsChecked = true;
-        Find<TextBlock>("TransportLabel").Text = "LOCAL NETWORK";
-        Find<TextBlock>("Status").Text = "Connect your phone";
-        Find<TextBlock>("StatusHint").Text = "Connect this PC and your phone to the same local network or hotspot.";
-        Find<TextBlock>("SetupHint").Text = "Choose the adapter connected to the phone’s network.";
-        var adapter = new ReceiverAdapter("usb-one", IPAddress.Parse("192.168.41.1"), "Local network adapter with a long descriptive name", null);
-        var options = Enumerable.Range(1, 40).Select(i =>
-            adapter with { Id = $"nic-{i}", Name = i == 1 ? adapter.Name : $"Ethernet {i}" }).ToArray();
-        Invoke("SetAdapterChoices", options, null);
-        Invoke("OnShowAdapters", window, new RoutedEventArgs());
-        Capture("20-network-adapter-selection");
-        var adapterPage = Find<ReceiverPage>("AdapterPanel");
-        var useAdapter = Find<Button>("UseAdapter");
-        if (!adapterPage.IsVisible || !useAdapter.IsVisible)
-            throw new InvalidOperationException($"Adapter chooser after layout: {adapterPage.Visibility}, {adapterPage.IsVisible}, " +
-                $"page {adapterPage.PageIndex + 1}/{adapterPage.PageCount}, action {useAdapter.Visibility}, {useAdapter.IsVisible}.");
-        if (File.ReadAllBytes(Path.Combine(args[0], "20-network-adapter-selection.png")).AsSpan()
-            .SequenceEqual(File.ReadAllBytes(Path.Combine(args[0], "19-usb-awaiting-address.png"))))
-            throw new InvalidOperationException("The native adapter screenshot retained the preceding setup frame.");
-        for (int i = 1; i < 40; i++) Invoke("OnNextAdapter", window, new RoutedEventArgs());
-        if (Find<TextBlock>("AdapterCount").Text != "Adapter 40 of 40" || Find<Button>("NextAdapter").IsEnabled)
-            throw new InvalidOperationException("A long adapter list could not reach its last page.");
-        Invoke("OnUseAdapter", window, new RoutedEventArgs());
-        if ((ReceiverAdapter?)typeof(MainWindow).GetField("_selectedAdapter", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window) != options[^1])
-            throw new InvalidOperationException("Pagination lost the selected adapter.");
-        Find<Button>("Adapters").Visibility = Visibility.Collapsed;
-        if (ReceiverAdapter.SelectRemembered([adapter], new(true, "USB-ONE", null, false)) != adapter ||
-            ReceiverAdapter.SelectRemembered([adapter, adapter with { Address = IPAddress.Parse("192.168.42.1") }], new(true, "USB-ONE", null, false)) != null ||
-            ReceiverAdapter.SelectRemembered([adapter], new(true, "different-adapter", null, false)) != null ||
-            ReceiverAdapter.SelectRemembered([adapter], new(false, "USB-ONE", null, false)) != null)
-            throw new InvalidOperationException("Remembered adapter must match identity and must have an unambiguous address and network.");
+        window.Width = 1280;
+        window.Height = 820;
+        window.Left = window.Top = 0;
+        var geometry = new Dictionary<string, object>();
 
-        Page("SettingsPanel");
-        Capture("02-settings");
-        Invoke("OnTrustedDevices", window, new RoutedEventArgs());
-        Capture("03-saved-phones");
-        typeof(MainWindow).GetField("_savedPhones", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window,
-            Enumerable.Range(1, 40).Select(i => new TrustedDeviceStore.Phone($"id-{i}",
-                $"Controller phone {i} with a long display name")).ToArray());
-        Invoke("DisplayPhone");
-        for (int i = 1; i < 40; i++) Invoke("OnNextPhone", window, new RoutedEventArgs());
-        if (Find<TextBlock>("TrustedCount").Text != "Phone 40 of 40" || Find<Button>("NextPhone").IsEnabled)
-            throw new InvalidOperationException("Saved-phone pagination did not reach the last item.");
-        Capture("36-saved-phones-populated");
-        Page("HelpPanel");
-        Capture("04-help");
-        Theme(ReceiverTheme.Light);
-        Capture("29-light-help");
-        Page("SettingsPanel");
-        Capture("30-light-settings");
+        var lan = new ReceiverAdapter("engineering-lan", IPAddress.Parse("192.168.137.1"), "PC hotspot", null);
+        var usbAddress = IPAddress.Parse("192.168.42.2");
+        var usb = new ReceiverAdapter("engineering-usb", usbAddress, "USB tethering",
+            new UsbReceiverBinding("engineering-usb", "Ethernet 7", 7, usbAddress, 24));
+        var neutral = new ReceiverView("", false, false, true, 0, 0, 0, 0, false);
+        var active = new ReceiverView("", true, true, true, 1, 0, 0, 0, false) { PhoneName = "Controller phone" };
+        var mixed = new ObservedController(0, 0, 107, 5898, 0, 0, 0, 0);
+        var current = new HostStatus(100, 1, 1, new PadReport(5898, 0, 107), LeaseState.Armed, true, false);
+
+        foreach (var theme in new[] { ReceiverTheme.Dark, ReceiverTheme.Light })
+        {
+            var prefix = theme.ToString().ToLowerInvariant() + "-";
+            ReceiverAppearance.Apply(app.Resources, theme);
+            window.Width = 1280;
+            window.Height = 820;
+            Setup(lan, false);
+            Set("StatusBadgeText", "Controller ready");
+            Set("SetupOutput", "Output verified");
+            Set("ConnectionFooter", "Waiting for a phone");
+            Invoke("ApplyStatusTone", StatusTone.Good);
+            Capture(prefix + "ready");
+            AssertReferenceGeometry();
+            Setup(null, false, lan, lan with { Name = "Home network" });
+            Capture(prefix + "adapter-choice");
+            Setup(null, false);
+            Capture(prefix + "no-network");
+            Setup(null, true);
+            Capture(prefix + "usb-waiting");
+            SetField("_usbLinkPresent", true);
+            Invoke("UpdateSetup", false, null, OutputReadback.Unavailable);
+            Capture(prefix + "usb-address");
+            Setup(usb, true);
+            Capture(prefix + "usb-ready");
+            SetField("_boundAdapter", usb);
+            Present(neutral, usbLost: true);
+            Capture(prefix + "usb-disconnected");
+            Setup(lan, false);
+            SetField("_explicitlyStopped", true);
+            Invoke("UpdateSetup", false, null, OutputReadback.Unavailable);
+            Capture(prefix + "stopped");
+            SetField("_explicitlyStopped", false);
+
+            SetField("_boundAdapter", lan);
+            Present(active);
+            Set("Details", "Wi-Fi / LAN · Gaming PC");
+            Set("ConnectionFooter", "Paired to Gaming PC");
+            Invoke("PresentControls", mixed, null);
+            Capture(prefix + "active");
+            Invoke("PresentControls", mixed with { Buttons = 0x0010 }, null);
+            if (Find<TextBlock>("MenuState").Text != "Menu pressed")
+                throw new InvalidOperationException("Observed Xbox Menu state was not presented.");
+            Present(active with { Armed = false, WaitingForNeutralProof = true });
+            Invoke("PresentControls", new ObservedController(), null);
+            Capture(prefix + "neutral");
+            Present(active with { Armed = false, ControlsInterrupted = true });
+            Capture(prefix + "input-interrupted");
+            Present(active with { Armed = false }, available: false);
+            Capture(prefix + "controller-unavailable");
+            Present(active with { Armed = false }, available: false, restoring: true);
+            Capture(prefix + "recovering");
+            Present(active, OutputReadback.VerificationUnavailable);
+            Invoke("PresentControls", null, current);
+            if (!Find<TextBlock>("PreviewSource").Text.Contains("Last submitted report"))
+                throw new InvalidOperationException("The unverified readout lacks its actual source.");
+            Capture(prefix + "verification-unavailable");
+            Present(active, OutputReadback.PersistentMismatch);
+            Invoke("PresentControls", null, current);
+            Capture(prefix + "mismatch");
+
+            Pairing();
+            Capture(prefix + "pairing");
+            Find<Border>("QrFrame").Visibility = Visibility.Collapsed;
+            Find<Border>("ExpiredCode").Visibility = Visibility.Visible;
+            Find<Button>("CopyButton").Visibility = Visibility.Collapsed;
+            Find<Button>("RegenerateButton").Visibility = Visibility.Visible;
+            Set("PairTitle", "Your pairing code expired");
+            Set("QrCaption", "This code is no longer valid");
+            Capture(prefix + "pairing-expired");
+            Page("SettingsPanel");
+            Find<RadioButton>(theme + "Theme").IsChecked = true;
+            ReceiverAppearance.Apply(app.Resources, theme);
+            Capture(prefix + "settings");
+            Page("TrustedPanel");
+            Find<ItemsControl>("TrustedPhones").ItemsSource = new[] { new PhoneFixture("Controller phone", true) };
+            Find<Border>("EmptyPhones").Visibility = Visibility.Collapsed;
+            Find<Button>("SavedPairButton").Visibility = Visibility.Visible;
+            Capture(prefix + "saved");
+            Find<ItemsControl>("TrustedPhones").ItemsSource = null;
+            Find<Border>("EmptyPhones").Visibility = Visibility.Visible;
+            Find<Button>("SavedPairButton").Visibility = Visibility.Collapsed;
+            Capture(prefix + "saved-empty");
+            Page("HelpPanel");
+            Present(active);
+            Capture(prefix + "diagnostics");
+            Find<Expander>("BuildDetails").IsExpanded = true;
+            Find<ScrollViewer>("Workspace").ScrollToVerticalOffset(235);
+            Capture(prefix + "diagnostics-details");
+            Find<Expander>("BuildDetails").IsExpanded = false;
+            Find<ScrollViewer>("Workspace").ScrollToTop();
+            CaptureDialog(prefix + "dialog-recording", "Restart to record timing?", "The Receiver restarts to enable compact timing. Controls are released and the phone disconnects. Reconnect from DriveBench on your phone when the Receiver is ready.", "Restart and record");
+            CaptureDialog(prefix + "dialog-forget", "Forget this phone?", "This phone will need to scan a new pairing code before it can reconnect.", "Forget phone", true);
+            CaptureDialog(prefix + "dialog-forget-all", "Forget all saved phones?", "Each phone will need to scan a new pairing code. This PC’s pairing identity is kept.", "Forget all phones", true);
+            CaptureDialog(prefix + "dialog-renew", "Renew pairing identity?", "This replaces the Receiver’s pairing identity and removes all saved phones. Every phone will need to pair again.", "Renew identity", true);
+            CaptureDialog(prefix + "dialog-stop", "Stop the receiver?", "The phone will disconnect and controls will be released. Saved pairing is kept.", "Stop receiver", true);
+            CaptureDialog(prefix + "dialog-disconnect", "Disconnect your phone?", "Controls will be released. Your phone stays saved, so you can reconnect without pairing again.", "Disconnect", true);
+        }
+
         ReceiverAppearance.Apply(app.Resources, ReceiverTheme.System, highContrast: true);
-        var appearance = Find<ComboBox>("ThemePicker");
-        appearance.IsDropDownOpen = true;
-        Paint();
-        foreach (ComboBoxItem item in appearance.Items)
-        {
-            var marker = (System.Windows.Shapes.Path)item.Template.FindName("SelectionMark", item);
-            bool shown = marker.Visibility == Visibility.Visible;
-            if (shown != item.IsSelected || !ReferenceEquals(marker.Stroke, SystemColors.HighlightBrush))
-                throw new InvalidOperationException("Appearance did not distinguish the selected option in high contrast.");
-        }
-        NativeCapture.SavePopup((ComboBoxItem)appearance.SelectedItem, Path.Combine(args[0], "39-appearance-menu-contrast.png"));
-        appearance.IsDropDownOpen = false;
-        Theme(ReceiverTheme.Dark);
-        Page("ConnectionPanel");
-        State("05-waiting", false, false, OutputReadback.Matches);
-        State("06-preparing", true, false, OutputReadback.Verifying);
-        State("21-connecting", true, false, OutputReadback.Verifying, authenticating: true);
-        State("07-controls-active", true, true, OutputReadback.Matches);
-        Page("PreviewPanel");
-        Invoke("PresentControls", new ObservedController(0x10, 35, 127, -6000, 0, 0, 0, 0));
-        Capture("22-controls-preview");
-        Invoke("PresentControls", new object?[] { null });
-        Capture("23-preview-unavailable");
-        Page("ConnectionPanel");
-        State("08-input-interruption", true, false, OutputReadback.Matches, recovering: true);
-        State("09-verification-unavailable", true, true, OutputReadback.VerificationUnavailable);
-        State("10-mismatch", false, false, OutputReadback.PersistentMismatch);
-        State("11-controller-unavailable", true, false, OutputReadback.Unavailable, available: false);
-        State("12-host-recovery", true, false, OutputReadback.Unavailable, available: false, hostRecovery: true);
-        State("13-usb-disconnected", false, false, OutputReadback.Matches, usbLost: true);
-        if (Find<TextBlock>("TransportLabel").Text != "Direct USB" ||
-            !Find<Button>("FixConnectionButton").IsVisible || Find<Button>("NewQrButton").IsVisible)
-            throw new InvalidOperationException("USB loss displayed the wrong transport.");
-        Theme(ReceiverTheme.Light);
-        State("14-light-controls-active", true, true, OutputReadback.Matches);
-        Theme(ReceiverTheme.Dark);
-        window.Width = 424;
-        window.Height = 380;
-        State("15-compact", true, true, OutputReadback.Matches);
-        var peer = new ButtonAutomationPeer(Find<Button>("DisconnectButton"));
-        if (peer.GetName() != "Disconnect phone") throw new InvalidOperationException("Missing Disconnect phone accessibility name.");
-        ReceiverAppearance.Apply(app.Resources, ReceiverTheme.System, highContrast: true);
-        Capture("24-system-contrast-brushes");
-        ReceiverAppearance.Apply(app.Resources, ReceiverTheme.Dark, scale: 150);
-        Capture("25-text-150-compact");
-        CaptureAllPages("25-text-150", "SessionPanel");
+        Setup(lan, false);
+        Capture("high-contrast-ready");
         ReceiverAppearance.Apply(app.Resources, ReceiverTheme.Dark, scale: 200);
-        Capture("28-text-200-compact");
-        CaptureAllPages("28-text-200", "SessionPanel");
-        Page("HelpPanel");
-        CaptureAllPages("34-help-text-200", "HelpPanel");
-        Page("SettingsPanel");
-        CaptureAllPages("35-settings-text-200", "SettingsPanel");
-        Theme(ReceiverTheme.Dark);
-        window.Width = 528;
-        window.Height = 428;
-        Page("ConnectionPanel");
-        using var data = QRCodeGenerator.GenerateQrCode("DriveBench visual fixture only", QRCodeGenerator.ECCLevel.Q);
-        using var qr = new PngByteQRCode(data);
-        using var image = new MemoryStream(qr.GetGraphic(6));
-        var bitmap = new BitmapImage();
-        bitmap.BeginInit();
-        bitmap.CacheOption = BitmapCacheOption.OnLoad;
-        bitmap.StreamSource = image;
-        bitmap.EndInit();
-        Find<Image>("PairQr").Source = bitmap;
-        Find<TextBlock>("PairMethod").Text = "Local network";
-        Find<TextBlock>("QrCaption").Text = "0:54 left";
-        Page("PairPanel");
-        Capture("16-pairing");
-        Theme(ReceiverTheme.Light);
-        Capture("32-light-pairing");
-        Theme(ReceiverTheme.Dark);
-        window.Width = 424;
-        window.Height = 380;
-        Capture("33-compact-pairing");
-        var compactQr = Find<Border>("QrFrame");
-        var compactCopy = Find<Button>("CopyButton");
-        var compactPage = Find<ReceiverPage>("PairPanel");
-        var qrBottom = compactQr.TranslatePoint(new Point(0, compactQr.ActualHeight), compactPage).Y;
-        var copyBottom = compactCopy.TranslatePoint(new Point(0, compactCopy.ActualHeight), compactPage).Y;
-        if (Math.Max(qrBottom, copyBottom) > compactPage.ActualHeight || !Find<Button>("CancelPairingButton").IsVisible)
-            throw new InvalidOperationException("Compact pairing hid the QR or a pairing action.");
-        AssertCentred(compactCopy);
-        AssertCentred(Find<Button>("CancelPairingButton"));
-        ReceiverAppearance.Apply(app.Resources, ReceiverTheme.Dark, scale: 200);
-        Invoke("UpdateComposition");
-        CaptureAllPages("37-pairing-text-200", "PairPanel");
-        window.Width = 528;
-        window.Height = 344;
-        CaptureAllPages("40-pairing-short-work-area", "PairPanel");
-        Paint();
-        if (!Find<Image>("PairQr").IsVisible || !Find<Button>("CancelPairingButton").IsVisible)
-            throw new InvalidOperationException("Short work area hid the pairing QR or cancellation.");
-        CaptureConfirmation(window, "41-short-recording-confirmation.png", maximumHeight: 344);
-        Theme(ReceiverTheme.Dark);
-        Invoke("UpdateComposition");
-        window.Width = 528;
-        window.Height = 428;
-        Find<Border>("QrFrame").Visibility = Visibility.Collapsed;
-        Find<StackPanel>("QrCard").Visibility = Visibility.Collapsed;
-        Find<Button>("CopyButton").Visibility = Visibility.Collapsed;
-        Find<Button>("RegenerateButton").Visibility = Visibility.Visible;
-        Find<TextBlock>("PairTitle").Text = "Pairing code expired";
-        Find<StackPanel>("PairInstructions").Visibility = Visibility.Collapsed;
-        Find<TextBlock>("PairNotice").Text = "This code is no longer valid. Generate a new one to continue.";
-        Find<TextBlock>("PairNotice").Visibility = Visibility.Visible;
-        Capture("17-expired");
-        var recordingWindow = new MainWindow(new(Path.GetTempPath(), null, null), loadConnection: false);
-        Theme(ReceiverTheme.Dark);
-        recordingWindow.Show();
+        window.Width = 600;
+        window.Height = 460;
+        Pairing();
+        Capture("enlarged-text-pairing");
+        Find<ScrollViewer>("Workspace").ScrollToBottom();
+        Capture("enlarged-text-pairing-bottom");
+        if (Find<ScrollViewer>("Workspace").ScrollableHeight <= 0)
+            throw new InvalidOperationException("Enlarged text on a constrained window lost access to the workspace scroll path.");
+        File.WriteAllText(Path.Combine(output, "native-geometry.json"), JsonSerializer.Serialize(geometry, new JsonSerializerOptions { WriteIndented = true }));
         window.Close();
-        window = recordingWindow;
-        Page("RecordingPanel");
-        Capture("26-recording-on");
-        var owner = window;
-        CaptureConfirmation(owner);
-        window = owner;
-        window.Close();
-        Paint();
 
-        void CaptureConfirmation(Window owner, string file = "27-recording-confirmation.png",
-            double maximumHeight = double.PositiveInfinity)
+        T Find<T>(string name) where T : class => (T)window.FindName(name);
+        void Set(string name, string value) => Find<TextBlock>(name).Text = value;
+        void SetField(string name, object? value) =>
+            typeof(MainWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, value);
+        void Invoke(string name, params object?[] values) =>
+            typeof(MainWindow).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, values);
+        void Page(string name) => Invoke("ShowPage", Find<FrameworkElement>(name));
+        void Setup(ReceiverAdapter? adapter, bool chooseUsb, params ReceiverAdapter[] alternatives)
         {
-            var dialog = new ReceiverConfirmation(owner, "Start timing recording?", "Receiver must restart to enable compact Windows timing. The phone will disconnect. Reconnect it from DriveBench on Android when Receiver is ready.", "Start and restart");
-            dialog.Loaded += (_, _) => Dispatcher.CurrentDispatcher.InvokeAsync(() =>
-            {
-                if (!((Button)dialog.FindName("Cancel")).IsKeyboardFocused)
-                    throw new InvalidOperationException("Confirmation did not focus its safe action.");
-                if (dialog.ActualHeight > maximumHeight)
-                    throw new InvalidOperationException($"The recording confirmation measured {dialog.ActualHeight:F1} DIP in a {maximumHeight:F1} DIP work area.");
-                AssertCentred((Button)dialog.FindName("Accept"));
-                NativeCapture.Save(dialog, Path.Combine(args[0], file));
-                dialog.Close();
-            });
-            dialog.ShowDialog();
+            SetField("_boundAdapter", null);
+            Find<RadioButton>(chooseUsb && (adapter == null || adapter.Usb != null) ? "UsbChoice" : "LocalChoice").IsChecked = true;
+            SetField("_scanned", true);
+            SetField("_usbLinkPresent", false);
+            Invoke("SetAdapterChoices", alternatives.Length > 0 ? alternatives : adapter == null ? Array.Empty<ReceiverAdapter>() : new[] { adapter }, adapter);
+            Page("ConnectionPanel");
+            Find<StackPanel>("SetupPanel").Visibility = Visibility.Visible;
+            Find<StackPanel>("SessionPanel").Visibility = Visibility.Collapsed;
         }
-
-        void Theme(ReceiverTheme theme) => ReceiverAppearance.Apply(app.Resources, theme);
-        T Find<T>(string name) where T : class =>
-            window.FindName(name) as T ?? throw new InvalidOperationException($"Missing visual {name}");
-        void Invoke(string method, params object?[] values) =>
-            (typeof(MainWindow).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)
-                ?? throw new MissingMethodException(method)).Invoke(window, values);
-        void Page(string panel) => Invoke("ShowPage", Find<FrameworkElement>(panel));
-
-        void State(string name, bool connected, bool armed, OutputReadback readback,
-            bool recovering = false, bool available = true, bool hostRecovery = false, bool usbLost = false, bool authenticating = false)
+        void Present(ReceiverView view, OutputReadback readback = OutputReadback.Matches, bool available = true, bool restoring = false, bool usbLost = false)
         {
-            var view = new ReceiverView("", connected, armed, true, 1, 0, 0, 0, recovering)
-                { Authenticating = authenticating, PhoneName = connected ? "Controller phone" : null };
-            var snapshot = ReceiverPresentation.From(view, new(available, available && !armed, ""), readback,
-                false, hostRecovery, usbLost, ReceiverIdentityHealth.Valid);
-            Invoke("ApplyPresentation", snapshot, view, readback);
-            if (Find<TextBlock>("Status").Text != snapshot.Headline) throw new InvalidOperationException("Presenter mismatch");
-            Capture(name);
+            var state = ReceiverPresentation.From(view, new(available, available && !view.Armed, ""), readback,
+                false, restoring, usbLost, ReceiverIdentityHealth.Valid);
+            Invoke("ApplyPresentation", state, view, readback);
         }
-
+        void Pairing()
+        {
+            Page("PairPanel");
+            using var data = QRCodeGenerator.GenerateQrCode("DRIVEBENCH DESIGN PREVIEW ONLY. This is not a pairing invitation.", QRCodeGenerator.ECCLevel.M);
+            using var code = new PngByteQRCode(data);
+            using var bytes = new MemoryStream(code.GetGraphic(6));
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = bytes; bitmap.EndInit();
+            Find<Image>("PairQr").Source = bitmap;
+            Find<Border>("QrFrame").Visibility = Visibility.Visible;
+            Find<Border>("ExpiredCode").Visibility = Visibility.Collapsed;
+            Find<Button>("CopyButton").Visibility = Visibility.Visible;
+            Find<Button>("RegenerateButton").Visibility = Visibility.Collapsed;
+            Set("PairTitle", "Let’s connect your phone");
+            Set("PairComputer", "Gaming PC");
+            Set("PairAdapter", "PC hotspot");
+            Set("QrCaption", "Expires in 59s");
+        }
+        void AssertReferenceGeometry()
+        {
+            var rail = Find<Border>("Rail");
+            var title = Find<TextBlock>("Status");
+            var choice = Find<RadioButton>("LocalChoice");
+            if (Math.Abs(window.ActualWidth - 1280) > 2 || Math.Abs(window.ActualHeight - 820) > 2 ||
+                Math.Abs(rail.ActualWidth - 240) > 2 || Math.Abs(title.TranslatePoint(default, window).X - 280) > 3 ||
+                title.FontSize != 38 || Math.Abs(choice.ActualHeight - 128) > 3)
+                throw new InvalidOperationException("The reference desktop proportions changed.");
+            if (new RadioButtonAutomationPeer(choice).GetName() != "Wi-Fi / LAN" || choice.IsChecked != true)
+                throw new InvalidOperationException("The transport selection is not exposed to accessibility.");
+        }
         void Capture(string name)
         {
             Paint();
-            NativeCapture.Save(window, Path.Combine(args[0], name + ".png"));
-        }
-
-        void CaptureAllPages(string name, string panel)
-        {
-            var page = Find<ReceiverPage>(panel);
-            Paint();
-            if (page.LargestSection > page.ActualHeight + 1)
-                throw new InvalidOperationException($"{panel} contains a {page.LargestSection:F1} DIP section in {page.ActualHeight:F1} DIP.");
-            for (int i = 0; i < page.PageCount; i++)
-            {
-                page.SelectPage(i);
-                Capture($"{name}-{i + 1}");
-                foreach (UIElement item in page.Children)
+            NativeCapture.Save(window, Path.Combine(output, name + ".png"));
+            geometry[name] = new[] { "Rail", "Workspace", "Status", "StatusHint", "TransportPicker", "LocalChoice", "ConnectionCardGrid",
+                "SessionPanel", "PreviewValues", "PairLayout", "SettingsPanel", "TrustedPanel", "HelpPanel" }
+                .Select(Find<FrameworkElement>).Where(item => item.IsVisible)
+                .ToDictionary(item => item.Name, item =>
                 {
-                    if (item.Visibility != Visibility.Visible) continue;
-                    var y = item.TranslatePoint(default, page).Y;
-                    if (y < -1 || y + item.RenderSize.Height > page.ActualHeight + 1)
-                        throw new InvalidOperationException($"{panel} page {i + 1} clipped a visible section.");
+                    var position = item.TranslatePoint(default, window);
+                    return new[] { position.X, position.Y, item.ActualWidth, item.ActualHeight };
+                });
+        }
+        void CaptureDialog(string name, string title, string detail, string action, bool destructive = false)
+        {
+            var dialog = new ReceiverConfirmation(window, title, detail, action, destructive);
+            dialog.Loaded += (_, _) => Dispatcher.CurrentDispatcher.InvokeAsync(() =>
+            {
+                try
+                {
+                    if (dialog.FindName("Cancel") is not Button { IsKeyboardFocused: true })
+                        throw new InvalidOperationException("Confirmation did not focus Cancel.");
+                    NativeCapture.Save(dialog, Path.Combine(output, name + ".png"));
                 }
-            }
-            page.SelectPage(0);
+                finally { dialog.Close(); }
+            });
+            dialog.ShowDialog();
         }
     }
 
+    private sealed record PhoneFixture(string Name, bool CanEdit);
+
     private static void VerifyWindowCommands(Window window)
     {
-        const int windowStyle = -16, maximizeBox = 0x00010000, systemMenu = 0x00080000;
+        const int windowStyle = -16, maximizeBox = 0x00010000, sizeBox = 0x00040000, systemMenu = 0x00080000;
         const int systemCommand = 0x0112, maximize = 0xf030, minimize = 0xf020, restore = 0xf120;
-        IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(window).Handle;
-        int style = GetWindowLong(hwnd, windowStyle);
-        if ((style & maximizeBox) != 0 || (style & systemMenu) == 0)
-            throw new InvalidOperationException("Receiver native caption capability is incorrect.");
-        SendMessage(hwnd, systemCommand, maximize, IntPtr.Zero);
-        SendMessage(hwnd, 0x00a3, 2, IntPtr.Zero); // Native caption double-click.
-        if (window.WindowState == WindowState.Maximized)
-            throw new InvalidOperationException("A native command maximized Receiver.");
-        SendMessage(hwnd, systemCommand, minimize, IntPtr.Zero);
-        if (window.WindowState != WindowState.Minimized)
-            throw new InvalidOperationException("Receiver did not minimize.");
-        SendMessage(hwnd, systemCommand, restore, IntPtr.Zero);
-        if (window.WindowState != WindowState.Normal)
-            throw new InvalidOperationException("Receiver did not restore.");
-        Paint();
+        IntPtr hwnd = new WindowInteropHelper(window).Handle;
+        int expected = maximizeBox | sizeBox | systemMenu;
+        if ((GetWindowLong(hwnd, windowStyle) & expected) != expected)
+            throw new InvalidOperationException("The window is missing a native resize, maximize or system-menu capability.");
+        foreach (var (command, state) in new[] { (maximize, WindowState.Maximized), (restore, WindowState.Normal),
+            (minimize, WindowState.Minimized), (restore, WindowState.Normal) })
+        {
+            SendMessage(hwnd, systemCommand, command, IntPtr.Zero);
+            Paint();
+            if (window.WindowState != state) throw new InvalidOperationException($"Expected native state {state}.");
+        }
     }
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
     private static extern int GetWindowLong(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
-
-    private static void AssertPrimaryInk(Button button)
-    {
-        var text = FindAccessText(button) ?? throw new InvalidOperationException("The primary action has no text renderer.");
-        if (text.Foreground is not SolidColorBrush ink ||
-            button.FindResource("AccentTextBrush") is not SolidColorBrush intended || ink.Color != intended.Color)
-            throw new InvalidOperationException("Primary text inherited the ordinary text color instead of the accent foreground.");
-
-        static AccessText? FindAccessText(DependencyObject control)
-        {
-            if (control is AccessText text) return text;
-            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(control); i++)
-                if (FindAccessText(VisualTreeHelper.GetChild(control, i)) is { } child) return child;
-            return null;
-        }
-    }
-
-    private static void AssertCentred(Button button)
-    {
-        button.ApplyTemplate();
-        var border = (Border?)button.Template.FindName("Border", button);
-        if (border?.Child is not ContentPresenter label || label.ActualWidth <= 0)
-            throw new InvalidOperationException($"The visible button {button.Name} has no arranged label.");
-        var offset = label.TranslatePoint(default, button);
-        if (Math.Abs(button.ActualWidth - 2 * offset.X - label.ActualWidth) > 2 ||
-            Math.Abs(button.ActualHeight - 2 * offset.Y - label.ActualHeight) > 2)
-            throw new InvalidOperationException($"Visible label is not centrally arranged in {button.Name}.");
-    }
 
     private static void Paint() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
 

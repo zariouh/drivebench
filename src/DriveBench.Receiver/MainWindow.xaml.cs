@@ -101,9 +101,11 @@ public partial class MainWindow : Window
         _preferences = ReceiverPreferences.Load();
         _darkCaption = ReceiverAppearance.Apply(System.Windows.Application.Current.Resources, _preferences.Theme);
         InitializeComponent();
-        _preferredSize = new Size(Width, Height);
-        ReceiverCaption.Attach(this, FitWorkArea);
-        ThemePicker.SelectedIndex = (int)_preferences.Theme;
+        ReceiverCaption.Attach(this);
+        ConnectionButton.IsChecked = true;
+        var appearance = _preferences.Theme == ReceiverTheme.Dark ? DarkTheme :
+            _preferences.Theme == ReceiverTheme.Light ? LightTheme : SystemTheme;
+        appearance.IsChecked = true;
         SystemParameters.StaticPropertyChanged += OnSystemAppearanceChanged;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
         Closed += (_, _) =>
@@ -128,9 +130,13 @@ public partial class MainWindow : Window
             () => Volatile.Read(ref _host)?.FlightSnapshot()) : null;
         if (_preferences.Connection?.Usb == true) UsbChoice.IsChecked = true;
         else LocalChoice.IsChecked = true;
-        SetText(TransportLabel, "WI-FI / LOCAL NETWORK");
+        UpdateSetup();
+        SetText(HealthPhoneValue, "Not connected");
+        SetText(HealthInputValue, "Inactive");
+        SetText(HealthOutputValue, "Not running");
+        RenewIdentityButton.IsEnabled = ForgetTrustedButton.IsEnabled = false;
         _timer.Tick += (_, _) => TickReceiver();
-        if (recording.StartupNotice != null) ShowPage(RecordingPanel);
+        if (recording.StartupNotice != null) ShowPage(HelpPanel);
     }
 
     private async Task ReplaceController(bool automatic = false, string trigger = "manual")
@@ -224,17 +230,20 @@ public partial class MainWindow : Window
         var bitmap = new BitmapImage(); bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = stream; bitmap.EndInit(); bitmap.Freeze();
         PairQr.Source = bitmap;
         SetText(PairCopyStatus, "");
-        SetText(PairTitle, "Pair a phone");
-        SetText(PairMethod, _boundAdapter?.Usb != null ? "Direct USB" : "Local network");
+        var usb = _boundAdapter?.Usb != null;
+        SetText(PairTitle, "Let’s connect your phone");
+        SetText(PairMethod, usb ? "Direct USB" : "Wi-Fi / LAN");
+        SetText(PairTransportStep, usb ? "Choose USB" : "Choose Wi-Fi / LAN");
+        SetText(PairComputer, Environment.MachineName);
+        SetText(PairAdapter, _boundAdapter?.Name ?? "Selected connection");
         SetVisible(QrFrame, true);
         SetVisible(QrCard, true);
         SetVisible(PairInstructions, true);
-        SetVisible(PairNotice, false);
+        SetVisible(ExpiredCode, false);
         SetVisible(CopyButton, true);
         SetVisible(RegenerateButton, false);
-        UpdatePairingLayout();
         ShowPage(PairPanel);
-        (PairInstructionsSection.Content == null ? CopyButton : CancelPairingButton).Focus();
+        CopyButton.Focus();
         Refresh();
     }
     private void OnNewQr(object sender, RoutedEventArgs e) => MakeQr();
@@ -245,38 +254,34 @@ public partial class MainWindow : Window
         TrustStatus.Text = _receiver == null ? "Start receiver to manage saved phones." : "";
         PopulateTrusted();
     }
-    private TrustedDeviceStore.Phone[] _savedPhones = [];
-    private int _phoneIndex;
+    private sealed record SavedPhone(string Id, string Name, bool CanEdit);
 
     private void PopulateTrusted()
     {
         _trustedWasConnected = _receiver?.View.Connected;
-        _savedPhones = _receiver?.TrustedPhones ?? [];
-        var canEdit = !_closing && _receiver != null && !_receiver.View.Connected;
-        ForgetTrustedButton.IsEnabled = canEdit && _savedPhones.Length > 0;
+        var phones = _receiver?.TrustedPhones ?? [];
+        var canEdit = !_closing && _receiver != null && _trustedWasConnected == false;
+        TrustedPhones.ItemsSource = phones.Select(p => new SavedPhone(p.Id, p.Name, canEdit)).ToArray();
+        SetVisible(EmptyPhones, phones.Length == 0);
+        SetVisible(SavedPairButton, phones.Length > 0);
+        SetVisible(TrustWarning, _trustedWasConnected == true);
+        SavedPairButton.IsEnabled = EmptyPair.IsEnabled = !_closing && _trustedWasConnected != true;
+        ForgetTrustedButton.IsEnabled = canEdit && phones.Length > 0;
         RenewIdentityButton.IsEnabled = canEdit && _identityDiscoveryCleanup.IsCompleted;
-        DisplayPhone();
     }
 
-    private void DisplayPhone()
+    private async void OnPairFromSaved(object sender, RoutedEventArgs e)
     {
-        _phoneIndex = Math.Clamp(_phoneIndex, 0, Math.Max(0, _savedPhones.Length - 1));
-        var phone = _savedPhones.ElementAtOrDefault(_phoneIndex);
-        SetText(TrustedName, phone?.Name ?? "No saved phones");
-        SetText(TrustedCount, phone != null ? $"Phone {_phoneIndex + 1} of {_savedPhones.Length}" : "");
-        SetVisible(ForgetPhoneButton, phone != null);
-        ForgetPhoneButton.IsEnabled = !_closing && _receiver?.View.Connected == false;
-        SetVisible(PreviousPhone, _savedPhones.Length > 1);
-        SetVisible(NextPhone, _savedPhones.Length > 1);
-        PreviousPhone.IsEnabled = _phoneIndex > 0;
-        NextPhone.IsEnabled = _phoneIndex + 1 < _savedPhones.Length;
+        if (_closing || _receiver?.View.Connected == true) return;
+        ShowPage(ConnectionPanel);
+        if (_receiver != null && !_receiver.UsbLost) MakeQr();
+        else if (_selectedAdapter != null) await RequestConnection(pair: true);
+        else await LoadAdaptersAsync();
     }
 
-    private void OnPreviousPhone(object sender, RoutedEventArgs e) { _phoneIndex--; DisplayPhone(); }
-    private void OnNextPhone(object sender, RoutedEventArgs e) { _phoneIndex++; DisplayPhone(); }
     private void OnForgetPhone(object sender, RoutedEventArgs e)
     {
-        if (_savedPhones.ElementAtOrDefault(_phoneIndex) is not { } phone ||
+        if (_receiver?.View.Connected != false || sender is not FrameworkElement { DataContext: SavedPhone phone } ||
             !Confirm("Forget this phone?", "This phone will need a new pairing code before it can reconnect.", "Forget phone", destructive: true)) return;
         try { TrustStatus.Text = _receiver?.RevokeTrustedPhone(phone.Id) == true ? "Trust revoked. This phone needs a new QR invitation." : "Disconnect the active phone before revoking trust."; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
@@ -333,7 +338,7 @@ public partial class MainWindow : Window
     private void OnDisconnect(object sender, RoutedEventArgs e)
     {
         if (_receiver is { } receiver && receiver.View.Connected && Confirm("Disconnect phone?",
-            "Disconnect the phone and release controls? Saved pairing will remain available.", "Disconnect"))
+            "Disconnect the phone and release controls? Saved pairing will remain available.", "Disconnect", destructive: true))
             receiver.DisconnectPhone();
     }
 
@@ -386,7 +391,7 @@ public partial class MainWindow : Window
             ? "The selected adapter or address changed. Check the connection if the phone cannot reconnect." : "");
         SetVisible(ConnectionNotice, ConnectionNotice.Text.Length != 0);
         SetText(RecoveryStatus, !availability.Ready && _recovery.Exhausted && !_recovery.InFlight
-            ? "Automatic recovery has ended. You can retry the controller in Help & diagnostics." : "");
+            ? "Automatic recovery has ended. You can retry the controller in Diagnostics." : "");
         SetVisible(RecoveryStatus, RecoveryStatus.Text.Length != 0);
         if (TrustedPanel.IsVisible)
         {
@@ -401,6 +406,7 @@ public partial class MainWindow : Window
             SetText(ConnectionSettingsStatus, _boundAdapter?.Usb != null ? "Receiver listening on direct USB." : "Receiver listening on the local network.");
             SetText(DiscoveryStatus, _discovery?.Status ?? "");
         }
+        RestartButton.IsEnabled = !availability.Ready && !_recovery.InFlight && !_connectionBusy;
         NewQrButton.IsEnabled = !_receiver.UsbLost && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
         if (_pairText != null)
         {
@@ -413,19 +419,17 @@ public partial class MainWindow : Window
                 if (view.Connected && PairPanel.IsVisible) ShowPage(ConnectionPanel);
                 else if (PairPanel.IsVisible)
                 {
-                    SetText(PairTitle, "Pairing code expired");
-                    SetText(PairNotice, "This code is no longer valid. Generate a new one to continue.");
-                    SetVisible(PairInstructions, false);
-                    SetVisible(QrCard, false);
-                    SetVisible(PairNotice, true);
+                    SetText(PairTitle, "Your pairing code expired");
+                    SetText(QrCaption, "This code is no longer valid");
+                    SetVisible(ExpiredCode, true);
                     SetVisible(RegenerateButton, NewQrButton.IsEnabled);
                 }
             }
             else
             {
                 long seconds = (remaining + 999_999) / 1_000_000;
-                SetText(QrCaption, $"{seconds / 60}:{seconds % 60:00} left");
-                SetText(PairTitle, view.PairingAttemptFailed ? "Pairing couldn’t finish" : "Pair a phone");
+                SetText(QrCaption, $"Expires in {seconds}s");
+                SetText(PairTitle, view.PairingAttemptFailed ? "Pairing couldn’t finish" : "Let’s connect your phone");
             }
         }
     }

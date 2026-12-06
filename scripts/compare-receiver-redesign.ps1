@@ -7,14 +7,14 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:RUNNER_TEMP 'drivebench-redesign-comparison'
 $null = New-Item -ItemType Directory -Force -Path $root, $Evidence
 $baseline = Join-Path $root 'reference.zip'
-$url = 'https://github.com/zariouh/drivebench/releases/download/windows-receiver-redesign-v0.3.44/DriveBench-Windows-Receiver-0.3.44-Host-0.3.33-x64.zip'
+$url = 'https://github.com/zariouh/drivebench/releases/download/windows-receiver-redesign-v0.3.45/DriveBench-Windows-Receiver-0.3.45-Host-0.3.33-x64.zip'
 Invoke-WebRequest $url -OutFile $baseline
-if ((Get-FileHash -LiteralPath $baseline).Hash -ne '5a3a8a757d74415b44b2c4698cf2ad26fde8c39340ff84ba4ebf3ae479051d38') {
-    throw 'The published 0.3.44 reference ZIP failed checksum verification.'
+if ((Get-FileHash -LiteralPath $baseline).Hash -ne '99365a107929442c3a702c6bd4c03e1630bc39b7682c67ef68f866c944559402') {
+    throw 'The published 0.3.45 reference ZIP failed checksum verification.'
 }
 Expand-Archive -LiteralPath $baseline -DestinationPath "$root/reference"
 Expand-Archive -LiteralPath $Candidate -DestinationPath "$root/candidate"
-if ((Get-Content -Raw "$root/reference/docs/SOURCE_COMMIT.txt").Trim() -ne '74583a5f8faf7352a7b6e90524e40c9526a144d9' -or
+if ((Get-Content -Raw "$root/reference/docs/SOURCE_COMMIT.txt").Trim() -ne 'babfb4baf0a1090148765f4ce07ed7f8c626e9a3' -or
     (Get-Content -Raw "$root/candidate/docs/SOURCE_COMMIT.txt").Trim() -ne $env:GITHUB_SHA) {
     throw 'Unexpected reference or candidate source revision.'
 }

@@ -2,22 +2,29 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:DriveBench.Receiver"
-        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Width="438" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
-        ShowInTaskbar="False" FontFamily="{StaticResource InterfaceFont}" FontSize="{DynamicResource BodySize}" UseLayoutRounding="True"
-        Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}">
-    <shell:WindowChrome.WindowChrome>
-        <shell:WindowChrome CaptionHeight="{StaticResource CaptionHeight}" ResizeBorderThickness="0" GlassFrameThickness="0" CornerRadius="0"/>
-    </shell:WindowChrome.WindowChrome>
-    <DockPanel>
-        <local:ReceiverCaption DockPanel.Dock="Top" ShowMinimize="False"/>
-        <StackPanel x:Name="DialogBody" Margin="{StaticResource DialogInset}">
-            <TextBlock x:Name="Heading" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
-            <TextBlock x:Name="Explanation" Style="{StaticResource Instruction}"/>
-            <WrapPanel HorizontalAlignment="Right" Margin="{StaticResource GroupTop}" KeyboardNavigation.TabNavigation="Cycle">
-                <Button x:Name="Cancel" Content="Cancel" IsCancel="True" Style="{StaticResource QuietButton}"/>
-                <Button x:Name="Accept" Style="{StaticResource PrimaryButton}" Click="OnAccept"/>
-            </WrapPanel>
-        </StackPanel>
-    </DockPanel>
+        SizeToContent="Height" WindowStyle="None" AllowsTransparency="True" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="Transparent" UseLayoutRounding="True"
+        FontFamily="{StaticResource InterfaceFont}" FontSize="{DynamicResource BodySize}" Foreground="{DynamicResource TextBrush}">
+    <Border Style="{StaticResource Panel}" CornerRadius="{StaticResource DialogRadius}">
+        <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Border BorderBrush="{DynamicResource SoftLineBrush}" BorderThickness="{StaticResource BottomRule}" Padding="{StaticResource DialogHeaderInset}">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Style="{StaticResource QuietButton}" Width="40" IsCancel="True" AutomationProperties.Name="Close dialog">
+                        <local:ReceiverIcon Width="20" Height="20" Content="{StaticResource XIcon}"/>
+                    </Button>
+                    <TextBlock x:Name="Heading" Style="{StaticResource StripTitle}" VerticalAlignment="Center"/>
+                </DockPanel>
+            </Border>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <Border Padding="{StaticResource DialogBodyInset}"><ContentControl x:Name="DialogBody" HorizontalContentAlignment="Stretch"/></Border>
+            </ScrollViewer>
+            <Border x:Name="Actions" Grid.Row="2" BorderBrush="{DynamicResource SoftLineBrush}" BorderThickness="{StaticResource TopRule}" Padding="{StaticResource DialogFooterInset}">
+                <WrapPanel HorizontalAlignment="Right" KeyboardNavigation.TabNavigation="Cycle">
+                    <Button x:Name="Cancel" Content="Cancel" IsCancel="True" Margin="{StaticResource ActionGap}"/>
+                    <Button x:Name="Accept" Style="{StaticResource PrimaryButton}" Click="OnAccept"/>
+                </WrapPanel>
+            </Border>
+        </Grid>
+    </Border>
 </Window>

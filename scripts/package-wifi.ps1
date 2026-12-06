@@ -51,6 +51,7 @@ try {
     Copy-Item WIFI-GETTING-STARTED.md,WIFI_PROTOCOL.md,docs/WINDOWS-ARCHITECTURE.md (Join-Path $stage 'docs')
     Copy-Item tools/latency/Run-DriveBench-Application-Trace.cmd,tools/latency/Start-DriveBench-Application-Trace.ps1,tools/latency/report.py (Join-Path $stage 'tools')
     Copy-Item LICENSE,VIGEMCLIENT-LICENSE.txt,QRCODER-LICENSE.txt,LICENSE.dotnet.txt,THIRD-PARTY-NOTICES.dotnet.txt,THIRD-PARTY-NOTICES.md (Join-Path $stage 'licenses')
+    Copy-Item src/DriveBench.Receiver/Assets/Fonts/OFL.txt,src/DriveBench.Receiver/Assets/Lucide-LICENSE.txt (Join-Path $stage 'licenses')
 
     $revision = git rev-parse HEAD
     if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[a-f0-9]{40}$') { throw 'Source revision unavailable.' }

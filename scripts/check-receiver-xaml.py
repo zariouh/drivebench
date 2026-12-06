@@ -1,4 +1,4 @@
-"""Check Receiver shell, theme references and scroll-free screen markup."""
+"""Check Receiver shell, theme references and reference shell and bounded scrolling."""
 
 import re
 import sys
@@ -20,25 +20,25 @@ def short(tag):
 def inspect(path, tree, keys):
     mistakes = []
     screen = path in {"MainWindow.xaml", "ReceiverConfirmation.xaml"}
-    expected_mode = "CanMinimize" if path == "MainWindow.xaml" else "NoResize"
-    if screen:
-        if tree.get("ResizeMode") != expected_mode:
-            mistakes.append("unexpected ResizeMode")
+    if path == "MainWindow.xaml":
+        if (tree.get("Width"), tree.get("Height"), tree.get("ResizeMode")) != ("1280", "820", "CanResize"):
+            mistakes.append("expected a resizable 1280 by 820 reference window")
         if tree.get("AllowsTransparency") == "True" or tree.get("WindowStyle") == "None":
-            mistakes.append("native caption behavior requires WindowChrome")
+            mistakes.append("the main caption requires native WindowChrome")
         if sum(short(node.tag) == "ReceiverCaption" for node in tree.iter()) != 1:
             mistakes.append("expected exactly one ReceiverCaption")
         if sum(short(node.tag) == "WindowChrome" for node in tree.iter()) != 1:
             mistakes.append("expected exactly one WindowChrome")
+    scroll_count = sum(short(node.tag) == "ScrollViewer" for node in tree.iter())
+    if screen and scroll_count != 1:
+        mistakes.append("expected one bounded workspace or dialog scroll surface")
 
     for node in tree.iter():
         tag = short(node.tag)
-        if tag in {"ScrollViewer", "ScrollBar", "VirtualizingStackPanel", "FlowDocumentScrollViewer"}:
-            mistakes.append(f"{tag} introduces an application-owned scrolling surface")
-        if screen and tag in {"Style", "ControlTemplate", "ResourceDictionary"}:
-            mistakes.append(f"{tag} belongs in the shared dictionaries")
-        if screen and tag == "ComboBox" and node.get(XAML + "Name") != "ThemePicker":
-            mistakes.append("only the three bounded Appearance choices use a popup")
+        if tag == "ScrollViewer" and node.get("HorizontalScrollBarVisibility") != "Disabled":
+            mistakes.append("workspace and dialog content must reflow horizontally")
+        if screen and tag == "ControlTemplate":
+            mistakes.append("control templates belong in the shared dictionaries")
         for attribute, value in node.attrib.items():
             prop = short(attribute)
             for ref in RESOURCES.finditer(value):
@@ -49,26 +49,25 @@ def inspect(path, tree, keys):
             if screen and COLORS.fullmatch(value):
                 mistakes.append(f"{tag}.{prop} declares a local color")
             if screen and prop in {"Background", "Foreground", "Stroke", "Fill", "BorderBrush"} and not value.startswith("{"):
-                if not (node.get(XAML + "Name") == "QrFrame" and prop == "Background" and value == "White"):
+                if not (node.get(XAML + "Name") == "QrFrame" and prop == "Background" and value == "White") and not (path == "ReceiverConfirmation.xaml" and tag == "Window" and value == "Transparent"):
                     mistakes.append(f"{tag}.{prop} must refer to a shared brush")
     return mistakes
 
 
 class CheckerTests(unittest.TestCase):
-    def test_accepts_shared_resources_and_a_single_caption(self):
-        root = ET.fromstring('<Window ResizeMode="CanMinimize" FontSize="{DynamicResource BodySize}"><WindowChrome/><ReceiverCaption/></Window>')
+    def test_accepts_reference_shell(self):
+        root = ET.fromstring('<Window Width="1280" Height="820" ResizeMode="CanResize" FontSize="{DynamicResource BodySize}"><WindowChrome/><ReceiverCaption/><ScrollViewer HorizontalScrollBarVisibility="Disabled"/></Window>')
         self.assertEqual(inspect("MainWindow.xaml", root, {"BodySize"}), [])
 
-    def test_rejects_local_styling_scrolling_and_native_maximize(self):
-        root = ET.fromstring('<Window ResizeMode="CanResize"><ScrollViewer><TextBlock Foreground="#FFF" FontSize="12" /></ScrollViewer><ReceiverCaption/><ReceiverCaption/></Window>')
+    def test_rejects_wrong_shell_and_literal_styles(self):
+        root = ET.fromstring('<Window Width="528" Height="428" ResizeMode="CanMinimize"><ScrollViewer/><TextBlock Foreground="#FFF" FontSize="12"/><ReceiverCaption/><ReceiverCaption/></Window>')
         errors = inspect("MainWindow.xaml", root, set())
-        for expected in ("ResizeMode", "ScrollViewer", "local color", "typography", "ReceiverCaption", "WindowChrome"):
+        for expected in ("resizable", "horizontally", "local color", "typography", "ReceiverCaption", "WindowChrome"):
             self.assertTrue(any(expected in issue for issue in errors), expected)
 
-    def test_finds_missing_keys_unbounded_choices_and_duplicate_templates(self):
-        root = ET.fromstring('<Window ResizeMode="CanMinimize"><WindowChrome/><ReceiverCaption/><ComboBox/><ControlTemplate/><Button Style="{StaticResource Missing}"/></Window>')
-        errors = inspect("MainWindow.xaml", root, set())
-        self.assertEqual(len(errors), 3)
+    def test_finds_missing_resources_and_nested_scroll_surfaces(self):
+        root = ET.fromstring('<Window Width="1280" Height="820" ResizeMode="CanResize"><WindowChrome/><ReceiverCaption/><ScrollViewer HorizontalScrollBarVisibility="Disabled"><ScrollViewer HorizontalScrollBarVisibility="Disabled"/></ScrollViewer><Button Style="{StaticResource Missing}"/></Window>')
+        self.assertEqual(len(inspect("MainWindow.xaml", root, set())), 2)
 
 
 def main():
@@ -88,13 +87,13 @@ def main():
     # Palette and text sizes are registered dynamically by ReceiverAppearance.
     appearance = (ROOT / "ReceiverAppearance.cs").read_text()
     keys.update(match + "Brush" for match in re.findall(r'\("([A-Za-z]+)", "#[a-fA-F\d]+"', appearance))
-    keys.update(re.findall(r'resources\["([A-Za-z]+Size)"\]', appearance))
+    keys.update(re.findall(r'\("([A-Za-z]+(?:Size|Line))", [0-9.]+\)', appearance))
     for path, tree in files.items():
         issues.extend(f"{path}: {issue}" for issue in inspect(path, tree, keys))
     if issues:
         print("\n".join(issues), file=sys.stderr)
         return 1
-    print(f"PASS: shared design resources and scroll-free shell checked in {len(files)} XAML files.")
+    print(f"PASS: shared reference resources and native shell checked in {len(files)} XAML files.")
     return 0
 
 

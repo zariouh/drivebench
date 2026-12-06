@@ -15,32 +15,35 @@ namespace DriveBench.Receiver;
 
 public partial class MainWindow
 {
-    private static readonly string LocalConnectionSummary = $"{Environment.MachineName} · Local network";
-    private static readonly string UsbConnectionSummary = $"{Environment.MachineName} · Direct USB";
-    private StatusTone? _tone;
     private OutputReadback? _lastReadback;
     private bool _darkCaption;
     private FrameworkElement? _activeView;
-    private Size _preferredSize;
+    private bool _selectingNavigation;
 
     private bool Confirm(string title, string description, string action, bool destructive = false) =>
-        new ReceiverConfirmation(this, title, description, action, destructive).ShowDialog() == true;
+        ShowReceiverDialog(new ReceiverConfirmation(this, title, description, action, destructive));
+
+    private bool ShowReceiverDialog(ReceiverConfirmation dialog)
+    {
+        SetVisible(ModalShade, true);
+        try { return dialog.ShowDialog() == true; }
+        finally { SetVisible(ModalShade, false); }
+    }
 
     private void FitWorkArea()
     {
+        if (WindowState != WindowState.Normal) return;
         var monitor = ReadMonitorWorkArea(this);
         var maximum = monitor?.Size ?? SystemParameters.WorkArea.Size;
-        var preferred = _preferredSize.IsEmpty || _preferredSize.Width <= 0
-            ? new Size(Width, Height) : _preferredSize;
-        Width = Math.Min(preferred.Width, maximum.Width);
-        Height = Math.Min(preferred.Height, maximum.Height);
+        if (Width > maximum.Width) Width = Math.Max(MinWidth, maximum.Width);
+        if (Height > maximum.Height) Height = Math.Max(MinHeight, maximum.Height);
         if (monitor is { } targetMonitor)
             Dispatcher.InvokeAsync(() => KeepCaptionOnScreen(targetMonitor.Window, targetMonitor.Work),
                 System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
-    internal static double MonitorWorkAreaWidth(Window window) =>
-        ReadMonitorWorkArea(window)?.Size.Width ?? SystemParameters.WorkArea.Width;
+    internal static Size MonitorWorkArea(Window window) =>
+        ReadMonitorWorkArea(window)?.Size ?? SystemParameters.WorkArea.Size;
 
     private static (IntPtr Window, MonitorEdges Work, Size Size)? ReadMonitorWorkArea(Window window)
     {
@@ -86,16 +89,16 @@ public partial class MainWindow
         }
     }
 
-    private void OnThemeChanged(object sender, SelectionChangedEventArgs args)
+    private void OnThemeChanged(object sender, RoutedEventArgs args)
     {
-        if (ThemePicker.SelectedIndex >= 0)
+        if (!IsLoaded || sender is not RadioButton { Tag: string name } ||
+            !Enum.TryParse<ReceiverTheme>(name, out var theme)) return;
+        if (_preferences.Theme != theme)
         {
-            var theme = (ReceiverTheme)ThemePicker.SelectedIndex;
-            _darkCaption = ReceiverAppearance.Apply(Application.Current.Resources, theme);
-            ApplyCaptionAppearance();
-            UpdateComposition();
-            if (_preferences.Theme != theme) { _preferences = _preferences with { Theme = theme }; SavePreferences(); }
+            _preferences = _preferences with { Theme = theme };
+            SavePreferences();
         }
+        UpdateAppearance();
     }
 
     private void OnSystemAppearanceChanged(object? sender, PropertyChangedEventArgs args) =>
@@ -105,12 +108,10 @@ public partial class MainWindow
 
     private void UpdateAppearance()
     {
-        if (!_closing && ThemePicker.SelectedIndex >= 0)
-        {
-            _darkCaption = ReceiverAppearance.Apply(Application.Current.Resources, (ReceiverTheme)ThemePicker.SelectedIndex);
-            ApplyCaptionAppearance();
-            UpdateComposition();
-        }
+        if (_closing) return;
+        _darkCaption = ReceiverAppearance.Apply(Application.Current.Resources, _preferences.Theme);
+        ApplyCaptionAppearance();
+        UpdateComposition();
     }
 
     private void OnWindowStateChanged(object? sender, EventArgs args)
@@ -118,67 +119,73 @@ public partial class MainWindow
         if (IsLoaded && WindowState != WindowState.Minimized) Refresh();
     }
 
-    private void OnWindowSizeChanged(object sender, SizeChangedEventArgs args)
-    {
-        if (Body == null) return;
-        UpdateComposition();
-    }
+    private void OnWindowSizeChanged(object sender, SizeChangedEventArgs args) => UpdateComposition();
 
     private void UpdateComposition()
     {
-        if (Body == null) return;
-        bool compact = ActualWidth < 480 || ActualHeight < 420 ||
-                       (double)FindResource("HeadlineSize") > 40;
-        Status.SetResourceReference(TextBlock.FontSizeProperty, compact ? "CompactHeadlineSize" : "HeadlineSize");
-        Body.SetResourceReference(FrameworkElement.MarginProperty, compact ? "SmallPageInset" : "PageInset");
-        Footer.SetResourceReference(FrameworkElement.MarginProperty, compact ? "SmallFooterInset" : "FooterInset");
-        SessionBand.SetResourceReference(Border.PaddingProperty, compact ? "CompactFactInset" : "FactInset");
-        SessionFacts.Columns = ActualWidth < 380 ? 1 : 2;
-        UpdatePairingLayout();
+        if (WorkspaceFrame == null) return;
+        bool iconRail = ActualWidth < 920;
+        bool narrow = ActualWidth < 780;
+        RailColumn.Width = new GridLength(iconRail ? 72 : ActualWidth < 1200 ? 208 : 240);
+        Rail.SetResourceReference(System.Windows.Controls.Border.PaddingProperty, iconRail ? "CompactRailInset" : "RailInset");
+        WorkspaceFrame.SetResourceReference(System.Windows.Controls.Border.PaddingProperty,
+            narrow ? "NarrowWorkspaceInset" : ActualWidth < 1200 ? "CompactWorkspaceInset" : "WorkspaceInset");
+        SetVisible(ConnectionButtonLabel, !iconRail);
+        SetVisible(SavedPhonesButtonLabel, !iconRail);
+        SetVisible(HelpButtonLabel, !iconRail);
+        SetVisible(SettingsButtonLabel, !iconRail);
+        var labelInset = iconRail ? new Thickness(16, 14, 0, 14) : new Thickness(20, 14, 20, 14);
+        ConnectionButton.Padding = SavedPhonesButton.Padding = HelpButton.Padding = SettingsButton.Padding = labelInset;
+        AppearanceOptions.Columns = narrow ? 1 : 3;
+        Reflow(TransportPicker, UsbChoice, ActualWidth < 660);
+        Reflow(Pedals, BrakeInstrument, ActualWidth < 660);
+        Reflow(PairLayout, QrRegion, ActualWidth < 900);
+        Reflow(ConnectionCardGrid, SetupController, narrow);
+        QrRegion.Padding = ActualWidth < 900 ? new Thickness(0, 24, 0, 0) : new Thickness(24, 0, 0, 0);
+        QrRegion.BorderThickness = ActualWidth < 900 ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
+        SetupController.BorderThickness = narrow ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
+        SetupController.Margin = narrow ? new Thickness(24, 18, 24, 0) : default;
     }
 
-    private void UpdatePairingLayout()
+    private static void Reflow(Grid grid, FrameworkElement trailing, bool stacked)
     {
-        if (QrCard == null || ActualWidth <= 0) return;
-        var pageTitleSize = (double)FindResource("SectionSize");
-        bool shortWindow = ActualHeight < 380;
-        bool separateInstructions = ActualWidth < 400 || ActualHeight < 360 || pageTitleSize > 35;
-        if (separateInstructions && PairInstructionsSection.Content == null)
-        {
-            PairLayout.Children.Remove(PairStory);
-            PairInstructionsSection.Content = PairStory;
-        }
-        else if (!separateInstructions && ReferenceEquals(PairInstructionsSection.Content, PairStory))
-        {
-            PairInstructionsSection.Content = null;
-            PairLayout.Children.Add(PairStory);
-        }
-        bool showScanHeading = separateInstructions && !shortWindow && pageTitleSize <= 46;
-        SetVisible(PairScanHeading, showScanHeading && QrCard.Visibility == Visibility.Visible);
-        SetVisible(PairMethod, !shortWindow);
-        PairTitle.Style = (Style)FindResource(shortWindow && pageTitleSize > 35 ? "GroupTitle" : "SectionTitle");
-        Grid.SetColumn(QrCard, separateInstructions ? 0 : 1);
-        PairStory.SetResourceReference(FrameworkElement.MarginProperty, separateInstructions ? "NoInset" : "ColumnGap");
-        QrCard.Width = QrFrame.Width = ActualWidth < 460 || ActualHeight < 410 ? 144 : 160;
+        if (Grid.GetRow(trailing) == (stacked ? 1 : 0)) return;
+        int last = grid.ColumnDefinitions.Count - 1;
+        Grid.SetRow(trailing, stacked ? 1 : 0);
+        Grid.SetColumn(trailing, stacked ? 0 : last);
+        if (grid.Children[0] is FrameworkElement leading)
+            Grid.SetColumnSpan(leading, stacked ? grid.ColumnDefinitions.Count : 1);
+        Grid.SetColumnSpan(trailing, stacked ? grid.ColumnDefinitions.Count : 1);
+        trailing.Margin = stacked ? new Thickness(0, 16, 0, 0) : default;
     }
 
     private void ApplyStatusTone(StatusTone tone)
     {
-        if (_tone == tone) return;
-        _tone = tone;
-        var (brush, icon) = tone switch
+        if (StatusBadge.Tag is StatusTone previous && previous == tone) return;
+        ApplyBadge(StatusBadge, StatusBadgeText, tone);
+        SetupOutputIcon.Content = FindResource(tone == StatusTone.Good ? "CheckCircle2Icon" :
+            tone is StatusTone.Warning or StatusTone.Error ? "AlertTriangleIcon" : "CircleIcon");
+        SetupOutputIcon.SetResourceReference(ForegroundProperty, ToneBrush(tone));
+    }
+
+    private static string ToneBrush(StatusTone tone) => tone switch
+    {
+        StatusTone.Good => "AccentBrush",
+        StatusTone.Warning or StatusTone.Error => "WarningBrush",
+        _ => "MutedBrush"
+    };
+
+    private static void ApplyBadge(Border badge, TextBlock text, StatusTone tone)
+    {
+        if (badge.Tag is StatusTone previous && previous == tone) return;
+        badge.Tag = tone;
+        badge.SetResourceReference(Border.BackgroundProperty, tone switch
         {
-            StatusTone.Good => ("GoodBrush", "ActiveGlyph"),
-            StatusTone.Warning => ("WarningBrush", "WarningGlyph"),
-            StatusTone.Error => ("ErrorBrush", "FailureGlyph"),
-            _ => ("TextBrush", null)
-        };
-        SetVisible(StatusIcon, icon != null);
-        if (icon != null)
-        {
-            StatusIcon.SetResourceReference(System.Windows.Shapes.Path.StrokeProperty, brush);
-            StatusIcon.Data = (Geometry)FindResource(icon);
-        }
+            StatusTone.Good => "AccentSurfaceBrush",
+            StatusTone.Warning or StatusTone.Error => "WarningSurfaceBrush",
+            _ => "ControlBrush"
+        });
+        text.SetResourceReference(TextBlock.ForegroundProperty, ToneBrush(tone));
     }
 
     private static void SetText(TextBlock element, string text)
@@ -196,84 +203,56 @@ public partial class MainWindow
         if (element.Visibility != value) element.Visibility = value;
     }
 
-    private ReceiverPage CurrentPage => _activeView as ReceiverPage ??
-        (SessionPanel.Visibility == Visibility.Visible ? SessionPanel : SetupPanel);
-
-    private void PlaceConnectionHeading(ReceiverPage page)
-    {
-        if (ReferenceEquals(ConnectionHeading.Parent, page)) return;
-        (ConnectionHeading.Parent as Panel)?.Children.Remove(ConnectionHeading);
-        page.Children.Insert(0, ConnectionHeading);
-        page.SelectPage(0);
-    }
-
-    private void UpdatePagination()
-    {
-        var page = CurrentPage;
-        SetVisible(Pager, page.PageCount > 1);
-        SetText(PageNumber, $"{page.PageIndex + 1} / {page.PageCount}");
-        PreviousPage.IsEnabled = page.PageIndex > 0;
-        NextPage.IsEnabled = page.PageIndex < page.PageCount - 1;
-    }
-
-    private void OnPaginationChanged(object? sender, EventArgs args)
-    {
-        if (ReferenceEquals(sender, CurrentPage)) UpdatePagination();
-    }
-
-    private void OnPreviousPage(object sender, RoutedEventArgs args) => CurrentPage.SelectPage(CurrentPage.PageIndex - 1);
-    private void OnNextPage(object sender, RoutedEventArgs args) => CurrentPage.SelectPage(CurrentPage.PageIndex + 1);
-
     private void ShowPage(FrameworkElement page)
     {
         if (!ReferenceEquals(_activeView, page))
         {
+            if (_activeView == PairPanel && page != PairPanel)
+            {
+                _receiver?.CancelPairing(_qrUntil);
+                ClearPairingVisual();
+            }
             _activeView = page;
-            CurrentPage.SelectPage(0);
+            Workspace.ScrollToTop();
         }
-        foreach (var panel in new FrameworkElement[] { ConnectionPanel, AdapterPanel, PairPanel, PreviewPanel,
-                     SettingsPanel, TrustedPanel, HelpPanel, RecordingPanel, BuildPanel })
-            SetVisible(panel, ReferenceEquals(panel, page));
-        bool home = ReferenceEquals(page, ConnectionPanel) && !_editingConnection;
-        SetVisible(BackButton, !home && page != PairPanel);
-        SetVisible(SettingsButton, home);
-        SetVisible(HelpButton, home);
-        SetVisible(CancelPairingButton, page == PairPanel);
-        SetVisible(DisconnectButton, home && _receiver?.View.Connected == true);
+        SetVisible(ConnectionPanel, page == ConnectionPanel);
+        SetVisible(PairPanel, page == PairPanel);
+        SetVisible(SettingsPanel, page == SettingsPanel);
+        SetVisible(TrustedPanel, page == TrustedPanel);
+        SetVisible(HelpPanel, page == HelpPanel);
+        var selected = page == SettingsPanel ? SettingsButton : page == TrustedPanel ? SavedPhonesButton :
+            page == HelpPanel ? HelpButton : ConnectionButton;
+        _selectingNavigation = true;
+        selected.IsChecked = true;
+        _selectingNavigation = false;
         Refresh();
-        UpdatePagination();
     }
 
-    private void OnSettings(object sender, RoutedEventArgs args) { _editingConnection = false; ShowPage(SettingsPanel); ThemePicker.Focus(); }
-    private void OnHelp(object sender, RoutedEventArgs args) { ShowPage(HelpPanel); OpenTimingButton.Focus(); }
-    private void OnShowRecording(object sender, RoutedEventArgs args) { ShowPage(RecordingPanel); RecordingButton.Focus(); }
-    private void OnShowBuild(object sender, RoutedEventArgs args) => ShowPage(BuildPanel);
-    private void OnShowPreview(object sender, RoutedEventArgs args)
+    private void OnNavigate(object sender, RoutedEventArgs args)
     {
-        ShowPage(PreviewPanel);
-        PresentControls(_host?.CurrentObservation);
-        BackButton.Focus();
+        if (!IsLoaded || _selectingNavigation || sender is not RadioButton item) return;
+        if (item == ConnectionButton) OnShowConnection(sender, args);
+        else if (item == SavedPhonesButton) OnTrustedDevices(sender, args);
+        else if (item == HelpButton) OnHelp(sender, args);
+        else if (item == SettingsButton) OnSettings(sender, args);
     }
 
-    private void OnBack(object sender, RoutedEventArgs args)
+    private void OnShowConnection(object sender, RoutedEventArgs args)
     {
-        if (AdapterPanel.IsVisible)
-        {
-            ShowPage(ConnectionPanel);
-            Adapters.Focus();
-            return;
-        }
-        if (RecordingPanel.IsVisible || BuildPanel.IsVisible)
-        {
-            OnHelp(sender, args);
-            return;
-        }
-        bool settings = TrustedPanel.IsVisible || _editingConnection;
         _editingConnection = false;
-        ShowPage(settings ? SettingsPanel : ConnectionPanel);
-        if (settings) ThemePicker.Focus();
-        else SettingsButton.Focus();
+        if (_boundAdapter is { } adapter)
+        {
+            _syncingTransport = true;
+            (adapter.Usb != null ? UsbChoice : LocalChoice).IsChecked = true;
+            _selectedAdapter = adapter;
+            _syncingTransport = false;
+        }
+        ShowPage(ConnectionPanel);
+        if (_receiver == null) UpdateSetup();
     }
+
+    private void OnSettings(object sender, RoutedEventArgs args) { _editingConnection = false; ShowPage(SettingsPanel); }
+    private void OnHelp(object sender, RoutedEventArgs args) { _editingConnection = false; ShowPage(HelpPanel); }
 
     private async void OnConnectionSettings(object sender, RoutedEventArgs args)
     {
@@ -282,11 +261,38 @@ public partial class MainWindow
         ShowPage(ConnectionPanel);
         SetVisible(SetupPanel, true);
         SetVisible(SessionPanel, false);
-        PlaceConnectionHeading(SetupPanel);
         SetVisible(DisconnectButton, false);
-        UpdatePagination();
         await LoadAdaptersAsync();
     }
+
+    private void OnConnectionDetails(object sender, RoutedEventArgs args)
+    {
+        var adapter = _boundAdapter ?? _selectedAdapter;
+        var details = new (string Label, string Value)[]
+        {
+            ("Connection", (adapter?.Usb != null || adapter == null && UsbSelected) ? "Direct USB" : "Wi-Fi / LAN"),
+            ("Selected adapter", adapter?.Name ?? "No adapter selected"),
+            ("Address", adapter?.Address.ToString() ?? "Unavailable"),
+            ("Phone", HealthPhoneValue.Text),
+            ("Controls", HealthInputValue.Text),
+            ("Controller output", HealthOutputValue.Text)
+        };
+        var panel = new StackPanel();
+        foreach (var (label, value) in details)
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 0, 0, 13) };
+            var text = new TextBlock { Text = label, Width = 155 };
+            text.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+            DockPanel.SetDock(text, Dock.Left);
+            row.Children.Add(text);
+            row.Children.Add(new TextBlock { Text = value, TextAlignment = TextAlignment.Right });
+            panel.Children.Add(row);
+        }
+        var dialog = new ReceiverConfirmation(this, "Connection details", panel, "Copy details");
+        if (ShowReceiverDialog(dialog)) OnCopyConnectionInfo(sender, args);
+    }
+
+    private void OnDismissMessage(object sender, RoutedEventArgs args) => SetText(DiagnosticStatus, "");
 
     private void OnDriverHelp(object sender, RoutedEventArgs args)
     {
@@ -301,85 +307,113 @@ public partial class MainWindow
         _pairText = null;
         PairQr.Source = null;
         SetVisible(QrFrame, false);
-        SetVisible(PairScanHeading, false);
         SetVisible(CopyButton, false);
     }
 
-    private void OnCancelPair(object sender, RoutedEventArgs args)
-    {
-        _receiver?.CancelPairing(_qrUntil);
-        ClearPairingVisual();
-        ShowPage(ConnectionPanel);
-    }
+    private void OnCancelPair(object sender, RoutedEventArgs args) => ShowPage(ConnectionPanel);
 
     private void OnKeyDown(object sender, KeyEventArgs args)
     {
-        if (args.Key != Key.Escape || ConnectionPanel.IsVisible && !_editingConnection) return;
+        if (args.Key != Key.Escape) return;
         if (PairPanel.IsVisible) OnCancelPair(sender, args);
-        else OnBack(sender, args);
+        else if (_editingConnection) OnShowConnection(sender, args);
+        else return;
         args.Handled = true;
     }
 
     private void ApplyPresentation(ReceiverPresentation state, ReceiverView view, OutputReadback readback)
     {
-        if (_editingConnection || _stopping) return;
-        bool leavingSetup = SessionPanel.Visibility != Visibility.Visible;
-        SetVisible(SetupPanel, false);
-        SetVisible(TransportLabel, true);
-        SetVisible(SessionPanel, true);
-        if (leavingSetup)
-        {
-            PlaceConnectionHeading(SessionPanel);
-            if (ReferenceEquals(CurrentPage, SessionPanel)) UpdatePagination();
-        }
-        SetVisible(NewQrButton, !view.Connected && !state.UsbLost);
-        SetVisible(FixConnectionButton, state.UsbLost || _bindingChanged);
-        SetVisible(DisconnectButton, ConnectionPanel.IsVisible && view.Connected);
-        bool usb = state.UsbLost || _boundAdapter?.Usb != null;
-        bool showComputer = !view.Connected && !view.Authenticating && !state.UsbLost;
-        SetText(TransportLabel, (usb, showComputer) switch
-        {
-            (true, true) => UsbConnectionSummary,
-            (true, false) => "Direct USB",
-            (false, true) => LocalConnectionSummary,
-            _ => "Local network"
-        });
-        SetText(Status, state.Headline);
-        string controls = view.Connected && view.Armed && readback is OutputReadback.VerificationUnavailable or OutputReadback.PersistentMismatch
-            ? " Controls remain active." : "";
-        SetText(StatusHint, state.Detail + controls);
-        SetText(Output, state.Controller);
-        SetText(HelpControllerStatus, state.Controller);
+        if (_stopping) return;
+        var usb = state.UsbLost || _boundAdapter?.Usb != null;
+        bool session = view.Connected || view.Authenticating;
+        bool warning = readback is OutputReadback.VerificationUnavailable or OutputReadback.PersistentMismatch;
+        PresentHealth(view, state);
+
         if (_lastReadback != readback)
         {
             _lastReadback = readback;
             RecordControllerEvent(state.Controller);
         }
-        SetText(PhoneLabel, view.Connected ? view.PhoneName ?? "Controller phone" : "Phone");
-        SetText(Details, view.Authenticating ? "Authenticating" : view.Connected ? "Connected" : "Disconnected");
+        SetVisible(FixConnectionButton, state.UsbLost || _bindingChanged);
+        if (_editingConnection) return;
+        SetVisible(SetupPanel, !session);
+        SetVisible(SessionPanel, session);
+        SetVisible(DisconnectButton, view.Connected);
+
+        if (!session)
+        {
+            UpdateSetup(state.UsbLost, state, readback);
+            return;
+        }
+
+        SetText(Status, state.Headline);
+        SetText(StatusHint, view.Armed && !warning ? "Your phone is connected and sending controls to Windows." : state.Detail);
+        SetText(StatusBadgeText, warning ? "Check controller" : view.Armed ? "Phone connected" :
+            view.WaitingForNeutralProof ? "Waiting for neutral" : view.Authenticating ? "Authenticating" :
+            view.Recovering || view.ControlsInterrupted ? "Input interrupted" : "Preparing controls");
         ApplyStatusTone(state.Tone);
-        if (PreviewPanel.IsVisible) PresentControls(_host?.CurrentObservation);
+        SetText(Output, state.Controller);
+        Output.SetResourceReference(TextBlock.ForegroundProperty, ToneBrush(state.Tone));
+        SetText(PhoneLabel, view.Connected ? view.PhoneName ?? "Controller phone" : "Connecting phone");
+        SetText(Details, $"{(usb ? "Direct USB" : "Wi-Fi / LAN")} · {Environment.MachineName}");
+        SetText(ConnectionFooter, view.Connected ? $"Paired to {Environment.MachineName}" : "Establishing trusted connection");
+        SetText(SessionActionTitle, view.Armed ? "You’re connected." : "Controls activate automatically.");
+        SetText(SessionActionHint, view.Armed ? (warning ? "Review the output warning before continuing." : "Minimize DriveBench and return to your game.")
+            : state.Detail);
+        SetVisible(OutputWarning, warning && view.Connected);
+        if (warning)
+        {
+            SetText(WarningTitle, readback == OutputReadback.PersistentMismatch ? "Controller output differs" : "Controller verification unavailable");
+            SetText(WarningDetail, state.Detail);
+        }
+        if (ConnectionPanel.IsVisible && SessionPanel.IsVisible)
+            PresentControls(_host?.CurrentObservation, view.Armed && warning ? _host?.Status : null);
     }
 
-    private void PresentControls(ObservedController? observed)
+    private void PresentHealth(ReceiverView view, ReceiverPresentation state)
     {
-        SetText(PreviewSource, observed.HasValue ? "Observed Windows controller output" : "Windows controller observation unavailable");
-        SetVisible(SteeringText, observed.HasValue);
-        SetVisible(SteeringPreview, observed.HasValue);
-        SetVisible(ThrottleText, observed.HasValue);
-        SetVisible(ThrottlePreview, observed.HasValue);
-        SetVisible(BrakeText, observed.HasValue);
-        SetVisible(BrakePreview, observed.HasValue);
-        if (observed is not { } report) return;
+        SetText(HealthPhoneValue, view.Connected ? "Connected" : view.Authenticating ? "Authenticating" : "Not connected");
+        SetText(HealthPhoneDetail, view.Connected ? "Authenticated connection to this Receiver." : "Waiting for a phone to connect.");
+        ApplyBadge(HealthPhoneBadge, HealthPhoneValue, view.Connected ? StatusTone.Good : StatusTone.Neutral);
+        SetText(HealthInputValue, view.Armed ? "Controls active" : view.WaitingForNeutralProof ? "Waiting for neutral" :
+            view.ControlsInterrupted || view.Recovering ? "Waiting for fresh input" : "Inactive");
+        SetText(HealthInputDetail, view.Armed ? "Fresh input is being accepted." :
+            view.Connected ? "Controls activate automatically when ready." : "No controls are being accepted from a phone.");
+        ApplyBadge(HealthInputBadge, HealthInputValue, view.Armed ? StatusTone.Good : StatusTone.Neutral);
+        SetText(HealthOutputValue, state.Controller);
+        SetText(HealthOutputDetail, state.Detail);
+        SetText(HelpControllerStatus, state.Controller);
+        ApplyBadge(HealthOutputBadge, HealthOutputValue, state.Tone);
+    }
 
-        int steering = Math.Clamp((int)Math.Round(report.LeftX * 100d / short.MaxValue), -100, 100);
-        int throttle = report.Throttle * 100 / byte.MaxValue;
-        int brake = report.Brake * 100 / byte.MaxValue;
-        if (SteeringPreview.Value != steering) SteeringPreview.Value = steering;
-        if (ThrottlePreview.Value != throttle) ThrottlePreview.Value = throttle;
-        if (BrakePreview.Value != brake) BrakePreview.Value = brake;
-        SetText(SteeringText, steering == 0 ? "Steering · Center" : $"Steering · {Math.Abs(steering)}% {(steering < 0 ? "left" : "right")}");
-        SetText(ThrottleText, $"Throttle · {throttle}%");
-        SetText(BrakeText, $"Brake · {brake}%");
+    private (int Steering, int Throttle, int Brake, bool Menu)? _lastPreview;
+
+    private void PresentControls(ObservedController? observed, HostStatus? submitted = null)
+    {
+        bool observedOutput = observed != null;
+        bool submittedOutput = submitted is { CompletedTicks: > 0 };
+        SetText(PreviewSource, observedOutput ? "Observed controller output" :
+            submittedOutput ? "Last submitted report · output not verified" : "Windows controller observation unavailable");
+        SetVisible(PreviewValues, observedOutput || submittedOutput);
+        SetVisible(MenuBadge, observedOutput || submittedOutput);
+        SetVisible(PreviewUnavailable, !observedOutput && !submittedOutput);
+        if (!observedOutput && !submittedOutput) return;
+
+        var report = observed is { } readback
+            ? new PadReport(readback.LeftX, readback.Brake, readback.Throttle, (readback.Buttons & 0x0010) != 0)
+            : submitted!.Value.Report;
+        int steering = Math.Clamp((int)Math.Round(report.Steering * 100d / short.MaxValue), -100, 100);
+        int throttle = (int)Math.Round(report.Throttle * 100d / byte.MaxValue);
+        int brake = (int)Math.Round(report.Brake * 100d / byte.MaxValue);
+        var preview = (steering, throttle, brake, report.Start);
+        if (_lastPreview == preview) return;
+        _lastPreview = preview;
+        SteeringPreview.Value = steering;
+        ThrottlePreview.Value = throttle;
+        BrakePreview.Value = brake;
+        SetText(SteeringText, steering > 0 ? $"+{steering}%" : $"{steering}%");
+        SetText(ThrottleText, $"{throttle}%");
+        SetText(BrakeText, $"{brake}%");
+        SetText(MenuState, report.Start ? "Menu pressed" : "Menu released");
     }
 }
