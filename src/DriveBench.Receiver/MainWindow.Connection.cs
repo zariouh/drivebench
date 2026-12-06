@@ -338,6 +338,8 @@ public partial class MainWindow
             {
                 SetText(Status, "Receiver cleanup incomplete");
                 SetText(StatusHint, "Close Receiver to finish cleaning up the connection.");
+                SetText(Output, "Controller status unavailable during cleanup");
+                SetText(HelpControllerStatus, "Controller status unavailable during cleanup");
                 SetText(DiagnosticStatus, string.Join(" ", errors));
                 _connectionNeedsCleanup = true;
                 return false;

@@ -196,6 +196,7 @@ public partial class MainWindow
         SetVisible(SessionPanel, true);
         SetVisible(NewQrButton, !view.Connected);
         SetVisible(DisconnectButton, ConnectionPanel.IsVisible && view.Connected);
+        SetText(TransportLabel, _boundAdapter?.Usb != null ? "DIRECT USB" : "LOCAL NETWORK");
         SetText(Status, state.Headline);
         string controls = view.Connected && view.Armed && readback is OutputReadback.VerificationUnavailable or OutputReadback.PersistentMismatch
             ? " Controls remain active." : "";

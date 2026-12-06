@@ -433,6 +433,12 @@ public partial class MainWindow : Window
         if (_closed) return; e.Cancel = true; if (_closing) return;
         _closing = true; _recovery.Stop(); _timer.Stop(); _lifetime.Cancel();
         StartButton.IsEnabled = RestartButton.IsEnabled = NewQrButton.IsEnabled = false;
+        SetText(Status, "Closing Receiver");
+        Status.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextBrush");
+        SetText(StatusHint, "Releasing controls and closing the connection.");
+        SetText(Output, "Releasing controller");
+        SetText(HelpControllerStatus, "Releasing controller");
+        SetVisible(DisconnectButton, false);
         var errors = new List<string>();
         // Cleanup can complete synchronously. Return from WPF's first Closing event
         // before the second Close, while keeping subsequent close requests guarded.
@@ -477,6 +483,11 @@ public partial class MainWindow : Window
         }
         if (_recordingRestart && !await RestartAfterCleanup(errors.Count != 0))
         {
+            SetText(Status, "Receiver stopped");
+            SetText(StatusHint, "Close this window and reopen DriveBench.exe.");
+            SetText(Output, "Controller released");
+            SetText(HelpControllerStatus, "Controller released");
+            SetText(Details, "Phone disconnected");
             _closing = false;
             return;
         }
