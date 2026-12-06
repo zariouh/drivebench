@@ -1,7 +1,15 @@
 param([Parameter(Mandatory)][string] $Candidate)
 
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, PresentationCore, WindowsBase, System.IO.Compression.FileSystem
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, PresentationCore, WindowsBase, System.IO.Compression.FileSystem, System.Windows.Forms
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class ReceiverDialogInput {
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+'@
 $root = Join-Path $env:RUNNER_TEMP 'Receiver interactions'
 $null = New-Item -ItemType Directory -Force $root
 $zipHash = (Get-FileHash -LiteralPath $Candidate).Hash
@@ -75,22 +83,15 @@ try {
         if ($handle -ne [IntPtr]::Zero) { $handle }
     } 'native Windows diagnostic export dialog'
     $save = [System.Windows.Automation.AutomationElement]::FromHandle($dialogHandle)
-    $fileName = Wait-Condition {
-        $id = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1001')
-        $target = $save.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
-        if (!$target) {
-            $edit = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
-            $target = $save.FindAll([System.Windows.Automation.TreeScope]::Descendants, $edit) |
-                Where-Object { $_.Current.Name -like '*File name*' -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen } | Select-Object -First 1
-        }
-        if ($target -and $target.GetSupportedPatterns() -contains [System.Windows.Automation.ValuePattern]::Pattern) { $target }
-    } 'the editable file-name field in the native Save dialog'
     $path = Join-Path $root 'diagnostics.zip'
-    $fileName.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($path)
-    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1')
-    $button = $save.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-    if (!$button) { throw 'Missing native Save button.' }
-    Invoke-Control $button
+    $null = [ReceiverDialogInput]::SetForegroundWindow($dialogHandle)
+    if ([ReceiverDialogInput]::GetForegroundWindow() -ne $dialogHandle) { throw 'The hosted desktop could not give keyboard focus to the native Save dialog.' }
+    [System.Windows.Clipboard]::SetText($path)
+    try {
+        [System.Windows.Forms.SendKeys]::SendWait('%n')
+        [System.Windows.Forms.SendKeys]::SendWait('^a^v')
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    } finally { [System.Windows.Clipboard]::Clear() }
     $null = Wait-Condition { Test-Path -LiteralPath $path } 'atomic diagnostic ZIP export'
     $save = $null
     $export = [IO.Compression.ZipFile]::OpenRead($path)
