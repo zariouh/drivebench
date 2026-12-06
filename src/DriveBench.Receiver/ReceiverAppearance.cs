@@ -31,10 +31,10 @@ internal static class ReceiverAppearance
         double textScale = (scale ?? WindowsTextScale()) / 100d;
         resources["BodySize"] = 14d * textScale;
         resources["CaptionSize"] = 13d * textScale;
-        resources["HeadlineSize"] = 32d * textScale;
-        resources["SectionSize"] = 25d * textScale;
-        resources["BrandSize"] = 19d * textScale;
-        resources["InstructionSize"] = 15d * textScale;
+        resources["HeadlineSize"] = 29d * textScale;
+        resources["SectionSize"] = 23d * textScale;
+        resources["BrandSize"] = 16d * textScale;
+        resources["InstructionSize"] = 14d * textScale;
         foreach (var (key, dark, bright) in Colors)
         {
             Brush brush;

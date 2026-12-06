@@ -4,6 +4,10 @@ on:
     branches: [integration/receiver-ui-redesign]
   workflow_dispatch:
     inputs:
+      design_only:
+        description: Render the native WPF composition and component studies only
+        type: boolean
+        default: false
       publish:
         description: Publish the fully accepted Windows redesign build as a prerelease
         type: boolean
@@ -16,10 +20,10 @@ permissions:
   actions: read
 jobs:
   windows:
-    if: ${{ !inputs.publish }}
+    if: ${{ !inputs.publish && !inputs.design_only }}
     uses: ./.github/workflows/build-windows.yml
   pairing:
-    if: ${{ !inputs.publish }}
+    if: ${{ !inputs.publish && !inputs.design_only }}
     runs-on: windows-2022
     timeout-minutes: 7
     steps:
@@ -40,6 +44,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Render production WPF views in controlled states
+        if: ${{ !inputs.design_only }}
         shell: pwsh
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'receiver-visuals.log'
@@ -50,7 +55,7 @@ jobs:
             exit 1
           }
       - name: Render three WPF composition studies
-        run: dotnet run --project tests/DriveBench.ReceiverVisuals -c Release --no-build -- --study artifacts/receiver-wpf
+        run: dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- --study artifacts/receiver-wpf
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: receiver-wpf

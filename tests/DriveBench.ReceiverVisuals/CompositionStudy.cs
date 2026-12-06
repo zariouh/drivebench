@@ -3,123 +3,176 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Shell;
 using DriveBench.Receiver;
+using QRCoder;
 
 internal static class CompositionStudy
 {
-    public static void Render(string destination)
+    internal static void Render(string directory)
     {
-        var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        application.Resources.MergedDictionaries.Add(new ResourceDictionary
+        Directory.CreateDirectory(directory);
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
         {
             Source = new Uri("/DriveBench.Receiver;component/Themes/Controls.xaml", UriKind.Relative)
         });
-        ReceiverAppearance.Apply(application.Resources, ReceiverTheme.Dark, scale: 100);
-        foreach (var (name, value) in new[] { ("Window", "#101820"), ("Chrome", "#101820"), ("Surface", "#16232D"), ("Control", "#1C2C37"), ("Text", "#EDF3F7"), ("Muted", "#B0BCC8"), ("Divider", "#2C3C48"), ("Accent", "#87DCC3"), ("Good", "#87DCC3") })
-            application.Resources[name + "Brush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(value));
-        Directory.CreateDirectory(destination);
-        Save("study-01-open", 736, 480, 0);
-        Save("study-02-lightly-grouped", 760, 500, 1);
-        Save("study-03-connection-column", 800, 520, 2);
-        application.Shutdown();
-
-        void Save(string name, int width, int height, int layout)
+        foreach (var (name, width, height, horizontal) in new[]
         {
-            var frame = new DockPanel { Background = BrushFor("Window"), Margin = new Thickness(28, 16, 28, 14) };
-            var chrome = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 22) };
-            chrome.Children.Add(Text("DriveBench", 20, weight: FontWeights.SemiBold));
-            chrome.Children.Add(Text("Receiver", 12, "Muted", new Thickness(12, 5, 0, 0)));
-            DockPanel.SetDock(chrome, Dock.Top);
-            frame.Children.Add(chrome);
-            var footer = new DockPanel { Margin = new Thickness(0, 10, 0, 0), LastChildFill = false };
-            foreach (string label in new[] { "Settings", "Help & diagnostics", "Disconnect phone" })
-            {
-                var action = new Button { Content = label };
-                DockPanel.SetDock(action, label == "Disconnect phone" ? Dock.Right : Dock.Left);
-                footer.Children.Add(action);
-            }
-            DockPanel.SetDock(footer, Dock.Bottom);
-            frame.Children.Add(footer);
-            var content = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
-            var facts = new Grid { Margin = new Thickness(0, 18, 0, 12) };
-            var phone = Fact("Phone connection", "Controller phone · Connected");
-            var controller = Fact("Virtual Xbox controller", "Controller output verified");
-            if (layout == 0)
-            {
-                facts.ColumnDefinitions.Add(new ColumnDefinition());
-                facts.ColumnDefinitions.Add(new ColumnDefinition());
-                Grid.SetColumn(controller, 1);
-            }
-            else
-            {
-                facts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                facts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                Grid.SetRow(controller, 1);
-            }
-            facts.Children.Add(phone);
-            facts.Children.Add(controller);
-            var transport = Text("Direct USB", 13, "Muted", new Thickness(0, 0, 0, 6));
-            var heading = Text("Controls active", 32, "Good", weight: FontWeights.SemiBold);
-            var detail = Text("Select the Xbox controller in your game if needed.", 15, "Muted", new Thickness(0, 6, 0, 0));
-            var preview = new Expander { Header = "Check controls" };
-            if (layout == 0)
-            {
-                content.Children.Add(heading);
-                content.Children.Add(detail);
-                content.Children.Add(Divider());
-                content.Children.Add(facts);
-                content.Children.Add(preview);
-                content.Children.Add(Text("Direct USB", 12, "Muted", new Thickness(0, 20, 0, 0)));
-            }
-            else if (layout == 1)
-            {
-                var group = new StackPanel();
-                foreach (var child in new FrameworkElement[] { transport, heading, detail, facts, preview }) group.Children.Add(child);
-                content.Children.Add(new Border { Background = BrushFor("Surface"), Padding = new Thickness(20), CornerRadius = new CornerRadius(8), Child = group });
-            }
-            else
-            {
-                var columns = new Grid();
-                columns.ColumnDefinitions.Add(new ColumnDefinition());
-                columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(240) });
-                var story = new StackPanel { Margin = new Thickness(0, 0, 20, 0) };
-                foreach (var child in new FrameworkElement[] { heading, detail, Divider(), preview }) story.Children.Add(child);
-                var rail = new StackPanel();
-                rail.Children.Add(transport);
-                rail.Children.Add(facts);
-                var surface = new Border { Background = BrushFor("Surface"), Padding = new Thickness(16), Child = rail };
-                Grid.SetColumn(surface, 1);
-                columns.Children.Add(story);
-                columns.Children.Add(surface);
-                content.Children.Add(columns);
-            }
-            frame.Children.Add(content);
-            var background = new Border { Background = BrushFor("Window"), Child = frame };
-            var window = new Window { Width = width, Height = height, Content = background, FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), UseLayoutRounding = true };
-            window.Show();
-            window.UpdateLayout();
-            var bitmap = new RenderTargetBitmap((int)background.ActualWidth * 2, (int)background.ActualHeight * 2, 192, 192, PixelFormats.Pbgra32);
-            bitmap.Render(background);
-            var png = new PngBitmapEncoder();
-            png.Frames.Add(BitmapFrame.Create(bitmap));
-            using var output = File.Create(Path.Combine(destination, name + ".png"));
-            png.Save(output);
-            window.Close();
+            ("landscape", 636, 414, true), ("near-square", 560, 472, true), ("portrait", 452, 600, false)
+        })
+        {
+            ReceiverAppearance.Apply(app.Resources, ReceiverTheme.Dark);
+            using var qr = QRCodeGenerator.GenerateQrCode("DriveBench engineering layout sample", QRCodeGenerator.ECCLevel.Q);
+            using var png = new PngByteQRCode(qr);
+            var image = new BitmapImage();
+            using var stream = new MemoryStream(png.GetGraphic(5));
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.StreamSource = stream;
+            image.EndInit();
+            var setup = Page("Connect your phone", "Choose how your phone connects to this PC.",
+                Row(Choice("Local network", true), Choice("Direct USB")),
+                Paragraph("Connect both devices to the same network."),
+                Row(Action("Pair a phone", "PrimaryButton"), Action("Check again", "QuietButton")));
+            var pairDetails = Page("Pair a phone", "On Android, open DriveBench and tap Connect. Choose this connection and scan the code.",
+                Action("Copy pairing text"), Paragraph("Expires in 0:54"));
+            var scan = new Image { Source = image, Width = horizontal ? 150 : 166, Height = horizontal ? 150 : 166, HorizontalAlignment = HorizontalAlignment.Left };
+            FrameworkElement pairing = horizontal ? SideBySide(pairDetails, scan) : Page("Pair a phone", "Open Connect on your phone and scan this code.", scan, Row(Action("Copy pairing text"), Paragraph("Expires in 0:54")));
+            var phone = Page("Phone", "Controller phone · Connected");
+            var controller = Page("Controller", "Windows output verified");
+            FrameworkElement facts = horizontal ? SideBySide(phone, controller) : new StackPanel { Children = { phone, controller } };
+            var active = Page("Controls active", "Select the Xbox controller in your game if needed.",
+                facts, Action("Check controls", "QuietButton"));
+            var preview = Page("Check controls", "Observed Windows controller output",
+                Gauge("Steering · 18% left", -18, true), Gauge("Throttle · 49%", 49), Gauge("Brake · 13%", 13));
+            var settings = Page("Settings", "Appearance",
+                Row(Choice("System", true), Choice("Dark"), Choice("Light")),
+                Paragraph("Connection and controller"),
+                Row(Action("Connection settings"), Action("Saved phones"), Action("Stop Receiver", "QuietButton")));
+            foreach (var (state, panel) in new[] { ("setup", (FrameworkElement)setup), ("pair", pairing), ("active", active), ("preview", preview), ("settings", settings) })
+                Capture(directory, $"{name}-{state}", width, height, panel, Row(Action("Back", "QuietButton"), Action("Help", "QuietButton")));
         }
+        foreach (var (theme, scale) in new[] { (ReceiverTheme.Dark, 100), (ReceiverTheme.Light, 100), (ReceiverTheme.Dark, 150) })
+        {
+            ReceiverAppearance.Apply(app.Resources, theme, scale: scale);
+            var disabled = Action("Unavailable"); disabled.IsEnabled = false;
+            var picker = new ComboBox { ItemsSource = new[] { "Windows default", "Dark", "Light" }, SelectedIndex = 0 };
+            var gallery = Page("Receiver components", "Supporting information on the application surface.",
+                Row(Action("Pair a phone", "PrimaryButton"), Action("Disconnect"), Action("Help", "QuietButton")),
+                Row(Action("Forget phone", "DestructiveButton"), disabled),
+                Row(Choice("Local network", true), Choice("Direct USB"), picker),
+                Row(Status("Output verified", "ActiveGlyph", "GoodBrush"), Status("Recovering", "WarningGlyph", "WarningBrush"),
+                    Status("Unavailable", "FailureGlyph", "ErrorBrush")),
+                Action("Check controls", "NavigationButton"),
+                Gauge("Steering · center", 0, true));
+            Capture(directory, $"gallery-{theme.ToString().ToLowerInvariant()}-{scale}", 690, 490, gallery, Row(Action("Back", "QuietButton")));
+        }
+        app.Shutdown();
     }
 
-    private static Brush BrushFor(string name) => (Brush)Application.Current.Resources[name + "Brush"];
-
-    private static TextBlock Text(string text, double size, string color = "Text", Thickness margin = default, FontWeight? weight = null) =>
-        new() { Text = text, FontSize = size, Foreground = BrushFor(color), Margin = margin, FontWeight = weight ?? FontWeights.Normal };
-
-    private static Border Divider() => new() { BorderBrush = BrushFor("Divider"), BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 16, 0, 0) };
-
-    private static StackPanel Fact(string title, string value)
+    private static void Capture(string directory, string name, int width, int height, FrameworkElement page, FrameworkElement footer)
     {
-        var panel = new StackPanel { Margin = new Thickness(0, 0, 12, 12) };
-        panel.Children.Add(Text(title, 13, "Muted"));
-        panel.Children.Add(Text(value, 14, margin: new Thickness(0, 4, 0, 0), weight: FontWeights.SemiBold));
+        var caption = new ReceiverCaption();
+        var root = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(caption, Dock.Top);
+        DockPanel.SetDock(footer, Dock.Bottom);
+        footer.Margin = (Thickness)Application.Current.FindResource("FooterInset");
+        root.Children.Add(caption);
+        root.Children.Add(footer);
+        root.Children.Add(new Border
+        {
+            MaxWidth = (double)Application.Current.FindResource("ContentMeasure"),
+            Padding = (Thickness)Application.Current.FindResource("PageInset"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = page
+        });
+        var window = new Window
+        {
+            Title = "DriveBench", Width = width, Height = height, ResizeMode = ResizeMode.CanMinimize,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen, UseLayoutRounding = true,
+            Content = root
+        };
+        window.SetResourceReference(Window.BackgroundProperty, "WindowBrush");
+        window.SetResourceReference(Window.ForegroundProperty, "TextBrush");
+        window.SetResourceReference(Window.FontFamilyProperty, "InterfaceFont");
+        window.SetResourceReference(Window.FontSizeProperty, "BodySize");
+        WindowChrome.SetWindowChrome(window, new WindowChrome { CaptionHeight = 40, ResizeBorderThickness = new Thickness(0), GlassFrameThickness = new Thickness(0) });
+        ReceiverCaption.Attach(window);
+        window.Show();
+        NativeCapture.Save(window, Path.Combine(directory, $"study-{name}.png"));
+        window.Close();
+    }
+
+    private static StackPanel Page(string title, string detail, params FrameworkElement[] children)
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(Text(title, "SectionTitle"));
+        panel.Children.Add(Paragraph(detail));
+        foreach (var child in children)
+        {
+            child.Margin = (Thickness)Application.Current.FindResource("ItemTop");
+            panel.Children.Add(child);
+        }
         return panel;
+    }
+
+    private static StackPanel Gauge(string label, int value, bool steering = false)
+    {
+        var meter = new ProgressBar { Height = 12, Minimum = steering ? -100 : 0, Maximum = 100, Value = value };
+        if (steering) meter.SetResourceReference(FrameworkElement.StyleProperty, "SteeringPosition");
+        return new StackPanel { Children = { Text(label, "StatusValue"), meter } };
+    }
+
+    private static WrapPanel Row(params UIElement[] children)
+    {
+        var panel = new WrapPanel();
+        foreach (var child in children) panel.Children.Add(child);
+        return panel;
+    }
+
+    private static Panel SideBySide(FrameworkElement first, FrameworkElement second)
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 145 });
+        grid.Children.Add(first);
+        Grid.SetColumn(second, 2);
+        grid.Children.Add(second);
+        return grid;
+    }
+
+    private static Button Action(string label, string? style = null)
+    {
+        var button = new Button { Content = label };
+        if (style != null) button.SetResourceReference(FrameworkElement.StyleProperty, style);
+        return button;
+    }
+
+    private static RadioButton Choice(string label, bool selected = false)
+    {
+        var choice = new RadioButton { Content = label, IsChecked = selected, Margin = new Thickness(0, 0, 6, 4) };
+        choice.SetResourceReference(FrameworkElement.StyleProperty, "TransportOption");
+        return choice;
+    }
+
+    private static UIElement Status(string label, string glyph, string brush)
+    {
+        var text = Paragraph(label);
+        text.Margin = new Thickness(6, 0, 16, 0);
+        var icon = new System.Windows.Shapes.Path { Data = (Geometry)Application.Current.FindResource(glyph) };
+        icon.SetResourceReference(FrameworkElement.StyleProperty, "LineIcon");
+        icon.SetResourceReference(System.Windows.Shapes.Path.StrokeProperty, brush);
+        return new StackPanel { Orientation = Orientation.Horizontal, Children = { icon, text } };
+    }
+
+    private static TextBlock Paragraph(string value) => Text(value, "Instruction");
+
+    private static TextBlock Text(string value, string style)
+    {
+        var label = new TextBlock { Text = value };
+        label.SetResourceReference(FrameworkElement.StyleProperty, style);
+        return label;
     }
 }
