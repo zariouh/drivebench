@@ -38,6 +38,15 @@ jobs:
                       catch (Exception e) { Console.WriteLine(e.Message); }
                   }
                   Page("PairPanel");
+                  var compactDialog = new ReceiverConfirmation(window, "Start timing recording?",
+                      "Receiver must restart to enable compact Windows timing. The phone will disconnect. Reconnect it from DriveBench on Android when Receiver is ready.", "Start and restart");
+                  compactDialog.Loaded += (_, _) => Dispatcher.CurrentDispatcher.InvokeAsync(() =>
+                  {
+                      Console.WriteLine($"Normal recording confirmation at 200% text measures {compactDialog.ActualWidth} x {compactDialog.ActualHeight} DIP with a 344 DIP owner work-area limit.");
+                      NativeCapture.Save(compactDialog, Path.Combine(args[0], "40-short-recording-dialog.png"));
+                      compactDialog.Close();
+                  });
+                  compactDialog.ShowDialog();
           '@)
           Set-Content "$folder/Program.cs" $main
           $output = 'verification/receiver-design-045/short-work-area'
