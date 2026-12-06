@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private readonly CancellationTokenSource _lifetime = new();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly string? _testHostExecutable;
+    private readonly bool _tracksConnection;
     private string HostExecutable => _testHostExecutable ?? Path.Combine(AppContext.BaseDirectory, "DriveBench.Host.exe");
     private IPAddress? _address;
     private string? _pairText;
@@ -96,6 +97,7 @@ public partial class MainWindow : Window
     {
         _recording = recording;
         _testHostExecutable = testHostExecutable;
+        _tracksConnection = loadConnection;
         _preferences = ReceiverPreferences.Load();
         _darkCaption = ReceiverAppearance.Apply(System.Windows.Application.Current.Resources, _preferences.Theme);
         InitializeComponent();
@@ -351,7 +353,7 @@ public partial class MainWindow : Window
 
     private void Refresh(ReceiverView? sampledView = null)
     {
-        if (_receiver == null || _closing || WindowState == WindowState.Minimized) return;
+        if (_receiver == null || _closing || _connectionNeedsCleanup || WindowState == WindowState.Minimized) return;
         var view = sampledView ?? _receiver.View;
         var availability = _output.Availability;
         var identityHealth = _receiver.IdentityHealth;

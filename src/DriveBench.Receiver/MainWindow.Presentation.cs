@@ -145,6 +145,7 @@ public partial class MainWindow
     }
     private async void OnConnectionSettings(object sender, RoutedEventArgs args)
     {
+        _autoPreparePending = false;
         _editingConnection = true;
         ShowPage(ConnectionPanel);
         SetVisible(SetupPanel, true);

@@ -14,25 +14,30 @@ public partial class MainWindow
     private Task _connectionWork = Task.CompletedTask;
     private bool _connectionBusy, _stopping, _editingConnection, _explicitlyStopped;
     private int _networkUpdateQueued, _scanRevision;
-    private bool _initializing = true;
     private bool _bindingChanged, _connectionNeedsCleanup;
     private int _networkRevision;
+    private bool _autoPreparePending;
 
     private async void OnLoaded(object sender, RoutedEventArgs args)
     {
         Loaded -= OnLoaded;
         FitWorkArea();
         // Only a validated preference from an earlier run can auto-start.
-        await LoadAdaptersAsync(prepareRemembered: true);
-        _initializing = false;
+        _autoPreparePending = _preferences.Connection != null;
+        await LoadAdaptersAsync(prepareRemembered: _autoPreparePending);
     }
 
     private async void OnTransportChanged(object sender, RoutedEventArgs args)
     {
-        if (IsLoaded && !_initializing && !_connectionBusy) await LoadAdaptersAsync();
+        if (_tracksConnection && IsLoaded && !_connectionBusy)
+        {
+            _autoPreparePending = false;
+            await LoadAdaptersAsync();
+        }
     }
 
-    private async void OnRefreshAdapters(object sender, RoutedEventArgs args) => await LoadAdaptersAsync();
+    private async void OnRefreshAdapters(object sender, RoutedEventArgs args) =>
+        await LoadAdaptersAsync(prepareRemembered: _autoPreparePending && !_editingConnection);
 
     private void OnNetworkAddressChanged(object? sender, EventArgs args)
     {
@@ -55,7 +60,7 @@ public partial class MainWindow
                     }
                     catch (NetworkInformationException) { }
                 }
-                if (_receiver == null || _editingConnection) await LoadAdaptersAsync();
+                if (_receiver == null || _editingConnection) await LoadAdaptersAsync(prepareRemembered: _autoPreparePending && !_editingConnection);
             }
             finally
             {
@@ -145,6 +150,7 @@ public partial class MainWindow
         }
         if (_receiver != null && _boundAdapter != adapter &&
             !Confirm("Change connection?", "Applying this connection will disconnect the current phone and close any pairing code. Saved phones stay paired.", "Apply connection")) return;
+        _autoPreparePending = false;
         await QueueConnection(adapter, pair);
     }
 
@@ -215,6 +221,7 @@ public partial class MainWindow
             _recordingConnectionStarted = _recording.ActiveDirectory != null;
             _boundAdapter = adapter;
             _bindingChanged = false;
+            _autoPreparePending = false;
             _explicitlyStopped = false;
             if (adapter.Usb == null && _testHostExecutable == null)
             {
@@ -283,6 +290,7 @@ public partial class MainWindow
     private async Task StopByRequestAsync()
     {
         _connectionBusy = _explicitlyStopped = true;
+        _autoPreparePending = false;
         SetSetupActions(false);
         try
         {
