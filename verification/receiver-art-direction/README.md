@@ -1,5 +1,7 @@
 # DriveBench Receiver 0.3.44 · Artistic refinement
 
+Windows verification is in progress. This report records the visual review and will include the downloaded-package verification after the release gate.
+
 | Identity | Revision |
 | --- | --- |
 | Required Windows reference · Receiver 0.3.42 / Host 0.3.33 | `55bfd90d933fc7165a508f0858db575b69496b87` |

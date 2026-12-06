@@ -157,10 +157,10 @@ The [0.3.44 Windows verification run](https://github.com/zariouh/drivebench/acti
 
 | Item | Result | Evidence |
 | --- | --- | --- |
-| Build, source identifier and published component versions | PASS | Windows CI produced Receiver 0.3.44 and Host 0.3.33. Signed-in downloads and bundled source identifiers were verified after publication. |
+| Build, source identifier and published component versions | NOT RUN | Windows CI built the package. Verification of public assets follows the publication gate. |
 | Native launcher under a portable path | PASS | Packaged UI verification starts the actual root executable in a fresh directory with spaces and Unicode. |
 | Recording restart and shutdown | PASS | Extracted-package UI Automation verifies both recording transitions, unique Receiver and normal shutdown. Separate authenticated tests verify Host replacement and retirement. |
-| External package and internal file digests | PASS | See the downloaded-file evidence and published checksum inventory linked from the engineering report. |
+| External package and internal file digests | NOT RUN | Download and verify the actual release assets after publication. |
 | Public promotion | NOT APPLICABLE | This delivery is an isolated prerelease for hardware validation. |
 | Live Android 0.3.61-phase6, real ViGEm/XInput and gameplay | NOT RUN | Run the physical acceptance sequence in the engineering report. The authenticated Windows test uses a dry-run controller backend. |
 | Long populated phone and adapter labels across locales | NOT RUN | Native fixtures cover wrapping at minimum width and increased text size. Interactive testing with populated long labels remains. |
