@@ -240,8 +240,17 @@ The final Windows comparison passed at the exact candidate revision. Both builds
 | Fresh intervals ≥20 ms per 1,000 | 0 | 0.055 |
 | Admission queue P99 | Below 0.100 ms | Below 0.100 ms |
 | Admission queue maximum | 3.709 ms | 4.171 ms |
+| UDP socket-read interval P99 | 15–20 ms | 15–20 ms |
+| Authentication decoding maximum | 2.721 ms | 3.758 ms |
+| Admission processing maximum | 1.489 ms | 1.936 ms |
+| Acceptance-to-write P99 | Below 0.100 ms | Below 0.100 ms |
+| Acceptance-to-write maximum | 2.192 ms | 1.945 ms |
+| Pipe-write maximum | 0.165 ms | 0.168 ms |
 | Frame-to-read P99 | Below 0.100 ms | Below 0.100 ms |
 | Frame-to-read maximum | 1.479 ms | 1.255 ms |
+| Feedback generation-to-send ≥10 ms | 57 / 4,998 | 46 / 5,003 |
+| Feedback send-deadline lateness ≥10 ms | 41 / 4,998 | 32 / 5,003 |
+| Feedback replacement | 0 / 4,998 | 1 / 5,003 |
 | Eligible movement-to-selection maximum | 0.261 ms | 1.032 ms |
 | Dry-run submission maximum | 0.019 ms | 0.031 ms |
 | Receiver process working set at final sample | 34.0 MB | 33.5 MB |
