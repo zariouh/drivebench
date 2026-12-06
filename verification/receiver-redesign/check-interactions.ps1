@@ -18,6 +18,10 @@ $helpers = $test.FindAll({ param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in @('Wait-Condition','Find-Receiver','Find-Element','Invoke-Control')
 }, $false)
 . ([scriptblock]::Create(($helpers.Extent.Text -join "`n")))
+$capture = $test.Find({ param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Add-Type' -and $node.Extent.Text -like '*FindDialog*'
+}, $true)
+. ([scriptblock]::Create($capture.Extent.Text))
 
 $probe = Join-Path $root 'network.json'
 dotnet run --project product/tests/DriveBench.ReceiverVisuals -c Release -- --find-network $probe
@@ -29,6 +33,8 @@ $sample = @{ Theme = 0; Connection = @{ Usb = $false; AdapterId = $network.Adapt
 [IO.File]::WriteAllText($preferences, ($sample | ConvertTo-Json -Compress))
 $null = Start-Process -FilePath "$bundle/DriveBench.exe" -PassThru
 $receiver = Find-Receiver $bundle
+$save = $null
+$primaryFailure = $null
 try {
     $listener = {
         Get-NetTCPConnection -OwningProcess $receiver.Id -State Listen -LocalPort 49174 -ErrorAction SilentlyContinue |
@@ -62,12 +68,13 @@ try {
     Write-Output '::notice::PASS generated and copied the production pairing invitation through WPF and cancelled it.'
 
     Invoke-Control (Find-Element $receiver 'HelpButton' '')
+    $owner = $receiver.MainWindowHandle
     Invoke-Control (Find-Element $receiver 'DiagnosticsButton' '')
-    $save = Wait-Condition {
-        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
-        $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Export Windows diagnostics')
-        $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    $dialogHandle = Wait-Condition {
+        $handle = [ReceiverCapture]::FindDialog($receiver.Id, $owner, 'Export Windows diagnostics')
+        if ($handle -ne [IntPtr]::Zero) { $handle }
     } 'native Windows diagnostic export dialog'
+    $save = [System.Windows.Automation.AutomationElement]::FromHandle($dialogHandle)
     $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1001')
     $fileName = $save.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
     if (!$fileName) { throw 'Missing native file-name input.' }
@@ -78,15 +85,27 @@ try {
     if (!$button) { throw 'Missing native Save button.' }
     Invoke-Control $button
     $null = Wait-Condition { Test-Path -LiteralPath $path } 'atomic diagnostic ZIP export'
+    $save = $null
     $export = [IO.Compression.ZipFile]::OpenRead($path)
     try {
         if (!$export.GetEntry('windows-summary.txt')) { throw 'The Windows diagnostic export is incomplete.' }
     } finally { $export.Dispose() }
     Write-Output '::notice::PASS real minimal Windows diagnostic export with no phone connected.'
+} catch {
+    $primaryFailure = $_
+    throw
 } finally {
+    if ($save) {
+        try { $save.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close() }
+        catch [System.InvalidOperationException] { }
+        catch [System.Windows.Automation.ElementNotAvailableException] { }
+    }
     if (!$receiver.HasExited) {
         $null = $receiver.CloseMainWindow()
-        if (!$receiver.WaitForExit(12000)) { $receiver.Kill(); throw 'Receiver failed to close after interaction checks.' }
+        if (!$receiver.WaitForExit(12000)) {
+            $receiver.Kill()
+            if (!$primaryFailure) { throw 'Receiver failed to close after interaction checks.' }
+        }
     }
     $receiver.Dispose()
 }
