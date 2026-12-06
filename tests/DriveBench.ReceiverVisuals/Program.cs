@@ -64,6 +64,8 @@ internal static class Program
             Invoke("ApplyStatusTone", StatusTone.Good);
             Capture(prefix + "ready");
             AssertReferenceGeometry();
+            SetField("_adapterChoices", new[] { lan, lan with { Name = "Home network" } });
+            CaptureApplicationDialog(prefix + "dialog-adapter", "OnShowAdapters");
             Setup(null, false, lan, lan with { Name = "Home network" });
             Capture(prefix + "adapter-choice");
             Setup(null, false);
@@ -90,6 +92,7 @@ internal static class Program
             Set("ConnectionFooter", "Paired to Gaming PC");
             Invoke("PresentControls", mixed, null);
             Capture(prefix + "active");
+            CaptureApplicationDialog(prefix + "dialog-details", "OnConnectionDetails");
             Invoke("PresentControls", mixed with { Buttons = 0x0010 }, null);
             if (Find<TextBlock>("MenuState").Text != "Menu pressed")
                 throw new InvalidOperationException("Observed Xbox Menu state was not presented.");
@@ -161,7 +164,7 @@ internal static class Program
         Capture("enlarged-text-pairing");
         Find<ScrollViewer>("Workspace").ScrollToBottom();
         Capture("enlarged-text-pairing-bottom");
-        if (Find<ScrollViewer>("Workspace").ScrollableHeight <= 0)
+        if (Find<ScrollViewer>("Workspace").VerticalOffset <= 0 || !Find<Button>("CopyButton").IsVisible)
             throw new InvalidOperationException("Enlarged text on a constrained window lost access to the workspace scroll path.");
         File.WriteAllText(Path.Combine(output, "native-geometry.json"), JsonSerializer.Serialize(geometry, new JsonSerializerOptions { WriteIndented = true }));
         window.Close();
@@ -228,7 +231,7 @@ internal static class Program
         {
             Paint();
             NativeCapture.Save(window, Path.Combine(output, name + ".png"));
-            geometry[name] = new[] { "Rail", "Workspace", "Status", "StatusHint", "TransportPicker", "LocalChoice", "ConnectionCardGrid",
+            geometry[name] = new[] { "Caption", "Rail", "Workspace", "Status", "StatusHint", "TransportPicker", "LocalChoice", "ConnectionCardGrid",
                 "SessionPanel", "PreviewValues", "PairLayout", "SettingsPanel", "TrustedPanel", "HelpPanel" }
                 .Select(Find<FrameworkElement>).Where(item => item.IsVisible)
                 .ToDictionary(item => item.Name, item =>
@@ -237,6 +240,19 @@ internal static class Program
                     return new[] { position.X, position.Y, item.ActualWidth, item.ActualHeight };
                 });
         }
+
+        void CaptureApplicationDialog(string name, string handler)
+        {
+            var capture = Dispatcher.CurrentDispatcher.InvokeAsync(() =>
+            {
+                var dialog = app.Windows.OfType<ReceiverConfirmation>().Single();
+                try { NativeCapture.Save(dialog, Path.Combine(output, name + ".png")); }
+                finally { dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            Invoke(handler, window, new RoutedEventArgs());
+            capture.Wait();
+        }
+
         void CaptureDialog(string name, string title, string detail, string action, bool destructive = false)
         {
             var dialog = new ReceiverConfirmation(window, title, detail, action, destructive);

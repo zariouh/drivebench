@@ -302,7 +302,8 @@ public partial class MainWindow : Window
     {
         if (_closing || _receiver is not { } receiver || _address is not { } address ||
             receiver.View.Connected || !_identityDiscoveryCleanup.IsCompleted) return;
-        if (!Confirm("Renew pairing identity?", "Renew this PC’s pairing identity? Every saved phone will need to scan a new code.", "Renew identity")) return;
+        if (!Confirm("Renew pairing identity?", "This replaces the Receiver’s pairing identity and removes all saved phones. Every phone will need to pair again.",
+            "Renew identity", destructive: true)) return;
         try
         {
             if (!receiver.RenewIdentity())
@@ -339,8 +340,8 @@ public partial class MainWindow : Window
     }
     private void OnDisconnect(object sender, RoutedEventArgs e)
     {
-        if (_receiver is { } receiver && receiver.View.Connected && Confirm("Disconnect phone?",
-            "Disconnect the phone and release controls? Saved pairing will remain available.", "Disconnect", destructive: true))
+        if (_receiver is { } receiver && receiver.View.Connected && Confirm("Disconnect your phone?",
+            "Controls will be released. Your phone stays saved, so you can reconnect without pairing again.", "Disconnect", destructive: true))
             receiver.DisconnectPhone();
     }
 

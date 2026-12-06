@@ -47,8 +47,8 @@ public partial class MainWindow
             "Receiver must restart to enable compact Windows timing.";
         string effect = connected ? " The phone will disconnect. Reconnect it from DriveBench on Android when Receiver is ready." :
             " Saved pairing and connection settings will be retained.";
-        if (!Confirm(stop ? "Stop and save recording?" : "Start timing recording?", reason + effect,
-            stop ? "Stop and restart" : "Start and restart")) return;
+        if (!Confirm(stop ? "Stop and save timing?" : "Restart to record timing?", reason + effect,
+            stop ? "Stop, save and restart" : "Restart and record")) return;
         try
         {
             if (!stop) _recordingDestination = ReceiverRecording.CreateDestination();

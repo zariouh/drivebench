@@ -80,6 +80,16 @@ function Find-Element([Diagnostics.Process] $Receiver, [string] $Id, [string] $N
         $property = if ($Id) { [System.Windows.Automation.AutomationElement]::AutomationIdProperty } else { [System.Windows.Automation.AutomationElement]::NameProperty }
         $match = New-Object System.Windows.Automation.PropertyCondition($property, $(if ($Id) { $Id } else { $Name }))
         $control = $top.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $match)
+        if ($control -and $control.Current.IsOffscreen) {
+            $workspaceId = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'Workspace')
+            $workspace = $top.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $workspaceId)
+            if ($workspace -and $workspace.GetSupportedPatterns() -contains [System.Windows.Automation.ScrollPattern]::Pattern) {
+                $scroll = $workspace.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+                if ($scroll.Current.VerticallyScrollable -and $scroll.Current.VerticalScrollPercent -lt 100) {
+                    $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, [System.Windows.Automation.ScrollAmount]::SmallIncrement)
+                }
+            }
+        }
         if ($control -and $control.Current.IsEnabled -and !$control.Current.IsOffscreen) { $control }
     } "visible, enabled control $Id$Name"
 }
@@ -115,10 +125,11 @@ function Save-Window([Diagnostics.Process] $Receiver, [string] $File) {
 }
 
 function Measure-Idle([Diagnostics.Process] $Receiver, [string] $Name) {
+    Start-Sleep -Seconds 12
     $Receiver.Refresh()
     $cpu = $Receiver.TotalProcessorTime.TotalMilliseconds
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    Start-Sleep -Seconds 5
+    Start-Sleep -Seconds 25
     $Receiver.Refresh()
     "$Name duration_ms=$($timer.ElapsedMilliseconds) cpu_ms=$($Receiver.TotalProcessorTime.TotalMilliseconds - $cpu) rss_bytes=$($Receiver.WorkingSet64) handles=$($Receiver.HandleCount) threads=$($Receiver.Threads.Count)" |
         Add-Content -LiteralPath (Join-Path $Evidence 'packaged-idle.txt')
@@ -129,7 +140,7 @@ function Confirm-Restart([Diagnostics.Process] $Receiver, [string] $Action) {
     $null = $Receiver.Handle
     $old = $Receiver.MainWindowHandle
     Invoke-Control (Find-Element $Receiver 'RecordingButton' '')
-    $title = if ($Action -eq 'Start and restart') { 'Start timing recording?' } else { 'Stop and save recording?' }
+    $title = if ($Action -eq 'Restart and record') { 'Restart to record timing?' } else { 'Stop and save timing?' }
     $dialogHandle = Wait-Condition {
         $handle = [ReceiverCapture]::FindDialog($Receiver.Id, $old, $title)
         if ($handle -ne [IntPtr]::Zero) { $handle }
@@ -161,7 +172,7 @@ try {
     Measure-Idle $candidateReceiver 'redesign'
     Save-Window $candidateReceiver '01-packaged-redesign.png'
     Invoke-Control (Find-Element $candidateReceiver 'HelpButton' '')
-    Confirm-Restart $candidateReceiver 'Start and restart'
+    Confirm-Restart $candidateReceiver 'Restart and record'
     $recording = Find-Receiver $redesign $candidateReceiver.Id
     $processes.Add($recording)
     $recordingRoot = Join-Path $env:LOCALAPPDATA 'DriveBench/recordings'
@@ -171,7 +182,7 @@ try {
     }
     Invoke-Control (Find-Element $recording 'HelpButton' '')
     Save-Window $recording '02-packaged-recording.png'
-    Confirm-Restart $recording 'Stop and restart'
+    Confirm-Restart $recording 'Stop, save and restart'
     $normal = Find-Receiver $redesign $recording.Id
     $processes.Add($normal)
     $startButton = Find-Element $normal 'RecordingButton' ''

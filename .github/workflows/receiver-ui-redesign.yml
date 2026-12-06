@@ -159,7 +159,10 @@ jobs:
   active-ui:
     needs: windows
     runs-on: windows-2022
-    timeout-minutes: 12
+    timeout-minutes: 16
+    permissions:
+      actions: read
+      contents: write
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
@@ -169,27 +172,72 @@ jobs:
         with:
           name: windows-release
           path: artifacts/windows-package
-      - name: Drive with WPF visible, minimized, expanded and navigating
+      - name: Compare live WPF driving workloads with the exact 0.3.45 reference
         shell: pwsh
         run: |
-          $root = Join-Path $env:RUNNER_TEMP 'WPF active control'
-          Expand-Archive -LiteralPath (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName -DestinationPath $root
-          $results = Join-Path $PWD 'artifacts/active-ui'
-          $log = Join-Path $env:RUNNER_TEMP 'active-ui.log'
-          dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- --drive "$root/app/DriveBench.Host.exe" $results 2>&1 | Tee-Object $log
-          $result = $LASTEXITCODE
-          foreach ($line in (Get-Content "$results/ui-workload.txt" -ErrorAction SilentlyContinue)) { Write-Output "::notice::$line" }
-          if ($result -ne 0) {
-            $details = ((Get-Content $log | Select-Object -Last 20) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
-            Write-Output "::error title=Active WPF::$details"
-            exit $result
+          $sha = 'babfb4baf0a1090148765f4ce07ed7f8c626e9a3'
+          $root = Join-Path $env:RUNNER_TEMP 'WPF active comparison'
+          New-Item -ItemType Directory -Force $root | Out-Null
+          git fetch --depth=1 origin $sha
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git worktree add --detach "$root/baseline-source" $sha
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $baselineUrl = 'https://github.com/zariouh/drivebench/releases/download/windows-receiver-redesign-v0.3.45/DriveBench-Windows-Receiver-0.3.45-Host-0.3.33-x64.zip'
+          Invoke-WebRequest $baselineUrl -OutFile "$root/baseline.zip"
+          if ((Get-FileHash -LiteralPath "$root/baseline.zip").Hash -ne '99365a107929442c3a702c6bd4c03e1630bc39b7682c67ef68f866c944559402') {
+            throw 'The released 0.3.45 reference package failed checksum verification.'
           }
+          Expand-Archive -LiteralPath "$root/baseline.zip" -DestinationPath "$root/baseline"
+          Expand-Archive -LiteralPath (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName -DestinationPath "$root/candidate"
+          if ((Get-Content -Raw "$root/baseline/docs/SOURCE_COMMIT.txt").Trim() -ne $sha -or
+              (Get-Content -Raw "$root/candidate/docs/SOURCE_COMMIT.txt").Trim() -ne $env:GITHUB_SHA) {
+            throw 'Unexpected package source revision.'
+          }
+          $evidence = Join-Path $PWD 'artifacts/active-ui'
+          $analysis = Join-Path $PWD 'tools/latency/phase4_report.py'
+          function Invoke-ActiveTrial([string] $label, [string] $source, [string] $package) {
+            $results = Join-Path $evidence $label
+            $log = Join-Path $env:RUNNER_TEMP "$label.log"
+            dotnet run --project "$source/tests/DriveBench.ReceiverVisuals" -c Release -- --drive "$root/$package/app/DriveBench.Host.exe" $results 2>&1 | Tee-Object $log
+            $result = $LASTEXITCODE
+            foreach ($line in (Get-Content "$results/ui-workload.txt" -ErrorAction SilentlyContinue)) { Write-Output "::notice title=$label::$line" }
+            if ($result -ne 0) {
+              $details = ((Get-Content $log | Select-Object -Last 20) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+              Write-Output "::error title=Active WPF $label::$details"
+              exit $result
+            }
+            python $analysis $results | Set-Content "$results/timing-summary.txt"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Invoke-ActiveTrial baseline-first "$root/baseline-source" baseline
+          Invoke-ActiveTrial candidate-first $PWD candidate
+          Invoke-ActiveTrial candidate-second $PWD candidate
+          Invoke-ActiveTrial baseline-second "$root/baseline-source" baseline
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: active-ui-evidence
           path: artifacts/active-ui
           if-no-files-found: warn
+      - name: Preserve the matched WPF measurement summaries
+        if: always()
+        shell: pwsh
+        run: |
+          if (!(Test-Path artifacts/active-ui)) { exit 0 }
+          $dir = 'verification/receiver-active-ui'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Set-Content "$dir/SOURCE_COMMIT.txt" $env:GITHUB_SHA
+          foreach ($trial in (Get-ChildItem artifacts/active-ui -Directory)) {
+            foreach ($file in (Get-ChildItem -LiteralPath $trial.FullName -Filter '*.txt' | Where-Object Name -in 'ui-workload.txt','timing-summary.txt')) {
+              Copy-Item -LiteralPath $file.FullName -Destination "$dir/$($trial.Name)-$($file.Name)"
+            }
+          }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- $dir
+          git commit -m 'Store matched active WPF measurement summaries'
+          git push origin "HEAD:refs/heads/evidence/receiver-active-ui-$env:GITHUB_RUN_ID"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   publish:
     if: ${{ inputs.publish && github.ref == 'refs/heads/integration/receiver-ui-redesign' }}
     runs-on: ubuntu-24.04

@@ -138,9 +138,20 @@ public partial class MainWindow
         SetText(Status, title);
         SetText(StatusHint, stopped ? "Start the receiver when you’re ready to connect." : "Choose how your phone connects to this PC.");
         SetText(TransportLabel, usb ? "USB CONNECTION" : "LOCAL CONNECTION");
-        SetupAdapterIcon.Content = FindResource(usbLost || !available && _scanned ? (usb ? "UnplugIcon" : "WifiOffIcon") :
-            usb ? "CableIcon" : "WifiIcon");
-        AdapterIconBox.SetResourceReference(Border.BackgroundProperty, usbLost || !available && _scanned ? "WarningSurfaceBrush" : "ControlBrush");
+        bool missing = usbLost || !available && _scanned;
+        var iconKey = (usb, missing) switch
+        {
+            (true, true) => "UnplugIcon",
+            (true, false) => "CableIcon",
+            (false, true) => "WifiOffIcon",
+            _ => "WifiIcon"
+        };
+        if (!Equals(AdapterIconBox.Tag, iconKey))
+        {
+            AdapterIconBox.Tag = iconKey;
+            SetupAdapterIcon.Content = FindResource(iconKey);
+            AdapterIconBox.SetResourceReference(Border.BackgroundProperty, missing ? "WarningSurfaceBrush" : "ControlBrush");
+        }
         SetText(AdapterName, usbLost ? "USB connection ended" : _scanning ? "Checking available connections…" :
             adapter?.Name ?? (choose ? "Choose a network adapter" : !_scanned ? "Checking available connections…" :
                 usb ? (_usbLinkPresent ? "Waiting for a USB address" : "Waiting for USB tethering") : "No network connection found"));
@@ -367,7 +378,8 @@ public partial class MainWindow
             else await LoadAdaptersAsync();
             return;
         }
-        if (_receiver.View.Connected && !Confirm("Stop Receiver?", "Stop listening and disconnect the phone? Saved pairing will be retained.", "Stop Receiver")) return;
+        if (_receiver.View.Connected && !Confirm("Stop the receiver?",
+            "The phone will disconnect and controls will be released. Saved pairing is kept.", "Stop receiver", destructive: true)) return;
         _connectionWork = StopByRequestAsync();
         await _connectionWork;
     }

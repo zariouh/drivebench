@@ -143,6 +143,7 @@ public partial class MainWindow
         Reflow(TransportPicker, UsbChoice, ActualWidth < 660);
         Reflow(Pedals, BrakeInstrument, ActualWidth < 660);
         Reflow(PairLayout, QrRegion, ActualWidth < 900);
+        Reflow(RecordingActions, RecordingButtons, ActualWidth < 960);
         Reflow(ConnectionCardGrid, SetupController, narrow);
         QrRegion.Padding = ActualWidth < 900 ? new Thickness(0, 24, 0, 0) : new Thickness(24, 0, 0, 0);
         QrRegion.BorderThickness = ActualWidth < 900 ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
@@ -360,7 +361,11 @@ public partial class MainWindow
             view.Recovering || view.ControlsInterrupted ? "Input interrupted" : "Preparing controls");
         ApplyStatusTone(state.Tone);
         SetText(Output, state.Controller);
-        Output.SetResourceReference(TextBlock.ForegroundProperty, ToneBrush(state.Tone));
+        if (!Equals(Output.Tag, state.Tone))
+        {
+            Output.Tag = state.Tone;
+            Output.SetResourceReference(TextBlock.ForegroundProperty, ToneBrush(state.Tone));
+        }
         SetText(PhoneLabel, view.Connected ? view.PhoneName ?? "Controller phone" : "Connecting phone");
         SetText(Details, $"{(usb ? "Direct USB" : "Wi-Fi / LAN")} · {Environment.MachineName}");
         SetText(ConnectionFooter, view.Connected ? $"Paired to {Environment.MachineName}" : "Establishing trusted connection");
