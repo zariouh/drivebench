@@ -49,6 +49,7 @@ public partial class MainWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
+        ApplyCaptionAppearance();
         RegisterFlightPowerNotifications();
     }
 
@@ -96,7 +97,7 @@ public partial class MainWindow : Window
         _recording = recording;
         _testHostExecutable = testHostExecutable;
         _preferences = ReceiverPreferences.Load();
-        ReceiverAppearance.Apply(System.Windows.Application.Current.Resources, _preferences.Theme);
+        _darkCaption = ReceiverAppearance.Apply(System.Windows.Application.Current.Resources, _preferences.Theme);
         InitializeComponent();
         ThemePicker.SelectedIndex = (int)_preferences.Theme;
         SystemParameters.StaticPropertyChanged += OnSystemAppearanceChanged;

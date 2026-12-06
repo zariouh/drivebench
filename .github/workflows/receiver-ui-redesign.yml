@@ -3,13 +3,23 @@ on:
   push:
     branches: [integration/receiver-ui-redesign]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the fully accepted Windows redesign build as a prerelease
+        type: boolean
+        default: false
+      verification_run:
+        description: Successful Windows verification run for this exact source revision
+        type: string
 permissions:
   contents: read
   actions: read
 jobs:
   windows:
+    if: ${{ !inputs.publish }}
     uses: ./.github/workflows/build-windows.yml
   pairing:
+    if: ${{ !inputs.publish }}
     runs-on: windows-2022
     timeout-minutes: 7
     steps:
@@ -19,6 +29,7 @@ jobs:
           global-json-file: global.json
       - run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --pairing
   visuals:
+    if: ${{ !inputs.publish }}
     runs-on: windows-2022
     timeout-minutes: 15
     permissions:
@@ -162,3 +173,63 @@ jobs:
           name: active-ui-evidence
           path: artifacts/active-ui
           if-no-files-found: warn
+  publish:
+    if: ${{ inputs.publish && github.ref == 'refs/heads/integration/receiver-ui-redesign' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Validate successful jobs at the exact candidate source revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.verification_run }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e --arg sha "$GITHUB_SHA" '.conclusion == "success" and .head_sha == $sha and
+              .head_branch == "integration/receiver-ui-redesign" and .path == ".github/workflows/receiver-ui-redesign.yml"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" |
+            jq -e '([.jobs[] | select(.conclusion == "success") | .name] | sort) ==
+              (["active-ui", "comparison", "packaged-ui", "pairing", "visuals", "windows / build"] | sort)'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.verification_run }}
+          path: assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: receiver-wpf
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.verification_run }}
+          path: screenshots
+      - name: Stage and verify the isolated Windows prerelease
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.verification_run }}
+        run: |
+          set -eu
+          tag=windows-receiver-redesign-v0.3.43
+          zip=DriveBench-Windows-Receiver-0.3.43-Host-0.3.33-x64.zip
+          screenshots=DriveBench-Receiver-WPF-Screenshots.zip
+          test "$(tr -d '\r' < WINDOWS_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          test "$(unzip -p "$zip" docs/SOURCE_COMMIT.txt | tr -d '\r')" = "$GITHUB_SHA"
+          (cd ../screenshots && zip -q "../assets/$screenshots" ./*.png)
+          sha256sum "$zip" "$screenshots" > SHA256SUMS.txt
+          cat > notes.md <<NOTES
+          Receiver 0.3.43 and Host 0.3.33. Extract the complete package and open DriveBench.exe. Keep your existing Android APK and saved pairing. Optional compact recording is under Help & diagnostics.
+
+          Source: $GITHUB_SHA
+          Verification: https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN_ID
+
+          Windows WPF screenshots in this release use controlled states. For rollback, close Receiver and open the separately extracted Receiver 0.3.42 / Host 0.3.33 package.
+          NOTES
+          gh release create "$tag" "$zip" "$screenshots" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --draft --prerelease --latest=false --title 'DriveBench Windows 0.3.43 · Receiver redesign' --notes-file notes.md
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,targetCommitish,assets |
+            jq -e --arg bundle "$zip" --arg gallery "$screenshots" --arg sha "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha and
+              ([.assets[] | select(.size > 0) | .name] | sort) == ([$bundle,$gallery,"SHA256SUMS.txt","WINDOWS_SOURCE_COMMIT.txt"] | sort)'
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"

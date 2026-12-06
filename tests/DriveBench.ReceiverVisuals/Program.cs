@@ -33,6 +33,8 @@ internal static class Program
         Find<TextBlock>("SetupHint").Text = "Scan a pairing code in DriveBench on Android.";
         Find<ComboBox>("Adapters").Visibility = Visibility.Collapsed;
         Capture("01-first-launch");
+        AssertCentred(Find<Button>("ExplicitPairButton"));
+        AssertCentred(Find<Button>("StartButton"));
         Find<RadioButton>("UsbChoice").IsChecked = true;
         Find<TextBlock>("TransportLabel").Text = "DIRECT USB";
         Find<TextBlock>("Status").Text = "Connect over USB";
@@ -94,6 +96,10 @@ internal static class Program
         Capture("24-system-contrast-brushes");
         ReceiverAppearance.Apply(app.Resources, ReceiverTheme.Dark, scale: 150);
         Capture("25-text-150-compact");
+        AssertCentred(Find<Button>("DisconnectButton"));
+        ReceiverAppearance.Apply(app.Resources, ReceiverTheme.Dark, scale: 200);
+        Capture("28-text-200-compact");
+        AssertCentred(Find<Button>("DisconnectButton"));
         Theme(ReceiverTheme.Dark);
 
         window.Width = 704;
@@ -118,6 +124,7 @@ internal static class Program
         Find<TextBlock>("QrCaption").Text = "Generate a new code to continue.";
         Capture("17-expired");
         var recordingWindow = new MainWindow(new(Path.GetTempPath(), null, null), loadConnection: false);
+        Theme(ReceiverTheme.Dark);
         recordingWindow.Show();
         window.Close();
         window = recordingWindow;
@@ -136,6 +143,7 @@ internal static class Program
             {
                 if (!((Button)dialog.FindName("Cancel")).IsKeyboardFocused)
                     throw new InvalidOperationException("Confirmation did not focus its safe action.");
+                AssertCentred((Button)dialog.FindName("Accept"));
                 SaveVisual((FrameworkElement)dialog.Content, "27-recording-confirmation", 350, 90);
                 dialog.Close();
             });
@@ -180,6 +188,18 @@ internal static class Program
             using var file = File.Create(Path.Combine(args[0], name + ".png"));
             encoder.Save(file);
         }
+    }
+
+    private static void AssertCentred(Button button)
+    {
+        button.ApplyTemplate();
+        var border = (Border?)button.Template.FindName("Border", button);
+        if (border?.Child is not AccessText label || label.ActualWidth <= 0)
+            throw new InvalidOperationException($"The visible button {button.Name} has no arranged label.");
+        var offset = label.TranslatePoint(default, button);
+        if (Math.Abs(button.ActualWidth - 2 * offset.X - label.ActualWidth) > 2 ||
+            Math.Abs(button.ActualHeight - 2 * offset.Y - label.ActualHeight) > 2)
+            throw new InvalidOperationException($"Visible label is not centrally arranged in {button.Name}.");
     }
 
     private static void Paint() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);

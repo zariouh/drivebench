@@ -21,6 +21,8 @@ internal static class ReceiverUiWorkload
         });
         var window = new MainWindow(new(directory, null, null), false, Path.GetFullPath(host));
         Exception? failed = null;
+        bool windowClosed = false;
+        window.Closed += (_, _) => windowClosed = true;
         var report = new List<string> { "Native WPF, authenticated loopback UDP, native named pipes, packaged Host, dry-run controller. CPU includes the local synthetic phone." };
         int layouts = 0;
         window.LayoutUpdated += (_, _) => layouts++;
@@ -30,7 +32,7 @@ internal static class ReceiverUiWorkload
             catch (Exception ex) { failed = ex; }
             finally
             {
-                if (window.IsLoaded)
+                if (window.IsLoaded && !windowClosed)
                 {
                     var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     window.Closed += (_, _) => closed.TrySetResult();

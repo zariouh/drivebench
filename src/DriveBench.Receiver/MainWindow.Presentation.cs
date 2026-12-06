@@ -17,6 +17,7 @@ public partial class MainWindow
 {
     private StatusTone? _tone;
     private OutputReadback? _lastReadback;
+    private bool _darkCaption;
 
     private bool Confirm(string title, string description, string action) =>
         new ReceiverConfirmation(this, title, description, action).ShowDialog() == true;
@@ -47,14 +48,26 @@ public partial class MainWindow
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
     [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
     private void OnWindowDpiChanged(object sender, DpiChangedEventArgs args) => Dispatcher.InvokeAsync(FitWorkArea);
+
+    private void ApplyCaptionAppearance()
+    {
+        if (PresentationSource.FromVisual(this) is HwndSource source)
+        {
+            int dark = _darkCaption ? 1 : 0;
+            _ = DwmSetWindowAttribute(source.Handle, 20, ref dark, sizeof(int));
+        }
+    }
 
     private void OnThemeChanged(object sender, SelectionChangedEventArgs args)
     {
         if (ThemePicker.SelectedIndex >= 0)
         {
             var theme = (ReceiverTheme)ThemePicker.SelectedIndex;
-            ReceiverAppearance.Apply(Application.Current.Resources, theme);
+            _darkCaption = ReceiverAppearance.Apply(Application.Current.Resources, theme);
+            ApplyCaptionAppearance();
             if (_preferences.Theme != theme) { _preferences = _preferences with { Theme = theme }; SavePreferences(); }
         }
     }
@@ -67,7 +80,10 @@ public partial class MainWindow
     private void UpdateAppearance()
     {
         if (!_closing && ThemePicker.SelectedIndex >= 0)
-            ReceiverAppearance.Apply(Application.Current.Resources, (ReceiverTheme)ThemePicker.SelectedIndex);
+        {
+            _darkCaption = ReceiverAppearance.Apply(Application.Current.Resources, (ReceiverTheme)ThemePicker.SelectedIndex);
+            ApplyCaptionAppearance();
+        }
     }
 
     private void OnWindowStateChanged(object? sender, EventArgs args)

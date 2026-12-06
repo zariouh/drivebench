@@ -25,12 +25,16 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
 
     internal static ReceiverAdapter? SelectRemembered(ReceiverAdapter[] candidates, RememberedConnection saved)
     {
-        var matches = candidates.Where(a => a.Id.Equals(saved.AdapterId, StringComparison.OrdinalIgnoreCase)
+        var matches = candidates.Where(a => SameId(a.Id, saved.AdapterId)
             && a.Address.IsIPv6LinkLocal == saved.IPv6).Take(2).ToArray();
         if (matches.Length != 1) return null;
         var adapter = matches[0];
         return saved.Usb || saved.NetworkId is not null && saved.NetworkId == ReadNetworkId(adapter.Id) ? adapter : null;
     }
+
+    private static bool SameId(string first, string second) =>
+        first.Equals(second, StringComparison.OrdinalIgnoreCase) ||
+        Guid.TryParse(first, out var firstId) && Guid.TryParse(second, out var secondId) && firstId == secondId;
 
     // NLM distinguishes two networks reached through the same Wi-Fi/Ethernet adapter.
     // Failure to confirm the fingerprint requires an explicit choice on the next launch.

@@ -20,9 +20,10 @@ internal static class ReceiverAppearance
         ("Error", "#FFA9A8", "#922D2B"), ("Focus", "#A1CDFF", "#125EA8")
     ];
 
-    internal static void Apply(ResourceDictionary resources, ReceiverTheme theme, bool? highContrast = null, int? scale = null)
+    internal static bool Apply(ResourceDictionary resources, ReceiverTheme theme, bool? highContrast = null, int? scale = null)
     {
         var light = theme == ReceiverTheme.Light || theme == ReceiverTheme.System && WindowsUsesLight();
+        bool useSystemContrast = highContrast ?? SystemParameters.HighContrast;
         double textScale = (scale ?? WindowsTextScale()) / 100d;
         resources["BodySize"] = 14d * textScale;
         resources["CaptionSize"] = 12d * textScale;
@@ -31,7 +32,7 @@ internal static class ReceiverAppearance
         foreach (var (key, dark, bright) in Colors)
         {
             Brush brush;
-            if (highContrast ?? SystemParameters.HighContrast)
+            if (useSystemContrast)
                 brush = key switch
                 {
                     "Window" or "Chrome" or "Surface" or "Control" or "Selection" => SystemColors.WindowBrush,
@@ -47,6 +48,7 @@ internal static class ReceiverAppearance
             }
             resources[key + "Brush"] = brush;
         }
+        return !light && !useSystemContrast;
     }
 
     private static int WindowsTextScale()

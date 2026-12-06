@@ -103,6 +103,16 @@ function Save-Window([Diagnostics.Process] $Receiver, [string] $File) {
     } finally { $bitmap.Dispose() }
 }
 
+function Measure-Idle([Diagnostics.Process] $Receiver, [string] $Name) {
+    $Receiver.Refresh()
+    $cpu = $Receiver.TotalProcessorTime.TotalMilliseconds
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep -Seconds 5
+    $Receiver.Refresh()
+    "$Name duration_ms=$($timer.ElapsedMilliseconds) cpu_ms=$($Receiver.TotalProcessorTime.TotalMilliseconds - $cpu) rss_bytes=$($Receiver.WorkingSet64) handles=$($Receiver.HandleCount) threads=$($Receiver.Threads.Count)" |
+        Add-Content -LiteralPath (Join-Path $Evidence 'packaged-idle.txt')
+}
+
 function Confirm-Restart([Diagnostics.Process] $Receiver, [string] $Action) {
     $old = $Receiver.MainWindowHandle
     Invoke-Control (Find-Element $Receiver 'RecordingButton' '')
@@ -119,16 +129,36 @@ function Confirm-Restart([Diagnostics.Process] $Receiver, [string] $Action) {
     if (!$Receiver.WaitForExit(20000) -or $Receiver.ExitCode -ne 0) { throw 'Receiver did not retire normally for recording restart.' }
 }
 
+function Find-RememberableNetwork {
+    $manager = [Activator]::CreateInstance([type]::GetTypeFromCLSID([guid]'DCB00C01-570F-4A9B-8D69-199FDBA5723B'))
+    $windowsAdapters = @(Get-NetAdapter | Where-Object Status -eq 'Up')
+    foreach ($connection in $manager.GetNetworkConnections()) {
+        $adapterId = [guid]$connection.GetAdapterId()
+        $adapter = $windowsAdapters | Where-Object { [guid]$_.InterfaceGuid -eq $adapterId } | Select-Object -First 1
+        if (!$adapter) { continue }
+        $addresses = @(Get-NetIPAddress -InterfaceIndex $adapter.InterfaceIndex -AddressFamily IPv4 | Where-Object {
+            $_.IPAddress -match '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)'
+        })
+        if ($addresses.Count -eq 1) {
+            return @{ AdapterId = $adapterId.ToString('D'); Address = $addresses[0].IPAddress;
+                NetworkId = ([guid]$connection.GetNetwork().GetNetworkId()).ToString('D') }
+        }
+    }
+    return $null
+}
+
 $processes = New-Object 'System.Collections.Generic.List[Diagnostics.Process]'
 try {
     $null = Start-Process -FilePath "$reference/DriveBench.exe" -PassThru
     $previous = Find-Receiver $reference
     $processes.Add($previous)
+    Measure-Idle $previous 'baseline'
     Save-Window $previous '00-published-0.3.42.png'
     if (!$previous.CloseMainWindow() -or !$previous.WaitForExit(12000)) { throw 'Baseline did not close normally.' }
     $null = Start-Process -FilePath "$redesign/DriveBench.exe" -PassThru
     $candidateReceiver = Find-Receiver $redesign
     $processes.Add($candidateReceiver)
+    Measure-Idle $candidateReceiver 'redesign'
     Save-Window $candidateReceiver '01-packaged-redesign.png'
     Invoke-Control (Find-Element $candidateReceiver 'HelpButton' '')
     Confirm-Restart $candidateReceiver 'Start and restart'
@@ -149,6 +179,33 @@ try {
     if (!$normal.CloseMainWindow() -or !$normal.WaitForExit(12000)) { throw 'Candidate did not close normally.' }
     'PASS: baseline and candidate launched from actual ZIPs, captured native windows, completed both recording restarts, and exited normally.' |
         Set-Content -LiteralPath (Join-Path $Evidence 'packaged-ui.txt')
+
+    $network = Find-RememberableNetwork
+    if (!$network) { throw 'This Windows runner had no unambiguous local adapter for the remembered connection check.' }
+    $preferences = Join-Path $env:LOCALAPPDATA 'DriveBench/receiver-preferences.json'
+    $oldPreferences = if (Test-Path -LiteralPath $preferences) { [IO.File]::ReadAllBytes($preferences) } else { $null }
+    try {
+        $sample = @{ Theme = 0; Connection = @{ Usb = $false; AdapterId = $network.AdapterId; NetworkId = $network.NetworkId; IPv6 = $false } }
+        [IO.File]::WriteAllText($preferences, ($sample | ConvertTo-Json -Compress))
+        $null = Start-Process -FilePath "$redesign/DriveBench.exe" -PassThru
+        $remembered = Find-Receiver $redesign
+        $processes.Add($remembered)
+        $null = Wait-Condition {
+            Get-NetTCPConnection -OwningProcess $remembered.Id -State Listen -LocalPort 49174 -ErrorAction SilentlyContinue |
+                Where-Object LocalAddress -eq $network.Address
+        } 'the saved local address to listen without a UI action'
+        Invoke-Control (Find-Element $remembered 'SettingsButton' '')
+        Invoke-Control (Find-Element $remembered 'StopButton' '')
+        $null = Wait-Condition {
+            !(Get-NetTCPConnection -OwningProcess $remembered.Id -State Listen -LocalPort 49174 -ErrorAction SilentlyContinue)
+        } 'the explicitly stopped listener to retire'
+        if (!$remembered.CloseMainWindow() -or !$remembered.WaitForExit(12000)) { throw 'Remembered Receiver did not shut down.' }
+        'PASS: the saved adapter and network prepared automatically and explicit Stop retired the listener.' |
+            Add-Content -LiteralPath (Join-Path $Evidence 'packaged-ui.txt')
+    } finally {
+        if ($null -eq $oldPreferences) { Remove-Item -LiteralPath $preferences -ErrorAction SilentlyContinue }
+        else { [IO.File]::WriteAllBytes($preferences, $oldPreferences) }
+    }
 } finally {
     foreach ($process in $processes) {
         if (!$process.HasExited) {
