@@ -199,6 +199,7 @@ internal static class Program
         Paint();
         if (!Find<Image>("PairQr").IsVisible || !Find<Button>("CancelPairingButton").IsVisible)
             throw new InvalidOperationException("Short work area hid the pairing QR or cancellation.");
+        CaptureConfirmation(window, "41-short-recording-confirmation.png", maximumHeight: 344);
         Theme(ReceiverTheme.Dark);
         Invoke("UpdateComposition");
         window.Width = 528;
@@ -225,15 +226,18 @@ internal static class Program
         window.Close();
         Paint();
 
-        void CaptureConfirmation(Window owner)
+        void CaptureConfirmation(Window owner, string file = "27-recording-confirmation.png",
+            double maximumHeight = double.PositiveInfinity)
         {
             var dialog = new ReceiverConfirmation(owner, "Start timing recording?", "Receiver must restart to enable compact Windows timing. The phone will disconnect. Reconnect it from DriveBench on Android when Receiver is ready.", "Start and restart");
             dialog.Loaded += (_, _) => Dispatcher.CurrentDispatcher.InvokeAsync(() =>
             {
                 if (!((Button)dialog.FindName("Cancel")).IsKeyboardFocused)
                     throw new InvalidOperationException("Confirmation did not focus its safe action.");
+                if (dialog.ActualHeight > maximumHeight)
+                    throw new InvalidOperationException($"The recording confirmation measured {dialog.ActualHeight:F1} DIP in a {maximumHeight:F1} DIP work area.");
                 AssertCentred((Button)dialog.FindName("Accept"));
-                NativeCapture.Save(dialog, Path.Combine(args[0], "27-recording-confirmation.png"));
+                NativeCapture.Save(dialog, Path.Combine(args[0], file));
                 dialog.Close();
             });
             dialog.ShowDialog();

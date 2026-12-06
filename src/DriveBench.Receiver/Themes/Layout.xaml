@@ -11,6 +11,7 @@
     <sys:Double x:Key="IconStroke">1.55</sys:Double>
     <GridLength x:Key="SmallColumnGap">8</GridLength>
     <sys:Double x:Key="ContentMeasure">420</sys:Double>
+    <sys:Double x:Key="LargeTextDialogWidth">660</sys:Double>
     <sys:Double x:Key="PreviewTrackHeight">12</sys:Double>
     <sys:Double x:Key="PedalTrackHeight">6</sys:Double>
     <CornerRadius x:Key="ControlRadius">6</CornerRadius>
@@ -22,6 +23,7 @@
     <Thickness x:Key="FooterInset">24,4,24,0</Thickness>
     <Thickness x:Key="SmallFooterInset">10,4,10,0</Thickness>
     <Thickness x:Key="DialogInset">24,16</Thickness>
+    <Thickness x:Key="LargeTextDialogInset">24,8</Thickness>
     <Thickness x:Key="GroupTop">0,16,0,0</Thickness>
     <Thickness x:Key="CompactGroupTop">0,8,0,0</Thickness>
     <Thickness x:Key="ItemTop">0,8,0,0</Thickness>

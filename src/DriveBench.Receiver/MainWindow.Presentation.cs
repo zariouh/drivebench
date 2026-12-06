@@ -28,26 +28,28 @@ public partial class MainWindow
 
     private void FitWorkArea()
     {
-        var area = SystemParameters.WorkArea;
-        (IntPtr Window, MonitorEdges Work)? monitor = null;
-        if (PresentationSource.FromVisual(this) is HwndSource { CompositionTarget: { } target } hwnd)
-        {
-            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-            if (GetMonitorInfo(MonitorFromWindow(hwnd.Handle, 2), ref info))
-            {
-                var work = info.Work;
-                var maximum = target.TransformFromDevice.Transform(new Point(work.Right - work.Left, work.Bottom - work.Top));
-                area = new Rect(0, 0, maximum.X, maximum.Y);
-                monitor = (hwnd.Handle, work);
-            }
-        }
+        var monitor = ReadMonitorWorkArea(this);
+        var maximum = monitor?.Size ?? SystemParameters.WorkArea.Size;
         var preferred = _preferredSize.IsEmpty || _preferredSize.Width <= 0
             ? new Size(Width, Height) : _preferredSize;
-        Width = Math.Min(preferred.Width, area.Width);
-        Height = Math.Min(preferred.Height, area.Height);
+        Width = Math.Min(preferred.Width, maximum.Width);
+        Height = Math.Min(preferred.Height, maximum.Height);
         if (monitor is { } targetMonitor)
             Dispatcher.InvokeAsync(() => KeepCaptionOnScreen(targetMonitor.Window, targetMonitor.Work),
                 System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    internal static double MonitorWorkAreaWidth(Window window) =>
+        ReadMonitorWorkArea(window)?.Size.Width ?? SystemParameters.WorkArea.Width;
+
+    private static (IntPtr Window, MonitorEdges Work, Size Size)? ReadMonitorWorkArea(Window window)
+    {
+        if (PresentationSource.FromVisual(window) is not HwndSource { CompositionTarget: { } target } hwnd) return null;
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(MonitorFromWindow(hwnd.Handle, 2), ref info)) return null;
+        var work = info.Work;
+        var maximum = target.TransformFromDevice.Transform(new Point(work.Right - work.Left, work.Bottom - work.Top));
+        return (hwnd.Handle, work, new Size(maximum.X, maximum.Y));
     }
 
     private static void KeepCaptionOnScreen(IntPtr window, MonitorEdges work)
@@ -138,7 +140,9 @@ public partial class MainWindow
     private void UpdatePairingLayout()
     {
         if (QrCard == null || ActualWidth <= 0) return;
-        bool separateInstructions = ActualWidth < 400 || ActualHeight < 360 || PairTitle.FontSize > 35;
+        var pageTitleSize = (double)FindResource("SectionSize");
+        bool shortWindow = ActualHeight < 380;
+        bool separateInstructions = ActualWidth < 400 || ActualHeight < 360 || pageTitleSize > 35;
         if (separateInstructions && PairInstructionsSection.Content == null)
         {
             PairLayout.Children.Remove(PairStory);
@@ -149,8 +153,10 @@ public partial class MainWindow
             PairInstructionsSection.Content = null;
             PairLayout.Children.Add(PairStory);
         }
-        bool showScanHeading = separateInstructions && ActualHeight >= 380 && PairTitle.FontSize <= 46;
+        bool showScanHeading = separateInstructions && !shortWindow && pageTitleSize <= 46;
         SetVisible(PairScanHeading, showScanHeading && QrCard.Visibility == Visibility.Visible);
+        SetVisible(PairMethod, !shortWindow);
+        PairTitle.Style = (Style)FindResource(shortWindow && pageTitleSize > 35 ? "GroupTitle" : "SectionTitle");
         Grid.SetColumn(QrCard, separateInstructions ? 0 : 1);
         PairStory.SetResourceReference(FrameworkElement.MarginProperty, separateInstructions ? "NoInset" : "ColumnGap");
         QrCard.Width = QrFrame.Width = ActualWidth < 460 || ActualHeight < 410 ? 144 : 160;

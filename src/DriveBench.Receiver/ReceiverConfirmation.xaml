@@ -11,7 +11,7 @@
     </shell:WindowChrome.WindowChrome>
     <DockPanel>
         <local:ReceiverCaption DockPanel.Dock="Top" ShowMinimize="False"/>
-        <StackPanel Margin="{StaticResource DialogInset}">
+        <StackPanel x:Name="DialogBody" Margin="{StaticResource DialogInset}">
             <TextBlock x:Name="Heading" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
             <TextBlock x:Name="Explanation" Style="{StaticResource Instruction}"/>
             <WrapPanel HorizontalAlignment="Right" Margin="{StaticResource GroupTop}" KeyboardNavigation.TabNavigation="Cycle">

@@ -9,6 +9,12 @@ public partial class ReceiverConfirmation : Window
         InitializeComponent();
         Owner = owner;
         Width = Math.Min(Width, owner.ActualWidth > 0 ? owner.ActualWidth : Width);
+        if ((double)FindResource("BodySize") > 21)
+        {
+            Width = Math.Min((double)FindResource("LargeTextDialogWidth"), MainWindow.MonitorWorkAreaWidth(owner));
+            DialogBody.SetResourceReference(MarginProperty, "LargeTextDialogInset");
+            Heading.Style = (Style)FindResource("GroupTitle");
+        }
         ReceiverCaption.Attach(this);
         Title = Heading.Text = title;
         Explanation.Text = explanation;
