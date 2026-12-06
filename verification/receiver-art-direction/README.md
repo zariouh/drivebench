@@ -1,6 +1,6 @@
 # DriveBench Receiver 0.3.44 · Artistic refinement
 
-Windows verification is in progress. This report records the visual review and will include the downloaded-package verification after the release gate.
+Receiver 0.3.44 is published as an isolated Windows prerelease. The downloadable package and screenshots were verified against the exact Windows test run.
 
 | Identity | Revision |
 | --- | --- |
@@ -106,11 +106,47 @@ Two alternating 60-second recorded trials per build used the unchanged published
 
 The modest difference in the single longest interval is inside the same ordinary interval bucket. None of the four runs observed a fresh gap at the 20 ms threshold. The separate five-minute runs against 0.3.43 increase the sample coverage, and the active WPF workload checks the effects of user interface activity. These are software timings. Real USB and game response require the physical check below.
 
+### Matched comparison with the last published redesign
+
+Each build ran two 60-second recorded trials, a 30-second recording-disabled trial, and a five-minute recorded trial in the same hosted Windows job with authenticated 60 Hz input and the dry-run controller. The five-minute figures include the related capture samples around the active interval. Both recording-disabled runs produced no compact CSV. The paired recorded trials had zero omissions and overwrites in the reported lanes.
+
+| Five-minute trial | Published 0.3.43 | Final 0.3.44 |
+| --- | ---: | ---: |
+| Fresh controller intervals | 18,024 | 18,032 |
+| Fresh interval P99 | 15–20 ms | 15–20 ms |
+| Gaps ≥20 ms per 1,000 fresh intervals | 0 | 0.0555 |
+| Longest fresh and all-output interval | 18.061 ms | 22.980 ms |
+| Longest UDP socket-read interval | 18.075 ms | 22.976 ms |
+| Queue P99 / maximum | <0.100 / 5.671 ms | <0.100 / 6.409 ms |
+| Acceptance-to-write P99 / maximum | <0.100 / 2.287 ms | <0.100 / 2.557 ms |
+| Pipe-write maximum | 0.132 ms | 0.109 ms |
+| Frame-to-read P99 / maximum | <0.100 / 1.461 ms | <0.100 / 1.630 ms |
+| Eligible-movement-to-selection maximum | 0.241 ms | 0.249 ms |
+| Retained post-wake execution maximum | 0.002 ms | 0.002 ms |
+| Dry-run controller submit maximum | 0.051 ms | 0.026 ms |
+| Verification maximum | 0.217 ms | 0.136 ms |
+| Feedback generation-to-worker P99 / max | <0.100 / 2.216 ms | <0.100 / 2.291 ms |
+| Feedback generation-to-send ≥10 ms / ≥50 ms | 57 / 2 of 5,054 | 55 / 15 of 5,057 |
+| Feedback send-deadline lateness ≥10 ms / ≥20 ms | 35 / 0 of 5,054 | 37 / 1 of 5,057 |
+| Replaced feedback states | 2 | 2 |
+| Receiver process CPU time / working set | 140.6 ms / 33.6 MB | 125.0 ms / 33.8 MB |
+| Receiver managed allocations | 26.60 MB | 26.64 MB |
+| Receiver collections Gen 0 / 1 / 2 | 1 / 0 / 0 | 1 / 0 / 0 |
+| Rejections, queue overflows and automatic recoveries | 0 | 0 |
+
+Across the three recorded trials per build, fresh gaps of at least 20 ms were 0 / 25,228 and 1 / 25,237, or 0 and 0.0396 per 1,000. In the candidate's five-minute trial, the single ≥20 ms fresh interval was accompanied by a single socket-read interval of nearly the same length. Feedback generation-to-send includes intentional pacing. Its ≥50 ms observations increased in that candidate run, while worker dequeue P99, coalescing and the ≥10 ms send-deadline rates were close. Neither build had a generation-to-send interval of 50 ms in the two one-minute trials. The matching movement distributions, unchanged worker code and single exceptional candidate movement interval do not establish a material movement regression. The resource and feedback tail results are measurements of this workload and runner. [Windows comparison job](https://github.com/zariouh/drivebench/actions/runs/47651014785/job/146088471803) · [Full timing, runtime and resource summaries](https://github.com/zariouh/drivebench/tree/evidence/receiver-ui-metrics-47651014785/verification/receiver-art-direction/windows-metrics)
+
 ### Intermediate timing anomaly
 
 One 60-second run at the earlier refinement commit `13615b0bf7758d375f42f383b3f9c9b214846ddf` recorded 251 fresh gaps of at least 20 ms in 3,603 intervals, or 69.66 per 1,000. The Receiver socket-read lane had the same count and distribution. The maxima were 27.578 ms at ingress and 27.576 ms at output. Admission queue, IPC write scheduling and frame-to-read P99 each remained below 0.100 ms, and the assessed lanes had zero omissions and overwrites. The comparable intermediate five-minute run recorded zero 20 ms gaps in 18,026 fresh intervals.
 
 The earliest measured timing variation was already present at Receiver socket read. The experiment ran the packaged transport without WPF rendering. These captures locate the anomaly upstream of admission and output selection. They leave the specific source of the socket-read interval shift unresolved, including the synthetic sender's schedule and the receive worker's scheduling. Neither exact final trial against the 0.3.42 baseline reproduced it. [Intermediate timing evidence](https://github.com/zariouh/drivebench/tree/evidence/receiver-ui-intermediate-47650110975/verification/receiver-art-direction/intermediate-timing)
+
+## Download and release verification
+
+The published source is `74583a5f8faf7352a7b6e90524e40c9526a144d9`. The Windows ZIP is `5a3a8a757d74415b44b2c4698cf2ad26fde8c39340ff84ba4ebf3ae479051d38` SHA-256. Verification used the actual GitHub downloads and checked the same ZIP digest recorded by Windows, all 431 internal file hashes, all 432 ZIP entries, the distinct .NET 10.0.14 runtime configs and all 33 screenshots byte for byte. Existing release assets match the pre-publication inventory. This candidate is for physical validation before promotion.
+
+[Windows ZIP](https://github.com/zariouh/drivebench/releases/download/windows-receiver-redesign-v0.3.44/DriveBench-Windows-Receiver-0.3.44-Host-0.3.33-x64.zip) · [33 actual WPF screenshots](https://github.com/zariouh/drivebench/releases/download/windows-receiver-redesign-v0.3.44/DriveBench-Receiver-WPF-Screenshots.zip) · [SHA-256 inventory](https://github.com/zariouh/drivebench/releases/download/windows-receiver-redesign-v0.3.44/SHA256SUMS.txt) · [Release](https://github.com/zariouh/drivebench/releases/tag/windows-receiver-redesign-v0.3.44) · [Publish workflow](https://github.com/zariouh/drivebench/actions/runs/47653170484) · [Downloaded asset verification](release-verification.txt)
 
 ## Hardware verification and rollback
 

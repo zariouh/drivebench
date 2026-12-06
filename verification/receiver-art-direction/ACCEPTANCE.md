@@ -147,7 +147,7 @@ The [0.3.44 Windows verification run](https://github.com/zariouh/drivebench/acti
 | UDP reader and admission retirement | PASS | 600 IPv4/IPv6 cycles on Windows, including idle synchronous read. |
 | Normal diagnostics remain lightweight | PASS | Paired tests verify no compact CSV with recording off and report per-process resource evidence. |
 | Compact diagnostics remain functional | PASS | Existing compact format and packaged startup checks plus exercised workload exports. |
-| Packaged idle resource check | PASS | Sampled actual WPF processes from both extracted packages. See measured evidence. |
+| Packaged idle resource check | PASS | Sampled actual WPF processes from both extracted packages. See the matched two-launch warmed idle samples in the engineering report. |
 | Minimized avoids unnecessary layout work | PASS | WPF layout samples, continued authenticated input and recovery checks. |
 | Expanded preview bounded | PASS | WPF workload reports sample resources with expansion. Source reads only current Host observation during the visible 100 ms tick. |
 | Navigation and themes do not interrupt motion | PASS | Authenticated WPF workload checks movement while settings and theme actions execute. |
@@ -159,10 +159,10 @@ The [0.3.44 Windows verification run](https://github.com/zariouh/drivebench/acti
 
 | Item | Result | Evidence |
 | --- | --- | --- |
-| Build, source identifier and published component versions | NOT RUN | Windows CI built the package. Verification of public assets follows the publication gate. |
+| Build, source identifier and published component versions | PASS | Windows CI built the exact source. Release ZIP metadata and dependency manifests identify Receiver 0.3.44-preview and Host 0.3.33. |
 | Native launcher under a portable path | PASS | Packaged UI verification starts the actual root executable in a fresh directory with spaces and Unicode. |
 | Recording restart and shutdown | PASS | Extracted-package UI Automation verifies both recording transitions, unique Receiver and normal shutdown. Separate authenticated tests verify Host replacement and retirement. |
-| External package and internal file digests | NOT RUN | Download and verify the actual release assets after publication. |
+| External package and internal file digests | PASS | The downloaded ZIP matches the Windows-tested SHA-256 and all 431 internal digests. The 33 published WPF screenshots match the Windows captures byte for byte. |
 | Public promotion | NOT APPLICABLE | This delivery is an isolated prerelease for hardware validation. |
 | Live Android 0.3.61-phase6, real ViGEm/XInput and gameplay | NOT RUN | Run the physical acceptance sequence in the engineering report. The authenticated Windows test uses a dry-run controller backend. |
 | Long populated phone and adapter labels across locales | NOT RUN | Native fixtures cover wrapping at minimum width and increased text size. Interactive testing with populated long labels remains. |

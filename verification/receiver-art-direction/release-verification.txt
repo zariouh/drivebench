@@ -1,0 +1,14 @@
+432 ZIP entries and all 431 internal digests verified.
+ZIP dependencies identify Receiver 0.3.44-preview, Host 0.3.33.
+.NET 10.0.14 bundled runtime and the distinct Receiver / Host tiered compilation settings verified.
+All 33 downloadable PNGs match the exact-source Windows WPF captures byte for byte.
+Source 74583a5f8faf7352a7b6e90524e40c9526a144d9 verified in the release asset and the ZIP.
+
+5a3a8a757d74415b44b2c4698cf2ad26fde8c39340ff84ba4ebf3ae479051d38  DriveBench-Windows-Receiver-0.3.44-Host-0.3.33-x64.zip
+8cd2ea00ff122d6c5f2eb4d40fc6c92259749665ecfa572f903f3f5822f5cbf8  DriveBench-Receiver-WPF-Screenshots.zip
+
+The downloaded Windows ZIP matches the Windows-tested package SHA-256 in the packaged UI evidence.
+All 23 previous GitHub release and asset inventory entries match their pre-publication snapshot.
+The latest-release endpoint still returns android-v0.3.60.
+Existing precise-wait and 0.3.43 tags retain their original source revisions.
+Main remains at 5c01597bc5aebcd5b746fd8b15b02f5059daaaa5.
