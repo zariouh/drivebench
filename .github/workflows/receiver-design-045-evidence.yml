@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: 12ffdb91b588899d1496882e156bdd3c9554f0a7
+          ref: babfb4baf0a1090148765f4ce07ed7f8c626e9a3
           path: product
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
@@ -49,7 +49,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for ($i = 0; $i -lt 45; $i++) {
-            $assets = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/47669534325/artifacts" --jq '.artifacts[].name'
+            $assets = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/47671753656/artifacts" --jq '.artifacts[].name'
             if ($assets -contains 'windows-release') { exit 0 }
             Start-Sleep -Seconds 10
           }
@@ -58,7 +58,7 @@ jobs:
         with:
           name: windows-release
           github-token: ${{ github.token }}
-          run-id: 47669534325
+          run-id: 47671753656
           path: artifacts/windows-package
       - name: Compare the two extracted launchers after warm-up
         shell: powershell
@@ -72,7 +72,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: 12ffdb91b588899d1496882e156bdd3c9554f0a7
+          ref: babfb4baf0a1090148765f4ce07ed7f8c626e9a3
           path: product
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
@@ -83,7 +83,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for ($i = 0; $i -lt 45; $i++) {
-            $assets = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/47669534325/artifacts" --jq '.artifacts[].name'
+            $assets = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/47671753656/artifacts" --jq '.artifacts[].name'
             if ($assets -contains 'windows-release') { exit 0 }
             Start-Sleep -Seconds 10
           }
@@ -92,7 +92,7 @@ jobs:
         with:
           name: windows-release
           github-token: ${{ github.token }}
-          run-id: 47669534325
+          run-id: 47671753656
           path: artifacts/windows-package
       - name: Check manual Stop and Start, pairing copy and diagnostic Save
         shell: powershell
@@ -109,7 +109,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for attempt in {1..54}; do
-            ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47669534325/artifacts" --jq '[.artifacts[] | select(.name == "receiver-comparison" or .name == "active-ui-evidence")] | length')
+            ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47671753656/artifacts" --jq '[.artifacts[] | select(.name == "receiver-comparison" or .name == "active-ui-evidence")] | length')
             if [[ "$ready" == 2 ]]; then exit 0; fi
             sleep 30
           done
@@ -118,7 +118,7 @@ jobs:
         with:
           pattern: '{receiver-comparison,active-ui-evidence}'
           github-token: ${{ github.token }}
-          run-id: 47669534325
+          run-id: 47671753656
           path: windows-metrics
       - name: Preserve matched timing reports and the native workload summary
         run: |
