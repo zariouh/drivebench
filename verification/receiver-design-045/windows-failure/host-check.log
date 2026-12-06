@@ -1,0 +1,10 @@
+Unhandled exception. System.IO.IOException: The process cannot access the file 'C:\Users\runneradmin\AppData\Local\DriveBench\host.log' because it is being used by another process.
+   at Microsoft.Win32.SafeHandles.SafeFileHandle.CreateFile(String fullPath, FileMode mode, FileAccess access, FileShare share, FileOptions options)
+   at Microsoft.Win32.SafeHandles.SafeFileHandle.Open(String fullPath, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.Strategies.OSFileStreamStrategy..ctor(String path, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.Strategies.FileStreamHelpers.ChooseStrategyCore(String path, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.StreamReader.ValidateArgsAndOpenPath(String path, Int32 bufferSize)
+   at Program.<<Main>$>g__VerifyTimerStartup|0_7(Int32 pid, Boolean recording) in D:\a\drivebench\drivebench\tests\DriveBench.NetworkTests\Program.cs:line 165
+   at Program.<Main>$(String[] args) in D:\a\drivebench\drivebench\tests\DriveBench.NetworkTests\Program.cs:line 92
+   at Program.<Main>$(String[] args) in D:\a\drivebench\drivebench\tests\DriveBench.NetworkTests\Program.cs:line 98
+   at Program.<Main>(String[] args)
