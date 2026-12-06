@@ -98,6 +98,7 @@
                     <StackPanel>
                         <TextBlock x:Name="AdapterCount" Style="{StaticResource SecondaryText}" AutomationProperties.LiveSetting="Polite"/>
                         <TextBlock x:Name="AdapterName" Style="{StaticResource StatusValue}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                   Focusable="True" ToolTipService.ShowsToolTipOnKeyboardFocus="True"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                         <TextBlock x:Name="AdapterAddress" Style="{StaticResource TechnicalDetail}"/>
                     </StackPanel>
@@ -115,7 +116,9 @@
                     <Grid x:Name="PairLayout">
                         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                        <StackPanel x:Name="PairStory" Margin="{StaticResource ColumnGap}">
+                        <TextBlock x:Name="PairScanHeading" Grid.ColumnSpan="2" Text="Scan in DriveBench" Visibility="Collapsed"
+                                   Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
+                        <StackPanel x:Name="PairStory" Grid.Row="1" Margin="{StaticResource ColumnGap}">
                             <TextBlock x:Name="PairMethod" Style="{StaticResource SecondaryText}"/>
                             <TextBlock x:Name="PairTitle" Text="Pair a phone" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level1"/>
                             <StackPanel x:Name="PairInstructions">
@@ -125,7 +128,7 @@
                             <Button x:Name="RegenerateButton" Content="New pairing code" Click="OnNewQr" Visibility="Collapsed"
                                     Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="{StaticResource ItemTop}"/>
                         </StackPanel>
-                        <StackPanel x:Name="QrCard" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <StackPanel x:Name="QrCard" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Border x:Name="QrFrame" Width="160" Height="{Binding Width, RelativeSource={RelativeSource Self}}" Background="White">
                                 <Image x:Name="PairQr" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" AutomationProperties.Name="Pairing QR code"/>
                             </Border>
@@ -133,6 +136,7 @@
                         </StackPanel>
                     </Grid>
                 </ContentControl>
+                <ContentControl x:Name="PairInstructionsSection" HorizontalContentAlignment="Stretch"/>
                 <ContentControl HorizontalContentAlignment="Stretch">
                     <StackPanel>
                         <Button x:Name="CopyButton" Content="Copy pairing text" Click="OnCopy" HorizontalAlignment="Left"

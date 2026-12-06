@@ -232,6 +232,7 @@ public partial class MainWindow : Window
         SetVisible(PairNotice, false);
         SetVisible(CopyButton, true);
         SetVisible(RegenerateButton, false);
+        UpdatePairingLayout();
         ShowPage(PairPanel);
         CopyButton.Focus();
         Refresh();

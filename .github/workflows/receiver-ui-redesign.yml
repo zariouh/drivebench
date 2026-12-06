@@ -59,13 +59,16 @@ jobs:
       - name: Render three WPF composition studies
         run: dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- --study artifacts/receiver-wpf
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: receiver-wpf
           path: artifacts/receiver-wpf
           if-no-files-found: error
       - name: Make rendered WPF evidence downloadable
+        if: always()
         shell: pwsh
         run: |
+          if (!(Get-ChildItem artifacts/receiver-wpf -Filter "*.png" -ErrorAction SilentlyContinue)) { exit 0 }
           $dir = 'verification/receiver-ui'
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item artifacts/receiver-wpf/*.png $dir/

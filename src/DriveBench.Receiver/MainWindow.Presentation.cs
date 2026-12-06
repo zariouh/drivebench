@@ -119,12 +119,21 @@ public partial class MainWindow
     private void UpdatePairingLayout()
     {
         if (QrCard == null || ActualWidth <= 0) return;
-        bool stack = ActualWidth < 360 && ActualHeight >= 465;
-        Grid.SetColumn(QrCard, stack ? 0 : 1);
-        Grid.SetRow(QrCard, stack ? 1 : 0);
-        QrCard.SetResourceReference(FrameworkElement.MarginProperty, stack ? "ItemTop" : "NoInset");
-        PairStory.SetResourceReference(FrameworkElement.MarginProperty, stack ? "NoInset" : "ColumnGap");
-        QrFrame.Width = ActualWidth < 460 || ActualHeight < 410 ? 132 : 160;
+        bool separateInstructions = ActualWidth < 400 || ActualHeight < 360 || PairTitle.FontSize > 35;
+        if (separateInstructions && PairInstructionsSection.Content == null)
+        {
+            PairLayout.Children.Remove(PairStory);
+            PairInstructionsSection.Content = PairStory;
+        }
+        else if (!separateInstructions && ReferenceEquals(PairInstructionsSection.Content, PairStory))
+        {
+            PairInstructionsSection.Content = null;
+            PairLayout.Children.Add(PairStory);
+        }
+        SetVisible(PairScanHeading, separateInstructions && QrCard.Visibility == Visibility.Visible);
+        Grid.SetColumn(QrCard, separateInstructions ? 0 : 1);
+        PairStory.SetResourceReference(FrameworkElement.MarginProperty, separateInstructions ? "NoInset" : "ColumnGap");
+        QrCard.Width = QrFrame.Width = ActualWidth < 460 || ActualHeight < 410 ? 144 : 160;
     }
 
     private void ApplyStatusTone(StatusTone tone)
@@ -266,6 +275,7 @@ public partial class MainWindow
         _pairText = null;
         PairQr.Source = null;
         SetVisible(QrFrame, false);
+        SetVisible(PairScanHeading, false);
         SetVisible(CopyButton, false);
     }
 
