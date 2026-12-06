@@ -89,7 +89,7 @@ if (args is ["--portable-host", var packagedHost])
         await using var failed = new HostConnection();
         await failed.StartAsync(packagedHost, false, portableDeadline.Token);
         using var previous = Process.GetProcessById(failed.ProcessId!.Value);
-        VerifyTimerStartup(previous.Id, recording: false);
+        await VerifyTimerStartup(previous.Id, recording: false);
         previous.Kill();
         await WaitForPackaged(() => !failed.Ready);
         await failed.DisposeAsync();
@@ -106,7 +106,7 @@ if (args is ["--portable-host", var packagedHost])
             throw new Exception("An unexpected Host executable started");
         if (verifyCompact)
         {
-            VerifyTimerStartup(pid, recording: true);
+            await VerifyTimerStartup(pid, recording: true);
             await WaitForPackaged(() => bridge.CanArm);
             bridge.Publish(new PadReport(104, 0, 48), MonoClock.Us + InputTiming.SourceHoldUs, 1);
             await WaitForPackaged(() => bridge.Status.Report.Steering == 104 && bridge.AppliedNetworkSequence == 1);
@@ -160,15 +160,36 @@ if (args is ["--portable-host", var packagedHost])
         while (!predicate()) await Task.Delay(2, portableDeadline.Token);
     }
 
-    static void VerifyTimerStartup(int pid, bool recording)
+    async Task VerifyTimerStartup(int pid, bool recording)
     {
         string log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench", "host.log");
-        if (!File.ReadLines(log).Any(line => line.Contains(" Started dry-run ", StringComparison.Ordinal) &&
-            line.Contains($" output-pid={pid} ", StringComparison.Ordinal) &&
-            line.Contains("movement-wait=precise; high-resolution timer created;", StringComparison.Ordinal) &&
-            line.Contains($"recording={(recording ? "on" : "off")},", StringComparison.Ordinal)))
-            throw new Exception($"Packaged Host did not create a high-resolution timer (pid {pid}, recording {recording})");
+        try { await WaitForPackaged(Recorded); }
+        catch (OperationCanceledException ex) when (portableDeadline.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Packaged Host did not log creation of a high-resolution timer (pid {pid}, recording {recording})", ex);
+        }
         Console.WriteLine($"PASS packaged Host high-resolution timer startup, recording={recording}");
+
+        bool Recorded()
+        {
+            // A successfully started Host may still be appending its startup record.
+            try
+            {
+                using var stream = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                while (reader.ReadLine() is { } line)
+                {
+                    if (line.Contains(" Started dry-run ", StringComparison.Ordinal) &&
+                        line.Contains($" output-pid={pid} ", StringComparison.Ordinal) &&
+                        line.Contains("movement-wait=precise; high-resolution timer created;", StringComparison.Ordinal) &&
+                        line.Contains($"recording={(recording ? "on" : "off")},", StringComparison.Ordinal))
+                        return true;
+                }
+                return false;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
     }
 }
 if (args is ["--compact-diagnostics"]) { await CompactDiagnosticsChecks.Run(); return; }
