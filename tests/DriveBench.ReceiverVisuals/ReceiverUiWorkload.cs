@@ -81,7 +81,18 @@ internal static class ReceiverUiWorkload
                 }
                 else Element<Button>("BackButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             });
-            if (Element<FrameworkElement>("SettingsPanel").IsVisible) Invoke("ShowPage", Element<FrameworkElement>("ConnectionPanel"));
+            if (!Element<FrameworkElement>("SettingsPanel").IsVisible)
+                Element<Button>("SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Invoke("OnConnectionSettings", window, new RoutedEventArgs());
+            if (!Element<FrameworkElement>("SetupPanel").IsVisible)
+                throw new InvalidOperationException("The connection settings did not expose the setup workflow.");
+            Invoke("OnRefreshAdapters", window, new RoutedEventArgs());
+            await Measure("connection-settings", TimeSpan.FromSeconds(6), phone, null);
+            if (!ReferenceEquals(receiver, Field<RemoteReceiver>("_receiver")))
+                throw new InvalidOperationException("Adapter inspection replaced the active Receiver.");
+            Element<Button>("BackButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!Element<FrameworkElement>("SettingsPanel").IsVisible)
+                throw new InvalidOperationException("Connection settings did not return to Settings.");
 
             phone.Throttle = 0;
             await WaitFor(() => firstHost.Status.Report.IsNeutral, "neutral after synthetic movement");
@@ -92,13 +103,34 @@ internal static class ReceiverUiWorkload
             await WaitFor(() => Field<HostConnection>("_host") is { } replacement && replacement != firstHost && replacement.CanArm,
                 "minimized automatic recovery after previous Host exit");
             var replacement = Field<HostConnection>("_host")!;
-            using var liveHost = Process.GetProcessById(ProcessId(replacement));
+            window.WindowState = WindowState.Normal;
+            using var dialogHost = Process.GetProcessById(ProcessId(replacement));
+            Exception? recoveryError = null;
+            var confirmation = new ReceiverConfirmation(window, "Stop Receiver?",
+                "Stop listening and disconnect the phone? Saved pairing will be retained.", "Stop Receiver");
+            confirmation.Loaded += async (_, _) =>
+            {
+                try
+                {
+                    dialogHost.Kill();
+                    await dialogHost.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                    await WaitFor(() => Field<HostConnection>("_host") is { } next && next != replacement && next.CanArm,
+                        "automatic Host recovery while Settings and confirmation remain open");
+                    if (!confirmation.IsVisible || !Element<FrameworkElement>("SettingsPanel").IsVisible)
+                        throw new InvalidOperationException("Recovery dismissed the confirmation or changed Settings.");
+                }
+                catch (Exception ex) { recoveryError = ex; }
+                finally { confirmation.Close(); }
+            };
+            confirmation.ShowDialog();
+            if (recoveryError != null) throw new InvalidOperationException("Modal recovery failed.", recoveryError);
+            using var liveHost = Process.GetProcessById(ProcessId(Field<HostConnection>("_host")!));
             var shutdown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             window.Closed += (_, _) => shutdown.TrySetResult();
             window.Close();
             await shutdown.Task.WaitAsync(TimeSpan.FromSeconds(12));
             if (!liveHost.HasExited) throw new InvalidOperationException("Window closed before replacement Host retirement.");
-            report.Add("PASS: authenticated automatic activation, active motion during minimize/preview/navigation, minimized Host recovery, and Host retirement before window closure.");
+            report.Add("PASS: authenticated automatic activation, active motion during minimize/preview/navigation/adapter inspection, minimized and modal Host recovery, and Host retirement before window closure.");
 
             async Task Measure(string name, TimeSpan duration, TestPhone? driving, Action<int>? interact)
             {

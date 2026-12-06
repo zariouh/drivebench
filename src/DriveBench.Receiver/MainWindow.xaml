@@ -16,19 +16,21 @@
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <local:ReceiverCaption/>
         <Grid x:Name="Body" Grid.Row="1" Margin="{StaticResource PageInset}" MaxWidth="{StaticResource ContentMeasure}">
-            <Grid x:Name="ConnectionPanel" VerticalAlignment="Center">
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-                <StackPanel Margin="{StaticResource PageTitleGap}">
-                    <DockPanel>
-                        <Path x:Name="StatusIcon" DockPanel.Dock="Left" Style="{StaticResource LineIcon}" Visibility="Collapsed"
-                              Width="{StaticResource StatusGlyphSize}" Height="{StaticResource StatusGlyphSize}"
-                              Margin="{StaticResource GlyphAlignment}" VerticalAlignment="Top"/>
-                        <TextBlock x:Name="Status" Text="Connect your phone" Style="{StaticResource Headline}"
-                                   AutomationProperties.LiveSetting="Polite" AutomationProperties.HeadingLevel="Level1"/>
-                    </DockPanel>
-                    <TextBlock x:Name="StatusHint" Text="Use your phone as an Xbox controller." Style="{StaticResource Instruction}" Margin="{StaticResource RelatedTop}"/>
-                </StackPanel>
-                <local:ReceiverPage x:Name="SetupPanel" Grid.Row="1" PaginationChanged="OnPaginationChanged">
+            <Grid x:Name="ConnectionPanel">
+                <local:ReceiverPage x:Name="SetupPanel" PaginationChanged="OnPaginationChanged">
+                    <ContentControl x:Name="ConnectionHeading" HorizontalContentAlignment="Stretch">
+                        <StackPanel Margin="{StaticResource PageTitleGap}">
+                            <DockPanel>
+                                <Path x:Name="StatusIcon" DockPanel.Dock="Left" Style="{StaticResource LineIcon}" Visibility="Collapsed"
+                                      Width="{StaticResource StatusGlyphSize}" Height="{StaticResource StatusGlyphSize}"
+                                      Margin="{StaticResource GlyphAlignment}" VerticalAlignment="Top"/>
+                                <TextBlock x:Name="Status" Text="Connect your phone" Style="{StaticResource Headline}"
+                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.HeadingLevel="Level1"/>
+                            </DockPanel>
+                            <TextBlock x:Name="StatusHint" Text="Use your phone as an Xbox controller."
+                                       Style="{StaticResource Instruction}" Margin="{StaticResource RelatedTop}"/>
+                        </StackPanel>
+                    </ContentControl>
                     <ContentControl HorizontalContentAlignment="Stretch">
                         <WrapPanel x:Name="TransportPicker" KeyboardNavigation.DirectionalNavigation="Contained">
                             <RadioButton x:Name="LocalChoice" GroupName="Transport" Content="Local network" Style="{StaticResource TransportOption}"
@@ -52,7 +54,7 @@
                         </WrapPanel>
                     </ContentControl>
                 </local:ReceiverPage>
-                <local:ReceiverPage x:Name="SessionPanel" Grid.Row="1" Visibility="Collapsed" PaginationChanged="OnPaginationChanged">
+                <local:ReceiverPage x:Name="SessionPanel" Visibility="Collapsed" PaginationChanged="OnPaginationChanged">
                     <ContentControl HorizontalContentAlignment="Stretch">
                         <Border x:Name="SessionBand" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource HorizontalRules}"
                                 Padding="{StaticResource FactInset}">
@@ -201,7 +203,7 @@
                 <ContentControl HorizontalContentAlignment="Stretch">
                     <StackPanel>
                         <TextBlock x:Name="TrustedCount" Style="{StaticResource SecondaryText}" AutomationProperties.LiveSetting="Polite"/>
-                        <TextBlock x:Name="TrustedName" Style="{StaticResource StatusValue}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                        <TextBlock x:Name="TrustedName" Style="{StaticResource StatusValue}"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                         <WrapPanel Margin="{StaticResource ItemTop}">
                             <Button x:Name="ForgetPhoneButton" Content="Forget phone" Click="OnForgetPhone" Style="{StaticResource DestructiveButton}"/>

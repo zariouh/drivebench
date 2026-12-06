@@ -336,6 +336,7 @@ public partial class MainWindow
                 _editingConnection = false;
                 SetVisible(SetupPanel, true);
                 SetVisible(SessionPanel, false);
+                PlaceConnectionHeading(SetupPanel);
                 SetVisible(DisconnectButton, false);
                 ShowPage(ConnectionPanel);
                 SetText(Status, "Receiver stopped");

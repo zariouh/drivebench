@@ -164,6 +164,14 @@ public partial class MainWindow
     private ReceiverPage CurrentPage => _activeView as ReceiverPage ??
         (SessionPanel.Visibility == Visibility.Visible ? SessionPanel : SetupPanel);
 
+    private void PlaceConnectionHeading(ReceiverPage page)
+    {
+        if (ReferenceEquals(ConnectionHeading.Parent, page)) return;
+        (ConnectionHeading.Parent as Panel)?.Children.Remove(ConnectionHeading);
+        page.Children.Insert(0, ConnectionHeading);
+        page.SelectPage(0);
+    }
+
     private void UpdatePagination()
     {
         var page = CurrentPage;
@@ -239,6 +247,7 @@ public partial class MainWindow
         ShowPage(ConnectionPanel);
         SetVisible(SetupPanel, true);
         SetVisible(SessionPanel, false);
+        PlaceConnectionHeading(SetupPanel);
         SetVisible(DisconnectButton, false);
         UpdatePagination();
         await LoadAdaptersAsync();
@@ -278,9 +287,15 @@ public partial class MainWindow
     private void ApplyPresentation(ReceiverPresentation state, ReceiverView view, OutputReadback readback)
     {
         if (_editingConnection || _stopping) return;
+        bool leavingSetup = SessionPanel.Visibility != Visibility.Visible;
         SetVisible(SetupPanel, false);
         SetVisible(TransportLabel, true);
         SetVisible(SessionPanel, true);
+        if (leavingSetup)
+        {
+            PlaceConnectionHeading(SessionPanel);
+            if (ReferenceEquals(CurrentPage, SessionPanel)) UpdatePagination();
+        }
         SetVisible(NewQrButton, !view.Connected);
         SetVisible(DisconnectButton, ConnectionPanel.IsVisible && view.Connected);
         bool usb = state.UsbLost || _boundAdapter?.Usb != null;

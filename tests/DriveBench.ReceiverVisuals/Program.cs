@@ -39,6 +39,11 @@ internal static class Program
         Find<Button>("Adapters").Visibility = Visibility.Collapsed;
         Capture("01-first-launch");
         AssertCentred(Find<Button>("ExplicitPairButton"));
+        AssertPrimaryInk(Find<Button>("ExplicitPairButton"));
+        Theme(ReceiverTheme.Light);
+        Capture("38-light-first-launch");
+        AssertPrimaryInk(Find<Button>("ExplicitPairButton"));
+        Theme(ReceiverTheme.Dark);
         AssertCentred(Find<Button>("StartButton"));
         Find<RadioButton>("UsbChoice").IsChecked = true;
         Find<TextBlock>("TransportLabel").Text = "DIRECT USB";
@@ -279,6 +284,22 @@ internal static class Program
     private static extern int GetWindowLong(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
+
+    private static void AssertPrimaryInk(Button button)
+    {
+        var text = FindAccessText(button) ?? throw new InvalidOperationException("The primary action has no text renderer.");
+        if (text.Foreground is not SolidColorBrush ink ||
+            button.FindResource("AccentTextBrush") is not SolidColorBrush intended || ink.Color != intended.Color)
+            throw new InvalidOperationException("Primary text inherited the ordinary text color instead of the accent foreground.");
+
+        static AccessText? FindAccessText(DependencyObject control)
+        {
+            if (control is AccessText text) return text;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(control); i++)
+                if (FindAccessText(VisualTreeHelper.GetChild(control, i)) is { } child) return child;
+            return null;
+        }
+    }
 
     private static void AssertCentred(Button button)
     {
