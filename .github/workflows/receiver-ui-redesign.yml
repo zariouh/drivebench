@@ -194,7 +194,6 @@ jobs:
             throw 'Unexpected package source revision.'
           }
           $evidence = Join-Path $PWD 'artifacts/active-ui'
-          $analysis = Join-Path $PWD 'tools/latency/phase4_report.py'
           function Invoke-ActiveTrial([string] $label, [string] $source, [string] $package) {
             $results = Join-Path $evidence $label
             $log = Join-Path $env:RUNNER_TEMP "$label.log"
@@ -206,8 +205,15 @@ jobs:
               Write-Output "::error title=Active WPF $label::$details"
               exit $result
             }
-            python $analysis $results | Set-Content "$results/timing-summary.txt"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            # The UI fixture deliberately kills its first Hosts to verify replacement. Its
+            # Receiver capture spans the driving workload. The full paired Receiver/Host
+            # capture and process metrics come from the separate graceful comparison job.
+            $receiverTiming = @(Get-ChildItem -LiteralPath $results -Filter 'drivebench-latency-receiver-*.csv' |
+              Where-Object Name -NotMatch '\.(windows|detail)\.csv$')
+            if ($receiverTiming.Count -ne 1) { throw "Expected one compact Receiver capture for $label." }
+            Get-Content $receiverTiming[0].FullName |
+              Where-Object { $_ -match '^(histogram_upper_bounds_exclusive_us|coverage|metric|worker|execution_profile|category),' } |
+              Set-Content "$results/timing-summary.txt"
           }
           Invoke-ActiveTrial baseline-first "$root/baseline-source" baseline
           Invoke-ActiveTrial candidate-first $PWD candidate
