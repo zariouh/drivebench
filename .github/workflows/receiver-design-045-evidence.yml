@@ -1,0 +1,103 @@
+name: Receiver design 0.3.45 supplemental evidence
+on:
+  push:
+    branches: [evidence/receiver-design-system-v045]
+    paths: [.github/workflows/receiver-design-045-evidence.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  gallery:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: d29748f5f823f42a3613a4f8a1bd32354fcf5886
+          path: product
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: product/global.json
+      - name: Capture actual shared component interaction states
+        shell: pwsh
+        run: |
+          $folder = 'product/tests/DriveBench.ReceiverVisuals'
+          Copy-Item verification/receiver-design-045/GalleryInteraction.cs $folder
+          $main = Get-Content "$folder/Program.cs" -Raw
+          $point = 'if (args is ["--study", var study])'
+          $main = $main.Replace($point, 'if (args is ["--gallery-states", var states]) { GalleryInteraction.Capture(states); return; }' + "`n        " + $point)
+          Set-Content "$folder/Program.cs" $main
+          $output = 'verification/receiver-design-045/gallery-states'
+          dotnet run --project $folder -c Release -- --gallery-states $output | Tee-Object -Variable result
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $result | Where-Object { $_ -match '^PASS ' } | Set-Content "$output/checks.txt"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- $output
+          git commit -m 'Store actual WPF interaction-state renders'
+          git push origin "HEAD:refs/heads/evidence/receiver-045-gallery-$env:GITHUB_RUN_ID"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  idle:
+    runs-on: windows-2022
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - name: Wait for the exact-source Windows ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for ($i = 0; $i -lt 30; $i++) {
+            $assets = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/47666994233/artifacts" --jq '.artifacts[].name'
+            if ($assets -contains 'windows-release') { exit 0 }
+            Start-Sleep -Seconds 10
+          }
+          throw 'Exact-source Windows ZIP unavailable.'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          github-token: ${{ github.token }}
+          run-id: 47666994233
+          path: artifacts/windows-package
+      - name: Compare the two extracted launchers after warm-up
+        shell: powershell
+        run: |
+          $zip = (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName
+          ./verification/receiver-design-045/measure-idle.ps1 -Candidate $zip
+  timing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - name: Wait for the exact-source workload reports
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..46}; do
+            ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47666994233/artifacts" --jq '[.artifacts[] | select(.name == "receiver-comparison" or .name == "active-ui-evidence")] | length')
+            if [[ "$ready" == 2 ]]; then exit 0; fi
+            sleep 30
+          done
+          exit 1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: '{receiver-comparison,active-ui-evidence}'
+          github-token: ${{ github.token }}
+          run-id: 47666994233
+          path: windows-metrics
+      - name: Preserve matched timing reports and the native workload summary
+        run: |
+          destination=verification/receiver-design-045/windows-metrics
+          mkdir -p "$destination"
+          for trial in windows-metrics/receiver-comparison/*; do
+            mkdir -p "$destination/$(basename "$trial")"
+            cp "$trial/workload.txt" "$trial/process-metrics.txt" "$destination/$(basename "$trial")/"
+            if [[ -f "$trial/report.txt" ]]; then cp "$trial/report.txt" "$destination/$(basename "$trial")/"; fi
+          done
+          cp windows-metrics/active-ui-evidence/ui-workload.txt "$destination/"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- "$destination"
+          git commit -m 'Store exact Receiver 0.3.45 Windows timing evidence'
+          git push origin "HEAD:refs/heads/evidence/receiver-045-metrics-$GITHUB_RUN_ID"
