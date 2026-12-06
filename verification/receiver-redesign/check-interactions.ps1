@@ -51,8 +51,10 @@ try {
     Invoke-Control (Find-Element $receiver 'NewQrButton' '')
     Invoke-Control (Find-Element $receiver 'CopyButton' '')
     $copy = Wait-Condition {
-        $clipboard = [System.Windows.Clipboard]::GetText()
-        if ($clipboard -match '^drivebench://pair\?v=1&host=.+[&]pin=[0-9a-f]{64}.+[&]token=') { $true }
+        try {
+            $clipboard = [System.Windows.Clipboard]::GetText()
+            if ($clipboard -match '^drivebench://pair\?v=1&host=.+&pin=[0-9a-f]{64}&token=[A-Za-z0-9_-]{43}$') { $true }
+        } catch [System.Runtime.InteropServices.ExternalException] { }
     } 'the generated pairing invitation to reach the clipboard'
     [System.Windows.Clipboard]::Clear()
     if (!$copy) { throw 'Clipboard did not contain a pairing invitation.' }
