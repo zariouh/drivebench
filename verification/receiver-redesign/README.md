@@ -259,3 +259,7 @@ The final Windows comparison passed at the exact candidate revision. Both builds
 | Armed packet-age rejections, queue overflows and recoveries | 0 | 0 |
 
 Across the three recorded trials per build, the baseline recorded 74 intervals of at least 20 ms in 25,241 intervals, all from the first one-minute trial. The redesign recorded one in 25,238. No recorded interval reached 30 ms in either build. The shorter artifact's run-to-run variation and the similar five-minute distributions support comparable ordinary behavior in this software workload. The numbers do not establish improved physical latency. The recording-off checks produced no unexpected compact files. Full admission, bridge, Host and feedback histogram summaries are available in the comparison evidence. [Windows timing summaries](windows-comparison)
+
+### Native Save dialog coverage
+
+The follow-up UI Automation test used the exact candidate ZIP and confirmed deliberate Stop and Start, new pairing, copying the real invitation, and cancellation. The real diagnostic Save dialog opened. The hosted desktop could not focus its native filename control through UI Automation or keyboard input, so writing the diagnostic ZIP from that dialog remains **NOT RUN**. This is separate from compact recording. Both packaged recording restarts and the compact export regressions passed. [Interaction evidence and automation limitation](https://github.com/zariouh/drivebench/actions/runs/47643551852/job/146063154266)
