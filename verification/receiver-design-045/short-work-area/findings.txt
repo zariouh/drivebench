@@ -1,0 +1,3 @@
+D:\a\drivebench\drivebench\product\src\DriveBench.Receiver\MainWindow.xaml.cs(490,18): warning CS0162: Unreachable code detected [D:\a\drivebench\drivebench\product\src\DriveBench.Receiver\DriveBench.Receiver_zy02dhz3_wpftmp.csproj]
+D:\a\drivebench\drivebench\product\src\DriveBench.Receiver\MainWindow.xaml.cs(490,18): warning CS0162: Unreachable code detected [D:\a\drivebench\drivebench\product\src\DriveBench.Receiver\DriveBench.Receiver.csproj]
+PairPanel contains a 256.0 DIP section in 226.0 DIP.
