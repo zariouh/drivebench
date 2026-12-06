@@ -75,9 +75,16 @@ try {
         if ($handle -ne [IntPtr]::Zero) { $handle }
     } 'native Windows diagnostic export dialog'
     $save = [System.Windows.Automation.AutomationElement]::FromHandle($dialogHandle)
-    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1001')
-    $fileName = $save.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-    if (!$fileName) { throw 'Missing native file-name input.' }
+    $fileName = Wait-Condition {
+        $id = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1001')
+        $target = $save.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+        if (!$target) {
+            $edit = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+            $target = $save.FindAll([System.Windows.Automation.TreeScope]::Descendants, $edit) |
+                Where-Object { $_.Current.Name -like '*File name*' -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen } | Select-Object -First 1
+        }
+        if ($target -and $target.GetSupportedPatterns() -contains [System.Windows.Automation.ValuePattern]::Pattern) { $target }
+    } 'the editable file-name field in the native Save dialog'
     $path = Join-Path $root 'diagnostics.zip'
     $fileName.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($path)
     $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1')
