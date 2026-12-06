@@ -118,10 +118,13 @@ internal static class Program
         Page("PairPanel");
         Capture("16-pairing");
         Find<Border>("QrFrame").Visibility = Visibility.Collapsed;
+        Find<Border>("QrCard").Visibility = Visibility.Collapsed;
         Find<Button>("CopyButton").Visibility = Visibility.Collapsed;
         Find<Button>("RegenerateButton").Visibility = Visibility.Visible;
         Find<TextBlock>("PairTitle").Text = "Pairing code expired";
-        Find<TextBlock>("QrCaption").Text = "Generate a new code to continue.";
+        Find<StackPanel>("PairInstructions").Visibility = Visibility.Collapsed;
+        Find<TextBlock>("PairNotice").Text = "This code is no longer valid. Generate a new one to continue.";
+        Find<TextBlock>("PairNotice").Visibility = Visibility.Visible;
         Capture("17-expired");
         var recordingWindow = new MainWindow(new(Path.GetTempPath(), null, null), loadConnection: false);
         Theme(ReceiverTheme.Dark);

@@ -153,7 +153,14 @@ public partial class MainWindow
         SetVisible(DisconnectButton, false);
         await LoadAdaptersAsync();
     }
-    private void OnPreviewChanged(object sender, RoutedEventArgs args) => Refresh();
+    private void OnPreviewChanged(object sender, RoutedEventArgs args)
+    {
+        Refresh();
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (ControlsPreview.IsExpanded && PreviewDetails.IsVisible) PreviewDetails.BringIntoView();
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
+    }
 
     private void OnDriverHelp(object sender, RoutedEventArgs args)
     {
@@ -176,7 +183,6 @@ public partial class MainWindow
         _receiver?.CancelPairing(_qrUntil);
         ClearPairingVisual();
         ShowPage(ConnectionPanel);
-        if (_receiver?.View.Connected != true) SetText(StatusHint, "Pairing cancelled. You can generate another code when ready.");
     }
 
     private void OnKeyDown(object sender, KeyEventArgs args)
@@ -232,7 +238,6 @@ public partial class MainWindow
         SetVisible(ThrottlePreview, observed.HasValue);
         SetVisible(BrakeText, observed.HasValue);
         SetVisible(BrakePreview, observed.HasValue);
-        SetVisible(ButtonsPreview, observed.HasValue);
         if (observed is not { } report) return;
 
         int steering = Math.Clamp((int)Math.Round(report.LeftX * 100d / short.MaxValue), -100, 100);
@@ -244,6 +249,5 @@ public partial class MainWindow
         SetText(SteeringText, steering == 0 ? "Steering · Center" : $"Steering · {Math.Abs(steering)}% {(steering < 0 ? "left" : "right")}");
         SetText(ThrottleText, $"Throttle · {throttle}%");
         SetText(BrakeText, $"Brake · {brake}%");
-        SetText(ButtonsPreview, (report.Buttons & 0x10) == 0 ? "Start / Menu · Released" : "Start / Menu · Pressed");
     }
 }

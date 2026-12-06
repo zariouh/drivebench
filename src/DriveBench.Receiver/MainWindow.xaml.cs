@@ -225,6 +225,9 @@ public partial class MainWindow : Window
         SetText(PairTitle, "Pair a phone");
         SetText(PairMethod, _boundAdapter?.Usb != null ? "DIRECT USB" : "WI-FI / LOCAL NETWORK");
         SetVisible(QrFrame, true);
+        SetVisible(QrCard, true);
+        SetVisible(PairInstructions, true);
+        SetVisible(PairNotice, false);
         SetVisible(CopyButton, true);
         SetVisible(RegenerateButton, false);
         ShowPage(PairPanel);
@@ -395,7 +398,10 @@ public partial class MainWindow : Window
                 else if (PairPanel.IsVisible)
                 {
                     SetText(PairTitle, "Pairing code expired");
-                    SetText(QrCaption, "Generate a new code to continue.");
+                    SetText(PairNotice, "This code is no longer valid. Generate a new one to continue.");
+                    SetVisible(PairInstructions, false);
+                    SetVisible(QrCard, false);
+                    SetVisible(PairNotice, true);
                     SetVisible(RegenerateButton, NewQrButton.IsEnabled);
                 }
             }

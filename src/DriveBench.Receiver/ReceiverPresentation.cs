@@ -50,6 +50,8 @@ internal readonly record struct ReceiverPresentation(string Headline, string Det
             return new("Waiting for neutral controls", "Release the pedals and center steering. Controls will activate automatically.", controller, StatusTone.Neutral);
         if (view.Connected)
             return new("Preparing controls", "Controls activate automatically when the phone and controller are ready.", controller, StatusTone.Neutral);
+        if (view.Message == "Pairing cancelled")
+            return new("Pairing cancelled", "You can generate another code when you’re ready.", controller, StatusTone.Neutral);
         if (view.DisconnectedOnPc)
             return new("Phone disconnected", "Saved pairing is available. Reconnect from DriveBench on Android when ready.", controller, StatusTone.Neutral);
         if (view.PreviousPhoneEnded)

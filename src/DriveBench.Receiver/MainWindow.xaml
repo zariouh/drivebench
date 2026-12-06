@@ -72,18 +72,24 @@
                             <StackPanel><TextBlock Text="Virtual Xbox controller" FontWeight="SemiBold"/><TextBlock x:Name="Output" Style="{StaticResource SecondaryText}"/></StackPanel>
                         </Border>
                         <Expander x:Name="ControlsPreview" Header="Check controls" Margin="2,7,0,0" Expanded="OnPreviewChanged">
-                            <StackPanel Margin="13,7,4,5">
+                            <StackPanel x:Name="PreviewDetails" Margin="13,7,4,5">
                                 <TextBlock x:Name="PreviewSource" Style="{StaticResource SecondaryText}"/>
                                 <TextBlock x:Name="SteeringText"/>
                                 <Grid Margin="0,2,0,4">
                                     <ProgressBar x:Name="SteeringPreview" Height="7" Minimum="-100" Maximum="100" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="Steering"/>
                                     <Border Width="2" Background="{DynamicResource FocusBrush}" HorizontalAlignment="Center" IsHitTestVisible="False"/>
                                 </Grid>
-                                <TextBlock x:Name="ThrottleText"/>
-                                <ProgressBar x:Name="ThrottlePreview" Height="7" Margin="0,2,0,4" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="Throttle"/>
-                                <TextBlock x:Name="BrakeText"/>
-                                <ProgressBar x:Name="BrakePreview" Height="7" Margin="0,2,0,4" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="Brake"/>
-                                <TextBlock x:Name="ButtonsPreview" Style="{StaticResource SecondaryText}"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock x:Name="ThrottleText"/>
+                                        <ProgressBar x:Name="ThrottlePreview" Height="7" Margin="0,2,0,4" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="Throttle"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock x:Name="BrakeText"/>
+                                        <ProgressBar x:Name="BrakePreview" Height="7" Margin="0,2,0,4" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="Brake"/>
+                                    </StackPanel>
+                                </Grid>
                             </StackPanel>
                         </Expander>
                         <TextBlock x:Name="RecoveryStatus" Foreground="{DynamicResource WarningBrush}" Margin="2,4,0,4" Visibility="Collapsed"/>
@@ -100,8 +106,11 @@
                         <StackPanel Margin="0,0,12,0">
                             <TextBlock x:Name="PairMethod" Style="{StaticResource SecondaryText}" Margin="0,0,0,6"/>
                             <TextBlock x:Name="PairTitle" Text="Pair a phone" Style="{StaticResource Headline}"/>
-                            <TextBlock Text="Open DriveBench on your phone and tap Connect." Style="{StaticResource SecondaryText}" Margin="0,9,0,6"/>
-                            <TextBlock Text="Select the same connection method and tap Scan QR code." Style="{StaticResource SecondaryText}" Margin="0,0,0,12"/>
+                            <StackPanel x:Name="PairInstructions">
+                                <TextBlock Text="Open DriveBench on your phone and tap Connect." Style="{StaticResource SecondaryText}" Margin="0,9,0,6"/>
+                                <TextBlock Text="Select the same connection method and tap Scan QR code." Style="{StaticResource SecondaryText}" Margin="0,0,0,12"/>
+                            </StackPanel>
+                            <TextBlock x:Name="PairNotice" Style="{StaticResource SecondaryText}" Margin="0,9,0,12" Visibility="Collapsed"/>
                             <Button x:Name="CopyButton" Content="Copy pairing text" Click="OnCopy" HorizontalAlignment="Left"/>
                             <TextBlock x:Name="PairCopyStatus" Style="{StaticResource SecondaryText}" AutomationProperties.LiveSetting="Polite"/>
                             <Button x:Name="RegenerateButton" Content="Generate a new code" Click="OnNewQr" Visibility="Collapsed" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left"/>
