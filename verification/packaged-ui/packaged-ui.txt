@@ -1,0 +1,2 @@
+PASS: candidate launched from the actual ZIP, captured native windows, completed both recording restarts, and exited normally.
+PASS: the saved adapter and network prepared automatically and explicit Stop retired the listener.
