@@ -21,6 +21,7 @@ internal static class Program
     private static void Main(string[] args)
     {
         if (args is ["--drive", var host, var results]) { ReceiverUiWorkload.Run(host, results); return; }
+        if (args is ["--functional", var packagedHost]) { ReceiverUiCorrections.Run(packagedHost); return; }
         if (args is ["--find-network", var network]) { FindNetwork(network); return; }
         if (args.Length != 1) throw new ArgumentException("Provide the native screenshot directory.");
 
@@ -159,6 +160,18 @@ internal static class Program
             CaptureDialog(prefix + "dialog-disconnect", "Disconnect your phone?", "Controls will be released. Your phone stays saved, so you can reconnect without pairing again.", "Disconnect", true);
         }
 
+        window.Width = 1040;
+        window.Height = 720;
+        Setup(lan, false);
+        Capture("light-standard-connection");
+        Pairing();
+        Capture("light-standard-pairing");
+        Page("SettingsPanel");
+        Capture("light-standard-settings");
+        Page("HelpPanel");
+        Capture("light-standard-diagnostics");
+        window.Width = 1280;
+        window.Height = 820;
         ReceiverAppearance.Apply(app.Resources, ReceiverTheme.System, highContrast: true);
         Setup(lan, false);
         Capture("high-contrast-ready");

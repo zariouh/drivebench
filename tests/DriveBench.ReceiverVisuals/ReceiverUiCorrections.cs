@@ -1,0 +1,93 @@
+using System.IO;
+using System.Net;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using DriveBench.Core;
+using DriveBench.Receiver;
+using DriveBench.Transport;
+
+internal static class ReceiverUiCorrections
+{
+    internal static void Run(string host)
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/DriveBench.Receiver;component/Themes/Controls.xaml", UriKind.Relative)
+        });
+        var window = new MainWindow(new(null, null, null), loadConnection: false, Path.GetFullPath(host));
+        Exception? failure = null;
+        app.Startup += async (_, _) =>
+        {
+            try { await Check(); }
+            catch (Exception error) { failure = error; }
+            finally
+            {
+                var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                window.Closed += (_, _) => closed.TrySetResult();
+                window.Close();
+                try { await closed.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
+                catch (TimeoutException error) { failure ??= error; }
+                app.Shutdown(failure == null ? 0 : 1);
+            }
+        };
+        app.Run();
+        if (failure != null) throw new InvalidOperationException("Receiver UI correction test failed.", failure);
+
+        async Task Check()
+        {
+            window.Show();
+            var adapter = new ReceiverAdapter("fixture-lan", IPAddress.Loopback, "Local test", null);
+            var operation = (Task)Invoke("QueueConnection", adapter, false, true)!;
+            await operation.WaitAsync(TimeSpan.FromSeconds(15));
+            var receiver = Field<RemoteReceiver>("_receiver");
+            Assert(receiver.ListeningEndpoint?.Address.Equals(IPAddress.Loopback) == true, "the actual TCP listener is ready");
+
+            Invoke("OnPairFromSaved", window, new RoutedEventArgs());
+            Assert(Element<FrameworkElement>("PairPanel").IsVisible && Field<string>("_pairText").Length > 0,
+                "Pair another phone opens an actual invitation");
+            long deadline = Field<long>("_qrUntil");
+            receiver.CancelPairing(deadline);
+            Invoke("Refresh", new object?[] { null });
+            Assert(Element<Button>("RegenerateButton").IsVisible && Element<Button>("RegenerateButton").IsEnabled,
+                "an invalidated invitation has a direct renewal action");
+            Invoke("OnNewQr", window, new RoutedEventArgs());
+            Assert(Field<long>("_qrUntil") > deadline, "renewal creates a fresh invitation");
+            Invoke("OnCancelPair", window, new RoutedEventArgs());
+            Assert(receiver.View.PairingExpiresUs == 0 && !Element<FrameworkElement>("PairPanel").IsVisible,
+                "Cancel dismisses and invalidates the actual invitation");
+
+            Invoke("OnPairFromSaved", window, new RoutedEventArgs());
+            string token = Field<string>("_pairText").Split("token=")[1];
+            await using var phone = await TestPhone.Connect(receiver, token, false, buttonVersion: 2, automatic: true);
+            phone.AutoActivate = true;
+            using var time = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (!receiver.View.Armed) await Task.Delay(25, time.Token);
+            Invoke("Refresh", new object?[] { null });
+            var timer = Field<DispatcherTimer>("_previewTimer");
+            Assert(timer.IsEnabled && timer.Interval == TimeSpan.FromSeconds(1d / 60), "visible preview uses the independent 60 Hz target");
+            window.WindowState = WindowState.Minimized;
+            Assert(!timer.IsEnabled && receiver.View.Armed, "minimize suspends drawing while the session remains armed");
+            window.WindowState = WindowState.Normal;
+            Invoke("OnSettings", window, new RoutedEventArgs());
+            Assert(!timer.IsEnabled && receiver.View.Armed, "other views suspend drawing without stopping controls");
+            Invoke("RecordConnection", "failed/bind-listener", adapter, null, new IOException("private test sentinel"));
+            string summary = window.WindowsSummary();
+            Assert(summary.Contains("stage=failed/bind-listener") && summary.Contains("error=IOException") &&
+                summary.Contains("Listener: 127.0.0.1:") && !summary.Contains("private test sentinel"),
+                "recording-off diagnostics use the listener owner and redact raw exception messages");
+            Console.WriteLine("PASS live WPF pairing, renewal and cancellation, preview scheduling, and sanitized recording-off diagnostics");
+        }
+
+        T Field<T>(string name) => (T)typeof(MainWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+        T Element<T>(string name) => (T)window.FindName(name);
+        object? Invoke(string name, params object?[] args) =>
+            typeof(MainWindow).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, args);
+        static void Assert(bool value, string message)
+        {
+            if (!value) throw new InvalidOperationException("Expected " + message);
+        }
+    }
+}

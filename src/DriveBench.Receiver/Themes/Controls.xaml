@@ -240,7 +240,7 @@
     <Style x:Key="QuietButton" TargetType="Button" BasedOn="{StaticResource GhostButton}">
         <Setter Property="BorderThickness" Value="0"/>
         <Setter Property="Padding" Value="10,5"/>
-        <Setter Property="MinHeight" Value="40"/>
+        <Setter Property="MinHeight" Value="{StaticResource ActionHeight}"/>
         <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
         <Setter Property="FontFamily" Value="{StaticResource InterfaceFont}"/>
         <Setter Property="FontSize" Value="{DynamicResource CaptionSize}"/>
@@ -258,7 +258,7 @@
         <Setter Property="MinHeight" Value="{StaticResource TransportHeight}"/>
         <Setter Property="Template">
             <Setter.Value><ControlTemplate TargetType="RadioButton">
-                <Border x:Name="Card" Style="{StaticResource Panel}" Padding="28">
+                <Border x:Name="Card" Style="{StaticResource Panel}" Padding="22,18">
                     <Grid>
                         <ContentPresenter VerticalAlignment="Center"/>
                         <Border x:Name="Check" Width="20" Height="20" CornerRadius="10" Background="{DynamicResource AccentBrush}"

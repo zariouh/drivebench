@@ -300,12 +300,13 @@ public partial class MainWindow
             }
             if (_receiver == null) await StartReceiverAsync(adapter);
             if (_closing || _receiver == null) return;
-            if (navigate)
+            bool pairPage = ConnectionPanel.IsVisible || PairPanel.IsVisible;
+            if (navigate && (!pair || pairPage))
             {
                 _editingConnection = false;
                 ShowPage(ConnectionPanel);
             }
-            if (pair && (ConnectionPanel.IsVisible || PairPanel.IsVisible)) MakeQr();
+            if (pair && pairPage) MakeQr();
         }
         finally
         {

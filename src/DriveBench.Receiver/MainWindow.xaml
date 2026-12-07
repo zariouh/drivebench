@@ -543,11 +543,11 @@
                                 <TextBlock Text="Diagnostics" Style="{StaticResource Headline}"/>
                                 <TextBlock Text="A clearer view of what each part is reporting." Style="{StaticResource Subtitle}"/>
                             </StackPanel>
-                            <Border Style="{StaticResource Panel}" Padding="18,16,18,0">
+                            <Border Style="{StaticResource Panel}" Padding="16,14,16,0">
                                 <StackPanel>
                                     <TextBlock Text="Connection health" Style="{StaticResource SectionTitle}"/>
                                     <TextBlock Text="Phone input and Windows output are checked separately." Style="{StaticResource Supporting}" Margin="0,5,0,10"/>
-                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,10">
+                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,6">
                                         <DockPanel>
                                             <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
                                                 <Border Style="{StaticResource Badge}" x:Name="HealthPhoneBadge">
@@ -565,7 +565,7 @@
                                             </DockPanel>
                                         </DockPanel>
                                     </Border>
-                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,10">
+                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,6">
                                         <DockPanel>
                                             <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
                                                 <Border Style="{StaticResource Badge}" x:Name="HealthInputBadge">
@@ -583,7 +583,7 @@
                                             </DockPanel>
                                         </DockPanel>
                                     </Border>
-                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,10">
+                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,6">
                                         <DockPanel>
                                             <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
                                                 <Border Style="{StaticResource Badge}" x:Name="HealthOutputBadge">
@@ -626,7 +626,7 @@
                                             </StackPanel>
                                         </DockPanel>
                                     </DockPanel>
-                                    <Border Margin="0,23,0,0" Padding="0,20,0,0" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
+                                    <Border Margin="0,11,0,0" Padding="0,10,0,0" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
                                         <Grid x:Name="RecordingActions">
                                             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="20"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                             <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -647,7 +647,7 @@
                             <Border Style="{StaticResource Panel}" Padding="{StaticResource PanelInset}" Margin="{StaticResource PanelGap}">
                                 <StackPanel>
                                     <TextBlock Text="Troubleshooting tools" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="Keep useful details close, even after a connection ends." Style="{StaticResource Supporting}" Margin="0,5,0,22"/>
+                                    <TextBlock Text="Export connection and controller information for troubleshooting." Style="{StaticResource CaptionText}" Margin="0,3,0,10"/>
                                     <WrapPanel>
                                         <Button AutomationProperties.Name="Export diagnostics" x:Name="DiagnosticsButton" Click="OnExportDiagnostics" Margin="0,0,12,10">
                                             <StackPanel Orientation="Horizontal">
@@ -667,15 +667,13 @@
                                                 <AccessText Text="Driver setup" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Button>
-                                        <Button Content="Retry controller" x:Name="RestartButton" Click="OnRestartController" IsEnabled="False"/>
+                                        <Button Content="Retry controller" x:Name="RestartButton" Click="OnRestartController" IsEnabled="False" ToolTipService.ShowOnDisabled="True"
+                                                ToolTip="Available when Windows controller output needs recovery."/>
                                     </WrapPanel>
-                                    <TextBlock Text="Retry becomes available when the Windows controller is unavailable." Style="{StaticResource CaptionText}" Margin="0,8,0,0"/>
-                                    <TextBlock x:Name="HelpControllerStatus" Style="{StaticResource OptionalCaption}"/>
+                                    <TextBlock x:Name="HelpControllerStatus" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Border>
-                            <Expander Style="{StaticResource DetailsDisclosure}" Margin="2,24,0,0" Header="Why can the phone be connected while output needs attention?">
-                                <TextBlock Text="The phone connection carries your controls. Windows controller output is verified separately." Style="{StaticResource Supporting}" Margin="0,12,0,0"/>
-                            </Expander>
+
                         </StackPanel>
                         <StackPanel x:Name="SettingsPanel" Visibility="Collapsed">
                             <StackPanel Margin="0,0,0,18">

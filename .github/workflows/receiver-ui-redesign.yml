@@ -112,6 +112,20 @@ jobs:
             Write-Output "::error title=Packaged Receiver UI::$message"
             throw
           }
+      - name: Check live pairing, preview lifecycle and recording-off diagnostics
+        if: github.ref_name == 'integration/receiver-ui-corrections'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'receiver functional'
+          Expand-Archive -LiteralPath (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName -DestinationPath $dir
+          $log = Join-Path $env:RUNNER_TEMP 'receiver-functional.log'
+          dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- --functional "$dir/app/DriveBench.Host.exe" 2>&1 | Tee-Object $log
+          if ($LASTEXITCODE -ne 0) {
+            $details = ((Get-Content $log | Select-Object -Last 15) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Receiver functional verification::$details"
+            exit 1
+          }
+          Get-Content $log | Where-Object { $_ -like 'PASS *' } | ForEach-Object { Write-Output "::notice::$_" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
