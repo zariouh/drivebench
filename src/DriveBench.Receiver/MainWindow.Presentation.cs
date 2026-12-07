@@ -363,6 +363,16 @@ public partial class MainWindow
         SetVisible(CopyButton, false);
     }
 
+    private void InvalidatePairingPresentation(bool expired, bool canRenew)
+    {
+        _pairingPage = true;
+        SetText(PairTitle, expired ? "Your pairing code expired" : "Your pairing code is no longer valid");
+        SetText(QrCaption, "Generate a new code to continue.");
+        SetVisible(ExpiredCode, true);
+        SetVisible(RegenerateButton, true);
+        RegenerateButton.IsEnabled = canRenew;
+    }
+
     private void OnCancelPair(object sender, RoutedEventArgs args)
     {
         _receiver?.CancelPairing(_qrUntil);

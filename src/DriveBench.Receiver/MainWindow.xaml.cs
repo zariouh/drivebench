@@ -469,21 +469,14 @@ public partial class MainWindow : Window
         if (_pairText != null)
         {
             long remaining = _qrUntil - MonoClock.Us;
-            if (view.Connected || view.PairingExpiresUs != _qrUntil || remaining <= 0 ||
+            if (view.Connected || _receiver.UsbLost || view.PairingExpiresUs != _qrUntil || remaining <= 0 ||
                 identityHealth == ReceiverIdentityHealth.Expired)
             {
                 if (remaining <= 0) _receiver.CancelPairing(_qrUntil);
                 ClearPairingVisual();
                 if (view.Connected && PairPanel.IsVisible) ShowPage(ConnectionPanel);
                 else if (!view.Connected)
-                {
-                    _pairingPage = true;
-                    SetText(PairTitle, "Your pairing code expired");
-                    SetText(QrCaption, "This code is no longer valid");
-                    SetVisible(ExpiredCode, true);
-                    SetVisible(RegenerateButton, true);
-                    RegenerateButton.IsEnabled = !_connectionBusy && identityHealth != ReceiverIdentityHealth.Expired;
-                }
+                    InvalidatePairingPresentation(remaining <= 0, !_connectionBusy && identityHealth != ReceiverIdentityHealth.Expired);
             }
             else
             {

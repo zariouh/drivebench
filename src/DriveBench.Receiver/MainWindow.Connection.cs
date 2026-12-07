@@ -466,7 +466,12 @@ public partial class MainWindow
         _stopping = true;
         _timer.Stop();
         _receiver?.CancelPairing(_qrUntil);
-        if (!PairPanel.IsVisible || _pairText != null) ClearPairingVisual();
+        if (PairPanel.IsVisible && _pairText != null)
+        {
+            ClearPairingVisual();
+            InvalidatePairingPresentation(expired: false, canRenew: false);
+        }
+        else if (!PairPanel.IsVisible) ClearPairingVisual();
         RecordConnection("retiring", _boundAdapter);
         var errors = new List<string>();
         try
