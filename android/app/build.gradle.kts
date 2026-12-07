@@ -13,6 +13,7 @@ val wifiLowLatency = providers.gradleProperty("drivebenchWifiLowLatency").map {
 }.orElse(true).get()
 val artEngineering = providers.gradleProperty("drivebenchArtEngineering").map { it == "true" }.orElse(false).get()
 val artNonDebuggable = artEngineering && providers.gradleProperty("drivebenchArtNonDebuggable").orNull == "true"
+val usbCorrection = providers.gradleProperty("drivebenchUsbCorrection").map { it == "true" }.orElse(false).get()
 val phaseSix = providers.gradleProperty("drivebenchPhase6").map { it == "true" }.orElse(false).get()
 require(!phaseSix || minimalDiagnostics && !flightRecorder && wifiLowLatency && !artEngineering) {
     "Phase 6 packaging requires minimal diagnostics, Wi-Fi low latency, and the production source sets"
@@ -29,8 +30,8 @@ android {
         applicationId = "com.drivebench.controller"
         minSdk = 26
         targetSdk = 35
-        versionCode = if (phaseSix) 64 else 63
-        versionName = if (phaseSix) "0.3.61-phase6" else if (minimalDiagnostics) "0.3.60-minimal" else "0.3.60"
+        versionCode = if (usbCorrection) 66 else if (phaseSix) 64 else 63
+        versionName = if (usbCorrection) "0.3.62-usb" else if (phaseSix) "0.3.61-phase6" else if (minimalDiagnostics) "0.3.60-minimal" else "0.3.60"
         testInstrumentationRunner = if (artEngineering) "com.drivebench.controller.ArtRuntimeTrial"
             else "com.drivebench.controller.ConnectionLifecycleSmoke"
         buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")

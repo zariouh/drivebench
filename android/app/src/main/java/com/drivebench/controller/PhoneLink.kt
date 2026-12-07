@@ -246,11 +246,24 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             var usb: UsbInterface? = null
             while(attempt.isCurrent(token) && now()<until) {
                 if (useUsb) {
-                    usb = UsbInterface.find(request.endpoint.host)
+                    usb = UsbInterface.find(request.endpoint.host, discover = request.resume)
                     network = usb?.takeUnless { it.linkLocal }?.let(::selectUsbNetwork)
                 } else network = selectWifi(request.endpoint.host)
                 if (network != null || usb != null) break
                 synchronized(wifiChanged) { wifiChanged.wait(200) }
+            }
+            var currentRequest = request
+            val trusted = request.saved
+            val tether = usb
+            if (tether != null && trusted != null && attempt.isCurrent(token)) {
+                val found = try { UsbEndpointDiscovery.find(trusted, tether, network) { attempt.isCurrent(token) } }
+                    catch (_: IOException) { null }
+                if (found != null) {
+                    currentRequest = PairingRequest.reconnect(trusted, found, transport)
+                    attemptTrace.event("Authenticated USB reconnect endpoint: $found")
+                } else if (UsbInterface.choose(listOf(tether), request.endpoint.host) == null) {
+                    throw IOException("No authenticated Receiver endpoint on the selected USB interface")
+                }
             }
             val session = synchronized(connectionGate) {
                 if(!attempt.isCurrent(token)) return
@@ -259,7 +272,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                     val outcome = if (useUsb) PairingOutcome.USB_UNAVAILABLE else PairingOutcome.WIFI_UNAVAILABLE
                     lastPairingFailure = PairingFailure.capture(now(), selectionStep, outcome)
                     connectionView = LinkView(reason = attemptTrace.guidance(selectionStep), stage = LinkStage.FAILED)
-                    attempt.end("pairing timed out waiting for ${transport.label}", token)
+                    attempt.end("${if (request.resume) "reconnect" else "pairing"} timed out waiting for ${transport.label}", token)
                     return
                 }
                 val addresses=runCatching { connectivity.getLinkProperties(selected)?.linkAddresses.orEmpty().filter { it.address is Inet4Address }.joinToString { "${it.address.hostAddress}/${it.prefixLength}" } }.getOrDefault("unavailable")
@@ -269,10 +282,11 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 } else {
                     val mechanism = if (usb.linkLocal) "IPv6 link-local scope"
                         else if (selected != null) "Android USB Network" else "SO_BINDTOIFINDEX"
-                    transportReport += "; interface=${usb.name}; index=${usb.index}; binding=$mechanism"
+                    transportReport = "Transport: USB; interface=${usb.name}; index=${usb.index}; binding=$mechanism"
+                    attemptTrace.event("Selected USB; TCP destination ${currentRequest.endpoint}")
                 }
                 snapshot = PhoneSnapshot()
-                Session(request, selected, usb, attemptTrace, pauses) { ui?.refresh?.invoke() }.also {
+                Session(currentRequest, selected, usb, attemptTrace, pauses) { ui?.refresh?.invoke() }.also {
                     it.state.setInteractive(interactive, now())
                     current = it
                 }
@@ -282,7 +296,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             synchronized(connectionGate) {
                 if (attempt.isCurrent(token)) {
                     recordSelectionFailure(attemptTrace, selectionStep, error)
-                    attempt.end("pairing failed", token)
+                    attempt.end("${if (request.resume) "reconnect" else "pairing"} failed at $selectionStep", token)
                 }
             }
         }
@@ -428,10 +442,10 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         }
         flight?.add(FlightKind.SESSION, now(), s.id, s.state.view.epoch, a=s.step.ordinal.toLong(),
             reason=FlightReason.END, incident=stage==LinkStage.FAILED)
-        val scope = if (s.state.view.connected) "connection" else "pairing"
+        val scope = if (s.state.view.connected) "connection" else if (s.request.resume) "reconnect" else "pairing"
         val requestEnd = when {
-            timedOut -> "$scope timed out"
-            stage == LinkStage.FAILED -> "$scope failed"
+            timedOut -> "$scope timed out at ${s.step}"
+            stage == LinkStage.FAILED -> "$scope failed at ${s.step}"
             else -> "disconnected"
         }
         finishSession(s, reason, stage, requestEnd)
@@ -504,6 +518,10 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 .put("token", s.request.invitationToken).put("resume", s.request.resume).put("name", Build.MODEL)
                 .put("auth", 2).put("device", s.request.saved?.device.orEmpty())
             if (s.request.transport == ConnectionTransport.USB) hello.put("link", "usb")
+            if (!s.request.resume) {
+                val (device, credential) = vault.enrollment(s.request.pin)
+                hello.put("enrollDevice", device).put("enrollCredential", credential)
+            }
             write(output, hello)
             stage(s, LinkStage.APPROVAL, if (s.request.resume) "Reconnecting to your PC…" else "Completing pairing with your PC…")
             step(s, if (s.request.resume) ConnectionStep.RECONNECT_AUTH else ConnectionStep.PC_APPROVAL)

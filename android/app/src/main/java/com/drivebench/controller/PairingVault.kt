@@ -27,6 +27,26 @@ internal class PairingVault(context: Context) {
         }.generateKey()
     }
 
+    // Derive separate per-PC credentials. A welcome lost before persistence can
+    // be retried with a fresh invitation and the same authenticated enrollment.
+    @Synchronized
+    fun enrollment(pin: String): Pair<String, String> {
+        requirePairingPin(pin)
+        val enrollmentAlias = "DriveBenchEnrollmentV1"
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val key = store.getKey(enrollmentAlias, null) as? SecretKey
+            ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore").apply {
+                init(KeyGenParameterSpec.Builder(enrollmentAlias, KeyProperties.PURPOSE_SIGN).setKeySize(256).build())
+            }.generateKey()
+        fun derive(role: String): String {
+            val mac = javax.crypto.Mac.getInstance("HmacSHA256").apply { init(key) }
+            val bytes = mac.doFinal("DriveBench enrollment v1\n$role\n${pin.lowercase()}".toByteArray(Charsets.US_ASCII))
+            return try { java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) }
+            finally { bytes.fill(0) }
+        }
+        return derive("device") to derive("credential")
+    }
+
     fun load(): List<TrustedPc> {
         if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return emptyList()
         val encrypted = file.openRead().use { input ->

@@ -58,7 +58,7 @@ internal data class UsbInterface(val name: String, val index: Int, val prefix: I
             }
         }
 
-        fun find(pc: String): UsbInterface? {
+        fun find(pc: String, discover: Boolean = false): UsbInterface? {
             val candidates = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
                 .filter { tetherName.matches(it.name) && it.isUp }
                 .flatMap { iface ->
@@ -69,7 +69,9 @@ internal data class UsbInterface(val name: String, val index: Int, val prefix: I
                         UsbInterface(iface.name, iface.index, Ipv4Prefix(host, address.networkPrefixLength.toInt()))
                     }
                 }
-            return choose(candidates, pc)
+            return choose(candidates, pc) ?: if (discover)
+                candidates.distinct().singleOrNull { it.linkLocal == (usbLinkLocal(pc) != null) }
+                else null
         }
     }
 
