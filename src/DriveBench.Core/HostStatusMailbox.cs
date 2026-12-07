@@ -12,9 +12,9 @@ public sealed class HostStatusMailbox : IDisposable
     private readonly byte[] _bytes = new byte[HostStatus.Size + ControllerVerification.Size];
     private int _version;
 
-    internal HostStatusMailbox(MemoryMappedFile map, bool ownsMap)
+    internal HostStatusMailbox(MemoryMappedFile map, bool ownsMap, bool readOnly = false)
     {
-        _view = map.CreateViewAccessor(0, Size);
+        _view = map.CreateViewAccessor(0, Size, readOnly ? MemoryMappedFileAccess.Read : MemoryMappedFileAccess.ReadWrite);
         _ownedMap = ownsMap ? map : null;
     }
 
@@ -37,7 +37,7 @@ public sealed class HostStatusMailbox : IDisposable
         catch { map.Dispose(); throw; }
     }
 
-    public HostStatusMailbox? CreateReader() => _ownedMap is { } map ? new(map, ownsMap: false) : null;
+    public HostStatusMailbox? CreateReader() => _ownedMap is { } map ? new(map, ownsMap: false, readOnly: true) : null;
 
     public void Publish(HostStatus status)
     {

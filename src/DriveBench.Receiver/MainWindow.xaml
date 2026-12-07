@@ -539,15 +539,15 @@
                             </Border>
                         </StackPanel>
                         <StackPanel x:Name="HelpPanel" Visibility="Collapsed">
-                            <StackPanel Margin="0,0,0,18">
+                            <StackPanel Margin="0,0,0,14">
                                 <TextBlock Text="Diagnostics" Style="{StaticResource Headline}"/>
                                 <TextBlock Text="A clearer view of what each part is reporting." Style="{StaticResource Subtitle}"/>
                             </StackPanel>
                             <Border Style="{StaticResource Panel}" Padding="16,14,16,0">
                                 <StackPanel>
                                     <TextBlock Text="Connection health" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="Phone input and Windows output are checked separately." Style="{StaticResource Supporting}" Margin="0,5,0,10"/>
-                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,6">
+                                    <TextBlock Text="Phone input and Windows output are checked separately." Style="{StaticResource Supporting}" Margin="0,3,0,6"/>
+                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,5">
                                         <DockPanel>
                                             <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
                                                 <Border Style="{StaticResource Badge}" x:Name="HealthPhoneBadge">
@@ -565,7 +565,7 @@
                                             </DockPanel>
                                         </DockPanel>
                                     </Border>
-                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,6">
+                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,5">
                                         <DockPanel>
                                             <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
                                                 <Border Style="{StaticResource Badge}" x:Name="HealthInputBadge">
@@ -583,7 +583,7 @@
                                             </DockPanel>
                                         </DockPanel>
                                     </Border>
-                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,6">
+                                    <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource BottomRule}" Padding="0,5">
                                         <DockPanel>
                                             <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
                                                 <Border Style="{StaticResource Badge}" x:Name="HealthOutputBadge">
@@ -601,14 +601,14 @@
                                             </DockPanel>
                                         </DockPanel>
                                     </Border>
-                                    <DockPanel Margin="0,5,0,6">
+                                    <DockPanel Margin="0,3,0,3">
                                         <Button Content="Build &amp; runtime details" Style="{StaticResource QuietButton}" Click="OnBuildDetails" DockPanel.Dock="Left"/>
                                         <Button Content="Connection details" Style="{StaticResource QuietButton}" Click="OnConnectionDetails" HorizontalAlignment="Right"/>
                                         <TextBlock x:Name="BuildStatus" Visibility="Collapsed"/>
                                     </DockPanel>
                                 </StackPanel>
                             </Border>
-                            <Border Style="{StaticResource Panel}" Padding="{StaticResource PanelInset}" Margin="{StaticResource PanelGap}">
+                            <Border Style="{StaticResource Panel}" Padding="16,13" Margin="{StaticResource PanelGap}">
                                 <StackPanel>
                                     <DockPanel>
                                         <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
@@ -626,7 +626,7 @@
                                             </StackPanel>
                                         </DockPanel>
                                     </DockPanel>
-                                    <Border Margin="0,11,0,0" Padding="0,10,0,0" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
+                                    <Border Margin="0,8,0,0" Padding="0,7,0,0" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
                                         <Grid x:Name="RecordingActions">
                                             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="20"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                             <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -644,7 +644,7 @@
                                     </Border>
                                 </StackPanel>
                             </Border>
-                            <Border Style="{StaticResource Panel}" Padding="{StaticResource PanelInset}" Margin="{StaticResource PanelGap}">
+                            <Border Style="{StaticResource Panel}" Padding="16,13" Margin="{StaticResource PanelGap}">
                                 <StackPanel>
                                     <TextBlock Text="Troubleshooting tools" Style="{StaticResource SectionTitle}"/>
                                     <TextBlock Text="Export connection and controller information for troubleshooting." Style="{StaticResource CaptionText}" Margin="0,3,0,10"/>
