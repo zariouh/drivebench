@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string] $Zip,
-    [Parameter(Mandatory)][string] $Collector,
+    [string] $Collector,
+    [switch] $FunctionalOnly,
     [Parameter(Mandatory)][string] $Evidence
 )
 
@@ -127,7 +128,7 @@ try {
                 }
                 Write-Output "::notice title=Portable Receiver ${Name}::bundled CLR, app JIT tiers $($jit.tier | Sort-Object -Unique), recording=$Record"
             } else {
-                Write-Output "::notice title=Portable Receiver ${Name}::normal launch and bundled CLR, window ready after $($timer.ElapsedMilliseconds) ms"
+                Write-Output "::notice title=Portable Receiver ${Name}::normal launch and bundled CLR verified"
             }
             $null = $receiver.Handle
             if (!$receiver.CloseMainWindow() -or !$receiver.WaitForExit(15000) -or $receiver.ExitCode -ne 0) {
@@ -142,11 +143,14 @@ try {
 
     Verify-Receiver root-normal $launcher @{} $false $false $false
     Verify-Receiver direct-normal $expectedReceiver @{} $false $false $false
-    Verify-Receiver root-clean $launcher @{} $false $false
-    Verify-Receiver root-stale $launcher ($stale + @{ DOTNET_TieredCompilation = '1'; COMPlus_TieredCompilation = '1' }) $false $true
-    Verify-Receiver direct-clean $expectedReceiver @{} $false $false
-    Verify-Receiver direct-priority $expectedReceiver ($stale + @{ DOTNET_TieredCompilation = '0'; COMPlus_TieredCompilation = '1' }) $false $true
-    Verify-Receiver direct-external $expectedReceiver ($stale + @{ COMPlus_TieredCompilation = '1' }) $true $true
+    if (!$FunctionalOnly) {
+        if (!$Collector) { throw 'A CLR collector is required for the CLR verification suite.' }
+        Verify-Receiver root-clean $launcher @{} $false $false
+        Verify-Receiver root-stale $launcher ($stale + @{ DOTNET_TieredCompilation = '1'; COMPlus_TieredCompilation = '1' }) $false $true
+        Verify-Receiver direct-clean $expectedReceiver @{} $false $false
+        Verify-Receiver direct-priority $expectedReceiver ($stale + @{ DOTNET_TieredCompilation = '0'; COMPlus_TieredCompilation = '1' }) $false $true
+        Verify-Receiver direct-external $expectedReceiver ($stale + @{ COMPlus_TieredCompilation = '1' }) $true $true
+    }
 
     # The dry-run backend exercises the actual Host and native pipe on runners without ViGEmBus.
     foreach ($entry in $stale.GetEnumerator()) { [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value) }

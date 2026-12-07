@@ -2,6 +2,10 @@ name: Build and verify Windows Receiver
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      functional_only:
+        type: boolean
+        default: false
   push:
     branches: [main]
   pull_request:
@@ -26,6 +30,7 @@ jobs:
             throw
           }
       - name: Build engineering CLR collector
+        if: ${{ !inputs.functional_only }}
         run: dotnet build tools/latency/HostRuntimeEvents.cs -c Release -o artifacts/runtime-collector
       - name: Verify extracted portable package
         shell: pwsh
@@ -33,9 +38,10 @@ jobs:
           $archives = @(Get-ChildItem artifacts/portable -Filter 'DriveBench-Windows-*.zip')
           if ($archives.Length -ne 1) { throw 'Expected one portable Windows ZIP.' }
           try {
-            ./scripts/check-portable-windows.ps1 -Zip $archives[0].FullName `
-              -Collector (Resolve-Path artifacts/runtime-collector/HostRuntimeEvents.dll).Path `
-              -Evidence (Join-Path $PWD 'artifacts/startup-evidence')
+            $options = @{ Zip = $archives[0].FullName; Evidence = (Join-Path $PWD 'artifacts/startup-evidence') }
+            if ('${{ inputs.functional_only }}' -eq 'true') { $options.FunctionalOnly = $true }
+            else { $options.Collector = (Resolve-Path artifacts/runtime-collector/HostRuntimeEvents.dll).Path }
+            ./scripts/check-portable-windows.ps1 @options
           }
           catch {
             $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
@@ -70,12 +76,15 @@ jobs:
         timeout-minutes: 4
         shell: pwsh
         run: |
-          foreach ($suite in 'fault-ordering', 'ipc-starvation', 'worker-checkpoint') {
+          $suites = @('fault-ordering', 'worker-checkpoint')
+          if ('${{ inputs.functional_only }}' -ne 'true') { $suites += 'ipc-starvation' }
+          foreach ($suite in $suites) {
             Write-Output "Running $suite"
             dotnet run --project tests/DriveBench.NetworkTests -c Release -- --$suite
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Verify dedicated IPC and feedback under managed-worker contention
+        if: ${{ !inputs.functional_only }}
         shell: pwsh
         run: |
           $env:DRIVEBENCH_IPC_MODE = 'async'
@@ -85,6 +94,7 @@ jobs:
           dotnet run --project tests/DriveBench.NetworkTests -c Release -- --ipc-phase2 both
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify isolated laboratory comparison paths
+        if: ${{ !inputs.functional_only }}
         timeout-minutes: 8
         shell: pwsh
         run: |

@@ -137,6 +137,7 @@ public partial class MainWindow : Window
         SetText(HealthOutputValue, "Not running");
         RenewIdentityButton.IsEnabled = ForgetTrustedButton.IsEnabled = false;
         _timer.Tick += (_, _) => TickReceiver();
+        _previewTimer.Tick += (_, _) => UpdatePreview();
         if (recording.StartupNotice != null) ShowPage(HelpPanel);
     }
 
@@ -222,8 +223,18 @@ public partial class MainWindow : Window
     }
     private void MakeQr()
     {
-        if (_closing || _receiver == null || _address == null) return;
-        if (_receiver.OpenPairing(_address) is not { } invitation) return;
+        if (_closing) return;
+        if (_receiver == null || _address == null || _receiver.OpenPairing(_address) is not { } invitation)
+        {
+            var message = _receiver?.IdentityHealth == ReceiverIdentityHealth.Expired
+                ? "Open Saved phones to renew this PC’s pairing identity."
+                : _receiver?.View.Connected == true ? "Disconnect the current phone before pairing another."
+                : "Check the selected connection, then try a new pairing code.";
+            SetText(DiagnosticStatus, message);
+            return;
+        }
+        _pairAfterSelection = false;
+        SetText(DiagnosticStatus, "");
         (_pairText, _qrUntil) = invitation;
         _pairingPage = true;
         using var data = QRCodeGenerator.GenerateQrCode(_pairText, QRCodeGenerator.ECCLevel.Q);
@@ -250,7 +261,18 @@ public partial class MainWindow : Window
         CopyButton.Focus();
         Refresh();
     }
-    private void OnNewQr(object sender, RoutedEventArgs e) => MakeQr();
+    private async void OnNewQr(object sender, RoutedEventArgs e)
+    {
+        if (_connectionBusy || _scanning || _closing) return;
+        if (_receiver?.UsbLost == true) await RecoverUsbAsync(pair: true);
+        else if (_receiver == null && PairPanel.IsVisible)
+        {
+            var adapter = _selectedAdapter;
+            if (adapter != null) await QueueConnection(adapter, pair: true, navigate: false);
+            else SetText(DiagnosticStatus, "Return to Connection to select an adapter, then try pairing again.");
+        }
+        else MakeQr();
+    }
     private bool? _trustedWasConnected;
     private void OnTrustedDevices(object sender, RoutedEventArgs e)
     {
@@ -259,15 +281,36 @@ public partial class MainWindow : Window
         PopulateTrusted();
     }
     private sealed record SavedPhone(string Id, string Name, bool CanEdit);
+    private int _savedPage;
+    private const int SavedPhonesPerPage = 2;
+    private void OnPreviousPhones(object sender, RoutedEventArgs e) { _savedPage--; PopulateTrusted(); }
+    private void OnNextPhones(object sender, RoutedEventArgs e) { _savedPage++; PopulateTrusted(); }
 
     private void PopulateTrusted()
     {
         _trustedWasConnected = _receiver?.View.Connected;
-        var phones = _receiver?.TrustedPhones ?? [];
+        TrustedDeviceStore.Phone[] phones;
+        bool readable = true;
+        try { phones = _receiver?.TrustedPhones ?? (_tracksConnection ? TrustedDeviceStore.ReadUserPhones() : []); }
+        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            phones = [];
+            readable = false;
+            SetText(TrustStatus, "Saved phones could not be read. Check the current Windows user and try again.");
+        }
         var canEdit = !_closing && _receiver != null && _trustedWasConnected == false;
-        TrustedPhones.ItemsSource = phones.Select(p => new SavedPhone(p.Id, p.Name, canEdit)).ToArray();
-        SetVisible(EmptyPhones, phones.Length == 0);
-        SetVisible(SavedPairButton, phones.Length > 0);
+        int lastPage = Math.Max(0, (phones.Length - 1) / SavedPhonesPerPage);
+        _savedPage = Math.Clamp(_savedPage, 0, lastPage);
+        var names = phones.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        TrustedPhones.ItemsSource = phones.Skip(_savedPage * SavedPhonesPerPage).Take(SavedPhonesPerPage)
+            .Select(p => new SavedPhone(p.Id, names[p.Name] == 1 ? p.Name : $"{p.Name} · {p.Id[..6]}", canEdit)).ToArray();
+        SetVisible(SavedPhonePages, lastPage > 0);
+        PreviousPhones.IsEnabled = _savedPage > 0;
+        NextPhones.IsEnabled = _savedPage < lastPage;
+        SetText(SavedPageNumber, $"{_savedPage + 1} / {lastPage + 1}");
+        SetVisible(EmptyPhones, readable && phones.Length == 0);
+        SetVisible(SavedPairButton, !readable || phones.Length > 0);
         SetVisible(TrustWarning, _trustedWasConnected == true);
         SavedPairButton.IsEnabled = EmptyPair.IsEnabled = !_closing && _trustedWasConnected != true;
         ForgetTrustedButton.IsEnabled = canEdit && phones.Length > 0;
@@ -276,11 +319,12 @@ public partial class MainWindow : Window
 
     private async void OnPairFromSaved(object sender, RoutedEventArgs e)
     {
-        if (_closing || _receiver?.View.Connected == true) return;
+        if (_closing || _connectionBusy || _scanning || _receiver?.View.Connected == true) return;
         ShowPage(ConnectionPanel);
-        if (_receiver != null && !_receiver.UsbLost) MakeQr();
-        else if (_selectedAdapter != null) await RequestConnection(pair: true);
-        else await LoadAdaptersAsync();
+        if (_receiver is { UsbLost: false }) { MakeQr(); return; }
+        if (_receiver?.UsbLost == true) { await RecoverUsbAsync(pair: true); return; }
+        _pairAfterSelection = true;
+        await LoadAdaptersAsync(pair: true);
     }
 
     private void OnForgetPhone(object sender, RoutedEventArgs e)
@@ -349,6 +393,12 @@ public partial class MainWindow : Window
 
     private void TickReceiver()
     {
+        if (_receiver is { UsbLost: true } lost && !_connectionBusy && !ReferenceEquals(lost, _lastUsbLoss))
+        {
+            _lastUsbLoss = lost;
+            RecordConnection("usb-lost", _boundAdapter);
+            if (!_editingConnection) _ = RecoverUsbAsync();
+        }
         var view = RunReceiverOperations();
         if (WindowState != WindowState.Minimized) Refresh(view);
     }
@@ -413,6 +463,8 @@ public partial class MainWindow : Window
         }
         RestartButton.IsEnabled = !availability.Ready && !_recovery.InFlight && !_connectionBusy;
         NewQrButton.IsEnabled = !_receiver.UsbLost && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
+        if (_pairingPage && _pairText == null)
+            RegenerateButton.IsEnabled = !_connectionBusy && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
         if (_pairText != null)
         {
             long remaining = _qrUntil - MonoClock.Us;
@@ -428,7 +480,8 @@ public partial class MainWindow : Window
                     SetText(PairTitle, "Your pairing code expired");
                     SetText(QrCaption, "This code is no longer valid");
                     SetVisible(ExpiredCode, true);
-                    SetVisible(RegenerateButton, NewQrButton.IsEnabled);
+                    SetVisible(RegenerateButton, true);
+                    RegenerateButton.IsEnabled = !_connectionBusy && identityHealth != ReceiverIdentityHealth.Expired;
                 }
             }
             else
@@ -453,7 +506,11 @@ public partial class MainWindow : Window
     private async Task StopNetworkAsync(List<string> errors, bool closingWindow = false)
     {
         if (_receiver is { } receiver)
+        {
+            RecordConnection("listener-stop", _boundAdapter, receiver.ListeningEndpoint?.Port);
             await CleanupAsync(async () => { await (closingWindow ? receiver.CloseFromPcAsync() : receiver.DisposeAsync()); _receiver = null; }, "Receiver", errors);
+            RecordConnection(_receiver == null ? "listener-stopped" : "listener-retirement-incomplete", _boundAdapter);
+        }
         if (_wifiLatency is { } wifi)
             await CleanupAsync(async () => { await wifi.DisposeAsync(); _wifiLatency = null; }, "Wi-Fi request", errors);
         if (_discovery is { } discovery)
@@ -463,7 +520,7 @@ public partial class MainWindow : Window
     private async void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         if (_closed) return; e.Cancel = true; if (_closing) return;
-        _closing = true; _recovery.Stop(); _timer.Stop(); _lifetime.Cancel();
+        _closing = true; _recovery.Stop(); _timer.Stop(); _previewTimer.Stop(); _lifetime.Cancel();
         StartButton.IsEnabled = RestartButton.IsEnabled = NewQrButton.IsEnabled = false;
         SetText(Status, "Closing Receiver");
         ApplyStatusTone(StatusTone.Neutral);

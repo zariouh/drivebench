@@ -194,6 +194,11 @@ internal static class Program
             var state = ReceiverPresentation.From(view, new(available, available && !view.Armed, ""), readback,
                 false, restoring, usbLost, ReceiverIdentityHealth.Valid);
             Invoke("ApplyPresentation", state, view, readback);
+            // Controlled visual states have no real Host. Hold their injected sample for the capture.
+            var timer = (DispatcherTimer)typeof(MainWindow).GetField("_previewTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+            if (Find<StackPanel>("SessionPanel").IsVisible && !timer.IsEnabled)
+                throw new InvalidOperationException("Visible controls did not schedule a preview update.");
+            timer.Stop();
         }
         void Pairing()
         {
@@ -219,8 +224,8 @@ internal static class Program
             var title = Find<TextBlock>("Status");
             var choice = Find<RadioButton>("LocalChoice");
             if (Math.Abs(window.ActualWidth - 1280) > 2 || Math.Abs(window.ActualHeight - 820) > 2 ||
-                Math.Abs(rail.ActualWidth - 240) > 2 || Math.Abs(title.TranslatePoint(default, window).X - 280) > 3 ||
-                title.FontSize != 38 || Math.Abs(choice.ActualHeight - 128) > 3)
+                Math.Abs(rail.ActualWidth - 240) > 2 || Math.Abs(title.TranslatePoint(default, window).X - 272) > 3 ||
+                title.FontSize != 28 || Math.Abs(choice.ActualHeight - 96) > 3)
                 failures.Add($"Reference desktop width={window.ActualWidth} height={window.ActualHeight} rail={rail.ActualWidth} titleLeft={title.TranslatePoint(default, window).X} titleSize={title.FontSize} transportHeight={choice.ActualHeight}.");
             var typeface = new Typeface(title.FontFamily, title.FontStyle, title.FontWeight, title.FontStretch);
             if (typeface.TryGetGlyphTypeface(out var glyphs))
@@ -278,10 +283,13 @@ internal static class Program
         const int windowStyle = -16, maximizeBox = 0x00010000, sizeBox = 0x00040000, systemMenu = 0x00080000;
         const int systemCommand = 0x0112, maximize = 0xf030, minimize = 0xf020, restore = 0xf120;
         IntPtr hwnd = new WindowInteropHelper(window).Handle;
-        int expected = maximizeBox | sizeBox | systemMenu;
-        if ((GetWindowLong(hwnd, windowStyle) & expected) != expected)
-            throw new InvalidOperationException("The window is missing a native resize, maximize or system-menu capability.");
-        foreach (var (command, state) in new[] { (maximize, WindowState.Maximized), (restore, WindowState.Normal),
+        int style = GetWindowLong(hwnd, windowStyle);
+        if ((style & (maximizeBox | sizeBox)) != 0 || (style & systemMenu) == 0)
+            throw new InvalidOperationException("The window must keep its system menu with maximize and resize disabled.");
+        SendMessage(hwnd, 0x00a3, 2, IntPtr.Zero); // WM_NCLBUTTONDBLCLK on HTCAPTION
+        Paint();
+        if (window.WindowState != WindowState.Normal) throw new InvalidOperationException("Caption double-click maximized the window.");
+        foreach (var (command, state) in new[] { (maximize, WindowState.Normal), (restore, WindowState.Normal),
             (minimize, WindowState.Minimized), (restore, WindowState.Normal) })
         {
             SendMessage(hwnd, systemCommand, command, IntPtr.Zero);

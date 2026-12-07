@@ -37,6 +37,8 @@ public sealed class HostStatusMailbox : IDisposable
         catch { map.Dispose(); throw; }
     }
 
+    public HostStatusMailbox? CreateReader() => _ownedMap is { } map ? new(map, ownsMap: false) : null;
+
     public void Publish(HostStatus status)
     {
         status.Encode(_bytes.AsSpan(0, HostStatus.Size));

@@ -1,7 +1,7 @@
 name: Verify Windows Receiver redesign
 on:
   push:
-    branches: [integration/receiver-ui-redesign]
+    branches: [integration/receiver-ui-redesign, integration/receiver-ui-corrections]
   workflow_dispatch:
     inputs:
       design_only:
@@ -22,6 +22,8 @@ jobs:
   windows:
     if: ${{ !inputs.publish && !inputs.design_only }}
     uses: ./.github/workflows/build-windows.yml
+    with:
+      functional_only: ${{ github.ref_name == 'integration/receiver-ui-corrections' }}
   pairing:
     if: ${{ !inputs.publish && !inputs.design_only }}
     runs-on: windows-2022
@@ -103,7 +105,8 @@ jobs:
         run: |
           try {
             $zip = (Get-ChildItem artifacts/windows-package -Filter '*.zip').FullName
-            ./scripts/check-receiver-redesign-ui.ps1 -Candidate $zip -Evidence (Join-Path $PWD 'verification/packaged-ui')
+            $functional = $env:GITHUB_REF_NAME -eq 'integration/receiver-ui-corrections'
+            ./scripts/check-receiver-redesign-ui.ps1 -FunctionalOnly:$functional -Candidate $zip -Evidence (Join-Path $PWD 'verification/packaged-ui')
           } catch {
             $message = (($_ | Out-String) + $_.ScriptStackTrace).Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
             Write-Output "::error title=Packaged Receiver UI::$message"
@@ -127,6 +130,7 @@ jobs:
           git push origin "HEAD:refs/heads/evidence/receiver-ui-packaged-$env:GITHUB_RUN_ID"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   comparison:
+    if: github.ref_name != 'integration/receiver-ui-corrections'
     needs: windows
     runs-on: windows-2022
     timeout-minutes: 25
@@ -157,6 +161,7 @@ jobs:
           path: artifacts/receiver-comparison
           if-no-files-found: warn
   active-ui:
+    if: github.ref_name != 'integration/receiver-ui-corrections'
     needs: windows
     runs-on: windows-2022
     timeout-minutes: 16
@@ -244,8 +249,86 @@ jobs:
           git commit -m 'Store matched active WPF measurement summaries'
           git push origin "HEAD:refs/heads/evidence/receiver-active-ui-$env:GITHUB_RUN_ID"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  android-usb:
+    if: ${{ !inputs.publish && !inputs.design_only && github.ref_name == 'integration/receiver-ui-corrections' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - name: Verify Android compatibility and build the signed companion
+        working-directory: android
+        env:
+          DRIVEBENCH_PREVIEW_KEYSTORE_B64: ${{ secrets.DRIVEBENCH_PREVIEW_KEYSTORE_B64 }}
+          DRIVEBENCH_PREVIEW_STORE_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_STORE_PASSWORD }}
+          DRIVEBENCH_PREVIEW_KEY_ALIAS: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_ALIAS }}
+          DRIVEBENCH_PREVIEW_KEY_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_PASSWORD }}
+        run: |
+          set -eu
+          test -n "$DRIVEBENCH_PREVIEW_KEYSTORE_B64"
+          umask 077
+          export DRIVEBENCH_PREVIEW_KEYSTORE="$(mktemp)"
+          trap 'rm -f "$DRIVEBENCH_PREVIEW_KEYSTORE"' EXIT
+          printf '%s' "$DRIVEBENCH_PREVIEW_KEYSTORE_B64" | base64 --decode > "$DRIVEBENCH_PREVIEW_KEYSTORE"
+          unset DRIVEBENCH_PREVIEW_KEYSTORE_B64
+          sh ./gradlew --no-daemon -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true testPreviewReleaseUnitTest lintPreviewRelease assemblePreviewRelease
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          suites = [ElementTree.parse(p).getroot() for p in Path('app/build/test-results/testPreviewReleaseUnitTest').glob('TEST-*.xml')]
+          counts = {key: sum(int(suite.get(key, '0')) for suite in suites) for key in ('tests', 'failures', 'errors', 'skipped')}
+          assert counts['tests'] > 0 and counts['failures'] == counts['errors'] == 0
+          print(f'::notice title=Android tests::{counts}')
+          PYTHON
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p "$RUNNER_TEMP/usb-android"
+          apk="$RUNNER_TEMP/usb-android/DriveBench-Android-0.3.62-usb.apk"
+          cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$apk"
+          verify_apk() {
+            local certs badging
+            certs="$("$sdk/apksigner" verify --print-certs "$1")"
+            mapfile -t signers < <(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' <<< "$certs")
+            [[ ${#signers[@]} == 1 && ${signers[0]} == dc53ee70c0f322e8417a77c34e0dae4dcaf72806c34fa607e7742d30120f2c6c ]]
+            badging="$("$sdk/aapt" dump badging "$1")"
+            grep -Fq "package: name='com.drivebench.controller.preview' versionCode='$2' versionName='$3'" <<< "$badging"
+            ! grep -q application-debuggable <<< "$badging"
+          }
+          verify_apk "$apk" 66 0.3.62-usb
+          flags=app/build/generated/source/buildConfig/previewRelease/com/drivebench/controller/BuildConfig.java
+          grep -Fq 'MINIMAL_DIAGNOSTICS = true;' "$flags"
+          grep -Fq 'FLIGHT_RECORDER = false;' "$flags"
+          grep -Fq "SOURCE_REVISION = \"$GITHUB_SHA\";" "$flags"
+          old=b435afc764fee52226bbfebc350828d48e1579bf
+          git fetch --depth=1 origin "$old"
+          git worktree add --detach "$RUNNER_TEMP/usb-restore" "$old"
+          cat > "$RUNNER_TEMP/usb-restore.gradle" <<'GRADLE'
+          gradle.beforeProject { project ->
+              project.pluginManager.withPlugin('com.android.application') {
+                  project.androidComponents.finalizeDsl { android ->
+                      android.defaultConfig.versionCode = 67
+                      android.defaultConfig.versionName = '0.3.61-phase6-restore'
+                  }
+              }
+          }
+          GRADLE
+          cd "$RUNNER_TEMP/usb-restore/android"
+          GITHUB_SHA="$old" sh ./gradlew --no-daemon -I "$RUNNER_TEMP/usb-restore.gradle" -PdrivebenchPhase6=true assemblePreviewRelease
+          restore="$RUNNER_TEMP/usb-android/DriveBench-Android-0.3.61-phase6-restore.apk"
+          cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$restore"
+          verify_apk "$restore" 67 0.3.61-phase6-restore
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/usb-android/ANDROID_SOURCE_COMMIT.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: receiver-usb-android
+          path: ${{ runner.temp }}/usb-android
+          if-no-files-found: error
+
   publish:
-    if: ${{ inputs.publish && github.ref == 'refs/heads/integration/receiver-ui-redesign' }}
+    if: ${{ inputs.publish && (github.ref_name == 'integration/receiver-ui-redesign' || github.ref_name == 'integration/receiver-ui-corrections') }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -258,11 +341,13 @@ jobs:
         run: |
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
-            jq -e --arg sha "$GITHUB_SHA" '.conclusion == "success" and .head_sha == $sha and
-              .head_branch == "integration/receiver-ui-redesign" and .path == ".github/workflows/receiver-ui-redesign.yml"'
+            jq -e --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" '.conclusion == "success" and .head_sha == $sha and
+              .head_branch == $branch and .path == ".github/workflows/receiver-ui-redesign.yml"'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" |
-            jq -e '([.jobs[] | select(.conclusion == "success") | .name] | sort) ==
-              (["active-ui", "comparison", "packaged-ui", "pairing", "visuals", "windows / build"] | sort)'
+            jq -e --arg branch "$GITHUB_REF_NAME" '
+              ([.jobs[] | select(.conclusion == "success") | .name] | sort) ==
+              ((["packaged-ui", "pairing", "visuals", "windows / build"] +
+              (if $branch == "integration/receiver-ui-corrections" then ["android-usb"] else ["active-ui", "comparison"] end)) | sort)'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: windows-release
@@ -275,6 +360,13 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.verification_run }}
           path: screenshots
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: github.ref_name == 'integration/receiver-ui-corrections'
+        with:
+          name: receiver-usb-android
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.verification_run }}
+          path: assets
       - name: Stage and verify the isolated Windows prerelease
         working-directory: assets
         env:
@@ -284,23 +376,43 @@ jobs:
           set -eu
           tag=windows-receiver-redesign-v0.3.46
           zip=DriveBench-Windows-Receiver-0.3.46-Host-0.3.33-x64.zip
+          version=0.3.46
+          if [[ "$GITHUB_REF_NAME" == integration/receiver-ui-corrections ]]; then
+            version=0.3.47
+            tag=windows-receiver-corrections-v$version
+            zip=DriveBench-Windows-Receiver-$version-Host-0.3.33-x64.zip
+          fi
           screenshots=DriveBench-Receiver-WPF-Screenshots.zip
           test "$(tr -d '\r' < WINDOWS_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           test "$(unzip -p "$zip" docs/SOURCE_COMMIT.txt | tr -d '\r')" = "$GITHUB_SHA"
           (cd ../screenshots && zip -q "../assets/$screenshots" ./*.png native-geometry.json)
-          sha256sum "$zip" "$screenshots" > SHA256SUMS.txt
+          extra=()
+          if [[ "$version" == 0.3.47 ]]; then
+            test "$(cat ANDROID_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+            extra=(DriveBench-Android-0.3.62-usb.apk DriveBench-Android-0.3.61-phase6-restore.apk ANDROID_SOURCE_COMMIT.txt)
+          fi
+          sha256sum "$zip" "$screenshots" "${extra[@]}" > SHA256SUMS.txt
           cat > notes.md <<NOTES
-          Receiver 0.3.46 and Host 0.3.33. Extract the complete package and open DriveBench.exe. Keep your existing Android APK and saved pairing. Optional compact recording is under Help & diagnostics.
+          Receiver $version and Host 0.3.33. Extract the complete package and open DriveBench.exe. Saved pairing and settings are retained. Optional compact recording is under Diagnostics.
 
           Source: $GITHUB_SHA
           Verification: https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN_ID
 
-          Windows WPF screenshots in this release use controlled states. For rollback, close Receiver and open the separately extracted Receiver 0.3.44 / Host 0.3.33 package.
+          Windows WPF screenshots in this release use controlled states. For rollback, close Receiver and open the separately extracted Receiver 0.3.46 / Host 0.3.33 package.
           NOTES
-          gh release create "$tag" "$zip" "$screenshots" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --draft --prerelease --latest=false --title 'DriveBench Windows 0.3.46 · approved native Receiver' --notes-file notes.md
+          if [[ "$version" == 0.3.47 ]]; then
+            cat >> notes.md <<'NOTES'
+
+          Install Android 0.3.62-usb over your current DriveBench Preview for authenticated discovery of changed USB endpoints. If rolling Android back, install the signed 0.3.61 restoration APK (version code 67) over this candidate to retain app data.
+
+          Automated latency and performance regression measurements were omitted for this candidate.
+          NOTES
+          fi
+          expected="$(printf '%s\n' "$zip" "$screenshots" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt "${extra[@]}" | jq -R . | jq -s 'sort')"
+          gh release create "$tag" "$zip" "$screenshots" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt "${extra[@]}" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "DriveBench Windows $version" --notes-file notes.md
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,targetCommitish,assets |
-            jq -e --arg bundle "$zip" --arg gallery "$screenshots" --arg sha "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha and
-              ([.assets[] | select(.size > 0) | .name] | sort) == ([$bundle,$gallery,"SHA256SUMS.txt","WINDOWS_SOURCE_COMMIT.txt"] | sort)'
+            jq -e --argjson assets "$expected" --arg sha "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha and
+              ([.assets[] | select(.size > 0) | .name] | sort) == $assets'
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"

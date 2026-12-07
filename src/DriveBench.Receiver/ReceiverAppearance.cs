@@ -30,11 +30,11 @@ internal static class ReceiverAppearance
 
     private static readonly (string Key, double Size)[] Typography =
     [
-        ("BodySize", 16), ("BodyLine", 25.6), ("ReadingSize", 17), ("ReadingLine", 27.2),
-        ("CaptionSize", 14), ("CaptionLine", 21), ("MetaSize", 13), ("HeadlineSize", 38),
-        ("HeadlineLine", 45.6), ("SectionSize", 18), ("SectionLine", 25.2),
-        ("PanelTitleSize", 23), ("PanelTitleLine", 32.2), ("StripTitleSize", 21), ("StripTitleLine", 29.4),
-        ("BrandSize", 24), ("InstrumentSize", 22), ("BadgeLine", 18.9)
+        ("BodySize", 14), ("BodyLine", 21), ("ReadingSize", 14), ("ReadingLine", 21),
+        ("CaptionSize", 13), ("CaptionLine", 18), ("MetaSize", 12), ("HeadlineSize", 28),
+        ("HeadlineLine", 35), ("SectionSize", 16), ("SectionLine", 21),
+        ("PanelTitleSize", 19), ("PanelTitleLine", 24), ("StripTitleSize", 17), ("StripTitleLine", 22),
+        ("BrandSize", 20), ("InstrumentSize", 18), ("BadgeLine", 17)
     ];
 
     internal static bool Apply(ResourceDictionary resources, ReceiverTheme theme, bool? highContrast = null, int? scale = null)

@@ -110,6 +110,40 @@ public partial class MainWindow
         catch (System.Runtime.InteropServices.ExternalException) { SetText(DiagnosticStatus, "Couldn’t copy connection information. Try again."); }
     }
 
+    private readonly Queue<string> _connectionHistory = new();
+
+    private void RecordConnection(string stage, ReceiverAdapter? adapter, int? port = null, Exception? error = null)
+    {
+        if (_connectionHistory.Count == 24) _connectionHistory.Dequeue();
+        string cause = error switch
+        {
+            System.Net.Sockets.SocketException socket => $" socket={socket.SocketErrorCode} native={socket.NativeErrorCode}",
+            null => "",
+            _ => $" error={error.GetType().Name} hresult=0x{error.HResult:X8}"
+        };
+        _connectionHistory.Enqueue($"{DateTimeOffset.UtcNow:O} monotonic-us={MonoClock.Us} attempt={_connectionAttempt} " +
+            $"stage={stage} transport={(adapter?.Usb != null || adapter == null && UsbSelected ? "USB" : "LAN")} " +
+            $"adapter={adapter?.Id ?? "unknown"} local={adapter?.Address.ToString() ?? "unknown"} " +
+            $"port={port ?? RemoteReceiver.DefaultControlPort}{cause}");
+    }
+
+    internal string WindowsSummary()
+    {
+        var receiver = _receiver;
+        var listener = receiver?.ListeningEndpoint;
+        var view = receiver?.View;
+        var availability = _output.Availability;
+        var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
+        return WindowsExecutionProfile.Metadata("receiver", _recording.ActiveDirectory != null) + "\n" +
+            $"Exported UTC: {DateTimeOffset.UtcNow:O}; monotonic-us={MonoClock.Us}\n" +
+            $"Listener: {(listener == null ? "not listening" : listener.ToString())}\n" +
+            $"Phone connected: {view?.Connected == true}\nControls active: {view?.Armed == true}\n" +
+            $"Windows output ready: {availability.Ready}\nWindows readback: {readback}\n" +
+            "The phone's saved TCP destination and pre-TLS failures are available in the Android report.\n" +
+            "\nConnection history (up to 24 events)\n" + string.Join('\n', _connectionHistory) +
+            "\n" + (receiver?.ConnectionEvents ?? "") + "\n\nController history\n" + string.Join('\n', _controllerHistory);
+    }
+
     private async void OnExportDiagnostics(object sender, RoutedEventArgs e)
     {
         if (!_diagnosticsExport.IsCompleted || _closing) return;
@@ -122,11 +156,7 @@ public partial class MainWindow
         DiagnosticsButton.IsEnabled = false;
         SetText(DiagnosticStatus, "Preparing Windows diagnostics…");
         var journal = _flightJournal;
-        var view = _receiver?.View;
-        string summary = WindowsExecutionProfile.Metadata("receiver", _recording.ActiveDirectory != null) + "\n" +
-            $"Transport: {(_boundAdapter == null ? "Receiver not listening" : _boundAdapter.Usb != null ? "Direct USB" : "Local network")}\n" +
-            $"Phone connected: {view?.Connected == true}\nControls active: {view?.Armed == true}\n" +
-            $"Controller: {HelpControllerStatus.Text}\n" + string.Join('\n', _controllerHistory);
+        string summary = WindowsSummary();
         try
         {
             _diagnosticsExport = Task.Run(() =>

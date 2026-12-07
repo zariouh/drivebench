@@ -21,8 +21,8 @@ def inspect(path, tree, keys):
     mistakes = []
     screen = path in {"MainWindow.xaml", "ReceiverConfirmation.xaml"}
     if path == "MainWindow.xaml":
-        if (tree.get("Width"), tree.get("Height"), tree.get("ResizeMode")) != ("1280", "820", "CanResize"):
-            mistakes.append("expected a resizable 1280 by 820 reference window")
+        if (tree.get("Width"), tree.get("Height"), tree.get("ResizeMode")) != ("1280", "820", "CanMinimize"):
+            mistakes.append("expected a non-maximizable 1280 by 820 reference window")
         if tree.get("AllowsTransparency") == "True" or tree.get("WindowStyle") == "None":
             mistakes.append("the main caption requires native WindowChrome")
         if sum(short(node.tag) == "ReceiverCaption" for node in tree.iter()) != 1:
@@ -56,17 +56,17 @@ def inspect(path, tree, keys):
 
 class CheckerTests(unittest.TestCase):
     def test_accepts_reference_shell(self):
-        root = ET.fromstring('<Window Width="1280" Height="820" ResizeMode="CanResize" FontSize="{DynamicResource BodySize}"><WindowChrome/><ReceiverCaption/><ScrollViewer HorizontalScrollBarVisibility="Disabled"/></Window>')
+        root = ET.fromstring('<Window Width="1280" Height="820" ResizeMode="CanMinimize" FontSize="{DynamicResource BodySize}"><WindowChrome/><ReceiverCaption/><ScrollViewer HorizontalScrollBarVisibility="Disabled"/></Window>')
         self.assertEqual(inspect("MainWindow.xaml", root, {"BodySize"}), [])
 
     def test_rejects_wrong_shell_and_literal_styles(self):
         root = ET.fromstring('<Window Width="528" Height="428" ResizeMode="CanMinimize"><ScrollViewer/><TextBlock Foreground="#FFF" FontSize="12"/><ReceiverCaption/><ReceiverCaption/></Window>')
         errors = inspect("MainWindow.xaml", root, set())
-        for expected in ("resizable", "horizontally", "local color", "typography", "ReceiverCaption", "WindowChrome"):
+        for expected in ("non-maximizable", "horizontally", "local color", "typography", "ReceiverCaption", "WindowChrome"):
             self.assertTrue(any(expected in issue for issue in errors), expected)
 
     def test_finds_missing_resources_and_nested_scroll_surfaces(self):
-        root = ET.fromstring('<Window Width="1280" Height="820" ResizeMode="CanResize"><WindowChrome/><ReceiverCaption/><ScrollViewer HorizontalScrollBarVisibility="Disabled"><ScrollViewer HorizontalScrollBarVisibility="Disabled"/></ScrollViewer><Button Style="{StaticResource Missing}"/></Window>')
+        root = ET.fromstring('<Window Width="1280" Height="820" ResizeMode="CanMinimize"><WindowChrome/><ReceiverCaption/><ScrollViewer HorizontalScrollBarVisibility="Disabled"><ScrollViewer HorizontalScrollBarVisibility="Disabled"/></ScrollViewer><Button Style="{StaticResource Missing}"/></Window>')
         self.assertEqual(len(inspect("MainWindow.xaml", root, set())), 2)
 
 

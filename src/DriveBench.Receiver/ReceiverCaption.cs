@@ -15,18 +15,23 @@ public sealed class ReceiverCaption : Control
         set => SetValue(CompactProperty, value);
     }
 
-    public static RoutedCommand ToggleMaximize { get; } = new(nameof(ToggleMaximize), typeof(ReceiverCaption));
-
     internal static void Attach(Window window)
     {
+        window.SourceInitialized += (_, _) =>
+        {
+            if (PresentationSource.FromVisual(window) is System.Windows.Interop.HwndSource source)
+                source.AddHook(BlockMaximize);
+        };
         window.CommandBindings.Add(new CommandBinding(SystemCommands.MinimizeWindowCommand,
             (_, _) => SystemCommands.MinimizeWindow(window)));
-        window.CommandBindings.Add(new CommandBinding(ToggleMaximize, (_, _) =>
-        {
-            if (window.WindowState == WindowState.Maximized) SystemCommands.RestoreWindow(window);
-            else SystemCommands.MaximizeWindow(window);
-        }));
         window.CommandBindings.Add(new CommandBinding(SystemCommands.CloseWindowCommand,
             (_, _) => SystemCommands.CloseWindow(window)));
+    }
+    private static IntPtr BlockMaximize(IntPtr handle, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int SystemCommand = 0x0112, Maximize = 0xf030, CaptionDoubleClick = 0x00a3, Caption = 2;
+        handled = message == SystemCommand && (wParam.ToInt64() & 0xfff0) == Maximize ||
+            message == CaptionDoubleClick && wParam.ToInt64() == Caption;
+        return IntPtr.Zero;
     }
 }

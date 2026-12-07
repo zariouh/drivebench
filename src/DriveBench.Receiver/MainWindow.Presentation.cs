@@ -20,6 +20,23 @@ public partial class MainWindow
     private FrameworkElement? _activeView;
     private bool _selectingNavigation;
     private bool _compactWarningLayout;
+    private readonly System.Windows.Threading.DispatcherTimer _previewTimer = new(
+        System.Windows.Threading.DispatcherPriority.Render) { Interval = TimeSpan.FromSeconds(1d / 60) };
+
+    private void UpdatePreviewSchedule()
+    {
+        bool show = !_closing && WindowState != WindowState.Minimized && ConnectionPanel.IsVisible && SessionPanel.IsVisible;
+        if (show == _previewTimer.IsEnabled) return;
+        if (show) { UpdatePreview(); _previewTimer.Start(); }
+        else _previewTimer.Stop();
+    }
+
+    private void UpdatePreview()
+    {
+        var sample = _host?.ReadPreviewStatus();
+        var observation = sample is { RealDriver: true } complete ? complete.Verification.Observed : null;
+        PresentControls(observation, sample is { RealDriver: true, State: LeaseState.Armed } ? sample : null);
+    }
 
     private bool Confirm(string title, string description, string action, bool destructive = false) =>
         ShowReceiverDialog(new ReceiverConfirmation(this, title, description, action, destructive));
@@ -120,6 +137,7 @@ public partial class MainWindow
     private void OnWindowStateChanged(object? sender, EventArgs args)
     {
         if (IsLoaded && WindowState != WindowState.Minimized) Refresh();
+        UpdatePreviewSchedule();
     }
 
     private void OnWindowSizeChanged(object sender, SizeChangedEventArgs args) => UpdateComposition();
@@ -139,7 +157,11 @@ public partial class MainWindow
         SetVisible(SavedPhonesButtonLabel, !iconRail);
         SetVisible(HelpButtonLabel, !iconRail);
         SetVisible(SettingsButtonLabel, !iconRail);
-        var labelInset = iconRail ? new Thickness(16, 14, 0, 14) : new Thickness(20, 14, 20, 14);
+        ToolTipService.SetToolTip(ConnectionButton, iconRail ? "Connection" : null);
+        ToolTipService.SetToolTip(SavedPhonesButton, iconRail ? "Saved phones" : null);
+        ToolTipService.SetToolTip(HelpButton, iconRail ? "Diagnostics" : null);
+        ToolTipService.SetToolTip(SettingsButton, iconRail ? "Settings" : null);
+        var labelInset = iconRail ? new Thickness(16, 9, 0, 9) : new Thickness(18, 9, 18, 9);
         ConnectionButton.Padding = SavedPhonesButton.Padding = HelpButton.Padding = SettingsButton.Padding = labelInset;
         AppearanceOptions.Columns = narrow ? 1 : 3;
         bool stackedHeading = narrow || enlarged && ActualWidth < 1120;
@@ -226,6 +248,7 @@ public partial class MainWindow
 
     private void ShowPage(FrameworkElement page)
     {
+        if (page != ConnectionPanel && page != PairPanel) _pairAfterSelection = false;
         if (!ReferenceEquals(_activeView, page))
         {
             _activeView = page;
@@ -242,6 +265,7 @@ public partial class MainWindow
         selected.IsChecked = true;
         _selectingNavigation = false;
         Refresh();
+        UpdatePreviewSchedule();
     }
 
     private void OnNavigate(object sender, RoutedEventArgs args)
@@ -366,6 +390,7 @@ public partial class MainWindow
         if (!session)
         {
             UpdateSetup(state.UsbLost, state, readback);
+            UpdatePreviewSchedule();
             return;
         }
 
@@ -393,19 +418,18 @@ public partial class MainWindow
             SetText(WarningTitle, readback == OutputReadback.PersistentMismatch ? "Controller output differs" : "Controller verification unavailable");
             SetText(WarningDetail, state.Detail);
         }
-        if (ConnectionPanel.IsVisible && SessionPanel.IsVisible)
-            PresentControls(_host?.CurrentObservation, view.Armed && warning ? _host?.Status : null);
+        UpdatePreviewSchedule();
     }
 
     private void SetWarningLayout(bool shown)
     {
         if (shown == _compactWarningLayout) return;
         _compactWarningLayout = shown;
-        ConnectionHeading.Margin = new Thickness(0, 0, 0, shown ? 24 : 34);
-        ConnectedStrip.Margin = new Thickness(0, 0, 0, shown ? 18 : 24);
-        PreviewCard.Padding = shown ? new Thickness(26, 22, 26, 18) : new Thickness(28, 28, 28, 24);
-        PreviewCard.MinHeight = shown ? 240 : 278;
-        SessionActions.Margin = new Thickness(0, shown ? 20 : 27, 0, 0);
+        ConnectionHeading.Margin = new Thickness(0, 0, 0, shown ? 16 : 20);
+        ConnectedStrip.Margin = new Thickness(0, 0, 0, shown ? 12 : 16);
+        PreviewCard.Padding = shown ? new Thickness(18, 14, 18, 14) : new Thickness(20, 18, 20, 16);
+        PreviewCard.MinHeight = shown ? 184 : 196;
+        SessionActions.Margin = new Thickness(0, shown ? 12 : 16, 0, 0);
     }
 
     private void PresentHealth(ReceiverView view, ReceiverPresentation state)
@@ -419,12 +443,20 @@ public partial class MainWindow
             view.Connected ? "Controls activate automatically when ready." : "No controls are being accepted from a phone.");
         ApplyBadge(HealthInputBadge, HealthInputValue, view.Armed ? StatusTone.Good : StatusTone.Neutral);
         SetText(HealthOutputValue, state.Controller);
-        SetText(HealthOutputDetail, state.Detail);
+        var (detail, tone) = state.Controller switch
+        {
+            "Output verified" => ("Windows readback matched the submitted controller report.", StatusTone.Good),
+            "Confirmed controller output mismatch" => ("Windows readback differed from the submitted report.", StatusTone.Error),
+            "Controller verification unavailable" => ("A current Windows readback is unavailable.", StatusTone.Warning),
+            "Controller unavailable" or "Restoring controller" => ("Controller output is currently unavailable.", StatusTone.Warning),
+            _ => ("Windows controller status is shown independently of the phone connection.", StatusTone.Neutral)
+        };
+        SetText(HealthOutputDetail, detail);
         SetText(HelpControllerStatus, state.Controller);
-        ApplyBadge(HealthOutputBadge, HealthOutputValue, state.Tone);
+        ApplyBadge(HealthOutputBadge, HealthOutputValue, tone);
     }
 
-    private (int Steering, int Throttle, int Brake, bool Menu)? _lastPreview;
+    private PadReport? _lastPreview;
 
     private void PresentControls(ObservedController? observed, HostStatus? submitted = null)
     {
@@ -440,18 +472,17 @@ public partial class MainWindow
         var report = observed is { } readback
             ? new PadReport(readback.LeftX, readback.Brake, readback.Throttle, (readback.Buttons & 0x0010) != 0)
             : submitted!.Value.Report;
-        int steering = Math.Clamp((int)Math.Round(report.Steering * 100d / short.MaxValue), -100, 100);
-        int throttle = (int)Math.Round(report.Throttle * 100d / byte.MaxValue);
-        int brake = (int)Math.Round(report.Brake * 100d / byte.MaxValue);
-        var preview = (steering, throttle, brake, report.Start);
-        if (_lastPreview == preview) return;
-        _lastPreview = preview;
+        if (_lastPreview == report) return;
+        _lastPreview = report;
+        double steering = Math.Clamp(report.Steering * 100d / short.MaxValue, -100, 100);
+        double throttle = report.Throttle * 100d / byte.MaxValue;
+        double brake = report.Brake * 100d / byte.MaxValue;
         SteeringPreview.Value = steering;
         ThrottlePreview.Value = throttle;
         BrakePreview.Value = brake;
-        SetText(SteeringText, steering > 0 ? $"+{steering}%" : $"{steering}%");
-        SetText(ThrottleText, $"{throttle}%");
-        SetText(BrakeText, $"{brake}%");
+        SetText(SteeringText, $"{steering:+0;-0;0}%");
+        SetText(ThrottleText, $"{throttle:0}%");
+        SetText(BrakeText, $"{brake:0}%");
         SetText(MenuState, report.Start ? "Menu pressed" : "Menu released");
     }
 }

@@ -85,7 +85,9 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or OutOfMemoryException)
         { /* A diagnostics failure must not prevent process termination. */ }
     }
-    private HostStatusMailbox? _statusMailbox;
+    private HostStatusMailbox? _statusMailbox, _previewMailbox;
+    private readonly object _previewGate = new();
+    private bool _previewRetired;
     private HostWorkerCheckpoint? _workerCheckpoint;
     private bool _sharedStatusObserved;
     private long _pipeStatusReceived, _pipeCompleted;
@@ -128,6 +130,25 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     ? _status.Verification.Observed : null;
         }
     }
+    public HostStatus? ReadPreviewStatus()
+    {
+        HostStatus sampled;
+        lock (_previewGate)
+        {
+            if (_previewRetired) return null;
+            _previewMailbox ??= _statusMailbox?.CreateReader();
+            if (_previewMailbox == null || !_previewMailbox.TryRead(out sampled)) sampled = default;
+        }
+        lock (_gate)
+        {
+            if (!_ready || _fault || _closing) return null;
+            if (sampled.Epoch != _epoch || sampled.CompletedTicks < _status.CompletedTicks) sampled = _status;
+            long now = Stopwatch.GetTimestamp();
+            return sampled.Epoch == _epoch && sampled.CompletedTicks > 0 && sampled.CompletedTicks <= now &&
+                Stopwatch.GetElapsedTime(sampled.CompletedTicks, now) <= TimeSpan.FromMilliseconds(150) ? sampled : null;
+        }
+    }
+
     private static OutputReadback ClassifyReadback(HostStatus status, long since)
     {
         if (!status.RealDriver) return OutputReadback.DryRun;
@@ -627,7 +648,12 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         try { await workers; } catch { }
         if (failed) await _failureFinished.Task;
         await _flightPreservation;
-        _statusMailbox?.Dispose();
+        lock (_previewGate)
+        {
+            _previewRetired = true;
+            _previewMailbox?.Dispose();
+            _statusMailbox?.Dispose();
+        }
         _workerCheckpoint?.Dispose();
         _progressTrace?.Dispose();
         _changed.Dispose();
