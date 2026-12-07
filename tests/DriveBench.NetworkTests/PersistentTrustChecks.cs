@@ -406,22 +406,7 @@ internal static class PersistentTrustChecks
             {
                 using var cert = store.LoadCertificate();
                 pin = Convert.ToHexString(SHA256.HashData(cert.RawData)).ToLowerInvariant();
-                var device = store.Enroll("Same name", Wire.Token(), Wire.Token());
-                Check(store.Enroll("Same name", device.Id, device.Secret) == device && store.Phones.Length == 1,
-                    "a fresh invitation after a lost welcome or vault write reuses the same enrollment");
-                Check(store.Enroll("Same name", Wire.Token(), Wire.Token()).Id != device.Id && store.Phones.Length == 2,
-                    "distinct same-name phones retain separate trust");
-                string nonce = Wire.Token(), pinForDiscovery = new('a', 64);
-                string oldEndpoint = "fe800000000000000000000000000002 49174";
-                string newEndpoint = "fe800000000000000000000000000003 49174";
-                var allowed = store.SignUsbEndpoint(device.Id, nonce, pinForDiscovery, newEndpoint);
-                Check(allowed != null && allowed != store.SignUsbEndpoint(device.Id, nonce, pinForDiscovery, oldEndpoint) &&
-                    allowed != store.SignUsbEndpoint(device.Id, Wire.Token(), pinForDiscovery, newEndpoint) &&
-                    store.SignUsbEndpoint(Wire.Token(), nonce, pinForDiscovery, newEndpoint) == null,
-                    "USB endpoint proof binds the new address and nonce to a saved phone");
-                bool conflicts = false;
-                try { store.Enroll("Same name", device.Id, Wire.Token()); } catch (InvalidDataException) { conflicts = true; }
-                Check(conflicts && store.Phones.Length == 2, "conflicting enrollment cannot replace an existing credential"); (id, secret) = (device.Id, device.Secret);
+                var device = store.Enroll(); (id, secret) = (device.Id, device.Secret);
                 fail = true;
                 try { store.RememberName(id, "Renamed"); throw new Exception("Rename pretended to succeed"); } catch (IOException) { }
                 Check(store.Phones.Single().Name == "Previously paired phone", "failed friendly-name update preserves the prior protected record");

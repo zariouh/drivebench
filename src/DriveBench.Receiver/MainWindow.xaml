@@ -601,13 +601,11 @@
                                             </DockPanel>
                                         </DockPanel>
                                     </Border>
-                                    <Expander x:Name="BuildDetails" Style="{StaticResource DetailsDisclosure}" Header="Build &amp; runtime details">
-                                        <StackPanel Margin="30,12,0,0">
-                                            <TextBlock x:Name="BuildStatus" Style="{StaticResource CaptionText}"/>
-                                            <Button Content="Copy build information" Style="{StaticResource QuietButton}" Click="OnCopyBuild" HorizontalAlignment="Left"/>
-                                            <Button Content="View connection details" Style="{StaticResource QuietButton}" Click="OnConnectionDetails" HorizontalAlignment="Left"/>
-                                        </StackPanel>
-                                    </Expander>
+                                    <DockPanel Margin="0,5,0,6">
+                                        <Button Content="Build &amp; runtime details" Style="{StaticResource QuietButton}" Click="OnBuildDetails" DockPanel.Dock="Left"/>
+                                        <Button Content="Connection details" Style="{StaticResource QuietButton}" Click="OnConnectionDetails" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="BuildStatus" Visibility="Collapsed"/>
+                                    </DockPanel>
                                 </StackPanel>
                             </Border>
                             <Border Style="{StaticResource Panel}" Padding="{StaticResource PanelInset}" Margin="{StaticResource PanelGap}">

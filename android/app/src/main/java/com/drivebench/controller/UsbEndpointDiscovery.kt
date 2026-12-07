@@ -58,6 +58,7 @@ internal object UsbEndpointDiscovery {
             encoder.encode(mac.doFinal("DriveBench USB endpoint v1\n${saved.pin.lowercase()}\n${saved.device}\n$nonce\n$bytes $port".toByteArray(Charsets.US_ASCII)))
         } finally { key.fill(0) }
         if (!MessageDigest.isEqual(expected, parts[4].toByteArray(Charsets.US_ASCII))) return null
-        return runCatching { PcEndpoint(peer.hostAddress.substringBefore('%'), port).validated(ConnectionTransport.USB) }.getOrNull()
+        val host = peer.hostAddress?.substringBefore('%') ?: return null
+        return runCatching { PcEndpoint(host, port).validated(ConnectionTransport.USB) }.getOrNull()
     }
 }

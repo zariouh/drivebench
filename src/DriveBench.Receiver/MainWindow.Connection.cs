@@ -26,6 +26,7 @@ public partial class MainWindow
         if (_closing || _connectionBusy || _connectionNeedsCleanup || _explicitlyStopped ||
             _preferences.Connection is not { Usb: true } || !UsbSelected) return;
         RecordConnection("usb-recovery", _boundAdapter);
+        _autoPreparePending = true;
         await LoadAdaptersAsync(prepareRemembered: true, pair: pair);
         if (pair && _receiver?.UsbLost == true && (PairPanel.IsVisible || ConnectionPanel.IsVisible))
             SetText(DiagnosticStatus, "Waiting for the remembered USB connection. Reconnect the data cable and enable tethering, then try again.");
@@ -205,8 +206,9 @@ public partial class MainWindow
         SetVisible(Adapters, available && _adapterChoices.Length > 0);
         SetVisible(ChooseAdapterButton, choose && !_scanning);
         SetVisible(RefreshAdapters, usbLost || !available && !choose);
-        SetVisible(StartButton, available && (stopped || _editingConnection));
-        SetVisible(ExplicitPairButton, available && !stopped && !listening && !_editingConnection);
+        bool prepare = available && !listening && (stopped || _editingConnection || _autoPreparePending);
+        SetVisible(StartButton, prepare);
+        SetVisible(ExplicitPairButton, available && !prepare && !listening);
         SetVisible(NewQrButton, available && listening);
         SetVisible(FixConnectionButton, _bindingChanged && !usbLost);
         StartButton.Content = _editingConnection && !stopped ? "Apply connection" : "Start Receiver";

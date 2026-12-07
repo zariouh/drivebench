@@ -43,9 +43,10 @@ public partial class MainWindow
 
     private bool ShowReceiverDialog(ReceiverConfirmation dialog)
     {
+        bool alreadyShaded = ModalShade.IsVisible;
         SetVisible(ModalShade, true);
         try { return dialog.ShowDialog() == true; }
-        finally { SetVisible(ModalShade, false); }
+        finally { SetVisible(ModalShade, alreadyShaded); }
     }
 
     private void FitWorkArea()
@@ -330,6 +331,17 @@ public partial class MainWindow
         }
         var dialog = new ReceiverConfirmation(this, "Connection details", panel, "Copy details");
         if (ShowReceiverDialog(dialog)) OnCopyConnectionInfo(sender, args);
+    }
+
+    private void OnBuildDetails(object sender, RoutedEventArgs args)
+    {
+        var details = new StackPanel();
+        details.Children.Add(new TextBlock { Text = BuildStatus.Text, Style = (Style)FindResource("Supporting") });
+        var copy = new Button { Content = "Copy build information", HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 12, 0, 0) };
+        copy.Click += OnCopyBuild;
+        details.Children.Add(copy);
+        ShowReceiverDialog(new ReceiverConfirmation(this, "Build & runtime details", details));
     }
 
     private void OnDismissMessage(object sender, RoutedEventArgs args) => SetText(DiagnosticStatus, "");

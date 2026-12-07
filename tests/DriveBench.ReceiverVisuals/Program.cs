@@ -46,6 +46,12 @@ internal static class Program
         var usbAddress = IPAddress.Parse("192.168.42.2");
         var usb = new ReceiverAdapter("engineering-usb", usbAddress, "USB tethering",
             new UsbReceiverBinding("engineering-usb", "Ethernet 7", 7, usbAddress, 24));
+        var changedUsb = usb with { Address = IPAddress.Parse("fe80::3%9"),
+            Usb = new UsbReceiverBinding(usb.Id, usb.Name, 9, IPAddress.Parse("fe80::3%9"), 64) };
+        var rememberedUsb = new RememberedConnection(true, usb.Id, null, true);
+        if (ReceiverAdapter.SelectRemembered([changedUsb, lan], rememberedUsb) != changedUsb ||
+            ReceiverAdapter.SelectRemembered([changedUsb with { Id = "other" }, lan], rememberedUsb) != null)
+            throw new InvalidOperationException("Remembered USB address/index selection accepted an unrelated interface.");
         var neutral = new ReceiverView("", false, false, true, 0, 0, 0, 0, false);
         var active = new ReceiverView("", true, true, true, 1, 0, 0, 0, false) { PhoneName = "Controller phone" };
         var mixed = new ObservedController(0, 0, 107, 5898, 0, 0, 0, 0);
@@ -140,11 +146,11 @@ internal static class Program
             Page("HelpPanel");
             Present(active);
             Capture(prefix + "diagnostics");
-            Find<Expander>("BuildDetails").IsExpanded = true;
-            Find<ScrollViewer>("Workspace").ScrollToVerticalOffset(235);
-            Capture(prefix + "diagnostics-details");
-            Find<Expander>("BuildDetails").IsExpanded = false;
-            Find<ScrollViewer>("Workspace").ScrollToTop();
+            CaptureApplicationDialog(prefix + "diagnostics-details", "OnBuildDetails");
+            Set("DiagnosticStatus", "Couldn’t listen on the selected USB address. Check the cable and try again.");
+            Setup(null, true);
+            Capture(prefix + "preparation-error");
+            Set("DiagnosticStatus", "");
             CaptureDialog(prefix + "dialog-recording", "Restart to record timing?", "The Receiver restarts to enable compact timing. Controls are released and the phone disconnects. Reconnect from DriveBench on your phone when the Receiver is ready.", "Restart and record");
             CaptureDialog(prefix + "dialog-forget", "Forget this phone?", "This phone will need to scan a new pairing code before it can reconnect.", "Forget phone", true);
             CaptureDialog(prefix + "dialog-forget-all", "Forget all saved phones?", "Each phone will need to scan a new pairing code. This PC’s pairing identity is kept.", "Forget all phones", true);
@@ -237,6 +243,9 @@ internal static class Program
         {
             Paint();
             NativeCapture.Save(window, Path.Combine(output, name + ".png"));
+            if ((name.StartsWith("dark-") || name.StartsWith("light-")) &&
+                Find<ScrollViewer>("Workspace").ScrollableHeight > 1)
+                failures.Add($"{name} needs {Find<ScrollViewer>("Workspace").ScrollableHeight:F1} DIP of vertical scrolling.");
             geometry[name] = new[] { "Caption", "Rail", "Workspace", "Status", "StatusHint", "TransportPicker", "LocalChoice", "ConnectionCardGrid",
                 "SessionPanel", "ConnectedStrip", "PreviewCard", "OutputWarning", "PreviewValues", "PairLayout", "SettingsPanel", "TrustedPanel", "HelpPanel" }
                 .Select(Find<FrameworkElement>).Where(item => item.IsVisible)
