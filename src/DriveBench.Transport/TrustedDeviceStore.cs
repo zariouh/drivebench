@@ -12,7 +12,28 @@ public sealed class TrustedDeviceStore : IDisposable
 {
     internal sealed record Device(string Id, string Secret, string? Name = null);
     public sealed record Phone(string Id, string Name);
-    internal Phone[] Phones => _devices.Select(d => new Phone(d.Id, FriendlyName(d.Name))).ToArray();
+    internal Phone[] Phones => Describe(_devices);
+    private static Phone[] Describe(IEnumerable<Device> devices) =>
+        devices.Select(d => new Phone(d.Id, FriendlyName(d.Name))).ToArray();
+
+    private static string UserDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "DriveBench", "trust");
+
+    // The writer replaces the file atomically. A read-only snapshot never acquires the
+    // installation lease, generates an identity, or reads the in-progress temporary file.
+    public static Phone[] ReadUserPhones()
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        try
+        {
+            var saved = ReadSaved(Path.Combine(UserDirectory, "trusted-devices.bin"),
+                data => UserProtection.Transform(data, protect: false));
+            try { return Describe(saved.Devices); }
+            finally { CryptographicOperations.ZeroMemory(saved.Certificate); }
+        }
+        catch (FileNotFoundException) { return []; }
+        catch (DirectoryNotFoundException) { return []; }
+    }
     internal static string FriendlyName(string? name) => new string((name ?? "").Where(c => !char.IsControl(c) &&
         char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format).Take(48).ToArray()).Trim() is { Length: > 0 } clean ? clean : "Previously paired phone";
     private sealed record Saved(int Version, byte[] Certificate, Device[] Devices);
@@ -25,9 +46,7 @@ public sealed class TrustedDeviceStore : IDisposable
     public static TrustedDeviceStore OpenUserStore()
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows user protection is required");
-        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "DriveBench", "trust");
-        return new(directory, data => UserProtection.Transform(data, protect: true),
+        return new(UserDirectory, data => UserProtection.Transform(data, protect: true),
             data => UserProtection.Transform(data, protect: false));
     }
 
@@ -43,15 +62,7 @@ public sealed class TrustedDeviceStore : IDisposable
         {
             if (File.Exists(_path))
             {
-                if (new FileInfo(_path).Length > 65_536) throw new InvalidDataException();
-                byte[] plain = unprotect(File.ReadAllBytes(_path));
-                try { _saved = JsonSerializer.Deserialize<Saved>(plain) ?? throw new InvalidDataException(); }
-                finally { CryptographicOperations.ZeroMemory(plain); }
-                if (_saved.Version != 2 || _saved.Certificate is not { Length: > 0 and < 16_384 } ||
-                    _saved.Devices is not { Length: <= 32 } ||
-                    _saved.Devices.Any(d => !ValidToken(d.Id) || !ValidToken(d.Secret)) ||
-                    _saved.Devices.Select(d => d.Id).Distinct().Count() != _saved.Devices.Length)
-                    throw new InvalidDataException();
+                _saved = ReadSaved(_path, unprotect);
             }
             else
             {
@@ -68,6 +79,29 @@ public sealed class TrustedDeviceStore : IDisposable
             _lease.Dispose();
             throw new IOException("Saved receiver identity could not be opened. Restore the original Windows user trust data.");
         }
+    }
+
+    private static Saved ReadSaved(string path, Func<byte[], byte[]> unprotect)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        if (stream.Length is <= 0 or > 65_536) throw new InvalidDataException("Invalid saved phone data.");
+        byte[] encrypted = new byte[(int)stream.Length];
+        stream.ReadExactly(encrypted);
+        byte[] plain = unprotect(encrypted);
+        try
+        {
+            var saved = JsonSerializer.Deserialize<Saved>(plain) ?? throw new InvalidDataException();
+            if (saved.Version != 2 || saved.Certificate is not { Length: > 0 and < 16_384 } ||
+                saved.Devices is not { Length: <= 32 } ||
+                saved.Devices.Any(d => !ValidToken(d.Id) || !ValidToken(d.Secret)) ||
+                saved.Devices.Select(d => d.Id).Distinct().Count() != saved.Devices.Length)
+            {
+                if (saved.Certificate != null) CryptographicOperations.ZeroMemory(saved.Certificate);
+                throw new InvalidDataException("Invalid saved phone data.");
+            }
+            return saved;
+        }
+        finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
     internal X509Certificate2 LoadCertificate() => LoadCertificate(_saved.Certificate);
@@ -96,10 +130,21 @@ public sealed class TrustedDeviceStore : IDisposable
         return certificate;
     }
 
-    internal Device Enroll(string? name = null)
+    internal Device Enroll(string? name = null, string? id = null, string? secret = null)
     {
+        if (id != null || secret != null)
+        {
+            if (!ValidToken(id) || !ValidToken(secret)) throw new InvalidDataException("Invalid enrollment identity");
+            var existing = _devices.FirstOrDefault(d => Wire.EqualToken(d.Id, id!));
+            if (existing != null)
+            {
+                if (!Wire.EqualToken(existing.Secret, secret!)) throw new InvalidDataException("Enrollment identity conflicts with saved trust");
+                RememberName(existing.Id, name);
+                return existing;
+            }
+        }
         if (_devices.Count >= 32) throw new InvalidDataException("Trusted-phone limit reached. Forget trusted phones on the PC.");
-        var device = new Device(Wire.Token(), Wire.Token(), FriendlyName(name));
+        var device = new Device(id ?? Wire.Token(), secret ?? Wire.Token(), FriendlyName(name));
         _devices.Add(device);
         try { Save(); } catch { _devices.Remove(device); throw; }
         return device;
@@ -138,14 +183,26 @@ public sealed class TrustedDeviceStore : IDisposable
         try { Save(); } catch { _devices.AddRange(before); throw; }
     }
 
+    internal string? SignUsbEndpoint(string id, string nonce, string pin, string endpoint)
+    {
+        if (!ValidToken(id) || !ValidToken(nonce)) return null;
+        var device = _devices.FirstOrDefault(d => Wire.EqualToken(d.Id, id));
+        return device == null ? null : Sign(device.Secret, $"DriveBench USB endpoint v1\n{pin}\n{id}\n{nonce}\n{endpoint}");
+    }
+
     internal static string Proof(string secret, string device, string nonce, string pin)
     {
         if (!ValidToken(secret) || !ValidToken(device) || !ValidToken(nonce) ||
             pin.Length != 64 || pin.Any(c => !Uri.IsHexDigit(c))) throw new InvalidDataException("Invalid authentication data");
+        return Sign(secret, $"DriveBench reconnect v2\n{pin.ToLowerInvariant()}\n{device}\n{nonce}");
+    }
+
+    private static string Sign(string secret, string message)
+    {
         byte[] key = Convert.FromBase64String(secret.Replace('-', '+').Replace('_', '/') + "=");
         try
         {
-            byte[] bytes = Encoding.UTF8.GetBytes($"DriveBench reconnect v2\n{pin.ToLowerInvariant()}\n{device}\n{nonce}");
+            byte[] bytes = Encoding.UTF8.GetBytes(message);
             return Convert.ToBase64String(HMACSHA256.HashData(key, bytes)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         }
         finally { CryptographicOperations.ZeroMemory(key); }

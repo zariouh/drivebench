@@ -169,6 +169,16 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private bool _previousPhoneEnded, _disconnectedOnPc;
     private string? _message;
     public const int DefaultControlPort = 49174, DefaultInputPort = 49173;
+    private bool _controlListenerFailed;
+    public IPEndPoint? ListeningEndpoint
+    {
+        get
+        {
+            lock (_gate)
+                return _shutdown == null && !_stop.IsCancellationRequested && !_usbLost && !_controlListenerFailed
+                    ? _listener?.LocalEndpoint as IPEndPoint : null;
+        }
+    }
     public int ControlPort => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
     public int InputPort => (_udp?.LocalEndPoint as IPEndPoint)?.Port ?? 0;
     public string Fingerprint { get { lock (_gate) return Convert.ToHexString(_certificate.GetCertHash(HashAlgorithmName.SHA256)).ToLowerInvariant(); } }
@@ -269,9 +279,12 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     ? Task.Factory.StartNew(FeedbackLoop, CancellationToken.None, TaskCreationOptions.LongRunning,
                         TaskScheduler.Default).Unwrap()
                     : Task.Run(FeedbackLoop);
+                int boundControlPort = ((IPEndPoint)listener.LocalEndpoint).Port;
                 _tasks = usb == null
                     ? [Task.Run(AcceptLoop), feedback, Task.Run(WatchLoop)]
-                    : [Task.Run(AcceptLoop), feedback, Task.Run(WatchLoop), Task.Run(() => WatchUsb(usb))];
+                    : [Task.Run(AcceptLoop), feedback, Task.Run(WatchLoop), Task.Run(() => WatchUsb(usb)),
+                        _trust == null ? Task.CompletedTask : Task.Run(() => UsbEndpointDiscovery.Listen(usb, boundControlPort,
+                            SignUsbEndpoint, error => RecordConnectionEvent("usb-discovery", error), _stop.Token))];
             }
             catch
             {
@@ -284,6 +297,29 @@ public sealed class RemoteReceiver : IAsyncDisposable
             }
         }
     }
+    private readonly Queue<string> _connectionEvents = new();
+    public string ConnectionEvents
+    {
+        get { lock (_gate) return string.Join('\n', _connectionEvents); }
+    }
+    private void RecordConnectionEvent(string stage, Exception error)
+    {
+        lock (_gate)
+        {
+            if (_connectionEvents.Count == 12) _connectionEvents.Dequeue();
+            _connectionEvents.Enqueue($"{DateTimeOffset.UtcNow:O} monotonic-us={MonoClock.Us} stage={stage} " +
+                $"error={error.GetType().Name} hresult=0x{error.HResult:X8}" +
+                (error is SocketException socket ? $" socket={socket.SocketErrorCode}" : ""));
+        }
+    }
+    private string? SignUsbEndpoint(string device, string nonce, string endpoint)
+    {
+        lock (_gate)
+            return _shutdown == null && !_usbLost && !_stop.IsCancellationRequested &&
+                IdentityHealth != ReceiverIdentityHealth.Expired
+                ? _trust?.SignUsbEndpoint(device, nonce, Fingerprint, endpoint) : null;
+    }
+
     public (string Text, long ExpiresUs)? OpenPairing(IPAddress address)
     {
         lock (_gate)
@@ -485,7 +521,15 @@ public sealed class RemoteReceiver : IAsyncDisposable
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException)
-        { if (!_stop.IsCancellationRequested) StopInput("Control listener stopped; reopen receiver", terminal: true); }
+        {
+            if (!_stop.IsCancellationRequested)
+            {
+                RecordConnectionEvent("listener-accept", ex);
+                lock (_gate) { _controlListenerFailed = true; }
+                if (_usb != null) UsbInterfaceLost();
+                else StopInput("Control listener stopped; reopen receiver", terminal: true);
+            }
+        }
     }
     private async Task Serve(TcpClient client)
     {
@@ -577,7 +621,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 if (persistent && resume) _trust!.RememberName(deviceId, phoneName);
                 if (persistent && !resume)
                 {
-                    var trusted = _trust!.Enroll(phoneName);
+                    string? proposedId = hello.TryGetProperty("enrollDevice", out var idField) ? idField.GetString() : null;
+                    string? proposedSecret = hello.TryGetProperty("enrollCredential", out var secretField) ? secretField.GetString() : null;
+                    var trusted = _trust!.Enroll(phoneName, proposedId, proposedSecret);
                     deviceId = trusted.Id;
                     credential = trusted.Secret;
                 }
@@ -667,6 +713,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 }
             }
             bool intentional = _stop.IsCancellationRequested || session?.Stop.IsCancellationRequested == true;
+            if (!intentional && controlStage < 4) RecordConnectionEvent($"control-{controlStage}", ex);
             FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, session?.Id ?? 0, a: controlStage,
                 reason: ex switch
                 {
@@ -989,7 +1036,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         {
             if (_shutdown != null || _usb == null || _usbLost) return;
             _usbLost = true;
-            const string reason = "USB adapter disconnected. Connect the cable, enable tethering and restart Receiver.";
+            const string reason = "USB connection ended. Connect the data cable and enable tethering again.";
             StopInput(reason, includeTiming: true, terminal: true);
             _message = reason;
             _stop.Cancel();
