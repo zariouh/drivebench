@@ -244,13 +244,13 @@ public partial class MainWindow
             SetAdapterChoices(result.adapters, choice);
             if (prepareRemembered && saved != null && result.remembered == null)
                 SetText(SetupHint, "The remembered connection could not be verified. Select the intended adapter to continue.");
-            if (prepareRemembered && result.remembered is { } adapter && !_explicitlyStopped)
-                await QueueConnection(adapter, pair && (PairPanel.IsVisible || ConnectionPanel.IsVisible), navigate: false);
-            else if (pair && _pairAfterSelection && ConnectionPanel.IsVisible && choice != null)
+            if (_pairAfterSelection && ConnectionPanel.IsVisible && choice != null)
             {
                 _pairAfterSelection = false;
                 await RequestConnection(pair: true);
             }
+            else if (prepareRemembered && result.remembered is { } adapter && !_explicitlyStopped)
+                await QueueConnection(adapter, pair && (PairPanel.IsVisible || ConnectionPanel.IsVisible), navigate: false);
         }
         catch (Exception ex) when (ex is NetworkInformationException or InvalidOperationException)
         {

@@ -319,12 +319,13 @@ public partial class MainWindow : Window
 
     private async void OnPairFromSaved(object sender, RoutedEventArgs e)
     {
-        if (_closing || _connectionBusy || _scanning || _receiver?.View.Connected == true) return;
+        if (_closing || _connectionBusy || _receiver?.View.Connected == true) return;
         ShowPage(ConnectionPanel);
         if (_receiver is { UsbLost: false }) { MakeQr(); return; }
-        if (_receiver?.UsbLost == true) { await RecoverUsbAsync(pair: true); return; }
         _pairAfterSelection = true;
-        await LoadAdaptersAsync(pair: true);
+        if (_scanning) return; // The in-flight scan owns completion of this request.
+        if (_receiver?.UsbLost == true) { await RecoverUsbAsync(pair: true); return; }
+        await LoadAdaptersAsync();
     }
 
     private void OnForgetPhone(object sender, RoutedEventArgs e)

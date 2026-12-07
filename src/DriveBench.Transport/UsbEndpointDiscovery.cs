@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -30,6 +31,7 @@ internal static class UsbEndpointDiscovery
             replies.Bind(new IPEndPoint(binding.Address, 0));
             string endpoint = $"{Convert.ToHexStringLower(binding.Address.GetAddressBytes())} {controlPort}";
             byte[] buffer = new byte[160];
+            long nextProof = 0;
             while (!stop.IsCancellationRequested)
             {
                 SocketReceiveMessageFromResult received;
@@ -43,6 +45,9 @@ internal static class UsbEndpointDiscovery
                 if (!binding.Allows(peer.Address) || received.ReceivedBytes != 94) continue;
                 var query = Encoding.ASCII.GetString(buffer, 0, received.ReceivedBytes).Split(' ');
                 if (query.Length != 3 || query[0] != "DBUSB1") continue;
+                long now = Stopwatch.GetTimestamp();
+                if (now < nextProof) continue;
+                nextProof = now + Stopwatch.Frequency / 20;
                 var mac = sign(query[1], query[2], endpoint);
                 if (mac == null) continue;
                 byte[] reply = Encoding.ASCII.GetBytes($"DBUSB1 {query[2]} {endpoint} {mac}");
