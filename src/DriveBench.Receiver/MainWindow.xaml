@@ -715,7 +715,7 @@
                                     </UniformGrid>
                                     <DockPanel Margin="0,18,0,0">
                                         <local:ReceiverIcon Content="{StaticResource MonitorIcon}" Width="17" Height="17" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left" Margin="0,0,8,0"/>
-                                        <TextBlock Text="Resize or maximize the window. The content stays comfortably readable." Style="{StaticResource CaptionText}"/>
+                                        <TextBlock Text="High contrast follows Windows accessibility settings." Style="{StaticResource CaptionText}"/>
                                     </DockPanel>
                                 </StackPanel>
                             </Border>

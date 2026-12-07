@@ -150,6 +150,8 @@ internal static class Program
             CaptureApplicationDialog(prefix + "diagnostics-details", "OnBuildDetails");
             Set("DiagnosticStatus", "Couldn’t listen on the selected USB address. Check the cable and try again.");
             Setup(null, true);
+            Set("Status", "Couldn’t prepare Receiver");
+            Set("StatusHint", "Check the selected connection and try again.");
             Capture(prefix + "preparation-error");
             Set("DiagnosticStatus", "");
             CaptureDialog(prefix + "dialog-recording", "Restart to record timing?", "The Receiver restarts to enable compact timing. Controls are released and the phone disconnects. Reconnect from DriveBench on your phone when the Receiver is ready.", "Restart and record");
