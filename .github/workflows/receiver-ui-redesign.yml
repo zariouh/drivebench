@@ -1,7 +1,7 @@
 name: Verify Windows Receiver redesign
 on:
   push:
-    branches: [integration/receiver-ui-redesign, integration/receiver-ui-corrections]
+    branches: [integration/receiver-ui-redesign, integration/receiver-ui-corrections, experiment/phase7a-host-movement-6ms]
   workflow_dispatch:
     inputs:
       design_only:
@@ -20,12 +20,12 @@ permissions:
   actions: read
 jobs:
   windows:
-    if: ${{ !inputs.publish && !inputs.design_only }}
+    if: ${{ !inputs.publish && !inputs.design_only && github.ref_name != 'experiment/phase7a-host-movement-6ms' }}
     uses: ./.github/workflows/build-windows.yml
     with:
       functional_only: ${{ github.ref_name == 'integration/receiver-ui-corrections' }}
   pairing:
-    if: ${{ !inputs.publish && !inputs.design_only }}
+    if: ${{ !inputs.publish && !inputs.design_only && github.ref_name != 'experiment/phase7a-host-movement-6ms' }}
     runs-on: windows-2022
     timeout-minutes: 7
     steps:
@@ -35,7 +35,7 @@ jobs:
           global-json-file: global.json
       - run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --pairing
   visuals:
-    if: ${{ !inputs.publish }}
+    if: ${{ !inputs.publish && github.ref_name != 'experiment/phase7a-host-movement-6ms' }}
     runs-on: windows-2022
     timeout-minutes: 15
     permissions:
@@ -144,7 +144,7 @@ jobs:
           git push origin "HEAD:refs/heads/evidence/receiver-ui-packaged-$env:GITHUB_RUN_ID"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   comparison:
-    if: github.ref_name != 'integration/receiver-ui-corrections'
+    if: github.ref_name == 'integration/receiver-ui-redesign'
     needs: windows
     runs-on: windows-2022
     timeout-minutes: 25
@@ -175,7 +175,7 @@ jobs:
           path: artifacts/receiver-comparison
           if-no-files-found: warn
   active-ui:
-    if: github.ref_name != 'integration/receiver-ui-corrections'
+    if: github.ref_name == 'integration/receiver-ui-redesign'
     needs: windows
     runs-on: windows-2022
     timeout-minutes: 16
@@ -341,8 +341,51 @@ jobs:
           path: ${{ runner.temp }}/usb-android
           if-no-files-found: error
 
+  phase7a-windows:
+    if: ${{ !inputs.publish && !inputs.design_only && github.ref_name == 'experiment/phase7a-host-movement-6ms' }}
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Confirm published lineage and preserved application sources
+        shell: bash
+        run: |
+          baseline=b14034b5aa2324fb7accd4cae56efebd738508d7
+          git merge-base --is-ancestor "$baseline" HEAD
+          git diff --exit-code "$baseline" HEAD -- android src/DriveBench.Receiver src/DriveBench.Core src/DriveBench.Transport src/DriveBench.Host/MovementWakeTimer.cs
+      - name: Verify movement deadline, neutral safety, button transitions and native fallback
+        shell: pwsh
+        run: |
+          foreach ($suite in 'output-boundaries', 'output-loop', 'precise-output-loop') {
+            $log = @(dotnet run --project tests/DriveBench.Integration -c Release -- --$suite 2>&1 | ForEach-Object ToString)
+            $result = $LASTEXITCODE
+            $log | Write-Output
+            if ($result -ne 0) {
+              $message = (($log | Select-Object -Last 18) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+              Write-Output "::error title=${suite}::$message"
+              exit $result
+            }
+            $log | Where-Object { $_ -like 'PASS *' } | ForEach-Object { Write-Output "::notice::$_" }
+          }
+      - name: Build and check the portable package and separate Host
+        shell: pwsh
+        run: |
+          ./scripts/package-wifi.ps1
+          $zip = Get-Item artifacts/portable/DriveBench-Windows-Receiver-0.3.47-Host-0.3.34-x64.zip
+          ./scripts/check-portable-windows.ps1 -Zip $zip.FullName -FunctionalOnly -Evidence artifacts/startup-evidence
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-release
+          path: artifacts/portable
+          if-no-files-found: error
+
   publish:
-    if: ${{ inputs.publish && (github.ref_name == 'integration/receiver-ui-redesign' || github.ref_name == 'integration/receiver-ui-corrections') }}
+    if: ${{ inputs.publish && (github.ref_name == 'integration/receiver-ui-redesign' || github.ref_name == 'integration/receiver-ui-corrections' || github.ref_name == 'experiment/phase7a-host-movement-6ms') }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -360,8 +403,10 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" |
             jq -e --arg branch "$GITHUB_REF_NAME" '
               ([.jobs[] | select(.conclusion == "success") | .name] | sort) ==
-              ((["packaged-ui", "pairing", "visuals", "windows / build"] +
-              (if $branch == "integration/receiver-ui-corrections" then ["android-usb"] else ["active-ui", "comparison"] end)) | sort)'
+              (if $branch == "experiment/phase7a-host-movement-6ms" then ["phase7a-windows"]
+               else (["packaged-ui", "pairing", "visuals", "windows / build"] +
+                 (if $branch == "integration/receiver-ui-corrections" then ["android-usb"] else ["active-ui", "comparison"] end) | sort)
+               end)'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: windows-release
@@ -369,6 +414,7 @@ jobs:
           run-id: ${{ inputs.verification_run }}
           path: assets
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: github.ref_name != 'experiment/phase7a-host-movement-6ms'
         with:
           name: receiver-wpf
           github-token: ${{ github.token }}
@@ -396,25 +442,43 @@ jobs:
             tag=windows-receiver-corrections-v$version
             zip=DriveBench-Windows-Receiver-$version-Host-0.3.33-x64.zip
           fi
-          screenshots=DriveBench-Receiver-WPF-Screenshots.zip
+          host=0.3.33
+          if [[ "$GITHUB_REF_NAME" == experiment/phase7a-host-movement-6ms ]]; then
+            host=0.3.34
+            version=0.3.47
+            tag=windows-phase7a-host-v0.3.34
+            zip=DriveBench-Windows-Receiver-$version-Host-$host-x64.zip
+          fi
           test "$(tr -d '\r' < WINDOWS_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           test "$(unzip -p "$zip" docs/SOURCE_COMMIT.txt | tr -d '\r')" = "$GITHUB_SHA"
-          (cd ../screenshots && zip -q "../assets/$screenshots" ./*.png native-geometry.json)
           extra=()
-          if [[ "$version" == 0.3.47 ]]; then
-            test "$(cat ANDROID_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
-            extra=(DriveBench-Android-0.3.62-usb.apk DriveBench-Android-0.3.61-phase6-restore.apk ANDROID_SOURCE_COMMIT.txt)
+          if [[ "$host" != 0.3.34 ]]; then
+            screenshots=DriveBench-Receiver-WPF-Screenshots.zip
+            (cd ../screenshots && zip -q "../assets/$screenshots" ./*.png native-geometry.json)
+            extra+=("$screenshots")
           fi
-          sha256sum "$zip" "$screenshots" "${extra[@]}" > SHA256SUMS.txt
+          if [[ "$GITHUB_REF_NAME" == integration/receiver-ui-corrections ]]; then
+            test "$(cat ANDROID_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+            extra+=(DriveBench-Android-0.3.62-usb.apk DriveBench-Android-0.3.61-phase6-restore.apk ANDROID_SOURCE_COMMIT.txt)
+          fi
+          sha256sum "$zip" "${extra[@]}" > SHA256SUMS.txt
           cat > notes.md <<NOTES
-          Receiver $version and Host 0.3.33. Extract the complete package and open DriveBench.exe. Saved pairing and settings are retained. Optional compact recording is under Diagnostics.
+          Receiver $version and Host $host. Extract the complete package and open DriveBench.exe. Saved pairing and settings are retained. Optional compact recording is under Diagnostics.
 
           Source: $GITHUB_SHA
           Verification: https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN_ID
 
-          Windows WPF screenshots in this release use controlled states. For rollback, close Receiver and open the separately extracted Receiver 0.3.46 / Host 0.3.33 package.
           NOTES
-          if [[ "$version" == 0.3.47 ]]; then
+          if [[ "$host" == 0.3.34 ]]; then
+            cat >> notes.md <<'NOTES'
+          Phase 7A sets the ordinary Host movement submission floor to 6 ms. This is an experiment. Performance awaits physical validation. Automated performance comparisons were omitted.
+
+          Keep your installed Android 0.3.62-usb. For rollback, close Receiver and open the separately extracted Receiver 0.3.47 / Host 0.3.33 [package](https://github.com/zariouh/drivebench/releases/tag/windows-receiver-corrections-v0.3.47).
+          NOTES
+          else
+            echo 'Windows WPF screenshots use controlled states. For rollback, reopen the separately extracted earlier Receiver package.' >> notes.md
+          fi
+          if [[ "$GITHUB_REF_NAME" == integration/receiver-ui-corrections ]]; then
             cat >> notes.md <<'NOTES'
 
           Install Android 0.3.62-usb over your current DriveBench Preview for authenticated discovery of changed USB endpoints. If rolling Android back, install the signed 0.3.61 restoration APK (version code 67) over this candidate to retain app data.
@@ -422,9 +486,9 @@ jobs:
           Automated latency and performance regression measurements were omitted for this candidate.
           NOTES
           fi
-          expected="$(printf '%s\n' "$zip" "$screenshots" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt "${extra[@]}" | jq -R . | jq -s 'sort')"
-          gh release create "$tag" "$zip" "$screenshots" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt "${extra[@]}" --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "DriveBench Windows $version" --notes-file notes.md
+          expected="$(printf '%s\n' "$zip" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt "${extra[@]}" | jq -R . | jq -s 'sort')"
+          gh release create "$tag" "$zip" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt "${extra[@]}" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "DriveBench Windows $version / Host $host" --notes-file notes.md
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,targetCommitish,assets |
             jq -e --argjson assets "$expected" --arg sha "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha and
               ([.assets[] | select(.size > 0) | .name] | sort) == $assets'

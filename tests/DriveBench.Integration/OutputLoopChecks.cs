@@ -82,7 +82,7 @@ internal static class OutputLoopChecks
             int idleProbes = host.Reports.Count;
             await Task.Delay(125);
             Check(host.Status.CompletedTicks > before, "idle backend probes must maintain real completion");
-            Check(host.Reports.Count - idleProbes <= 5, "idle must not resubmit every 8 ms");
+            Check(host.Reports.Count - idleProbes <= 5, "idle must not resubmit at the movement floor");
             for (short i = 1; i <= 12; i++)
             {
                 byte brake = i % 2 == 0 ? (byte)128 : (byte)0;
@@ -132,7 +132,9 @@ internal static class OutputLoopChecks
             var output = host.Reports.ToArray().SkipWhile(item => item.Report.Steering != 100).Take(3).ToArray();
             Check(output.Select(item => item.Report.Steering).SequenceEqual(new short[] { 100, 0, 240 }),
                 "movement coalesces while neutral barrier is submitted before the latest movement");
-            Check(output[2].At - output[1].At >= Stopwatch.Frequency * 7 / 1000, "movement respects burst cap");
+            // Backend callbacks are sampled after commit. Keep the 1 ms sampling tolerance;
+            // MovementWaitChecks verifies the exact submission floor with a controlled clock.
+            Check(output[2].At - output[1].At >= Stopwatch.Frequency * 5 / 1000, "movement respects the 6 ms burst cap");
             Console.WriteLine(disarm
                 ? "PASS blocked backend, burst coalescing, Stop/new-epoch barrier and movement cap"
                 : "PASS rapid movement, same-epoch neutral edge and movement cap");

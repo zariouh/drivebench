@@ -7,6 +7,7 @@ internal static class MovementWaitChecks
     internal static async Task Run()
     {
         await Exercise("creation failure");
+        await Exercise("eligible at seven milliseconds");
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17134)) return;
         foreach (string scenario in new[] { "native expiry", "new input", "cancel", "late wake", "arm failure", "source deadline" })
             await Exercise(scenario);
@@ -89,14 +90,15 @@ internal static class MovementWaitChecks
 
     private static async Task Exercise(string scenario)
     {
-        bool creationFailure = scenario == "creation failure";
+        bool alreadyEligible = scenario == "eligible at seven milliseconds";
+        bool creationFailure = scenario == "creation failure" || alreadyEligible;
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         var timer = creationFailure ? null : MovementWakeTimer.TryCreate();
         var handle = timer?.Handle.SafeWaitHandle;
         Check(creationFailure || timer != null, "could not create the native high-resolution timer");
         long now = Stopwatch.GetTimestamp();
         long lastDue = 0;
-        long movementDue = now + Stopwatch.Frequency * 8 / 1000;
+        long movementDue = now + Stopwatch.Frequency * 6 / 1000;
         long beforeWait = 0;
         ulong sequence = 0;
         int waits = 0;
@@ -116,6 +118,8 @@ internal static class MovementWaitChecks
                     lastDue = value;
                     beforeWait = Stopwatch.GetTimestamp();
                     if (++waits != 2) return;
+                    if (scenario != "source deadline")
+                        Check(value == movementDue, "movement wait did not target the exact 6 ms deadline");
                     if (scenario == "new input") Send(12, validMs: 150);
                     if (scenario == "cancel") stop.Cancel();
                     // Hold the writer past the already armed deadline. WaitAny can then
@@ -155,17 +159,21 @@ internal static class MovementWaitChecks
                 reports.Add(report.Steering);
                 if (reports.Count == 1)
                 {
-                    now += Stopwatch.Frequency * 3 / 2000;
+                    now += alreadyEligible ? Stopwatch.Frequency * 7 / 1000 : Stopwatch.Frequency * 3 / 2000;
                     Send(11, scenario == "source deadline" ? 4 : 50);
                     return;
                 }
-                if (!report.IsNeutral) Check(now >= movementDue, "movement submitted before its 8 ms floor");
+                if (!report.IsNeutral) Check(now >= movementDue, "movement submitted before its 6 ms floor");
                 stop.Cancel();
             }, _ => true, false, new LatencyTrace("movement-wait"), "DriveBench-movement-wait", stop.Token)
                 .WaitAsync(TimeSpan.FromSeconds(5));
 
             switch (scenario)
             {
+                case "eligible at seven milliseconds":
+                    Check(waits <= 1 && reports.SequenceEqual(new short[] { 0, 11 }),
+                        "fresh movement already eligible at 7 ms entered a spacing wait");
+                    break;
                 case "creation failure":
                     Check(managedTimeout && reports.SequenceEqual(new short[] { 0, 11 }) &&
                         loop.MovementWaitProfile.Contains("unavailable (Win32 5)"), "creation failure did not use managed waiting");

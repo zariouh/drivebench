@@ -7,7 +7,7 @@ namespace DriveBench.Host;
 /// <summary>One device writer, a latest-movement mailbox, and a pending neutral barrier.</summary>
 internal sealed class OutputLoop : IDisposable
 {
-    private static readonly long MovementInterval = Stopwatch.Frequency * 8 / 1000;
+    private static readonly long MovementInterval = Stopwatch.Frequency * 6 / 1000;
     private static readonly long ProbeInterval = Stopwatch.Frequency * 40 / 1000;
     private static readonly long ExceptionalGap = Stopwatch.Frequency / 20;
     private readonly object _gate = new();
@@ -472,7 +472,7 @@ internal sealed class OutputLoop : IDisposable
             progress?.RecordOutput(FlightKind.HOST_READBACK_END, completed, output.Epoch, output.Sequence,
                 a: ToUs(completed - reading), flags: matched ? 1 : 0);
             long previousCompletion = probeAt == 0 ? 0 : probeAt - ProbeInterval;
-            // Keep movement bursts at the previous nominal maximum. Safety neutral bypasses this.
+            // Rate-limit ordinary movement from submission start. Safety barriers and button edges bypass the floor.
             long movementEligibleAt = barrier ? 0 : movementAt;
             movementAt = started + MovementInterval;
             probeAt = completed + ProbeInterval;
