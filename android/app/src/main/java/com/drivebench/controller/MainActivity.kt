@@ -37,7 +37,6 @@ import kotlin.math.roundToInt
 private const val UDP_RATE_PREFERENCE = "udp_rate_hz"
 private const val DEFAULT_TRAVEL_DP = 76
 private const val DEFAULT_GYRO_ANGLE = 30
-private const val GYRO_REQUEST_US = 16_667
 private const val DEFAULT_GYRO_INVERTED = false
 
 class MainActivity : Activity() {
@@ -680,7 +679,7 @@ class MainActivity : Activity() {
         engine.gyroReady = false
         gyro.reset(GyroCalibrationReason.CONNECTION)
         recordCalibration()
-        motionInput?.latest = null
+        motionInput?.clear()
         if (PhoneConnection.start(this, connect)) requestConnectionNotifications()
         pad.publishRenderState()
         refreshReadout()
@@ -1181,8 +1180,12 @@ class MainActivity : Activity() {
         choices.check(choices.getChildAt(rates.indexOf(link.udpRate)).id)
         rates.forEachIndexed { index, rate ->
             choices.getChildAt(index).setOnClickListener {
-                link.udpRate = rate
-                prefs.edit { putInt(UDP_RATE_PREFERENCE,rate.hz) }
+                if (link.udpRate != rate) {
+                    link.udpRate = rate
+                    prefs.edit { putInt(UDP_RATE_PREFERENCE,rate.hz) }
+                    if (resumed && engine.mode == DrivingMode.GYRO) updateSensorSubscription()
+                    else describeSensor()
+                }
             }
         }
         panel.addView(choices)
@@ -1307,8 +1310,11 @@ class MainActivity : Activity() {
     private fun describeSensor() {
         val diagnostics = inputDiagnostics ?: return
         sensor?.let {
+            val rate = link.udpRate
+            val request = rate.gyroRequestUs(it.minDelay)
             diagnostics.capabilities(it.type, it.minDelay, it.maxDelay, it.fifoReservedEventCount,
-                it.fifoMaxEventCount, it.reportingMode, GYRO_REQUEST_US)
+                it.fifoMaxEventCount, it.reportingMode, request)
+            inputBoundary(InputBoundary.SENSOR_RATE, rate.gyroTargetUs.toLong(), request.toLong())
         }
     }
 
@@ -1317,18 +1323,35 @@ class MainActivity : Activity() {
         motionInput = null
         link.freshness.gyro = null
         previous?.let {
+            it.retire()
             manager.unregisterListener(it)
             inputBoundary(InputBoundary.SENSOR, 0, it.diagnosticId)
+            // The rotation-vector sensor can choose a fresh heading origin after restart.
+            // Retire the old calibration and use the existing pause/neutral-proof path.
+            if (gyro.calibrated) {
+                if (resumed && link.view.connected) {
+                    link.prepareControls(PauseCause.CENTER_CHANGED)
+                    engine.setPaused(true)
+                }
+                gyro.reset(GyroCalibrationReason.SENSOR_SUBSCRIPTION)
+                engine.gyroReady = false
+                engine.gyroSteering = 0f
+                recordCalibration()
+            }
         }
         lastGyroSample = null
         if (resumed && engine.mode == DrivingMode.GYRO) {
             sensor?.let {
                 val listener = MotionInput()
-                if (manager.registerListener(listener, it, GYRO_REQUEST_US, 0, Handler(sensorThread!!.looper))) {
+                describeSensor()
+                if (manager.registerListener(listener, it, link.udpRate.gyroRequestUs(it.minDelay), 0,
+                        Handler(sensorThread!!.looper))) {
                     motionInput = listener
-                    describeSensor()
                     inputBoundary(InputBoundary.SENSOR, 1, listener.diagnosticId)
                     link.freshness.gyro = listener.history
+                } else {
+                    listener.retire()
+                    inputBoundary(InputBoundary.SENSOR, -1, listener.diagnosticId)
                 }
             }
         }
@@ -1336,7 +1359,13 @@ class MainActivity : Activity() {
 
     private inner class MotionInput : SensorEventListener {
         val diagnosticId = SystemClock.elapsedRealtimeNanos()
-        @Volatile var latest: RotationSample? = null
+        private val samples = GyroSampleMailbox()
+        val latest get() = samples.latest
+        fun clear() = samples.clear()
+        fun retire() {
+            samples.retire()
+            inputHandler.removeCallbacks(deliver)
+        }
         val history = FreshnessLane(8)
         private val queued = AtomicBoolean()
         @Volatile private var requestUs = 0L
@@ -1354,33 +1383,34 @@ class MainActivity : Activity() {
         }
 
         override fun onSensorChanged(event: SensorEvent) {
+            if (samples.retired) return
             val callback = inputTimeUs()
             val timestamp = event.timestamp / 1000
             if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.add(ArtLabTrace.Stage.SENSOR_DELIVERY, callback, callback - timestamp)
             if (!BuildConfig.MINIMAL_DIAGNOSTICS) history.mark(FreshnessMark.GYRO_CALLBACK, callback, timestamp)
-            val sample = RotationSample.fromSensor(event.values, event.timestamp, latest?.timestamp ?: 0L)
-            if (BuildConfig.ART_ENGINEERING) {
-                ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.SENSOR_CALLBACK, callback)
-                if (sample != null && ArtLabTrace.active != null) {
-                    if (previousArtSensorUs != 0L)
-                        ArtLabTrace.active?.add(ArtLabTrace.Stage.SENSOR_SAMPLE_GAP, timestamp, timestamp - previousArtSensorUs)
-                    previousArtSensorUs = timestamp
+            samples.receive(event.values, event.timestamp) { sample ->
+                if (BuildConfig.ART_ENGINEERING) {
+                    ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.SENSOR_CALLBACK, callback)
+                    if (sample != null && ArtLabTrace.active != null) {
+                        if (previousArtSensorUs != 0L)
+                            ArtLabTrace.active?.add(ArtLabTrace.Stage.SENSOR_SAMPLE_GAP, timestamp, timestamp - previousArtSensorUs)
+                        previousArtSensorUs = timestamp
+                    }
                 }
-            }
-            if (!BuildConfig.MINIMAL_DIAGNOSTICS) latency.active?.event(AndroidLatencyTrace.Event.gyro, link.diagnosticSession, timestamp,
-                callback, flags = if (sample != null) 1 else 0)
-            inputDiagnostics?.let { diagnostics ->
-                val state = link.view
-                diagnostics.sensor(callback, diagnosticId, event.timestamp, sample,
-                    state.phase == DrivePhase.DRIVING && state.armed)
-            }
-            latest = sample ?: return
+                if (!BuildConfig.MINIMAL_DIAGNOSTICS) latency.active?.event(AndroidLatencyTrace.Event.gyro, link.diagnosticSession, timestamp,
+                    callback, flags = if (sample != null) 1 else 0)
+                inputDiagnostics?.let { diagnostics ->
+                    val state = link.view
+                    diagnostics.sensor(callback, diagnosticId, event.timestamp, sample,
+                        state.phase == DrivePhase.DRIVING && state.armed)
+                }
+            } ?: return
             if (BuildConfig.FLIGHT_RECORDER) {
                 val at = AndroidFlight.now()
                 AndroidFlight.recorder.add(FlightKind.INPUT_CAPTURE, at, link.diagnosticSession,
                     a=at-event.timestamp/1000, reason=FlightReason.GYRO)
             }
-            if (gyro.calibrated && queued.compareAndSet(false, true)) {
+            if (!samples.retired && gyro.calibrated && queued.compareAndSet(false, true)) {
                 requestUs = inputTimeUs()
                 inputHandler.post(deliver)
                 if (!BuildConfig.MINIMAL_DIAGNOSTICS) history.mark(FreshnessMark.GYRO_QUEUED, requestUs, event.timestamp / 1000)

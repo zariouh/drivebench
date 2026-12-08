@@ -5,7 +5,7 @@ import kotlin.math.abs
 import kotlin.math.roundToLong
 
 internal enum class PublicationSource { FALLBACK, TOUCH, GYRO, SETTINGS }
-internal enum class InputBoundary { MODE, INTERACTIVE, ACTIVITY, OVERLAY, CALIBRATION, SENSOR }
+internal enum class InputBoundary { MODE, INTERACTIVE, ACTIVITY, OVERLAY, CALIBRATION, SENSOR, SENSOR_RATE }
 
 /** Reused by the main looper for one filter step. */
 internal class GyroFilterObservation {

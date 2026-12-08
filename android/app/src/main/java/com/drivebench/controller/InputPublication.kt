@@ -67,3 +67,35 @@ internal class InputPublicationCadence {
     fun fallbackDelayMs(uptimeMs: Long): Long = (nextFallbackMs - uptimeMs).coerceAtLeast(0)
     fun reset() { nextFallbackMs = 0L }
 }
+
+/** One mailbox per sensor registration. A retired listener can never deliver live samples. */
+internal class GyroSampleMailbox {
+    @Volatile private var slot: RotationSample? = null
+    @Volatile var retired = false
+        private set
+    private var lastAcceptedTimestamp = 0L // sensor worker only
+    val latest get() = if (retired) null else slot
+
+    inline fun receive(values: FloatArray, timestamp: Long, observe: (RotationSample?) -> Unit): RotationSample? {
+        if (retired) return null
+        val sample = RotationSample.fromSensor(values, timestamp, lastAcceptedTimestamp)
+        observe(sample)
+        if (retired) return null
+        if (sample != null) {
+            lastAcceptedTimestamp = timestamp
+            slot = sample
+        } else if (timestamp > lastAcceptedTimestamp) {
+            // A corrupt newer measurement invalidates the mailbox without forgetting the
+            // previous accepted timestamp. A duplicate or older callback cannot replace it.
+            slot = null
+        }
+        return sample
+    }
+
+    fun clear() { slot = null }
+
+    fun retire() {
+        retired = true
+        clear()
+    }
+}

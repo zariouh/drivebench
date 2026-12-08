@@ -7,6 +7,9 @@ internal enum class UdpRate(val hz: Int, private val periodNs: Long) {
     EXPERIMENT_90(90, 11_111_111),
     EXPERIMENT_120(120, 8_333_333);
 
+    val gyroTargetUs get() = (periodNs + 500).toInt() / 1_000
+    fun gyroRequestUs(sensorMinimumUs: Int): Int = maxOf(gyroTargetUs, sensorMinimumUs)
+
     fun delayAfterSend(workNs: Long): Long {
         if (this == BASELINE) return periodNs
         // Correct for ordinary processing time, but never repay a missed slot.
