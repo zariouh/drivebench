@@ -96,6 +96,7 @@ class MainActivity : Activity() {
     private val inputCadence = InputPublicationCadence()
     private var nextPublicationId = 0L
     private var fallbackDueUptimeMs = 0L
+    private var fallbackQueued = false
     private val inputDiagnostics get() = latency.active?.compact?.input
     private fun inputBoundary(kind: InputBoundary, value: Long, more: Long = 0) {
         inputDiagnostics?.boundary(kind, inputTimeUs(), value, more)
@@ -109,24 +110,38 @@ class MainActivity : Activity() {
     private val throttleDirectionPreferences by lazy { ThrottleDirectionPreferences(prefs) }
     // Touch, motion delivery, and the fallback publish from the input looper.
     // A stalled looper cannot renew its snapshot from the renderer or UDP worker.
-    private val inputPulse=object : Runnable {
-        override fun run() {
-            if (!resumed) return
+    private val inputPulse = Runnable {
+        fallbackQueued = false
+        if (needsInputPulse()) {
             val entered = inputTimeUs()
             val uptime = SystemClock.uptimeMillis()
             val remaining = inputCadence.fallbackDelayMs(uptime)
-            if (!BuildConfig.MINIMAL_DIAGNOSTICS) link.freshness.main.mark(FreshnessMark.FALLBACK_ENTER, entered, fallbackDueUptimeMs, uptime, remaining)
+            if (!BuildConfig.MINIMAL_DIAGNOSTICS) link.freshness.main.mark(FreshnessMark.FALLBACK_ENTER,
+                entered, fallbackDueUptimeMs, uptime, remaining)
             inputDiagnostics?.fallback(entered, uptime, fallbackDueUptimeMs, remaining == 0L)
             if (remaining == 0L) publishInput(PublicationSource.FALLBACK)
-            val delay = if (remaining == 0L) InputPublicationCadence.FALLBACK_MS else remaining
-            val requested = inputTimeUs()
-            fallbackDueUptimeMs = SystemClock.uptimeMillis() + delay
-            inputHandler.postDelayed(this, delay)
-            recordFallbackRequest(requested)
+            syncInputPulse()
         }
     }
-    private fun recordFallbackRequest(requested: Long) {
-        if (!BuildConfig.MINIMAL_DIAGNOSTICS) link.freshness.main.mark(FreshnessMark.FALLBACK_QUEUED, requested, fallbackDueUptimeMs)
+    private fun needsInputPulse() = resumed && inputAvailable &&
+        (link.view.connected || engine.mode == DrivingMode.GYRO && gyro.calibrated)
+
+    private fun syncInputPulse(reschedule: Boolean = false) {
+        val needed = needsInputPulse()
+        if (fallbackQueued && (!needed || reschedule)) {
+            inputHandler.removeCallbacks(inputPulse)
+            fallbackQueued = false
+        }
+        if (!needed) {
+            inputCadence.reset()
+            return
+        }
+        if (fallbackQueued) return
+        val uptime = SystemClock.uptimeMillis()
+        fallbackDueUptimeMs = uptime + inputCadence.fallbackDelayMs(uptime)
+        fallbackQueued = inputHandler.postAtTime(inputPulse, fallbackDueUptimeMs)
+        if (!BuildConfig.MINIMAL_DIAGNOSTICS)
+            link.freshness.main.mark(FreshnessMark.FALLBACK_QUEUED, inputTimeUs(), fallbackDueUptimeMs)
     }
 
     private fun publishInput(source: PublicationSource, neutralControls: Boolean = controlCenter != null || connectionHub != null,
@@ -152,7 +167,7 @@ class MainActivity : Activity() {
             // interval so touch bursts cannot repeatedly advance the gyro filter.
             if (engine.mode == DrivingMode.GYRO && sample != null &&
                 now - sample.timestamp in 0..50_000_000L &&
-                (sample !== lastGyroSample || now - lastGyroEvaluationNs >= InputPublicationCadence.FALLBACK_MS * 1_000_000)
+                gyroEvaluationDue(sample, lastGyroSample, now, lastGyroEvaluationNs)
             ) {
                 val artGyro = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
                 val calculationStart = if (diagnostics != null) inputTimeUs() else 0L
@@ -220,6 +235,7 @@ class MainActivity : Activity() {
         if (BuildConfig.FLIGHT_RECORDER) AndroidFlight.start(applicationContext)
         link = PhoneConnection.link(this)
         link.udpRate = UdpRate.fromHz(prefs.getInt(UDP_RATE_PREFERENCE, UdpRate.BASELINE.hz))
+        inputCadence.useRate(link.udpRate)
         engine.setMode(PhoneConnection.mode)
         engine.bindConnection(link.view)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -489,6 +505,7 @@ class MainActivity : Activity() {
         practiceLabel.visibility = if (primary) View.VISIBLE else View.GONE
     }
     private fun refreshReadout() {
+        syncInputPulse()
         val status=link.cockpitConnection()
         val connection=status.view
         val presentation=ConnectionPolicy.present(connection,status.feedbackFresh,status.disconnecting)
@@ -963,6 +980,7 @@ class MainActivity : Activity() {
                     stoppedLatency = null
                     latency.start(link.connectionExport().transportReport, link.udpRate.hz, atUs = inputTimeUs())
                     describeSensor()
+                    describeFallback()
                     inputBoundary(InputBoundary.MODE, engine.mode.ordinal.toLong())
                     inputBoundary(InputBoundary.INTERACTIVE, if (inputAvailable) 1 else 0)
                     inputBoundary(InputBoundary.ACTIVITY, if (resumed) 1 else 0)
@@ -1082,6 +1100,7 @@ class MainActivity : Activity() {
             lastGyroSample = null
         }
         inputBoundary(InputBoundary.INTERACTIVE, if (available) 1 else 0)
+        syncInputPulse()
     }
 
     private fun onControlCancelled(cause: PauseCause) {
@@ -1182,9 +1201,12 @@ class MainActivity : Activity() {
             choices.getChildAt(index).setOnClickListener {
                 if (link.udpRate != rate) {
                     link.udpRate = rate
+                    inputCadence.useRate(rate)
                     prefs.edit { putInt(UDP_RATE_PREFERENCE,rate.hz) }
                     if (resumed && engine.mode == DrivingMode.GYRO) updateSensorSubscription()
                     else describeSensor()
+                    describeFallback()
+                    syncInputPulse(reschedule = true)
                 }
             }
         }
@@ -1291,11 +1313,8 @@ class MainActivity : Activity() {
         engine.bindConnection(link.view)
         sensorThread = HandlerThread("DriveBenchMotion").also { it.start() }
         updateSensorSubscription()
-        inputCadence.reset()
-        val requested = inputTimeUs()
-        fallbackDueUptimeMs = SystemClock.uptimeMillis()
-        inputHandler.post(inputPulse);requestStatusRefresh()
-        recordFallbackRequest(requested)
+        syncInputPulse()
+        requestStatusRefresh()
         val pending = pendingVisibleConnection
         pendingVisibleConnection = null
         if (pending != null) beginConnection(pending)
@@ -1307,6 +1326,10 @@ class MainActivity : Activity() {
             window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         }
     }
+    private fun describeFallback() {
+        inputBoundary(InputBoundary.FALLBACK_RATE, inputCadence.intervalMs, GYRO_HELD_EVALUATION_MS)
+    }
+
     private fun describeSensor() {
         val diagnostics = inputDiagnostics ?: return
         sensor?.let {
@@ -1440,7 +1463,7 @@ class MainActivity : Activity() {
         controlCenter?.dismiss()
         pad.cancelNeutralHaptics()
         engine.setPaused(true)
-        inputHandler.removeCallbacks(inputPulse);readoutSchedule.stop()
+        syncInputPulse();readoutSchedule.stop()
         updateSensorSubscription()
         sensorThread?.quitSafely(); sensorThread=null
         engine.releaseAll(); engine.gyroSteering=0f; engine.gyroReady=false

@@ -51,6 +51,40 @@ class InputPublicationTest {
         assertEquals(0L, cadence.fallbackDelayMs(121))
     }
 
+    @Test fun rateChangesRecomputeOneDeadlineAndNeverRepayMissedSlots() {
+        val cadence = InputPublicationCadence()
+        cadence.published(100)
+        assertEquals(12L, cadence.fallbackDelayMs(104))
+        cadence.useRate(UdpRate.EXPERIMENT_90)
+        assertEquals(7L, cadence.fallbackDelayMs(104))
+        cadence.useRate(UdpRate.EXPERIMENT_120)
+        assertEquals(4L, cadence.fallbackDelayMs(104))
+        cadence.published(106) // A real touch or gyro callback supersedes the queued deadline.
+        assertEquals(6L, cadence.fallbackDelayMs(108))
+        assertEquals(0L, cadence.fallbackDelayMs(900))
+        cadence.published(900)
+        assertEquals(8L, cadence.fallbackDelayMs(900))
+        cadence.useRate(UdpRate.BASELINE)
+        assertEquals(16L, cadence.fallbackDelayMs(900))
+    }
+
+    @Test fun fasterFallbackCannotReevaluateHeldGyroEarlyOrRenewSensorFreshness() {
+        val p = RotationSample(Quaternion(0.0, 0.0, 0.0, 1.0), 1_000_000_000)
+        val next = p.copy(timestamp = p.timestamp + 8_000_000)
+        val first = p.timestamp
+        assertFalse(gyroEvaluationDue(p, p, first + 8_000_000, first))
+        assertFalse(gyroEvaluationDue(p, p, first + 15_999_999, first))
+        assertTrue(gyroEvaluationDue(p, p, first + 16_000_000, first))
+        assertTrue(gyroEvaluationDue(next, p, next.timestamp, first))
+
+        val engine = ControlEngine().apply { setMode(DrivingMode.GYRO); gyroReady = true; setPaused(false) }
+        val connection = LinkView(connected = true, armed = true, phase = DrivePhase.DRIVING)
+        val sensorUs = first / 1000
+        val fallback = engine.inputForSession(connection, sensorUs + 51_000, 0, sensorUs, true)!!
+        assertEquals(sensorUs, fallback.sensorUs)
+        assertEquals(PauseCause.GYRO_DELAY, SenderHealth.interruption(fallback, fallback.producedUs, fallback.producedUs))
+    }
+
     @Test fun actualInputOwnerStallRemainsStaleEvenWhileRendererAndNetworkRun() {
         val p=PhoneSnapshot(Controls(throttle=1f),1_000_000,1_000_000,1_000_000,false,true)
         assertEquals(PauseCause.UI_DELAY,SenderHealth.interruption(p,1_055_000,1_055_000))

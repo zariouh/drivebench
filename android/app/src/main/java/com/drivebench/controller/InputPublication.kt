@@ -59,14 +59,29 @@ class InputDispatchProgress {
 
 /** Main-looper fallback. Active input already provides real progress between timer callbacks. */
 internal class InputPublicationCadence {
-    companion object { const val FALLBACK_MS = 16L }
+    var intervalMs = 16L
+        private set
+    private var lastProgressMs = -1L
 
-    private var nextFallbackMs = 0L
+    fun useRate(rate: UdpRate) {
+        intervalMs = when (rate) {
+            UdpRate.BASELINE -> 16
+            UdpRate.EXPERIMENT_90 -> 11
+            UdpRate.EXPERIMENT_120 -> 8
+        }
+    }
 
-    fun published(uptimeMs: Long) { nextFallbackMs = uptimeMs + FALLBACK_MS }
-    fun fallbackDelayMs(uptimeMs: Long): Long = (nextFallbackMs - uptimeMs).coerceAtLeast(0)
-    fun reset() { nextFallbackMs = 0L }
+    fun published(uptimeMs: Long) { lastProgressMs = uptimeMs }
+    fun fallbackDelayMs(uptimeMs: Long): Long =
+        if (lastProgressMs < 0) 0 else (lastProgressMs + intervalMs - uptimeMs).coerceAtLeast(0)
+    fun reset() { lastProgressMs = -1 }
 }
+
+internal const val GYRO_HELD_EVALUATION_MS = 16L
+
+internal fun gyroEvaluationDue(sample: RotationSample, previous: RotationSample?, nowNs: Long, previousNs: Long) =
+    sample !== previous || nowNs - previousNs >= GYRO_HELD_EVALUATION_MS * 1_000_000
+
 
 /** One mailbox per sensor registration. A retired listener can never deliver live samples. */
 internal class GyroSampleMailbox {
