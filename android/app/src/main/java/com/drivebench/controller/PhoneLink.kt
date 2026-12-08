@@ -186,7 +186,10 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             connection.copy(inputBlock = snapshot.activationInputBlock(connection.sampledAtUs, connection.view.epoch))
         else CockpitConnection(connectionView,false,sampledAtUs=at)
     }
-    fun publish(value: PhoneSnapshot) {
+    fun publish(value: PhoneSnapshot) = publish(value, false)
+
+    internal fun publish(value: PhoneSnapshot, record: Boolean) {
+        if (record) value.diagnosticPublicationUs = now()
         val run = latency.active
         snapshot = if (BuildConfig.MINIMAL_DIAGNOSTICS || run == null || !run.hasRoom || !value.enabled) value
             else value.copy(latencyStamp = latency.publish(run, now()))
@@ -401,6 +404,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     internal fun suspendStaleTouch() {
         val s = current ?: return
         val decision = s.state.suspendStaleTouch(now(), snapshot) ?: return
+        latency.active?.compact?.input?.incident(s.id, decision)
         if (!BuildConfig.MINIMAL_DIAGNOSTICS) freshness.preserve(s.id, decision, null, s.senderHistory)
     }
     fun disconnectAfterRelease() {
@@ -688,6 +692,9 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                     var submitReturnUs = 0L
                     val nextSequence = sequence + 1
                     var incident: FreshnessDecision? = null
+                    val run = latency.active?.takeIf { it.hasRoom }
+                    val diagnostics = run?.compact?.input
+                    diagnostics?.selected(s.id, time)
                     try {
                         if (!BuildConfig.MINIMAL_DIAGNOSTICS) s.timing.wake(time, p)
                         if (BuildConfig.FLIGHT_RECORDER) {
@@ -698,7 +705,6 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                                 flags=(if(p.enabled) 1 else 0) or (p.disabledReason.ordinal shl 1),
                                 reason=if(gap>35_000) FlightReason.SENDER_LATE else FlightReason.NONE, incident=gap>35_000)
                         }
-                        val run = latency.active?.takeIf { it.hasRoom }
                         val wakeGap = if (run != null && run === previousRun) time - previousWake else 0L
                         previousRun = run
                         previousWake = time
@@ -755,8 +761,10 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                             run.sent(s.id, sequence, stamp, time, wakeGap, encodeStarted, encoded, socketCall, submitted,
                                 p.producedUs, source, plan.armed && !plan.stop && !plan.suspend)
                         }
+                        diagnostics?.sent(s.id, sequence, time, submitted, wireSnapshot, plan)
                         true
                     } finally {
+                        if (incident != null) diagnostics?.incident(s.id, incident, wakeUs, nextSequence, wakeLateUs)
                         if (!BuildConfig.MINIMAL_DIAGNOSTICS) incident?.let { decision ->
                             freshness.preserve(s.id, decision, FreshnessRead(wakeUs, beforeReadUs, time, wakeLateUs, nextSequence),
                                 s.senderHistory)

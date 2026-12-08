@@ -3,24 +3,32 @@ package com.drivebench.controller
 import java.io.Writer
 
 /** Only counters and exceptional rows. Export seals each producer lane before formatting it. */
-internal class CompactAndroidTrace(private val transport: String, private val inputRateHz: Int) {
+internal class CompactAndroidTrace(private val transport: String, private val inputRateHz: Int, startedUs: Long = 0) {
     companion object {
         private const val CAPACITY = 128
         private val bounds = longArrayOf(100, 250, 500, 1000, 2000, 5000, 10_000, 15_000,
             20_000, 25_000, 30_000, 40_000, 50_000, 75_000, 100_000, 150_000, 200_000)
     }
 
-    private class Metric(val name: String) {
+    internal class Metric(val name: String) {
         private var maximum = 0L
+        private var missing = 0L
+        private var count = 0L
+        private var sum = 0L
         private val counts = LongArray(bounds.size + 1)
 
         fun add(us: Long) {
-            if (us < 0) return
+            if (us < 0) { missing++; return }
+            count++
+            sum += us
             var bin = 0
             while (bin < bounds.size && us >= bounds[bin]) bin++
             counts[bin]++
             if (us > maximum) maximum = us
         }
+
+        fun writeInput(out: Writer, population: String) =
+            out.appendLine("input_metric,$population,$name,$count,$missing,$maximum,$sum,${counts.joinToString(",")}")
 
         fun write(out: Writer) = out.appendLine("metric,$name,$maximum,${counts.joinToString(",")}")
     }
@@ -81,6 +89,7 @@ internal class CompactAndroidTrace(private val transport: String, private val in
         }
     }
 
+    val input = CompactInputDiagnostics(startedUs)
     private val sender = Lane("sender")
     private val feedback = Lane("feedback")
     private val warnings = Lane("warning")
@@ -130,7 +139,7 @@ internal class CompactAndroidTrace(private val transport: String, private val in
         }
     }
 
-    fun stop() { stopped = true }
+    fun stop(atUs: Long) { stopped = true; input.stop(atUs) }
 
     fun write(out: Writer) {
         check(stopped) { "Stop the timing run before exporting" }
@@ -151,5 +160,6 @@ internal class CompactAndroidTrace(private val transport: String, private val in
             feedbackProcessing.write(out)
         }
         synchronized(warnings) { warnings.write(out) }
+        input.write(out)
     }
 }

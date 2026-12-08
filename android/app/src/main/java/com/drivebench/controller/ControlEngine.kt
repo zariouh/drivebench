@@ -144,6 +144,12 @@ data class Quaternion(val x: Double, val y: Double, val z: Double, val w: Double
 }
 
 data class RotationSample(val rotation: Quaternion, val timestamp: Long) {
+    // Written by the sensor worker before the volatile mailbox store.
+    internal var capture: CompactInputDiagnostics? = null
+    internal var callbackUs = 0L
+    internal var captureOrdinal = 0L
+    internal var firstCaptureOrdinal = 0L
+    internal var subscription = 0L
     companion object {
         internal fun fromSensor(values: FloatArray, timestamp: Long, previousTimestamp: Long): RotationSample? {
             if (values.size < 3 || timestamp <= previousTimestamp) return null
@@ -186,7 +192,10 @@ class GyroSteering {
         reset()
         return true
     }
-    fun sample(sample: RotationSample?, now: Long): Float {
+    fun sample(sample: RotationSample?, now: Long): Float = sample(sample, now, null)
+
+    internal fun sample(sample: RotationSample?, now: Long, observation: GyroFilterObservation?): Float {
+        if (observation != null) observation.valid = false
         if (!calibrated) return 0f
         if (sample == null || now - sample.timestamp !in 0..100_000_000L) { reset(); return 0f }
         val q = sample.rotation.normalized() ?: run { reset(); return 0f }
@@ -196,9 +205,22 @@ class GyroSteering {
         measuredNeutral = abs(twist) <= deadZone
         val normalized = (max(0.0, abs(twist)-deadZone) / (fullTurnDegrees.coerceIn(15.0, 60.0)-deadZone)).coerceIn(0.0, 1.0)
         val target = direction * sign(twist) * normalized
-        val dt = if (lastFrame == 0L) .016 else ((now-lastFrame)/1e9).coerceIn(.001, .05)
+        val first = lastFrame == 0L
+        val raw = if (first) .016 else (now-lastFrame)/1e9
+        val dt = raw.coerceIn(.001, .05)
         lastFrame = now
         filtered += (target-filtered) * (1-exp(-dt / SMOOTHING_SECONDS))
+        if (observation != null) {
+            observation.target = target
+            observation.output = filtered
+            observation.timeStep = when {
+                first -> 1
+                raw < .001 -> 2
+                raw > .05 -> 3
+                else -> 0
+            }
+            observation.valid = true
+        }
         return filtered.toFloat()
     }
 }

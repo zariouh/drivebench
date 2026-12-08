@@ -14,10 +14,12 @@ val wifiLowLatency = providers.gradleProperty("drivebenchWifiLowLatency").map {
 val artEngineering = providers.gradleProperty("drivebenchArtEngineering").map { it == "true" }.orElse(false).get()
 val artNonDebuggable = artEngineering && providers.gradleProperty("drivebenchArtNonDebuggable").orNull == "true"
 val usbCorrection = providers.gradleProperty("drivebenchUsbCorrection").map { it == "true" }.orElse(false).get()
+val inputDiagnostics = providers.gradleProperty("drivebenchInputDiagnostics").orNull == "true"
 val phaseSix = providers.gradleProperty("drivebenchPhase6").map { it == "true" }.orElse(false).get()
 require(!phaseSix || minimalDiagnostics && !flightRecorder && wifiLowLatency && !artEngineering) {
     "Phase 6 packaging requires minimal diagnostics, Wi-Fi low latency, and the production source sets"
 }
+require(!inputDiagnostics || phaseSix && usbCorrection) { "Input diagnostics uses the signed USB Preview release configuration" }
 require(!minimalDiagnostics || !flightRecorder) { "Minimal diagnostics cannot run with the detailed recorder" }
 val candidateLabel = if (minimalDiagnostics) "Minimal diagnostics experiment" else if (flightRecorder) "Automatic controls · Full Recorder On" else "Automatic controls"
 val sourceRevision = providers.environmentVariable("GITHUB_SHA").orNull
@@ -30,8 +32,8 @@ android {
         applicationId = "com.drivebench.controller"
         minSdk = 26
         targetSdk = 35
-        versionCode = if (usbCorrection) 66 else if (phaseSix) 64 else 63
-        versionName = if (usbCorrection) "0.3.62-usb" else if (phaseSix) "0.3.61-phase6" else if (minimalDiagnostics) "0.3.60-minimal" else "0.3.60"
+        versionCode = if (inputDiagnostics) 68 else if (usbCorrection) 66 else if (phaseSix) 64 else 63
+        versionName = if (inputDiagnostics) "0.3.63-input-diagnostics" else if (usbCorrection) "0.3.62-usb" else if (phaseSix) "0.3.61-phase6" else if (minimalDiagnostics) "0.3.60-minimal" else "0.3.60"
         testInstrumentationRunner = if (artEngineering) "com.drivebench.controller.ArtRuntimeTrial"
             else "com.drivebench.controller.ConnectionLifecycleSmoke"
         buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")
@@ -83,7 +85,8 @@ android {
             isDebuggable = false
             signingConfig = signingConfigs.getByName("debug")
             manifestPlaceholders["appLabel"] = "DriveBench Preview"
-            buildConfigField("String", "CANDIDATE_LABEL", "\"Phase 6 · Minimal diagnostics\"")
+            val label = if (inputDiagnostics) "Phase 7B.1 · Input diagnostics" else "Phase 6 · Minimal diagnostics"
+            buildConfigField("String", "CANDIDATE_LABEL", "\"$label\"")
         }
     }
 }

@@ -1,0 +1,195 @@
+name: Phase 7B.1 Android input diagnostics
+
+on:
+  push:
+    branches: [experiment/phase7b1-android-input-diagnostics]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified Android-only prerelease
+        type: boolean
+        default: false
+      verification_run:
+        description: Successful functional verification run for this exact source revision
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: "!inputs.publish && github.ref_name == 'experiment/phase7b1-android-input-diagnostics'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - name: Check the Phase 7A lineage and Windows scope
+        run: |
+          baseline=10cec5daef48bb5608a940bf91ae480df81d228b
+          git merge-base --is-ancestor "$baseline" HEAD
+          git diff --exit-code "$baseline" HEAD -- src tests tools scripts Directory.Build.props
+      - name: Run functional Android tests and lint
+        working-directory: android
+        run: |
+          sh ./gradlew --no-daemon -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true \
+            -PdrivebenchInputDiagnostics=true testPreviewReleaseUnitTest lintPreviewRelease
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          suites = [ElementTree.parse(p).getroot() for p in Path('app/build/test-results/testPreviewReleaseUnitTest').glob('TEST-*.xml')]
+          counts = {key: sum(int(suite.get(key, '0')) for suite in suites) for key in ('tests', 'failures', 'errors', 'skipped')}
+          assert counts['tests'] > 0 and counts['failures'] == counts['errors'] == 0
+          print(f'::notice title=Android unit tests and lint::{len(suites)} suites; {counts}')
+          PY
+      - name: Build and verify signed minimal diagnostics and rollback APKs
+        working-directory: android
+        env:
+          DRIVEBENCH_PREVIEW_KEYSTORE_B64: ${{ secrets.DRIVEBENCH_PREVIEW_KEYSTORE_B64 }}
+          DRIVEBENCH_PREVIEW_STORE_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_STORE_PASSWORD }}
+          DRIVEBENCH_PREVIEW_KEY_ALIAS: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_ALIAS }}
+          DRIVEBENCH_PREVIEW_KEY_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for key in DRIVEBENCH_PREVIEW_KEYSTORE_B64 DRIVEBENCH_PREVIEW_STORE_PASSWORD DRIVEBENCH_PREVIEW_KEY_ALIAS DRIVEBENCH_PREVIEW_KEY_PASSWORD; do
+            test -n "${!key}"
+          done
+          umask 077
+          export DRIVEBENCH_PREVIEW_KEYSTORE="$(mktemp "$RUNNER_TEMP/phase7b1-key.XXXXXXXX")"
+          trap 'rm -f "$DRIVEBENCH_PREVIEW_KEYSTORE"' EXIT
+          printf '%s' "$DRIVEBENCH_PREVIEW_KEYSTORE_B64" | base64 --decode > "$DRIVEBENCH_PREVIEW_KEYSTORE"
+          unset DRIVEBENCH_PREVIEW_KEYSTORE_B64
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          output="$RUNNER_TEMP/phase7b1"
+          mkdir -p "$output"
+          candidate="$output/DriveBench-Android-0.3.63-input-diagnostics.apk"
+          restore="$output/DriveBench-Android-0.3.62-usb-restore.apk"
+          old=10cec5daef48bb5608a940bf91ae480df81d228b
+
+          verify_apk() {
+            local apk="$1" code="$2" version="$3" revision="$4" badging certs flags manifest
+            certs="$("$sdk/apksigner" verify --print-certs "$apk")"
+            mapfile -t signers < <(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' <<< "$certs")
+            [[ ${#signers[@]} == 1 && ${signers[0]} == dc53ee70c0f322e8417a77c34e0dae4dcaf72806c34fa607e7742d30120f2c6c ]]
+            badging="$("$sdk/aapt" dump badging "$apk")"
+            grep -Fq "package: name='com.drivebench.controller.preview' versionCode='$code' versionName='$version'" <<< "$badging"
+            ! grep -q application-debuggable <<< "$badging"
+            manifest="$("$sdk/aapt" dump xmltree "$apk" AndroidManifest.xml)"
+            ! grep -Eq 'ArtLabActivity|android:testOnly|E: instrumentation' <<< "$manifest"
+            flags=app/build/generated/source/buildConfig/previewRelease/com/drivebench/controller/BuildConfig.java
+            grep -Fq 'MINIMAL_DIAGNOSTICS = true;' "$flags"
+            grep -Fq 'FLIGHT_RECORDER = false;' "$flags"
+            grep -Fq 'ART_ENGINEERING = false;' "$flags"
+            grep -Fq "SOURCE_REVISION = \"$revision\";" "$flags"
+            printf '::notice title=Verified signed APK::%s (%s) at %s\n' "$version" "$code" "$revision"
+          }
+
+          sh ./gradlew --no-daemon -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true \
+            -PdrivebenchInputDiagnostics=true assemblePreviewRelease
+          cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$candidate"
+          verify_apk "$candidate" 68 0.3.63-input-diagnostics "$GITHUB_SHA"
+
+          git worktree add --detach "$RUNNER_TEMP/phase7b1-baseline" "$old"
+          cat > "$RUNNER_TEMP/phase7b1-restore.gradle" <<'GRADLE'
+          gradle.beforeProject { project ->
+              project.pluginManager.withPlugin('com.android.application') {
+                  project.androidComponents.finalizeDsl { android ->
+                      android.defaultConfig.versionCode = 69
+                      android.defaultConfig.versionName = '0.3.62-usb-restore'
+                  }
+              }
+          }
+          GRADLE
+          cd "$RUNNER_TEMP/phase7b1-baseline/android"
+          GITHUB_SHA="$old" sh ./gradlew --no-daemon -I "$RUNNER_TEMP/phase7b1-restore.gradle" \
+            -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true assemblePreviewRelease
+          cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$restore"
+          verify_apk "$restore" 69 0.3.62-usb-restore "$old"
+          cd "$output"
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt
+          sha256sum "${candidate##*/}" "${restore##*/}" > SHA256SUMS.txt
+      - name: Prepare the signed in-place upgrade test
+        run: |
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          curl -fsSLo "$RUNNER_TEMP/phase7b1-reference.apk" --retry 3 \
+            https://github.com/zariouh/drivebench/releases/download/windows-receiver-corrections-v0.3.47/DriveBench-Android-0.3.62-usb.apk
+      - name: Verify upgrade, launch and rollback on Android API 35
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: Nexus 6
+          script: bash android/tools/check-phase7b1-upgrade.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phase7b1-verified-android
+          path: ${{ runner.temp }}/phase7b1
+          if-no-files-found: error
+  publish:
+    if: inputs.publish && github.ref_name == 'experiment/phase7b1-android-input-diagnostics'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Require the successful run for this exact Android revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.verification_run }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" '
+              .head_sha == $sha and .head_branch == $branch and .conclusion == "success" and
+              .path == ".github/workflows/android-phase7b1-input-diagnostics.yml"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" |
+            jq -e '[.jobs[] | select(.name == "package" and .conclusion == "success")] | length == 1'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: phase7b1-verified-android
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.verification_run }}
+          path: assets
+      - name: Publish the isolated diagnostics prerelease
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.verification_run }}
+        run: |
+          set -euo pipefail
+          tag=android-phase7b1-v0.3.63
+          test "$(cat SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          sha256sum -c SHA256SUMS.txt
+          cat > notes.md <<NOTES
+          Android 0.3.63-input-diagnostics (version code 68). Install over the existing DriveBench Preview APK. Compatible with Windows Receiver 0.3.47 and Host 0.3.34.
+
+          Phase 7B.1 records sensor callbacks, filter evaluations, input publication, UDP snapshot reuse, and freshness evidence. Control policies are unchanged. Automated performance testing was omitted. Physical performance and recording overhead await measurement.
+
+          Start and stop the capture under Settings → Advanced → Latency recording. Stop before exporting. [Diagnostic schema]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/android/INPUT-DIAGNOSTICS.md)
+
+          For rollback, install the signed 0.3.62-usb-restore APK (version code 69) over the candidate. It restores the Phase 7A Android source while retaining app data. No uninstall or Windows change is required.
+
+          Source: $GITHUB_SHA
+          Verification: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID
+          NOTES
+          gh release create "$tag" DriveBench-Android-0.3.63-input-diagnostics.apk \
+            DriveBench-Android-0.3.62-usb-restore.apk SHA256SUMS.txt SOURCE_COMMIT.txt \
+            --target "$GITHUB_SHA" --draft --prerelease --latest=false \
+            --title 'DriveBench Android 0.3.63 · Phase 7B.1 Input Diagnostics' --notes-file notes.md
+          gh release view "$tag" --json isDraft,isPrerelease,targetCommitish,assets |
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha and
+              ([.assets[] | select(.size > 0) | .name] | sort) ==
+              ["DriveBench-Android-0.3.62-usb-restore.apk","DriveBench-Android-0.3.63-input-diagnostics.apk","SHA256SUMS.txt","SOURCE_COMMIT.txt"]'
+          gh release edit "$tag" --draft=false --latest=false
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"

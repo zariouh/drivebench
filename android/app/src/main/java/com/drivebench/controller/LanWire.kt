@@ -42,7 +42,10 @@ data class PhoneSnapshot(val controls: Controls = Controls(), val producedUs: Lo
     val enabled: Boolean = false, val armGeneration: Long = 0, val sensorReady: Boolean = true, val disabledReason: DisabledReason = DisabledReason.NONE, val recoveryEpoch: Long = 0,
     val contactResets: List<ContactReset> = emptyList(),
     val latencyStamp: AndroidLatencyTrace.Stamp? = null,
-    val publicationId: Long = 0, val gyroPoseNeutral: Boolean = false)
+    val publicationId: Long = 0, val gyroPoseNeutral: Boolean = false,
+    // Set only by the main publisher before the snapshot is made visible.
+    internal var diagnosticPublicationUs: Long = 0, internal var diagnosticSensorNs: Long = 0,
+    internal var diagnosticSensorCallbackUs: Long = 0, internal var diagnosticSensorConsumedUs: Long = 0)
 
 object LanWire {
     const val INPUT_SIZE = 88

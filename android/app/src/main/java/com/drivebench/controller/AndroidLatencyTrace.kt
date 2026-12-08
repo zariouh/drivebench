@@ -21,12 +21,12 @@ class AndroidLatencyTrace {
     private var pendingTouches = 0
     private var touchPublicationUs = 0L
 
-    internal fun start(transport: String = "", inputRateHz: Int = 60, minimal: Boolean = BuildConfig.MINIMAL_DIAGNOSTICS) {
+    internal fun start(transport: String = "", inputRateHz: Int = 60, minimal: Boolean = BuildConfig.MINIMAL_DIAGNOSTICS, atUs: Long = 0) {
         clearTouch()
-        active = Run(minimal, transport, inputRateHz)
+        active = Run(minimal, transport, inputRateHz, atUs)
     }
 
-    fun stop(): Run? = active.also { active = null; it?.compact?.stop(); clearTouch() }
+    fun stop(atUs: Long = 0): Run? = active.also { active = null; it?.compact?.stop(atUs); clearTouch() }
 
     fun touch(atUs: Long) {
         val run = active ?: return
@@ -51,8 +51,8 @@ class AndroidLatencyTrace {
         return Stamp(run, atUs, touchPublicationUs)
     }
 
-    class Run internal constructor(minimal: Boolean = false, transport: String = "", inputRateHz: Int = 60) {
-        internal val compact = if (minimal) CompactAndroidTrace(transport, inputRateHz) else null
+    class Run internal constructor(minimal: Boolean = false, transport: String = "", inputRateHz: Int = 60, startedUs: Long = 0) {
+        internal val compact = if (minimal) CompactAndroidTrace(transport, inputRateHz, startedUs) else null
         // A capture never overwrites earlier data. The UDP buffer can have writers from
         // an ending session and its replacement, so each slot has a commit marker.
         private val publications = LongArray(if (minimal) 0 else CAPACITY * 3)

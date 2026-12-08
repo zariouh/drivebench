@@ -243,7 +243,8 @@ class ControllerView internal constructor(
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val artStart = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
-        val csv = latency?.active?.hasRoom == true
+        val run = latency?.active
+        val csv = run?.hasRoom == true
         val callbackUs = if (csv || freshness != null) SystemClock.elapsedRealtimeNanos()/1000 else 0L
         val touchAt = if (csv) callbackUs else 0L
         val hadContacts = engine.hasContacts
@@ -288,6 +289,8 @@ class ControllerView internal constructor(
             TouchAction.UP, TouchAction.POINTER_UP -> hadContacts
             else -> positionsAreFresh && (hadContacts || acquired)
         }
+        run?.compact?.input?.touch(callbackUs, (uptime - event.eventTime) * 1_000,
+            SystemClock.elapsedRealtimeNanos() / 1000 - callbackUs, isPosition && !positionsAreFresh, publishTouch)
         if (isPosition && !positionsAreFresh) onDelayedInput()
         val publishedControls = if (publishTouch) {
             if (touchAt != 0L) latency?.touch(touchAt)
