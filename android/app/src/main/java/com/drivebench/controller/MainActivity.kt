@@ -101,6 +101,9 @@ class MainActivity : Activity() {
     private fun inputBoundary(kind: InputBoundary, value: Long, more: Long = 0) {
         inputDiagnostics?.boundary(kind, inputTimeUs(), value, more)
     }
+    private fun recordCalibration() {
+        inputDiagnostics?.calibration(inputTimeUs(), gyro)
+    }
     private fun inputTimeUs() = SystemClock.elapsedRealtimeNanos() / 1000
     private val prefs by lazy { getSharedPreferences("controls", Context.MODE_PRIVATE) }
     private val hapticPreferences by lazy { NeutralHapticPreferences(prefs) }
@@ -154,8 +157,13 @@ class MainActivity : Activity() {
             ) {
                 val artGyro = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
                 val calculationStart = if (diagnostics != null) inputTimeUs() else 0L
-                engine.gyroSteering = gyro.sample(sample, now, diagnostics?.filter)
-                diagnostics?.evaluated(sample, now, inputTimeUs() - calculationStart)
+                engine.gyroSteering = gyro.sample(sample, now, diagnostics?.observeFilter(now))
+                if (diagnostics != null) {
+                    val duration = inputTimeUs() - calculationStart
+                    val state = link.view
+                    diagnostics.evaluated(sample, now, duration, state.phase == DrivePhase.DRIVING && state.armed)
+                    diagnostics.calibration(now / 1000, gyro)
+                }
                 if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.GYRO_CALCULATION, artGyro)
                 lastGyroSample = sample
                 lastGyroEvaluationNs = now
@@ -347,7 +355,10 @@ class MainActivity : Activity() {
         link.prepareControls(PauseCause.MODE_CHANGED); if (link.view.connected) engine.setPaused(true)
         PhoneConnection.mode = mode
         inputBoundary(InputBoundary.MODE, mode.ordinal.toLong())
-        engine.setMode(mode); gyro.reset(); updateSensorSubscription(); refreshReadout(); pad.publishRenderState()
+        engine.setMode(mode)
+        gyro.reset(GyroCalibrationReason.MODE_CHANGE)
+        recordCalibration()
+        updateSensorSubscription(); refreshReadout(); pad.publishRenderState()
     }
     private fun centerGyro() {
         updateGyroDisplay()
@@ -358,8 +369,9 @@ class MainActivity : Activity() {
         val rotation = gyroDisplayRotation
         val sample = motionInput?.latest?.takeIf { it.timestamp >= maxOf(inputAvailableSinceNs, gyroPoseSinceNs) }
         val success = if (rotation != null) gyro.center(sample, SystemClock.elapsedRealtimeNanos(), rotation)
-            else { gyro.reset(); false }
+            else { gyro.reset(GyroCalibrationReason.CENTER_REJECTED); false }
         engine.gyroReady = success
+        recordCalibration()
         inputBoundary(InputBoundary.CALIBRATION, if (success) 1 else 0)
         if (success) {
             cockpitHud.centered(SystemClock.uptimeMillis())
@@ -375,6 +387,7 @@ class MainActivity : Activity() {
         val invalidated = gyro.invalidateForDisplayRotation(rotation)
         if (changed || invalidated) gyroPoseSinceNs = SystemClock.elapsedRealtimeNanos()
         if (!invalidated) return
+        recordCalibration()
         inputBoundary(InputBoundary.CALIBRATION, 0)
         // Sensor coordinates stay fixed to the device when Android reverses the display.
         link.prepareControls(PauseCause.CENTER_CHANGED)
@@ -665,7 +678,8 @@ class MainActivity : Activity() {
         engine.setPaused(true)
         engine.gyroSteering = 0f
         engine.gyroReady = false
-        gyro.reset()
+        gyro.reset(GyroCalibrationReason.CONNECTION)
+        recordCalibration()
         motionInput?.latest = null
         if (PhoneConnection.start(this, connect)) requestConnectionNotifications()
         pad.publishRenderState()
@@ -956,6 +970,7 @@ class MainActivity : Activity() {
                     inputBoundary(InputBoundary.OVERLAY, 2, 1)
                     inputBoundary(InputBoundary.SENSOR, if (motionInput != null) 1 else 0)
                     inputBoundary(InputBoundary.CALIBRATION, if (gyro.calibrated) 1 else 0)
+                    recordCalibration()
                 } else stoppedLatency = latency.stop(inputTimeUs())
                 refreshLatencyButtons()
             }

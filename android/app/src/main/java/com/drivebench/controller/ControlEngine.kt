@@ -134,6 +134,9 @@ data class Quaternion(val x: Double, val y: Double, val z: Double, val w: Double
         center.w*y + center.x*z - center.y*w - center.z*x,
         center.w*z - center.x*y + center.y*x - center.z*w,
         center.w*w + center.x*x + center.y*y + center.z*z)
+    // Device-to-world rotation. Take the screen-plane components of world up in device coordinates.
+    internal fun screenUpX() = 2 * (x*z - w*y)
+    internal fun screenUpY() = 2 * (y*z + w*x)
     fun screenTwistDegrees(): Double? {
         if (hypot(z, w) < .15) return null
         var result = Math.toDegrees(2 * atan2(z, w))
@@ -162,6 +165,13 @@ data class RotationSample(val rotation: Quaternion, val timestamp: Long) {
         }
     }
 }
+internal enum class GyroCalibrationReason {
+    INITIAL, CENTERED, CENTER_REJECTED, MODE_CHANGE, DISPLAY_ROTATION, CONNECTION,
+    INVALID_MEASUREMENT, SENSOR_SUBSCRIPTION
+}
+
+internal enum class GravityReference { UNAVAILABLE, USABLE, FLAT_CENTER, FLAT_SAMPLE }
+
 class GyroSteering {
     private companion object {
         const val SMOOTHING_SECONDS = 0.020
@@ -177,29 +187,46 @@ class GyroSteering {
     private var centeredDisplayRotation: Int? = null
     private var filtered = 0.0
     private var lastFrame = 0L
-    fun reset() { center = null; centeredDisplayRotation = null; calibrated = false; clearMotion() }
+    internal var calibrationGeneration = 0L
+        private set
+    internal var calibrationReason = GyroCalibrationReason.INITIAL
+        private set
+
+    fun reset() = reset(GyroCalibrationReason.INITIAL)
+
+    internal fun reset(reason: GyroCalibrationReason) {
+        calibrationGeneration++
+        calibrationReason = reason
+        center = null
+        centeredDisplayRotation = null
+        calibrated = false
+        clearMotion()
+    }
     fun clearMotion() { filtered = 0.0; lastFrame = 0; measuredNeutral = false }
     fun center(sample: RotationSample?, now: Long, displayRotation: Int? = null): Boolean {
-        reset()
+        reset(GyroCalibrationReason.CENTER_REJECTED)
         if (sample == null || now - sample.timestamp !in 0..100_000_000L) return false
         center = sample.rotation.normalized() ?: return false
         centeredDisplayRotation = displayRotation
+        calibrationReason = GyroCalibrationReason.CENTERED
         calibrated = true; return true
     }
     internal fun invalidateForDisplayRotation(rotation: Int): Boolean {
         val centered = centeredDisplayRotation ?: return false
         if (rotation == centered) return false
-        reset()
+        reset(GyroCalibrationReason.DISPLAY_ROTATION)
         return true
     }
     fun sample(sample: RotationSample?, now: Long): Float = sample(sample, now, null)
 
     internal fun sample(sample: RotationSample?, now: Long, observation: GyroFilterObservation?): Float {
-        if (observation != null) observation.valid = false
+        observation?.begin()
         if (!calibrated) return 0f
-        if (sample == null || now - sample.timestamp !in 0..100_000_000L) { reset(); return 0f }
-        val q = sample.rotation.normalized() ?: run { reset(); return 0f }
-        val twist = q.relativeTo(center!!).screenTwistDegrees() ?: run { reset(); return 0f }
+        if (sample == null || now - sample.timestamp !in 0..100_000_000L) { reset(GyroCalibrationReason.INVALID_MEASUREMENT); return 0f }
+        val q = sample.rotation.normalized() ?: run { reset(GyroCalibrationReason.INVALID_MEASUREMENT); return 0f }
+        val reference = center!!
+        val twist = q.relativeTo(reference).screenTwistDegrees()
+            ?: run { reset(GyroCalibrationReason.INVALID_MEASUREMENT); return 0f }
         val direction = if (inverted) 1.0 else -1.0
         val deadZone = 1.2
         measuredNeutral = abs(twist) <= deadZone
@@ -211,6 +238,9 @@ class GyroSteering {
         lastFrame = now
         filtered += (target-filtered) * (1-exp(-dt / SMOOTHING_SECONDS))
         if (observation != null) {
+            observation.rawDegrees = twist
+            observation.referenceRotation = reference
+            observation.sampleRotation = q
             observation.target = target
             observation.output = filtered
             observation.timeStep = when {

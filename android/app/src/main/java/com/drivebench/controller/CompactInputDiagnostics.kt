@@ -13,6 +13,51 @@ internal class GyroFilterObservation {
     var target = 0.0
     var output = 0.0
     var timeStep = 0 // 0 normal, 1 first, 2 lower clamp, 3 upper clamp
+    var periodic = false
+    var rawDegrees = 0.0
+    var referenceRotation: Quaternion? = null
+    var sampleRotation: Quaternion? = null
+    var gravityDegrees = Double.NaN
+    var centerProjection = 0.0
+    var sampleProjection = 0.0
+    var gravityReference = GravityReference.UNAVAILABLE
+    var previousReference = GravityReference.UNAVAILABLE
+
+    fun begin() {
+        valid = false
+        referenceRotation = null
+        sampleRotation = null
+        gravityReference = GravityReference.UNAVAILABLE
+        gravityDegrees = Double.NaN
+        centerProjection = 0.0
+        sampleProjection = 0.0
+    }
+
+    fun trackGravity() {
+        val reference = referenceRotation ?: return
+        val sample = sampleRotation ?: return
+        // Both angles become ill-conditioned below 0.25 g in the screen plane.
+        val minimumSquared = .25 * .25
+        val x0 = reference.screenUpX()
+        val y0 = reference.screenUpY()
+        val x = sample.screenUpX()
+        val y = sample.screenUpY()
+        val centerSquared = x0*x0 + y0*y0
+        val sampleSquared = x*x + y*y
+        gravityReference = when {
+            centerSquared < minimumSquared -> GravityReference.FLAT_CENTER
+            sampleSquared < minimumSquared -> GravityReference.FLAT_SAMPLE
+            else -> GravityReference.USABLE
+        }
+        // Transitions are retained even between periodic angle observations.
+        if (!periodic && gravityReference == previousReference) return
+        centerProjection = kotlin.math.sqrt(centerSquared)
+        sampleProjection = kotlin.math.sqrt(sampleSquared)
+        if (gravityReference != GravityReference.USABLE) return
+        var angle = Math.toDegrees(kotlin.math.atan2(y0*x - x0*y, x0*x + y0*y))
+        if (angle >= 180) angle -= 360
+        gravityDegrees = angle
+    }
 }
 
 /** Compact capture extension. Each hot-path lane has its own producer and private export lock. */
@@ -79,6 +124,42 @@ internal class CompactInputDiagnostics(private val startedUs: Long) {
     private val referenced = LongArray(3) // new, repeated, missing or regressed
     private val filterSteps = LongArray(4)
     val filter = GyroFilterObservation()
+    private var nextGyroObservationNs = 0L
+    private var gyroGeneration = -1L
+    private val calibration = Tail("gyro_calibration", 4, 32)
+    private val gyroPose = Tail("gyro_pose", 10, 960)
+
+    // Main-looper only. Expensive comparison angles are sampled at 1 Hz or on validity transitions.
+    fun observeFilter(atNs: Long): GyroFilterObservation = filter.apply { periodic = atNs >= nextGyroObservationNs }
+
+    fun calibration(at: Long, gyro: GyroSteering) = synchronized(main) {
+        if (stopped || gyroGeneration == gyro.calibrationGeneration) return@synchronized
+        gyroGeneration = gyro.calibrationGeneration
+        filter.previousReference = GravityReference.UNAVAILABLE
+        nextGyroObservationNs = 0
+        val row = calibration.next()
+        calibration[row, 0] = at
+        calibration[row, 1] = gyroGeneration
+        calibration[row, 2] = gyro.calibrationReason.ordinal.toLong()
+        calibration[row, 3] = if (gyro.calibrated) 1 else 0
+    }
+
+    private fun pose(atNs: Long, sample: RotationSample, armed: Boolean) {
+        if (!filter.periodic && filter.gravityReference == filter.previousReference) return
+        filter.previousReference = filter.gravityReference
+        nextGyroObservationNs = atNs + 1_000_000_000
+        val row = gyroPose.next()
+        gyroPose[row, 0] = atNs / 1000
+        gyroPose[row, 1] = sample.timestamp / 1000
+        gyroPose[row, 2] = gyroGeneration
+        gyroPose[row, 3] = filter.gravityReference.ordinal.toLong()
+        gyroPose[row, 4] = if (filter.valid) (filter.rawDegrees * 1_000).roundToLong() else Long.MIN_VALUE
+        gyroPose[row, 5] = (filter.output.takeIf { filter.valid } ?: 0.0).times(1_000_000).roundToLong()
+        gyroPose[row, 6] = if (filter.gravityDegrees.isFinite()) (filter.gravityDegrees * 1_000).roundToLong() else Long.MIN_VALUE
+        gyroPose[row, 7] = (filter.sampleProjection * 1_000_000).roundToLong()
+        gyroPose[row, 8] = if (armed) 1 else 0
+        gyroPose[row, 9] = (filter.centerProjection * 1_000_000).roundToLong()
+    }
     private var evaluations = 0L
     private var newEvaluations = 0L
     private var noMailboxIdentity = 0L
@@ -206,8 +287,10 @@ internal class CompactInputDiagnostics(private val startedUs: Long) {
             requestedUs = request
         }
 
-    fun evaluated(sample: RotationSample, atNs: Long, durationUs: Long) = synchronized(main) {
+    fun evaluated(sample: RotationSample, atNs: Long, durationUs: Long, armed: Boolean = false) = synchronized(main) {
         if (stopped) return@synchronized
+        filter.trackGravity()
+        pose(atNs, sample, armed)
         evaluations++
         if (sample.capture !== this) {
             noMailboxIdentity++
@@ -400,6 +483,7 @@ internal class CompactInputDiagnostics(private val startedUs: Long) {
     fun write(out: Writer) {
         check(stopped)
         out.appendLine("input_schema,1")
+        out.appendLine("input_gyro_reference,relative-quaternion-twist,diagnostic-gravity-projection,1000000,250000")
         out.appendLine("input_capture,$startedUs,$stoppedUs,${(stoppedUs - startedUs).coerceAtLeast(0)}")
         // Drain in-flight writers, then serialize without keeping an export lock.
         // Every producer rechecks the sealed state under its lane lock.
@@ -423,6 +507,8 @@ internal class CompactInputDiagnostics(private val startedUs: Long) {
             summary.write(out)
         }
         boundaries.write(out)
+        calibration.write(out)
+        gyroPose.write(out)
         touchIncidents.write(out)
         out.appendLine("input_sender_coverage,$selectedInCapture,$sentInCapture,${selectedInCapture - sentInCapture}")
         populations.forEachIndexed { index, population ->
