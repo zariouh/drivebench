@@ -4,13 +4,13 @@ package=com.drivebench.controller.preview
 baseline="$RUNNER_TEMP/phase7b1-reference.apk"
 candidate="$RUNNER_TEMP/phase7b1/DriveBench-Android-0.3.63-input-diagnostics.apk"
 restore="$RUNNER_TEMP/phase7b1/DriveBench-Android-0.3.62-usb-restore.apk"
-marker="/data/user/0/$package/files/phase7b1-upgrade-marker"
+marker="/data/user/0/$package/phase7b1-upgrade-marker"
 
 adb root
 adb wait-for-device
 test "$(adb shell id -u | tr -d '\r')" = 0
 adb install "$baseline"
-adb shell "mkdir -p '${marker%/*}' && echo retained > '$marker'"
+adb shell "echo retained > '$marker'"
 uid_before="$(adb shell cmd package list packages -U "$package" | tr -d '\r')"
 test -n "$uid_before"
 

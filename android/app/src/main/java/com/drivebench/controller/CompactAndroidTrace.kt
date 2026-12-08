@@ -148,18 +148,18 @@ internal class CompactAndroidTrace(private val transport: String, private val in
         out.appendLine("transport,${transport.replace('\n', ' ').replace('\r', ' ')}")
         out.appendLine("input_rate_hz,$inputRateHz")
         out.appendLine("histogram_upper_bounds_exclusive_us,${bounds.joinToString(",")},inf")
-        synchronized(sender) {
-            sender.write(out)
-            submissionGap.write(out)
-            wakeLateness.write(out)
-            callDuration.write(out)
-        }
-        synchronized(feedback) {
-            feedback.write(out)
-            feedbackGap.write(out)
-            feedbackProcessing.write(out)
-        }
-        synchronized(warnings) { warnings.write(out) }
+        // Drain updates that began before stop. Producers cannot modify a sealed lane.
+        synchronized(sender) { }
+        synchronized(feedback) { }
+        synchronized(warnings) { }
+        sender.write(out)
+        submissionGap.write(out)
+        wakeLateness.write(out)
+        callDuration.write(out)
+        feedback.write(out)
+        feedbackGap.write(out)
+        feedbackProcessing.write(out)
+        warnings.write(out)
         input.write(out)
     }
 }

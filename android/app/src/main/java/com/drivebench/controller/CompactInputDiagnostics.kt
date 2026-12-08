@@ -401,39 +401,39 @@ internal class CompactInputDiagnostics(private val startedUs: Long) {
         check(stopped)
         out.appendLine("input_schema,1")
         out.appendLine("input_capture,$startedUs,$stoppedUs,${(stoppedUs - startedUs).coerceAtLeast(0)}")
-        synchronized(motion) {
-            out.appendLine("input_sensor_coverage,$sensorCallbacks,$accepted,$distinct,$invalid,$duplicates,$outOfOrder,$continuityBreaks,$sensorFirstUs,$sensorLastUs,$expiredCallbacks,$armedDistinct")
-            motion.write(out)
-            armedMotion.write(out)
+        // Drain in-flight writers, then serialize without keeping an export lock.
+        // Every producer rechecks the sealed state under its lane lock.
+        synchronized(motion) { }
+        synchronized(main) { }
+        synchronized(sender) { }
+
+        out.appendLine("input_sensor_coverage,$sensorCallbacks,$accepted,$distinct,$invalid,$duplicates,$outOfOrder,$continuityBreaks,$sensorFirstUs,$sensorLastUs,$expiredCallbacks,$armedDistinct")
+        motion.write(out)
+        armedMotion.write(out)
+        out.appendLine("input_sensor_capabilities,$sensorType,$requestedUs,$minDelay,$maxDelay,$fifoReserved,$fifoMax,$reportingMode")
+        out.appendLine("input_evaluations,$evaluations,$newEvaluations,${evaluations - newEvaluations - noMailboxIdentity},$noMailboxIdentity,$superseded,${distinct - newEvaluations - superseded}")
+        out.appendLine("input_filter_steps,${filterSteps.joinToString(",")}")
+        out.appendLine("input_publication_measurements,${referenced.joinToString(",")},$publishedWithoutEvaluation")
+        out.appendLine("input_fallback,$fallbackCount,$fallbackAttempts,${fallbackCount - fallbackAttempts},${successes[PublicationSource.FALLBACK.ordinal]}")
+        main.write(out)
+        out.appendLine("input_touch,$touchEvents,$staleTouchEvents,$touchPublicationRequests")
+        touch.write(out)
+        publications.forEachIndexed { index, summary ->
+            out.appendLine("input_publication,${PublicationSource.entries[index]},${attempts[index]},${successes[index]}")
+            summary.write(out)
         }
-        synchronized(main) {
-            out.appendLine("input_sensor_capabilities,$sensorType,$requestedUs,$minDelay,$maxDelay,$fifoReserved,$fifoMax,$reportingMode")
-            out.appendLine("input_evaluations,$evaluations,$newEvaluations,${evaluations - newEvaluations - noMailboxIdentity},$noMailboxIdentity,$superseded,${distinct - newEvaluations - superseded}")
-            out.appendLine("input_filter_steps,${filterSteps.joinToString(",")}")
-            out.appendLine("input_publication_measurements,${referenced.joinToString(",")},$publishedWithoutEvaluation")
-            out.appendLine("input_fallback,$fallbackCount,$fallbackAttempts,${fallbackCount - fallbackAttempts},${successes[PublicationSource.FALLBACK.ordinal]}")
-            main.write(out)
-            out.appendLine("input_touch,$touchEvents,$staleTouchEvents,$touchPublicationRequests")
-            touch.write(out)
-            publications.forEachIndexed { index, summary ->
-                out.appendLine("input_publication,${PublicationSource.entries[index]},${attempts[index]},${successes[index]}")
-                summary.write(out)
+        boundaries.write(out)
+        touchIncidents.write(out)
+        out.appendLine("input_sender_coverage,$selectedInCapture,$sentInCapture,${selectedInCapture - sentInCapture}")
+        populations.forEachIndexed { index, population ->
+            if (population.sent > 0) {
+                val mode = when (index / phases.size) { 0 -> "touch"; 1 -> "gyro"; else -> "unknown" }
+                out.appendLine("input_sender,$index,$mode,${phases[index % phases.size]},${population.sent},${population.publication.joinToString(",")},${population.measurement.joinToString(",")}")
+                population.ages.write(out)
             }
-            boundaries.write(out)
-            touchIncidents.write(out)
         }
-        synchronized(sender) {
-            out.appendLine("input_sender_coverage,$selectedInCapture,$sentInCapture,${selectedInCapture - sentInCapture}")
-            populations.forEachIndexed { index, population ->
-                if (population.sent > 0) {
-                    val mode = when (index / phases.size) { 0 -> "touch"; 1 -> "gyro"; else -> "unknown" }
-                    out.appendLine("input_sender,$index,$mode,${phases[index % phases.size]},${population.sent},${population.publication.joinToString(",")},${population.measurement.joinToString(",")}")
-                    population.ages.write(out)
-                }
-            }
-            sendBoundaries.write(out)
-            incidents.write(out)
-        }
+        sendBoundaries.write(out)
+        incidents.write(out)
     }
 
     private fun identity(value: Long, previous: Long): Int = when {

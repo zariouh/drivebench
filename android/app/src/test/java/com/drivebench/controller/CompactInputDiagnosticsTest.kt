@@ -1,6 +1,10 @@
 package com.drivebench.controller
 
 import java.io.StringWriter
+import java.io.Writer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -93,6 +97,33 @@ class CompactInputDiagnosticsTest {
         assertTrue(rows.contains("input_tail_coverage,freshness,20,4"))
         assertEquals(16, rows.count { it.startsWith("input_freshness,") })
         assertTrue(rows.first { it.startsWith("input_freshness,") }.startsWith("input_freshness,3,3,54001,54002,2,3,4,5,53995,26,4,1999,1100,2000,"))
+    }
+
+    @Test fun aStalledExportDoesNotHoldAProducerLock() {
+        diagnostics.stop(10_000)
+        val reachedSender = CountDownLatch(1)
+        val finishExport = CountDownLatch(1)
+        val workers = Executors.newFixedThreadPool(2)
+        val writer = object : Writer() {
+            override fun write(buffer: CharArray, offset: Int, length: Int) {
+                if (String(buffer, offset, length).startsWith("input_sender_coverage")) {
+                    reachedSender.countDown()
+                    assertTrue(finishExport.await(5, TimeUnit.SECONDS))
+                }
+            }
+            override fun flush() = Unit
+            override fun close() = Unit
+        }
+        try {
+            val export = workers.submit { diagnostics.write(writer) }
+            assertTrue(reachedSender.await(3, TimeUnit.SECONDS))
+            workers.submit { sent(1, 4_000, snapshot(1, 3_000)) }.get(3, TimeUnit.SECONDS)
+            finishExport.countDown()
+            export.get(3, TimeUnit.SECONDS)
+        } finally {
+            finishExport.countDown()
+            workers.shutdownNow()
+        }
     }
 
     @Test fun filterObservationLeavesSteeringAndClampingUnchanged() {
