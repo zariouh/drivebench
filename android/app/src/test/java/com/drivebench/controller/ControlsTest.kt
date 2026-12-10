@@ -51,8 +51,7 @@ class ControlsTest {
         assertEquals(30.0,gyro.fullTurnDegrees,0.0)
     }
     private fun rotation(degrees: Double, timestamp: Long=1_000_000_000L): RotationSample {
-        val half=Math.toRadians(degrees)/2
-        return RotationSample(Quaternion(0.0,0.0,sin(half),cos(half)),timestamp)
+        return RotationSample(uprightGyro(degrees),timestamp)
     }
     @Test fun gyroUsesRelativeGripAndEquivalentQuaternionSigns() {
         val g=GyroSteering();assertTrue(g.center(rotation(40.0),1_000_000_000))

@@ -15,9 +15,6 @@ internal class GyroFilterObservation {
     var timeStep = 0 // 0 normal, 1 first, 2 lower clamp, 3 upper clamp
     var periodic = false
     var rawDegrees = 0.0
-    var referenceRotation: Quaternion? = null
-    var sampleRotation: Quaternion? = null
-    var gravityDegrees = Double.NaN
     var centerProjection = 0.0
     var sampleProjection = 0.0
     var gravityReference = GravityReference.UNAVAILABLE
@@ -25,38 +22,9 @@ internal class GyroFilterObservation {
 
     fun begin() {
         valid = false
-        referenceRotation = null
-        sampleRotation = null
         gravityReference = GravityReference.UNAVAILABLE
-        gravityDegrees = Double.NaN
         centerProjection = 0.0
         sampleProjection = 0.0
-    }
-
-    fun trackGravity() {
-        val reference = referenceRotation ?: return
-        val sample = sampleRotation ?: return
-        // Both angles become ill-conditioned below 0.25 g in the screen plane.
-        val minimumSquared = .25 * .25
-        val x0 = reference.screenUpX()
-        val y0 = reference.screenUpY()
-        val x = sample.screenUpX()
-        val y = sample.screenUpY()
-        val centerSquared = x0*x0 + y0*y0
-        val sampleSquared = x*x + y*y
-        gravityReference = when {
-            centerSquared < minimumSquared -> GravityReference.FLAT_CENTER
-            sampleSquared < minimumSquared -> GravityReference.FLAT_SAMPLE
-            else -> GravityReference.USABLE
-        }
-        // Transitions are retained even between periodic angle observations.
-        if (!periodic && gravityReference == previousReference) return
-        centerProjection = kotlin.math.sqrt(centerSquared)
-        sampleProjection = kotlin.math.sqrt(sampleSquared)
-        if (gravityReference != GravityReference.USABLE) return
-        var angle = Math.toDegrees(kotlin.math.atan2(y0*x - x0*y, x0*x + y0*y))
-        if (angle >= 180) angle -= 360
-        gravityDegrees = angle
     }
 }
 
@@ -155,7 +123,7 @@ internal class CompactInputDiagnostics(private val startedUs: Long) {
         gyroPose[row, 3] = filter.gravityReference.ordinal.toLong()
         gyroPose[row, 4] = if (filter.valid) (filter.rawDegrees * 1_000).roundToLong() else Long.MIN_VALUE
         gyroPose[row, 5] = (filter.output.takeIf { filter.valid } ?: 0.0).times(1_000_000).roundToLong()
-        gyroPose[row, 6] = if (filter.gravityDegrees.isFinite()) (filter.gravityDegrees * 1_000).roundToLong() else Long.MIN_VALUE
+        gyroPose[row, 6] = Long.MIN_VALUE // Reserved former comparison column.
         gyroPose[row, 7] = (filter.sampleProjection * 1_000_000).roundToLong()
         gyroPose[row, 8] = if (armed) 1 else 0
         gyroPose[row, 9] = (filter.centerProjection * 1_000_000).roundToLong()
@@ -289,7 +257,6 @@ internal class CompactInputDiagnostics(private val startedUs: Long) {
 
     fun evaluated(sample: RotationSample, atNs: Long, durationUs: Long, armed: Boolean = false) = synchronized(main) {
         if (stopped) return@synchronized
-        filter.trackGravity()
         pose(atNs, sample, armed)
         evaluations++
         if (sample.capture !== this) {
@@ -482,8 +449,8 @@ internal class CompactInputDiagnostics(private val startedUs: Long) {
 
     fun write(out: Writer) {
         check(stopped)
-        out.appendLine("input_schema,1")
-        out.appendLine("input_gyro_reference,relative-quaternion-twist,diagnostic-gravity-projection,1000000,250000")
+        out.appendLine("input_schema,2")
+        out.appendLine("input_gyro_reference,gravity-projection,none,1000000,250000,300000")
         out.appendLine("input_capture,$startedUs,$stoppedUs,${(stoppedUs - startedUs).coerceAtLeast(0)}")
         // Drain in-flight writers, then serialize without keeping an export lock.
         // Every producer rechecks the sealed state under its lane lock.

@@ -130,10 +130,10 @@ class CompactInputDiagnosticsTest {
         val ordinary = GyroSteering()
         val recorded = GyroSteering()
         val observation = GyroFilterObservation()
-        val center = RotationSample(Quaternion(0.0, 0.0, 0.0, 1.0), 1_000_000)
+        val center = RotationSample(uprightGyro(), 1_000_000)
         assertTrue(ordinary.center(center, center.timestamp))
         assertTrue(recorded.center(center, center.timestamp))
-        val tilted = Quaternion(0.0, 0.0, 0.2, 0.98)
+        val tilted = uprightGyro(23.0)
         val times = longArrayOf(2_000_000, 2_500_000, 10_000_000, 70_000_000)
         for ((i, at) in times.withIndex()) {
             val sample = RotationSample(tilted, at)

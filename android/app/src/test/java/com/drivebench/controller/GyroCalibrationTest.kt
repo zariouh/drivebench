@@ -9,7 +9,8 @@ class GyroCalibrationTest {
     private val base = 1_000_000_000L
     private val period = 16_666_667L
 
-    private fun twist(degrees: Double): Quaternion {
+    private fun twist(degrees: Double) = uprightGyro(degrees)
+    private fun screenRoll(degrees: Double): Quaternion {
         val half = Math.toRadians(degrees) / 2
         return Quaternion(0.0, 0.0, sin(half), cos(half))
     }
@@ -29,32 +30,19 @@ class GyroCalibrationTest {
         assertNull(RotationSample.fromSensor(floatArrayOf(0f, 0f, 0f, 1f), base - 1, base))
         val a = RotationSample.fromSensor(floatArrayOf(0f, 0f, .5f), base, 0)
         val b = RotationSample.fromSensor(floatArrayOf(0f, 0f, .5f, .8660254f), base, 0)
-        assertEquals(60.0, a!!.rotation.screenTwistDegrees()!!, .001)
-        assertEquals(a.rotation.screenTwistDegrees()!!, b!!.rotation.screenTwistDegrees()!!, .001)
+        assertEquals(.5, a!!.rotation.z, .001)
+        assertEquals(a.rotation.w, b!!.rotation.w, .001)
         assertEquals(Quaternion(0.0, 0.0, 0.0, 1.0),
             RotationSample.fromSensor(floatArrayOf(0f, 0f, 0f, 2f), base, 0)!!.rotation)
     }
 
-    @Test fun unchangedGripAndPureLocalCrossAxisMotionAreNeutral() {
+    @Test fun differentUprightGripsCanCalibrateNeutralWithNoReferenceDrift() {
         val g = GyroSteering()
-        val grips = listOf(twist(0.0), twist(180.0), Quaternion(.2, .4, -.5, .8).normalized()!!)
-        for ((i, grip) in grips.withIndex()) {
+        for ((i, grip) in listOf(twist(0.0), twist(180.0), twist(31.0)).withIndex()) {
             assertTrue(g.center(RotationSample(grip, base), base, i))
             assertEquals(0f, g.sample(RotationSample(grip, base), base), 0f)
-            val cross = combine(grip, Quaternion(.5, 0.0, 0.0, .8660254037844386))
-            assertEquals(0f, g.sample(RotationSample(cross, base + period), base + period), 0f)
-            assertTrue(g.center(RotationSample(grip, base + 2*period), base + 2*period, i))
-            assertEquals(0f, g.sample(RotationSample(grip, base + 2*period), base + 2*period), 0f)
+            assertTrue(g.measuredNeutral)
         }
-    }
-
-    @Test fun equivalentSignsAtTheExactWrapAndSingularProjection() {
-        assertEquals(-180.0, Quaternion(0.0, 0.0, 1.0, 0.0).screenTwistDegrees()!!, 0.0)
-        assertEquals(-180.0, Quaternion(0.0, 0.0, -1.0, 0.0).screenTwistDegrees()!!, 0.0)
-        val g = GyroSteering()
-        assertTrue(g.center(RotationSample(twist(0.0), base), base, 1))
-        assertEquals(0f, g.sample(RotationSample(Quaternion(1.0, 0.0, 0.0, 0.0), base), base), 0f)
-        assertFalse(g.calibrated)
     }
 
     @Test fun filterTracksReversalAndNeverDriftsItsStoredCenterOverAnEightMinuteHold() {
@@ -131,7 +119,7 @@ class GyroCalibrationTest {
         val gyro = GyroSteering()
         val grip = Quaternion(.2, .4, -.5, .8).normalized()!!
         assertTrue(gyro.center(RotationSample(grip, base), base, 1))
-        val slightTurn = combine(grip, twist(14.0))
+        val slightTurn = combine(grip, screenRoll(14.0))
         var output = 0f
         for (i in 1..216_000) {
             val at = base + i * period
@@ -254,4 +242,13 @@ class GyroCalibrationTest {
         assertFalse(g.center(reversed, reversed.timestamp + 100_000_001, 3))
         assertFalse(g.calibrated)
     }
+}
+
+/** Upright Rx(90°) followed by device-local screen roll. */
+internal fun uprightGyro(degrees: Double = 0.0): Quaternion {
+    val half = Math.toRadians(degrees) / 2
+    val h = kotlin.math.sqrt(.5)
+    val c = kotlin.math.cos(half) * h
+    val s = kotlin.math.sin(half) * h
+    return Quaternion(c, -s, s, c)
 }

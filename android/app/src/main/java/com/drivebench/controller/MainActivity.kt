@@ -171,6 +171,7 @@ class MainActivity : Activity() {
             ) {
                 val artGyro = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
                 val calculationStart = if (diagnostics != null) inputTimeUs() else 0L
+                val wasUsable = gyro.referenceUsable
                 engine.gyroSteering = gyro.sample(sample, now, diagnostics?.observeFilter(now))
                 if (diagnostics != null) {
                     val duration = inputTimeUs() - calculationStart
@@ -179,10 +180,17 @@ class MainActivity : Activity() {
                     diagnostics.calibration(now / 1000, gyro)
                 }
                 if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.GYRO_CALCULATION, artGyro)
+                if (wasUsable && !gyro.referenceUsable && link.view.connected) {
+                    // Use a full release rather than the fast freshness recovery, which can
+                    // otherwise resume with held controls. Preserve the manually chosen center.
+                    link.prepareControls(PauseCause.CENTER_CHANGED)
+                    engine.setPaused(true)
+                    engine.releaseAll()
+                }
                 lastGyroSample = sample
                 lastGyroEvaluationNs = now
             }
-            engine.gyroReady=gyro.calibrated
+            engine.gyroReady=gyro.calibrated && gyro.referenceUsable
             val connection = link.view
             val nowUs = now / 1000
             val sensorUs = (sample?.timestamp ?: 0L) / 1000
@@ -526,7 +534,7 @@ class MainActivity : Activity() {
         val visible = controlCenter == null && connectionHub == null
         val notice = cockpitHud.select(connection, presentation, status.pauseReason,
             gyroMode, sensorAvailable, gyro.calibrated, engine.throttleNeedsNeutral(),
-            SystemClock.uptimeMillis(), cockpitVisible = visible, activationBlock = status.activationBlock())
+            SystemClock.uptimeMillis(), cockpitVisible = visible, activationBlock = status.activationBlock(), gyroNeedsUpright = gyro.needsUpright)
         val text = notice?.text.orEmpty()
         refreshPanelConnection?.invoke(connection.copy(reason = notice?.text ?: presentation.message), presentation.badge)
         val textChanged = hudMessage.text != text
@@ -1349,17 +1357,17 @@ class MainActivity : Activity() {
             it.retire()
             manager.unregisterListener(it)
             inputBoundary(InputBoundary.SENSOR, 0, it.diagnosticId)
-            // The rotation-vector sensor can choose a fresh heading origin after restart.
-            // Retire the old calibration and use the existing pause/neutral-proof path.
+            // The sensor can rebase world heading. A gravity center is invariant to that.
+            // Discard filtering and all previous neutral evidence; the new registration must
+            // supply a fresh sample and the normal Receiver proof before activation.
             if (gyro.calibrated) {
                 if (resumed && link.view.connected) {
                     link.prepareControls(PauseCause.CENTER_CHANGED)
                     engine.setPaused(true)
                 }
-                gyro.reset(GyroCalibrationReason.SENSOR_SUBSCRIPTION)
+                gyro.clearMotion()
                 engine.gyroReady = false
                 engine.gyroSteering = 0f
-                recordCalibration()
             }
         }
         lastGyroSample = null

@@ -105,9 +105,9 @@ class OfflinePracticeTest {
         val gyro = GyroSteering()
         engine.setMode(DrivingMode.GYRO)
         assertNull(frame(engine, idle, 1_000_000))
-        val center = RotationSample(Quaternion(0.0, 0.0, 0.0, 1.0), 1_000_000_000)
+        val center = RotationSample(uprightGyro(), 1_000_000_000)
         assertTrue(gyro.center(center, center.timestamp))
-        val tilted = RotationSample(Quaternion(0.0, 0.0, .25, .9682458), 1_016_000_000)
+        val tilted = RotationSample(uprightGyro(28.95), 1_016_000_000)
         engine.gyroSteering = gyro.sample(tilted, tilted.timestamp)
         engine.gyroReady = gyro.calibrated
         assertNull(frame(engine, idle, 1_016_000))

@@ -32,7 +32,6 @@ class GyroGeometryTest {
         GyroFilterObservation().also {
             it.periodic = true
             gyro.sample(RotationSample(q, at), at, it)
-            it.trackGravity()
         }
 
     @Test fun worldYawAndViewingAngleExposeTwistCrosstalkWhileGravityKeepsNeutral() {
@@ -40,17 +39,18 @@ class GyroGeometryTest {
         val center = grip(0.0, 65.0, 0.0)
         assertTrue(gyro.center(RotationSample(center, now), now))
         val headingOnly = compare(gyro, grip(60.0, 65.0, 0.0))
-        assertEquals(27.42, headingOnly.rawDegrees, .05)
-        assertEquals(0.0, headingOnly.gravityDegrees, .0001)
-        assertFalse(gyro.measuredNeutral)
+        // Old relative twist about the center device normal for this world-Z rotation.
+        assertEquals(27.42, Math.toDegrees(2 * kotlin.math.atan(kotlin.math.tan(Math.PI / 6) *
+            cos(Math.toRadians(65.0)))), .05)
+        assertEquals(0.0, headingOnly.rawDegrees, .0001)
+        assertEquals(0.0, headingOnly.output, 0.0)
+        assertTrue(gyro.measuredNeutral)
         val tiltOnly = compare(gyro, grip(0.0, 40.0, 0.0))
         assertEquals(0.0, tiltOnly.rawDegrees, .0001)
-        assertEquals(0.0, tiltOnly.gravityDegrees, .0001)
         val combined = compare(gyro, grip(-75.0, 42.0, 0.0))
-        assertTrue(abs(combined.rawDegrees) > 10)
-        assertEquals(0.0, combined.gravityDegrees, .0001)
+        assertEquals(0.0, combined.rawDegrees, .0001)
         val neutral = compare(gyro, center, now + 50_000_000)
-        assertEquals(0.0, neutral.gravityDegrees, .0001)
+        assertEquals(0.0, neutral.rawDegrees, .0001)
         assertTrue(gyro.measuredNeutral)
     }
 
@@ -61,32 +61,32 @@ class GyroGeometryTest {
             for (delta in listOf(-28.0, 14.0, 160.0, -179.0)) {
                 val q = grip(-57.0, 50.0, initial + delta)
                 val opposite = Quaternion(-q.x, -q.y, -q.z, -q.w)
-                assertEquals(delta, compare(gyro, q).gravityDegrees, .0001)
-                assertEquals(delta, compare(gyro, opposite).gravityDegrees, .0001)
-                assertEquals(delta, compare(gyro, grip(110.0, 35.0, initial + delta)).gravityDegrees, .0001)
+                assertEquals(delta, compare(gyro, q).rawDegrees, .0001)
+                assertEquals(delta, compare(gyro, opposite).rawDegrees, .0001)
+                assertEquals(delta, compare(gyro, grip(110.0, 35.0, initial + delta)).rawDegrees, .0001)
             }
         }
     }
 
-    @Test fun flatReferenceCannotDistinguishSteeringFromHeadingAndNeverEmitsAComparisonAngle() {
+    @Test fun flatCalibrationIsRejectedAndReferenceLossClearsMotionWithHysteresis() {
         val gyro = GyroSteering()
-        val flat = grip(0.0, 0.0, 0.0)
-        assertTrue(gyro.center(RotationSample(flat, now), now))
-        val steering = grip(0.0, 0.0, 25.0)
-        val heading = grip(25.0, 0.0, 0.0)
-        assertEquals(steering, heading)
-        val flatResult = compare(gyro, steering)
-        assertEquals(GravityReference.FLAT_CENTER, flatResult.gravityReference)
-        assertTrue(flatResult.gravityDegrees.isNaN())
-        assertEquals(25.0, flatResult.rawDegrees, .0001)
-        assertTrue(abs(flatResult.output) > 0.0) // Existing calibrated flat driving still works.
+        assertFalse(gyro.center(RotationSample(pitch(0.0), now), now))
+        assertEquals(GravityReference.FLAT_CENTER, gyro.gravityReference)
+        assertFalse(gyro.measuredNeutral)
 
         assertTrue(gyro.center(RotationSample(pitch(65.0), now), now))
-        val almostFlat = compare(gyro, pitch(8.0))
-        assertEquals(GravityReference.FLAT_SAMPLE, almostFlat.gravityReference)
-        assertTrue(almostFlat.gravityDegrees.isNaN())
-        assertTrue(gyro.calibrated) // The candidate geometry never owns calibration or neutral proof.
-        assertEquals(GravityReference.USABLE, compare(gyro, pitch(50.0)).gravityReference)
+        assertTrue(abs(compare(gyro, grip(0.0, 65.0, 20.0)).output) > 0)
+        assertTrue(compare(gyro, grip(0.0, 16.0, 20.0)).valid) // Above 0.25 g, below 0.30 g.
+        assertEquals(GravityReference.FLAT_SAMPLE, compare(gyro, pitch(8.0)).gravityReference)
+        assertFalse(gyro.measuredNeutral)
+        val stillFlat = compare(gyro, grip(0.0, 16.0, 20.0))
+        assertFalse(stillFlat.valid)
+        assertEquals(0.0, stillFlat.output, 0.0)
+        assertTrue(gyro.calibrated)
+        assertTrue(compare(gyro, grip(70.0, 20.0, 20.0)).valid)
+        assertFalse(gyro.measuredNeutral)
+        assertTrue(compare(gyro, grip(70.0, 20.0, 0.0)).valid)
+        assertTrue(gyro.measuredNeutral)
     }
 
     @Test fun compactExportSamplesPoseAndRetainsValidityTransitionsBetweenTicks() {
@@ -109,19 +109,19 @@ class GyroGeometryTest {
         val poses = rows.filter { it.startsWith("input_gyro_pose,") }.map { it.split(',') }
         assertEquals(listOf("1000000", "1020000", "1030000"), poses.map { it[1] })
         assertEquals(listOf("1", "3", "1"), poses.map { it[4] })
-        assertEquals("27424", poses.first()[5])
-        assertEquals("0", poses.first()[7])
+        assertEquals("0", poses.first()[5])
+        assertEquals(Long.MIN_VALUE.toString(), poses.first()[7])
         assertEquals(Long.MIN_VALUE.toString(), poses[1][7])
     }
 
-    @Test fun actualTwistSingularityCannotProveNeutral() {
+    @Test fun flatDrivingPoseCannotProveNeutral() {
         val gyro = GyroSteering()
         val engine = ControlEngine().apply { setMode(DrivingMode.GYRO) }
-        assertTrue(gyro.center(RotationSample(roll(0.0), now), now))
-        assertFalse(compare(gyro, pitch(180.0)).valid)
-        assertFalse(gyro.calibrated)
+        assertTrue(gyro.center(RotationSample(pitch(65.0), now), now))
+        assertFalse(compare(gyro, pitch(0.0)).valid)
+        assertTrue(gyro.calibrated)
         assertFalse(gyro.measuredNeutral)
-        engine.gyroReady = gyro.calibrated
+        engine.gyroReady = gyro.referenceUsable
         val view = LinkView(connected = true, epoch = 2, phase = DrivePhase.RECOVERING)
         val us = now / 1000
         val snapshot = engine.inputForSession(view, us, 0, us, true, gyroPoseNeutral = gyro.measuredNeutral)!!

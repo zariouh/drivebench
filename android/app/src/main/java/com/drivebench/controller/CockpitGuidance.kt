@@ -30,7 +30,7 @@ internal class CockpitHud {
         connection: LinkView, presentation: ConnectionPolicy.Presentation,
         pauseReason: String?, gyroMode: Boolean, sensorAvailable: Boolean, calibrated: Boolean,
         throttleNeedsNeutral: Boolean, nowMs: Long, cockpitVisible: Boolean = true,
-        activationBlock: ResumeBlock
+        activationBlock: ResumeBlock, gyroNeedsUpright: Boolean = false
     ): CockpitNotice? {
         val gyroAvailable = gyroMode && sensorAvailable
         if (!gyroAvailable || !calibrated) centeredUntilMs = 0
@@ -41,6 +41,8 @@ internal class CockpitHud {
             connection.stage == LinkStage.RECEIVER_CLOSED -> CockpitNotice(presentation.message)
             connection.stage == LinkStage.FAILED ->
                 CockpitNotice(presentation.message, warning = true)
+            gyroAvailable && gyroNeedsUpright -> CockpitNotice(
+                if (calibrated) "Hold phone more upright to steer" else "Hold phone more upright · Tap Center", warning = true)
             connection.phase == DrivePhase.RECOVERING ->
                 CockpitNotice("Inputs neutral · Keep controlling", warning = true)
             connection.phase == DrivePhase.DRIVING &&

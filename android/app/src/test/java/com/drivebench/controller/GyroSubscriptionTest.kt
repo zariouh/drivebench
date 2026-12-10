@@ -34,27 +34,24 @@ class GyroSubscriptionTest {
         assertSame(current.receive(neutral, 30_000) {}, current.latest)
     }
 
-    @Test fun subscriptionResetRequiresExplicitCalibrationBeforeFreshNeutralProof() {
+    @Test fun subscriptionRestartRetainsCenterButRequiresAFreshPhysicalNeutralSample() {
         val gyro = GyroSteering()
         val engine = ControlEngine().apply { setMode(DrivingMode.GYRO) }
-        val q = Quaternion(0.0, 0.0, 0.0, 1.0)
+        val q = uprightGyro()
         val center = RotationSample(q, 100_000_000)
         assertTrue(gyro.center(center, center.timestamp))
         val generation = gyro.calibrationGeneration
-        gyro.reset(GyroCalibrationReason.SENSOR_SUBSCRIPTION)
-        assertEquals(generation + 1, gyro.calibrationGeneration)
+        gyro.clearMotion()
+        assertEquals(generation, gyro.calibrationGeneration)
         val next = RotationSample(q, 200_000_000)
         val now = next.timestamp / 1_000
         val view = LinkView(connected = true, epoch = 4, phase = DrivePhase.RECOVERING)
-        engine.gyroSteering = gyro.sample(next, next.timestamp)
-        engine.gyroReady = gyro.calibrated
         val disabled = engine.inputForSession(view, now, 0, now, true, gyroPoseNeutral = gyro.measuredNeutral)!!
         assertEquals(PauseCause.GYRO_DELAY, SenderHealth.interruption(disabled, now, now))
         assertEquals(ResumeBlock.GYRO_NOT_READY, disabled.activationInputBlock(now, 4))
 
-        assertTrue(gyro.center(next, next.timestamp))
         engine.gyroSteering = gyro.sample(next, next.timestamp)
-        engine.gyroReady = gyro.calibrated
+        engine.gyroReady = gyro.calibrated && gyro.referenceUsable
         val fresh = engine.inputForSession(view, now, 0, now, true, gyroPoseNeutral = gyro.measuredNeutral)!!
         assertEquals(ResumeBlock.NONE, fresh.activationInputBlock(now, 4))
         assertEquals(ResumeBlock.GYRO_SAMPLE_STALE, fresh.activationInputBlock(now + 50_001, 4))
