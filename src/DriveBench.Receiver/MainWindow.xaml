@@ -302,7 +302,7 @@
                                 </DockPanel>
                             </DockPanel>
                         </Border>
-                        <DockPanel Margin="0,3,0,3">
+                        <DockPanel Margin="0,3,0,3" LastChildFill="False">
                             <Button Content="Build &amp; runtime details" Style="{StaticResource QuietButton}" Click="OnBuildDetails" DockPanel.Dock="Left"/>
                             <Button Content="Connection details" Style="{StaticResource QuietButton}" Click="OnConnectionDetails" HorizontalAlignment="Right"/>
                         </DockPanel>
