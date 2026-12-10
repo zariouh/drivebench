@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string] $Candidate,
     [switch] $FunctionalOnly,
+    [switch] $StartupChecks,
     [Parameter(Mandatory)][string] $Evidence
 )
 
@@ -176,6 +177,20 @@ try {
     $processes.Add($candidateReceiver)
     if (!$FunctionalOnly) { Measure-Idle $candidateReceiver 'redesign' }
     Save-Window $candidateReceiver '01-packaged-redesign.png'
+    if ($StartupChecks) {
+        $duplicate = Start-Process -FilePath "$redesign/app/DriveBench.Receiver.exe" -PassThru
+        $processes.Add($duplicate)
+        $null = Wait-Condition {
+            $duplicate.Refresh()
+            if ($duplicate.MainWindowTitle -eq 'DriveBench') { $duplicate }
+        } 'duplicate Receiver message'
+        $null = $duplicate.Handle
+        if (!$duplicate.CloseMainWindow() -or !$duplicate.WaitForExit(12000) -or $duplicate.ExitCode -ne 1 -or $candidateReceiver.HasExited) {
+            throw 'Duplicate launch did not reject the second process and preserve the original.'
+        }
+        'PASS: single-instance acquisition rejects the duplicate without closing the running Receiver.' |
+            Set-Content -LiteralPath (Join-Path $Evidence 'startup-duplicate.txt')
+    }
     Invoke-Control (Find-Element $candidateReceiver 'HelpButton' '')
     Confirm-Restart $candidateReceiver 'Restart and record'
     $recording = Find-Receiver $redesign $candidateReceiver.Id

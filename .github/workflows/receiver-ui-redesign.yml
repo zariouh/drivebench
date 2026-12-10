@@ -421,7 +421,7 @@ jobs:
         shell: powershell
         run: |
           $zip = (Get-Item artifacts/portable/DriveBench-Windows-Receiver-0.3.50-Host-0.3.34-x64.zip).FullName
-          ./scripts/check-receiver-redesign-ui.ps1 -Candidate $zip -FunctionalOnly -Evidence (Join-Path $PWD 'artifacts/receiver-wpf')
+          ./scripts/check-receiver-redesign-ui.ps1 -Candidate $zip -FunctionalOnly -StartupChecks -Evidence (Join-Path $PWD 'artifacts/receiver-wpf')
       - name: Render and verify deferred native WPF pages
         shell: pwsh
         run: |
@@ -448,12 +448,25 @@ jobs:
             exit $result
           }
           $log | Where-Object { $_ -like 'PASS *' } | ForEach-Object { Write-Output "::notice::$_" }
+      - name: Verify startup faults, retry and close during preparation
+        shell: pwsh
+        run: |
+          $hostPath = Join-Path $env:RUNNER_TEMP 'receiver functional/app/DriveBench.Host.exe'
+          $log = @(dotnet run --project tests/DriveBench.ReceiverVisuals -c Release --no-build -- --startup-faults $hostPath 2>&1 | ForEach-Object ToString)
+          $result = $LASTEXITCODE
+          $log | Write-Output
+          if ($result -ne 0) {
+            $message = (($log | Select-Object -Last 22) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Receiver startup faults::$message"
+            exit $result
+          }
+          $log | Where-Object { $_ -like 'PASS *' } | ForEach-Object { Write-Output "::notice::$_" }
       - name: Make native evidence available before publication
         shell: pwsh
         run: |
           $dir = 'verification/receiver-startup'
           New-Item -ItemType Directory -Force $dir | Out-Null
-          Copy-Item artifacts/receiver-wpf/*.png,artifacts/receiver-wpf/native-geometry.json,artifacts/receiver-wpf/packaged-ui.txt,artifacts/receiver-wpf/package-identity.txt $dir
+          Copy-Item artifacts/receiver-wpf/*.png,artifacts/receiver-wpf/native-geometry.json,artifacts/receiver-wpf/packaged-ui.txt,artifacts/receiver-wpf/package-identity.txt,artifacts/receiver-wpf/startup-duplicate.txt $dir
           Set-Content "$dir/SOURCE_COMMIT.txt" $env:GITHUB_SHA
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
