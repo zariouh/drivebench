@@ -10,6 +10,7 @@ namespace DriveBench.Receiver;
 public partial class MainWindow
 {
     private ReceiverPreferences _preferences = new(ReceiverTheme.System, null);
+    private ReceiverPreferences? _persistedPreferences;
     private ReceiverAdapter? _boundAdapter;
     private Task _connectionWork = Task.CompletedTask;
     private bool _connectionBusy, _stopping, _editingConnection, _explicitlyStopped;
@@ -321,13 +322,6 @@ public partial class MainWindow
 
     private async Task StartReceiverAsync(ReceiverAdapter adapter)
     {
-        var oldApps = Process.GetProcessesByName("DriveBench.App");
-        if (oldApps.Length > 0)
-        {
-            foreach (var app in oldApps) app.Dispose();
-            SetText(SetupHint, "Close the older DriveBench PC test application, then try again.");
-            return;
-        }
         ++_connectionAttempt;
         RecordConnection("prepare", adapter);
         string stage = "package";
@@ -337,15 +331,23 @@ public partial class MainWindow
         try
         {
             _address = adapter.Address;
-            if (!File.Exists(HostExecutable)) throw new IOException("Extract the full portable package.");
-            stage = "open-trust";
             var prepared = await Task.Run(() =>
             {
+                var oldApps = Process.GetProcessesByName("DriveBench.App");
+                foreach (var app in oldApps) app.Dispose();
+                if (oldApps.Length > 0) return null;
+                if (!File.Exists(HostExecutable)) throw new IOException("Extract the full portable package.");
+                stage = "open-trust";
                 if (_testHostExecutable != null) return new RemoteReceiver(_output);
                 var trust = TrustedDeviceStore.OpenUserStore();
                 try { return new RemoteReceiver(_output, trust, _admissionTrace); }
                 catch { trust.Dispose(); throw; }
             });
+            if (prepared == null)
+            {
+                if (!_closing) SetText(SetupHint, "Close the older DriveBench PC test application, then try again.");
+                return;
+            }
             _receiver = prepared;
             if (_closing) return;
             stage = "bind-listener";
@@ -519,7 +521,7 @@ public partial class MainWindow
     private void SavePreferences()
     {
         if (_testHostExecutable != null) return;
-        try { _preferences.Save(); }
+        try { _preferences.SaveIfChanged(ref _persistedPreferences); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { SetText(DiagnosticStatus, "Couldn’t save your Receiver preferences."); }
     }

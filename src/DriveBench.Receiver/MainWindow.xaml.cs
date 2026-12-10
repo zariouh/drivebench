@@ -99,7 +99,7 @@ public partial class MainWindow : Window
         _recording = recording;
         _testHostExecutable = testHostExecutable;
         _tracksConnection = loadConnection;
-        _preferences = ReceiverPreferences.Load();
+        _preferences = ReceiverPreferences.Load(out _persistedPreferences);
         _darkCaption = ReceiverAppearance.Apply(System.Windows.Application.Current.Resources, _preferences.Theme);
         InitializeComponent();
         ReceiverCaption.Attach(this);

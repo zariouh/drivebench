@@ -21,6 +21,7 @@ internal static class Program
     private static void Main(string[] args)
     {
         if (args is ["--drive", var host, var results]) { ReceiverUiWorkload.Run(host, results); return; }
+        if (args is ["--preferences"]) { ReceiverPreferenceChecks.Run(); return; }
         if (args is ["--functional", var packagedHost]) { ReceiverUiCorrections.Run(packagedHost); return; }
         if (args is ["--find-network", var network]) { FindNetwork(network); return; }
         if (args.Length != 1) throw new ArgumentException("Provide the native screenshot directory.");
