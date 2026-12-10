@@ -1,8 +1,8 @@
-name: Phase 7B.1 Android input diagnostics
+name: Phase 7B.2 Android gyro input
 
 on:
   push:
-    branches: [experiment/phase7b1-android-input-diagnostics]
+    branches: [experiment/phase7b2-android-gyro-input]
   workflow_dispatch:
     inputs:
       publish:
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   package:
-    if: "!inputs.publish && github.ref_name == 'experiment/phase7b1-android-input-diagnostics'"
+    if: "!inputs.publish && github.ref_name == 'experiment/phase7b2-android-gyro-input'"
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -31,16 +31,16 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
-      - name: Check the Phase 7A lineage and Windows scope
+      - name: Check the Phase 7B.1 lineage and Windows scope
         run: |
-          baseline=10cec5daef48bb5608a940bf91ae480df81d228b
+          baseline=9bfbe6a8ac1529707a28c45e23640850a6dbba1a
           git merge-base --is-ancestor "$baseline" HEAD
           git diff --exit-code "$baseline" HEAD -- src tests tools scripts Directory.Build.props
       - name: Run functional Android tests and lint
         working-directory: android
         run: |
           sh ./gradlew --no-daemon -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true \
-            -PdrivebenchInputDiagnostics=true testPreviewReleaseUnitTest lintPreviewRelease
+            -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true testPreviewReleaseUnitTest lintPreviewRelease
           python3 - <<'PY'
           from pathlib import Path
           from xml.etree import ElementTree
@@ -62,16 +62,16 @@ jobs:
             test -n "${!key}"
           done
           umask 077
-          export DRIVEBENCH_PREVIEW_KEYSTORE="$(mktemp "$RUNNER_TEMP/phase7b1-key.XXXXXXXX")"
+          export DRIVEBENCH_PREVIEW_KEYSTORE="$(mktemp "$RUNNER_TEMP/phase7b2-key.XXXXXXXX")"
           trap 'rm -f "$DRIVEBENCH_PREVIEW_KEYSTORE"' EXIT
           printf '%s' "$DRIVEBENCH_PREVIEW_KEYSTORE_B64" | base64 --decode > "$DRIVEBENCH_PREVIEW_KEYSTORE"
           unset DRIVEBENCH_PREVIEW_KEYSTORE_B64
           sdk="$ANDROID_HOME/build-tools/35.0.0"
-          output="$RUNNER_TEMP/phase7b1"
+          output="$RUNNER_TEMP/phase7b2"
           mkdir -p "$output"
-          candidate="$output/DriveBench-Android-0.3.63-input-diagnostics.apk"
-          restore="$output/DriveBench-Android-0.3.62-usb-restore.apk"
-          old=10cec5daef48bb5608a940bf91ae480df81d228b
+          candidate="$output/DriveBench-Android-0.3.64-gyro-input.apk"
+          restore="$output/DriveBench-Android-0.3.63-input-diagnostics-restore.apk"
+          old=9bfbe6a8ac1529707a28c45e23640850a6dbba1a
 
           verify_apk() {
             local apk="$1" code="$2" version="$3" revision="$4" badging certs flags manifest
@@ -92,26 +92,26 @@ jobs:
           }
 
           sh ./gradlew --no-daemon -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true \
-            -PdrivebenchInputDiagnostics=true assemblePreviewRelease
+            -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true assemblePreviewRelease
           cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$candidate"
-          verify_apk "$candidate" 68 0.3.63-input-diagnostics "$GITHUB_SHA"
+          verify_apk "$candidate" 70 0.3.64-gyro-input "$GITHUB_SHA"
 
-          git worktree add --detach "$RUNNER_TEMP/phase7b1-baseline" "$old"
-          cat > "$RUNNER_TEMP/phase7b1-restore.gradle" <<'GRADLE'
+          git worktree add --detach "$RUNNER_TEMP/phase7b2-baseline" "$old"
+          cat > "$RUNNER_TEMP/phase7b2-restore.gradle" <<'GRADLE'
           gradle.beforeProject { project ->
               project.pluginManager.withPlugin('com.android.application') {
                   project.androidComponents.finalizeDsl { android ->
-                      android.defaultConfig.versionCode = 69
-                      android.defaultConfig.versionName = '0.3.62-usb-restore'
+                      android.defaultConfig.versionCode = 71
+                      android.defaultConfig.versionName = '0.3.63-input-diagnostics-restore'
                   }
               }
           }
           GRADLE
-          cd "$RUNNER_TEMP/phase7b1-baseline/android"
-          GITHUB_SHA="$old" sh ./gradlew --no-daemon -I "$RUNNER_TEMP/phase7b1-restore.gradle" \
-            -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true assemblePreviewRelease
+          cd "$RUNNER_TEMP/phase7b2-baseline/android"
+          GITHUB_SHA="$old" sh ./gradlew --no-daemon -I "$RUNNER_TEMP/phase7b2-restore.gradle" \
+            -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true -PdrivebenchInputDiagnostics=true assemblePreviewRelease
           cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$restore"
-          verify_apk "$restore" 69 0.3.62-usb-restore "$old"
+          verify_apk "$restore" 71 0.3.63-input-diagnostics-restore "$old"
           cd "$output"
           printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt
           sha256sum "${candidate##*/}" "${restore##*/}" > SHA256SUMS.txt
@@ -120,8 +120,9 @@ jobs:
           test -c /dev/kvm
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-          curl -fsSLo "$RUNNER_TEMP/phase7b1-reference.apk" --retry 3 \
-            https://github.com/zariouh/drivebench/releases/download/windows-receiver-corrections-v0.3.47/DriveBench-Android-0.3.62-usb.apk
+          curl -fsSLo "$RUNNER_TEMP/phase7b2-reference.apk" --retry 3 \
+            https://github.com/zariouh/drivebench/releases/download/android-phase7b1-v0.3.63/DriveBench-Android-0.3.63-input-diagnostics.apk
+          echo "4bf8393da48122a858fa241eb1da1032994f41e157ba00c008ed406224bb6bbe  $RUNNER_TEMP/phase7b2-reference.apk" | sha256sum -c
       - name: Verify upgrade, launch and rollback on Android API 35
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -129,14 +130,14 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: Nexus 6
-          script: bash android/tools/check-phase7b1-upgrade.sh
+          script: bash android/tools/check-phase7-upgrade.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: phase7b1-verified-android
-          path: ${{ runner.temp }}/phase7b1
+          name: phase7b2-verified-android
+          path: ${{ runner.temp }}/phase7b2
           if-no-files-found: error
   publish:
-    if: inputs.publish && github.ref_name == 'experiment/phase7b1-android-input-diagnostics'
+    if: inputs.publish && github.ref_name == 'experiment/phase7b2-android-gyro-input'
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -156,7 +157,7 @@ jobs:
             jq -e '[.jobs[] | select(.name == "package" and .conclusion == "success")] | length == 1'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: phase7b1-verified-android
+          name: phase7b2-verified-android
           github-token: ${{ github.token }}
           run-id: ${{ inputs.verification_run }}
           path: assets
@@ -168,28 +169,28 @@ jobs:
           RUN_ID: ${{ inputs.verification_run }}
         run: |
           set -euo pipefail
-          tag=android-phase7b1-v0.3.63
+          tag=android-phase7b2-v0.3.64
           test "$(cat SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           sha256sum -c SHA256SUMS.txt
           cat > notes.md <<NOTES
-          Android 0.3.63-input-diagnostics (version code 68). Install over the existing DriveBench Preview APK. Compatible with Windows Receiver 0.3.47 and Host 0.3.34.
+          Android 0.3.64-gyro-input (version code 70). Install over the existing DriveBench Preview APK. Compatible with Windows Receiver 0.3.47 and Host 0.3.34.
 
-          Phase 7B.1 records sensor callbacks, filter evaluations, input publication, UDP snapshot reuse, and freshness evidence. Control policies are unchanged. Automated performance testing was omitted. Physical performance and recording overhead await measurement.
+          Gyro sampling requests and fallback publication follow the selected UDP rate. Live steering retains relative quaternion twist to support flat grips. Optional recording includes gravity-referenced comparison angles where observable. Physical accuracy, latency and recording overhead await measurement.
 
           Start and stop the capture under Settings → Advanced → Latency recording. Stop before exporting. [Diagnostic schema]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/android/INPUT-DIAGNOSTICS.md)
 
-          For rollback, install the signed 0.3.62-usb-restore APK (version code 69) over the candidate. It restores the Phase 7A Android source while retaining app data. No uninstall or Windows change is required.
+          For rollback, install the signed 0.3.63-input-diagnostics-restore APK (version code 71) over the candidate. It restores the Phase 7B.1 Android source while retaining app data. No uninstall or Windows change is required.
 
           Source: $GITHUB_SHA
           Verification: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID
           NOTES
-          gh release create "$tag" DriveBench-Android-0.3.63-input-diagnostics.apk \
-            DriveBench-Android-0.3.62-usb-restore.apk SHA256SUMS.txt SOURCE_COMMIT.txt \
+          gh release create "$tag" DriveBench-Android-0.3.64-gyro-input.apk \
+            DriveBench-Android-0.3.63-input-diagnostics-restore.apk SHA256SUMS.txt SOURCE_COMMIT.txt \
             --target "$GITHUB_SHA" --draft --prerelease --latest=false \
-            --title 'DriveBench Android 0.3.63 · Phase 7B.1 Input Diagnostics' --notes-file notes.md
+            --title 'DriveBench Android 0.3.64 · Phase 7B.2 Gyro Input' --notes-file notes.md
           gh release view "$tag" --json isDraft,isPrerelease,targetCommitish,assets |
             jq -e --arg sha "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha and
               ([.assets[] | select(.size > 0) | .name] | sort) ==
-              ["DriveBench-Android-0.3.62-usb-restore.apk","DriveBench-Android-0.3.63-input-diagnostics.apk","SHA256SUMS.txt","SOURCE_COMMIT.txt"]'
+              ["DriveBench-Android-0.3.63-input-diagnostics-restore.apk","DriveBench-Android-0.3.64-gyro-input.apk","SHA256SUMS.txt","SOURCE_COMMIT.txt"]'
           gh release edit "$tag" --draft=false --latest=false
           test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"

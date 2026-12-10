@@ -159,8 +159,9 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         if (changed) activationAvailabilityChanged?.let { notify ->
             val before = ConnectionPolicy.canArm(previous, old.feedbackUs > 0)
             val after = ConnectionPolicy.canArm(visible, feedbackReceivedUs > 0)
-            // Refresh status when new proof changes activation eligibility.
-            if (before != after || after && old.activationCutoffUs() <= at && at < current.evidence.activationCutoffUs()) notify()
+            // Session edges also start or stop the UI owner's fallback publication.
+            if (previous.connected != visible.connected || before != after ||
+                after && old.activationCutoffUs() <= at && at < current.evidence.activationCutoffUs()) notify()
         }
         hud?.let { recorder ->
             val fresh = visible.connected && feedbackFresh(at, feedbackReceivedUs)

@@ -45,3 +45,34 @@ The CSV retains `drivebench-latency-minimal-v1,android` and the existing `metric
 ## Interpretation
 
 Use the armed sender window, mode, overlay and Activity transitions to separate gameplay from setup, recovery and end-of-test activity. Main and sensor all-state histograms aggregate across the capture and cannot reconstruct individual events or windowed percentiles. The 20 ms filter is intentional. No measurements of movement-to-display latency, physical sensor performance, or instrumentation overhead are implied by the software verification.
+
+## Phase 7B.2 additions
+
+Phase 7B.2 is based on published Android Phase 7B.1 (`9bfbe6a8ac1529707a28c45e23640850a6dbba1a`). Keep Windows Receiver 0.3.47 / Host 0.3.34. The Phase 7B.1 row definitions above remain the same. A Phase 7B.2 fallback callback exists only while the input owner is interactive and connected or running local calibrated gyro practice. It may defer its publication when the input owner has already published recently.
+
+| Selected UDP rate | Sensor interval requested before hardware clamp | Fallback target |
+| --- | ---: | ---: |
+| 60 Hz | 16,667 µs | 16 ms |
+| 90 Hz | 11,111 µs | 11 ms |
+| 120 Hz | 8,333 µs | 8 ms |
+
+DriveBench requests the longer of the target interval and the sensor's reported minimum delay. It requests zero batching latency. Actual hardware delivery and Android callback latency must be measured. Fallback publishes from the main/input looper. A late callback publishes at most once and schedules from actual progress. The same physical gyro sample cannot advance the filter before **16 ms**, and a fallback publication does not refresh its sensor timestamp. The sensor type preference remains Game Rotation Vector with Rotation Vector as the existing fallback.
+
+### Steering geometry
+
+For device-to-world quaternion `q`, device screen axes are +X right, +Y top, +Z out of the screen. World +Z is up. One defined family of grips is `Rz(worldHeading) × Rx(viewingTilt) × Rz(screenRoll)`. The middle rotation tilts about the horizontal viewing axis of the zero-roll grip. Arbitrary pitch/roll sequences are not equivalent to this family.
+
+With a neutral grip at 65° tilt, changing world heading by +60° and keeping tilt and screen roll fixed produces **+27.42°** of unintended relative twist in the model. The diagnostic gravity angle reads zero. Projection is invariant under left-multiplied world yaw and compares the angle of world up in the current and calibrated screen planes. Its magnitude vanishes as the screen approaches horizontal. At exactly horizontal, screen steering and world heading are the same rotation and produce identical sensor orientations. Gravity cannot distinguish them there.
+
+Phase 7B.2 retains relative twist for live steering across the same calibrated postures as Phase 7B.1, including horizontal grips. It compares gravity only in the optional recording. The comparison supplies no angle below 0.25 g in either screen plane, approximately within 14.5° of horizontal. It cannot alter steering, activate controls, establish neutral or replace calibration. Relative-twist validity, the 1.2° dead zone, sensitivity, inversion and 20 ms smoothing remain unchanged.
+
+A retired sensor listener cannot contribute to the next registration's mailbox. A restart such as a sampling-rate change in gyro mode or resuming after sensor unregistration invalidates the previous in-memory center because the sensor can choose a new heading reference. Use the existing **Center** action after the restart. Subsequent activation still requires a fresh physical neutral sample and normal Receiver proof. Saved pairing and persistent settings are unchanged.
+
+### Additive rows
+
+- `input_gyro_reference` gives live algorithm, comparison algorithm, periodic sampling interval in µs, and the minimum projection in parts per million of g.
+- `input_gyro_calibration` gives elapsed µs, process-local generation, reason and calibrated flag. Reasons 0–7 are initial, user centered, user center rejected, mode change, display rotation, connection reset, invalid production measurement, and sensor subscription retired.
+- `input_gyro_pose` gives elapsed evaluation µs, physical measurement µs, calibration generation, candidate reference status, signed live raw angle in millidegrees before dead zone/inversion/smoothing, signed filtered output in ppm of full scale including inversion, signed gravity comparison angle in millidegrees, current projection in ppm of g, observed armed-state flag, and calibrated projection in ppm of g. Reference status 0–3 means unavailable, usable, flat center, and flat current sample. `-9223372036854775808` means unavailable angle. Rows are sampled at most once a second except for reference transitions, with a 960-row tail and overwrite counts. Geometry is computed after the existing gyro calculation timing interval.
+- `input_boundary` appends kind 6 for sensor sampling targets, with nominal and clamped requested interval in µs, and kind 7 for fallback policy, with fallback and held-sample evaluation intervals in ms. Existing subscription boundary kind 5 adds value -1 for registration failure. The capabilities row describes the latest configured request. A successful registration and measured callbacks establish delivery.
+
+At 120 Hz, record a normal calibrated gyro session with heading and viewing-angle changes, steady held turns and a return to center. Keep the Windows compact trace if desired and stop recording before export. The signed comparison angles, physical sample rates, age and reuse will help separate geometric crosstalk from apparent drift and sensor delivery effects.

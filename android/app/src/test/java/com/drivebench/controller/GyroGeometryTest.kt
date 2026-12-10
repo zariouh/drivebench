@@ -1,5 +1,6 @@
 package com.drivebench.controller
 
+import java.io.StringWriter
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -86,6 +87,31 @@ class GyroGeometryTest {
         assertTrue(almostFlat.gravityDegrees.isNaN())
         assertTrue(gyro.calibrated) // The candidate geometry never owns calibration or neutral proof.
         assertEquals(GravityReference.USABLE, compare(gyro, pitch(50.0)).gravityReference)
+    }
+
+    @Test fun compactExportSamplesPoseAndRetainsValidityTransitionsBetweenTicks() {
+        val gyro = GyroSteering()
+        val trace = CompactInputDiagnostics(now / 1_000)
+        assertTrue(gyro.center(RotationSample(pitch(65.0), now), now))
+        trace.calibration(now / 1_000, gyro)
+        fun record(at: Long, q: Quaternion) {
+            val sample = RotationSample(q, at)
+            gyro.sample(sample, at, trace.observeFilter(at))
+            trace.evaluated(sample, at, 4, armed = true)
+        }
+        record(now, grip(60.0, 65.0, 0.0))
+        record(now + 10_000_000, grip(60.0, 65.0, 0.0))
+        record(now + 20_000_000, pitch(8.0))
+        record(now + 30_000_000, pitch(65.0))
+        trace.stop((now + 31_000_000) / 1_000)
+        val rows = StringWriter().also(trace::write).toString().lines()
+        assertTrue(rows.contains("input_gyro_calibration,1000000,1,1,1"))
+        val poses = rows.filter { it.startsWith("input_gyro_pose,") }.map { it.split(',') }
+        assertEquals(listOf("1000000", "1020000", "1030000"), poses.map { it[1] })
+        assertEquals(listOf("1", "3", "1"), poses.map { it[4] })
+        assertEquals("27424", poses.first()[5])
+        assertEquals("0", poses.first()[7])
+        assertEquals(Long.MIN_VALUE.toString(), poses[1][7])
     }
 
     @Test fun actualTwistSingularityCannotProveNeutral() {
