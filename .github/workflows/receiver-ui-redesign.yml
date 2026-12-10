@@ -422,15 +422,32 @@ jobs:
         run: |
           $zip = (Get-Item artifacts/portable/DriveBench-Windows-Receiver-0.3.50-Host-0.3.34-x64.zip).FullName
           ./scripts/check-receiver-redesign-ui.ps1 -Candidate $zip -FunctionalOnly -Evidence (Join-Path $PWD 'artifacts/receiver-wpf')
-      - name: Verify deferred pages with native screenshots and a live pairing fixture
+      - name: Render and verify deferred native WPF pages
+        shell: pwsh
+        run: |
+          $log = @(dotnet run --project tests/DriveBench.ReceiverVisuals -c Release --no-build -- artifacts/receiver-wpf 2>&1 | ForEach-Object ToString)
+          $result = $LASTEXITCODE
+          $log | Write-Output
+          if ($result -ne 0) {
+            $message = (($log | Select-Object -Last 22) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Deferred WPF pages::$message"
+            exit $result
+          }
+      - name: Verify live pairing and dry-run startup milestones
         shell: pwsh
         run: |
           $zip = Get-Item artifacts/portable/DriveBench-Windows-Receiver-0.3.50-Host-0.3.34-x64.zip
           $dir = Join-Path $env:RUNNER_TEMP 'receiver functional'
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dir
-          dotnet run --project tests/DriveBench.ReceiverVisuals -c Release --no-build -- --functional "$dir/app/DriveBench.Host.exe"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet run --project tests/DriveBench.ReceiverVisuals -c Release --no-build -- artifacts/receiver-wpf
+          $log = @(dotnet run --project tests/DriveBench.ReceiverVisuals -c Release --no-build -- --functional "$dir/app/DriveBench.Host.exe" 2>&1 | ForEach-Object ToString)
+          $result = $LASTEXITCODE
+          $log | Write-Output
+          if ($result -ne 0) {
+            $message = (($log | Select-Object -Last 22) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Live Receiver fixture::$message"
+            exit $result
+          }
+          $log | Where-Object { $_ -like 'PASS *' } | ForEach-Object { Write-Output "::notice::$_" }
       - name: Make native evidence available before publication
         shell: pwsh
         run: |
