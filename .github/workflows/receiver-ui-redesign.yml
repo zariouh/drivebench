@@ -1,7 +1,7 @@
 name: Verify Windows Receiver redesign
 on:
   push:
-    branches: [integration/receiver-ui-redesign, integration/receiver-ui-corrections, experiment/phase7a-host-movement-6ms]
+    branches: [integration/receiver-ui-redesign, integration/receiver-ui-corrections, experiment/phase7a-host-movement-6ms, experiment/phase8a-receiver-startup]
   workflow_dispatch:
     inputs:
       design_only:
@@ -20,12 +20,12 @@ permissions:
   actions: read
 jobs:
   windows:
-    if: ${{ !inputs.publish && !inputs.design_only && github.ref_name != 'experiment/phase7a-host-movement-6ms' }}
+    if: ${{ !inputs.publish && !inputs.design_only && github.ref_name != 'experiment/phase7a-host-movement-6ms' && github.ref_name != 'experiment/phase8a-receiver-startup' }}
     uses: ./.github/workflows/build-windows.yml
     with:
       functional_only: ${{ github.ref_name == 'integration/receiver-ui-corrections' }}
   pairing:
-    if: ${{ !inputs.publish && !inputs.design_only && github.ref_name != 'experiment/phase7a-host-movement-6ms' }}
+    if: ${{ !inputs.publish && !inputs.design_only && github.ref_name != 'experiment/phase7a-host-movement-6ms' && github.ref_name != 'experiment/phase8a-receiver-startup' }}
     runs-on: windows-2022
     timeout-minutes: 7
     steps:
@@ -35,7 +35,7 @@ jobs:
           global-json-file: global.json
       - run: dotnet run --project tests/DriveBench.NetworkTests -c Release -- --pairing
   visuals:
-    if: ${{ !inputs.publish && github.ref_name != 'experiment/phase7a-host-movement-6ms' }}
+    if: ${{ !inputs.publish && github.ref_name != 'experiment/phase7a-host-movement-6ms' && github.ref_name != 'experiment/phase8a-receiver-startup' }}
     runs-on: windows-2022
     timeout-minutes: 15
     permissions:
@@ -384,8 +384,80 @@ jobs:
           path: artifacts/portable
           if-no-files-found: error
 
+  phase8a-windows:
+    if: ${{ !inputs.publish && !inputs.design_only && github.ref_name == 'experiment/phase8a-receiver-startup' }}
+    runs-on: windows-2022
+    timeout-minutes: 22
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Verify Phase 7B.4 lineage, unchanged Host and Android, and shared XAML
+        shell: bash
+        run: |
+          baseline=c22fd6c707a1ae955e1461d0d5dc55041e6e593e
+          test "$(git rev-parse phase7b4-feedback-precision^{commit})" = "$baseline"
+          git merge-base --is-ancestor "$baseline" HEAD
+          git diff --exit-code "$baseline" HEAD -- android src/DriveBench.Host src/DriveBench.Core src/DriveBench.Transport/FeedbackDeadlineWait.cs src/DriveBench.Transport/RemoteReceiver.cs
+          python scripts/check-receiver-xaml.py
+      - name: Verify preferences and secure pairing
+        shell: pwsh
+        run: |
+          dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- --preferences
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/DriveBench.NetworkTests -c Release -- --pairing
+      - name: Build and verify the extracted portable package
+        shell: pwsh
+        run: |
+          ./scripts/package-wifi.ps1
+          $zip = Get-Item artifacts/portable/DriveBench-Windows-Receiver-0.3.50-Host-0.3.34-x64.zip
+          ./scripts/check-portable-windows.ps1 -Zip $zip.FullName -FunctionalOnly -Evidence artifacts/startup-evidence
+      - name: Verify remembered LAN startup, recording restart and shutdown from the ZIP
+        shell: powershell
+        run: |
+          $zip = (Get-Item artifacts/portable/DriveBench-Windows-Receiver-0.3.50-Host-0.3.34-x64.zip).FullName
+          ./scripts/check-receiver-redesign-ui.ps1 -Candidate $zip -FunctionalOnly -Evidence (Join-Path $PWD 'artifacts/receiver-wpf')
+      - name: Verify deferred pages with native screenshots and a live pairing fixture
+        shell: pwsh
+        run: |
+          $zip = Get-Item artifacts/portable/DriveBench-Windows-Receiver-0.3.50-Host-0.3.34-x64.zip
+          $dir = Join-Path $env:RUNNER_TEMP 'receiver functional'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dir
+          dotnet run --project tests/DriveBench.ReceiverVisuals -c Release --no-build -- --functional "$dir/app/DriveBench.Host.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/DriveBench.ReceiverVisuals -c Release --no-build -- artifacts/receiver-wpf
+      - name: Make native evidence available before publication
+        shell: pwsh
+        run: |
+          $dir = 'verification/receiver-startup'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item artifacts/receiver-wpf/*.png,artifacts/receiver-wpf/native-geometry.json,artifacts/receiver-wpf/packaged-ui.txt,artifacts/receiver-wpf/package-identity.txt $dir
+          Set-Content "$dir/SOURCE_COMMIT.txt" $env:GITHUB_SHA
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- $dir
+          git commit -m 'Store native Phase 8A functional and visual evidence'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push origin "HEAD:refs/heads/evidence/receiver-startup-$env:GITHUB_RUN_ID"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-release
+          path: artifacts/portable
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: receiver-wpf
+          path: artifacts/receiver-wpf
+          if-no-files-found: error
+
   publish:
-    if: ${{ inputs.publish && (github.ref_name == 'integration/receiver-ui-redesign' || github.ref_name == 'integration/receiver-ui-corrections' || github.ref_name == 'experiment/phase7a-host-movement-6ms') }}
+    if: ${{ inputs.publish && (github.ref_name == 'integration/receiver-ui-redesign' || github.ref_name == 'integration/receiver-ui-corrections' || github.ref_name == 'experiment/phase7a-host-movement-6ms' || github.ref_name == 'experiment/phase8a-receiver-startup') }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -404,6 +476,7 @@ jobs:
             jq -e --arg branch "$GITHUB_REF_NAME" '
               ([.jobs[] | select(.conclusion == "success") | .name] | sort) ==
               (if $branch == "experiment/phase7a-host-movement-6ms" then ["phase7a-windows"]
+               elif $branch == "experiment/phase8a-receiver-startup" then ["phase8a-windows"]
                else (["packaged-ui", "pairing", "visuals", "windows / build"] +
                  (if $branch == "integration/receiver-ui-corrections" then ["android-usb"] else ["active-ui", "comparison"] end) | sort)
                end)'
@@ -449,10 +522,16 @@ jobs:
             tag=windows-phase7a-host-v0.3.34
             zip=DriveBench-Windows-Receiver-$version-Host-$host-x64.zip
           fi
+          if [[ "$GITHUB_REF_NAME" == experiment/phase8a-receiver-startup ]]; then
+            host=0.3.34
+            version=0.3.50
+            tag=windows-phase8a-receiver-v$version
+            zip=DriveBench-Windows-Receiver-$version-Host-$host-x64.zip
+          fi
           test "$(tr -d '\r' < WINDOWS_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           test "$(unzip -p "$zip" docs/SOURCE_COMMIT.txt | tr -d '\r')" = "$GITHUB_SHA"
           extra=()
-          if [[ "$host" != 0.3.34 ]]; then
+          if [[ "$GITHUB_REF_NAME" != experiment/phase7a-host-movement-6ms ]]; then
             screenshots=DriveBench-Receiver-WPF-Screenshots.zip
             (cd ../screenshots && zip -q "../assets/$screenshots" ./*.png native-geometry.json)
             extra+=("$screenshots")
@@ -469,7 +548,13 @@ jobs:
           Verification: https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN_ID
 
           NOTES
-          if [[ "$host" == 0.3.34 ]]; then
+          if [[ "$GITHUB_REF_NAME" == experiment/phase8a-receiver-startup ]]; then
+            cat >> notes.md <<'NOTES'
+          Phase 8A builds secondary pages on demand, avoids unchanged preference writes, and adds startup milestones to Windows diagnostics. Native screenshots use controlled states. Startup and gameplay performance await physical validation. No automated performance measurements were run.
+
+          Keep the installed Phase 7B.4 Android APK. To roll back, close Receiver and open DriveBench.exe from a separate extraction of the [Phase 7B.4 Windows package](https://github.com/zariouh/drivebench/releases/tag/phase7b4-feedback-precision).
+          NOTES
+          elif [[ "$GITHUB_REF_NAME" == experiment/phase7a-host-movement-6ms ]]; then
             cat >> notes.md <<'NOTES'
           Phase 7A sets the ordinary Host movement submission floor to 6 ms. This is an experiment. Performance awaits physical validation. Automated performance comparisons were omitted.
 
