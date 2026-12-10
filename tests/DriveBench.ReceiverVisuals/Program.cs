@@ -34,6 +34,9 @@ internal static class Program
             Source = new Uri("/DriveBench.Receiver;component/Themes/Controls.xaml", UriKind.Relative)
         });
         var window = new MainWindow(new(null, null, null), loadConnection: false);
+        foreach (var name in new[] { "PairPanel", "TrustedPanel", "HelpPanel", "SettingsPanel" })
+            if (window.FindName(name) is not ContentPresenter { Content: null })
+                throw new InvalidOperationException($"{name} was built before first use.");
         window.Show();
         Paint();
         VerifyWindowCommands(window);
@@ -198,7 +201,15 @@ internal static class Program
             typeof(MainWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, value);
         void Invoke(string name, params object?[] values) =>
             typeof(MainWindow).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, values);
-        void Page(string name) => Invoke("ShowPage", Find<FrameworkElement>(name));
+        void Page(string name)
+        {
+            var page = Find<FrameworkElement>(name);
+            object? prior = (page as ContentPresenter)?.Content;
+            Invoke("ShowPage", page);
+            if (page is ContentPresenter presenter &&
+                (presenter.Content == null || prior != null && !ReferenceEquals(prior, presenter.Content)))
+                throw new InvalidOperationException($"{name} did not realize and retain its content.");
+        }
         void Setup(ReceiverAdapter? adapter, bool chooseUsb, params ReceiverAdapter[] alternatives)
         {
             SetField("_boundAdapter", null);
@@ -263,7 +274,7 @@ internal static class Program
                 failures.Add($"{name} needs {Find<ScrollViewer>("Workspace").ScrollableHeight:F1} DIP of vertical scrolling.");
             geometry[name] = new[] { "Caption", "Rail", "Workspace", "Status", "StatusHint", "TransportPicker", "LocalChoice", "ConnectionCardGrid",
                 "SessionPanel", "ConnectedStrip", "PreviewCard", "OutputWarning", "PreviewValues", "PairLayout", "SettingsPanel", "TrustedPanel", "HelpPanel" }
-                .Select(Find<FrameworkElement>).Where(item => item.IsVisible)
+                .Select(Find<FrameworkElement>).Where(item => item?.IsVisible == true)
                 .ToDictionary(item => item.Name, item =>
                 {
                     var position = item.TranslatePoint(default, window);
@@ -273,6 +284,9 @@ internal static class Program
 
         void CaptureApplicationDialog(string name, string handler)
         {
+            if (handler == "OnBuildDetails")
+                ((Task<string>)typeof(MainWindow).GetMethod("GetBuildDetailsAsync",
+                    BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null)!).GetAwaiter().GetResult();
             var capture = Dispatcher.CurrentDispatcher.InvokeAsync(() =>
             {
                 var dialog = app.Windows.OfType<ReceiverConfirmation>().Single();

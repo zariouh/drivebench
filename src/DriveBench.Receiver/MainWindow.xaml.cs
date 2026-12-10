@@ -104,9 +104,6 @@ public partial class MainWindow : Window
         InitializeComponent();
         ReceiverCaption.Attach(this);
         ConnectionButton.IsChecked = true;
-        var appearance = _preferences.Theme == ReceiverTheme.Dark ? DarkTheme :
-            _preferences.Theme == ReceiverTheme.Light ? LightTheme : SystemTheme;
-        appearance.IsChecked = true;
         SystemParameters.StaticPropertyChanged += OnSystemAppearanceChanged;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
         Closed += (_, _) =>
@@ -120,7 +117,8 @@ public partial class MainWindow : Window
             NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
             Closed += (_, _) => NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
         }
-        InitDiagnostics();
+        if (recording.StartupNotice is { } notice)
+            SetText(DiagnosticStatus, recording.SavedDirectory is { } location ? $"{notice}\n{location}" : notice);
         if (FlightRecording.Enabled && Environment.GetEnvironmentVariable(AdmissionTrace.EnvironmentVariable) == "1")
         {
             _admissionTrace = new AdmissionTrace();
@@ -132,10 +130,6 @@ public partial class MainWindow : Window
         if (_preferences.Connection?.Usb == true) UsbChoice.IsChecked = true;
         else LocalChoice.IsChecked = true;
         UpdateSetup();
-        SetText(HealthPhoneValue, "Not connected");
-        SetText(HealthInputValue, "Inactive");
-        SetText(HealthOutputValue, "Not running");
-        RenewIdentityButton.IsEnabled = ForgetTrustedButton.IsEnabled = false;
         _timer.Tick += (_, _) => TickReceiver();
         _previewTimer.Tick += (_, _) => UpdatePreview();
         if (recording.StartupNotice != null) ShowPage(HelpPanel);
@@ -203,22 +197,22 @@ public partial class MainWindow : Window
     private async void OnRestartController(object sender, RoutedEventArgs e)
     {
         if (_closing || _connectionBusy || _receiver == null || !_recovery.TryBeginManual()) return;
-        RestartButton.IsEnabled = false;
+        if (RestartButton != null) RestartButton.IsEnabled = false;
         try { await ReplaceController(); }
         catch (OperationCanceledException) when (_closing) { }
         catch (Exception ex) { Status.Text = "Controller restart failed: " + ex.Message; }
-        finally { _recovery.Complete(); if (!_closing) { RestartButton.IsEnabled = true; Refresh(); } }
+        finally { _recovery.Complete(); if (!_closing) { if (RestartButton != null) RestartButton.IsEnabled = true; Refresh(); } }
     }
     private async Task RecoverAutomatically()
     {
-        RestartButton.IsEnabled = false;
+        if (RestartButton != null) RestartButton.IsEnabled = false;
         try { await ReplaceController(automatic: true, trigger: "automatic"); }
         catch (OperationCanceledException) when (_closing) { }
         catch (Exception) { /* Availability retains the failure for both screens; retries are bounded. */ }
         finally
         {
             _recovery.Complete();
-            if (!_closing) { RestartButton.IsEnabled = true; Refresh(); }
+            if (!_closing) { if (RestartButton != null) RestartButton.IsEnabled = true; Refresh(); }
         }
     }
     private void MakeQr()
@@ -235,6 +229,7 @@ public partial class MainWindow : Window
         }
         _pairAfterSelection = false;
         SetText(DiagnosticStatus, "");
+        EnsurePage(PairPanel);
         (_pairText, _qrUntil) = invitation;
         _pairingPage = true;
         using var data = QRCodeGenerator.GenerateQrCode(_pairText, QRCodeGenerator.ECCLevel.Q);
@@ -462,7 +457,7 @@ public partial class MainWindow : Window
             SetText(ConnectionSettingsStatus, _boundAdapter?.Usb != null ? "Receiver listening on direct USB." : "Receiver listening on the local network.");
             SetText(DiscoveryStatus, _discovery?.Status ?? "");
         }
-        RestartButton.IsEnabled = !availability.Ready && !_recovery.InFlight && !_connectionBusy;
+        if (RestartButton != null) RestartButton.IsEnabled = !availability.Ready && !_recovery.InFlight && !_connectionBusy;
         NewQrButton.IsEnabled = !_receiver.UsbLost && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
         if (_pairingPage && _pairText == null)
             RegenerateButton.IsEnabled = !_connectionBusy && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
@@ -515,12 +510,13 @@ public partial class MainWindow : Window
     {
         if (_closed) return; e.Cancel = true; if (_closing) return;
         _closing = true; _recovery.Stop(); _timer.Stop(); _previewTimer.Stop(); _lifetime.Cancel();
-        StartButton.IsEnabled = RestartButton.IsEnabled = NewQrButton.IsEnabled = false;
+        StartButton.IsEnabled = NewQrButton.IsEnabled = false;
+        if (RestartButton != null) RestartButton.IsEnabled = false;
         SetText(Status, "Closing Receiver");
         ApplyStatusTone(StatusTone.Neutral);
         SetText(StatusHint, "Releasing controls and closing the connection.");
         SetText(Output, "Releasing controller");
-        SetText(HelpControllerStatus, "Releasing controller");
+        SetControllerSummary("Releasing controller");
         SetVisible(DisconnectButton, false);
         var errors = new List<string>();
         // Cleanup can complete synchronously. Return from WPF's first Closing event
@@ -569,7 +565,7 @@ public partial class MainWindow : Window
             SetText(Status, "Receiver stopped");
             SetText(StatusHint, "Close this window and reopen DriveBench.exe.");
             SetText(Output, "Controller released");
-            SetText(HelpControllerStatus, "Controller released");
+            SetControllerSummary("Controller released");
             SetText(Details, "Phone disconnected");
             _closing = false;
             return;

@@ -372,8 +372,7 @@ public partial class MainWindow
             if (_closing) return;
             _recovery.TryBeginManual();
             _timer.Start();
-            StopButton.IsEnabled = true;
-            StopButton.Content = "Stop Receiver";
+            UpdateStopAction(true);
             Refresh();
             try { await ReplaceController(trigger: "startup"); }
             catch (OperationCanceledException) when (_closing) { }
@@ -407,7 +406,7 @@ public partial class MainWindow
         finally
         {
             _startingOutput = false;
-            if (!_closing) RestartButton.IsEnabled = _receiver != null;
+            if (!_closing && RestartButton != null) RestartButton.IsEnabled = _receiver != null;
         }
     }
 
@@ -415,8 +414,20 @@ public partial class MainWindow
     {
         TransportPicker.IsEnabled = Adapters.IsEnabled = RefreshAdapters.IsEnabled = ChooseAdapterButton.IsEnabled = enabled;
         StartButton.IsEnabled = ExplicitPairButton.IsEnabled = enabled && !_connectionNeedsCleanup && _selectedAdapter != null;
-        RecordingButton.IsEnabled = enabled && !_recordingRestart && !_connectionNeedsCleanup;
-        StopButton.IsEnabled = enabled && !_connectionNeedsCleanup;
+        UpdateRecordingAction(enabled);
+        UpdateStopAction(enabled);
+    }
+
+    private void UpdateRecordingAction(bool enabled)
+    {
+        if (RecordingButton != null)
+            RecordingButton.IsEnabled = enabled && !_recordingRestart && !_connectionNeedsCleanup && !_closing;
+    }
+
+    private void UpdateStopAction(bool enabled)
+    {
+        if (StopButton == null) return;
+        StopButton.IsEnabled = enabled && !_connectionNeedsCleanup && !_closing;
         StopButton.Content = _receiver == null ? "Start Receiver" : "Stop Receiver";
     }
 
@@ -493,7 +504,7 @@ public partial class MainWindow
                 SetText(Status, "Receiver cleanup incomplete");
                 SetText(StatusHint, "Close Receiver to finish cleaning up the connection.");
                 SetText(Output, "Controller status unavailable during cleanup");
-                SetText(HelpControllerStatus, "Controller status unavailable during cleanup");
+                SetControllerSummary("Controller status unavailable during cleanup");
                 SetText(DiagnosticStatus, string.Join(" ", errors));
                 _connectionNeedsCleanup = true;
                 return false;

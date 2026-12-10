@@ -24,17 +24,26 @@ public partial class MainWindow
         RecordingButton.Content = active ? "Stop and save" : "Start recording";
         SetText(RecordingStatus, active ? "Recording is on. Stop and save to finish the Windows timing files."
             : "Recording is off. Capture compact Windows timing for a troubleshooting session.");
-        if (_recording.StartupNotice is { } notice)
-            SetText(DiagnosticStatus, _recording.SavedDirectory is { } location ? $"{notice}\n{location}" : notice);
-        string host = Path.Combine(AppContext.BaseDirectory, "DriveBench.Host.exe");
-        string hostVersion = File.Exists(host) ? FileVersionInfo.GetVersionInfo(host).FileVersion ?? "Unknown" : "Unavailable";
-        SetText(BuildStatus, $"Receiver {RemoteReceiver.Version} · Host {hostVersion}\n{WindowsExecutionProfile.Runtime}\n" +
-            $"Source {WindowsExecutionProfile.Source}\n{(LatencyTrace.MinimalBuild ? "Minimal diagnostics" : "Full diagnostics")}");
     }
 
-    private void OnCopyBuild(object sender, RoutedEventArgs e)
+    private Task<string>? _buildDetails;
+
+    private Task<string> GetBuildDetailsAsync() => _buildDetails ??= Task.Run(() =>
     {
-        try { System.Windows.Clipboard.SetText(BuildStatus.Text); SetText(DiagnosticStatus, "Build information copied."); }
+        string host = Path.Combine(AppContext.BaseDirectory, "DriveBench.Host.exe");
+        string hostVersion;
+        try { hostVersion = File.Exists(host) ? FileVersionInfo.GetVersionInfo(host).FileVersion ?? "Unknown" : "Unavailable"; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        { hostVersion = "Unavailable"; }
+        return $"Receiver {RemoteReceiver.Version} · Host {hostVersion}\n{WindowsExecutionProfile.Runtime}\n" +
+            $"Source {WindowsExecutionProfile.Source}\n{(LatencyTrace.MinimalBuild ? "Minimal diagnostics" : "Full diagnostics")}";
+    });
+
+    private async void OnCopyBuild(object sender, RoutedEventArgs e)
+    {
+        string build = await GetBuildDetailsAsync();
+        if (_closing) return;
+        try { System.Windows.Clipboard.SetText(build); SetText(DiagnosticStatus, "Build information copied."); }
         catch (System.Runtime.InteropServices.ExternalException) { SetText(DiagnosticStatus, "Windows clipboard is busy. Try again."); }
     }
 
@@ -105,7 +114,7 @@ public partial class MainWindow
     private void OnCopyConnectionInfo(object sender, RoutedEventArgs e)
     {
         string transport = _boundAdapter == null ? "Receiver not listening" : _boundAdapter.Usb != null ? "Direct USB" : "Local network";
-        string output = $"DriveBench Receiver {RemoteReceiver.Version}\n{transport}\n{HelpControllerStatus.Text}";
+        string output = $"DriveBench Receiver {RemoteReceiver.Version}\n{transport}\n{_controllerSummary}";
         try { Clipboard.SetText(output); SetText(DiagnosticStatus, "Connection information copied."); }
         catch (System.Runtime.InteropServices.ExternalException) { SetText(DiagnosticStatus, "Couldn’t copy connection information. Try again."); }
     }

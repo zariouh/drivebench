@@ -112,7 +112,7 @@ public partial class MainWindow
 
     private void OnThemeChanged(object sender, RoutedEventArgs args)
     {
-        if (!IsLoaded || sender is not RadioButton { Tag: string name } ||
+        if (!IsLoaded || _selectingSavedAppearance || sender is not RadioButton { Tag: string name } ||
             !Enum.TryParse<ReceiverTheme>(name, out var theme)) return;
         if (_preferences.Theme != theme)
         {
@@ -164,19 +164,22 @@ public partial class MainWindow
         ToolTipService.SetToolTip(SettingsButton, iconRail ? "Settings" : null);
         var labelInset = iconRail ? new Thickness(16, 9, 0, 9) : new Thickness(18, 9, 18, 9);
         ConnectionButton.Padding = SavedPhonesButton.Padding = HelpButton.Padding = SettingsButton.Padding = labelInset;
-        AppearanceOptions.Columns = narrow ? 1 : 3;
+        if (AppearanceOptions != null) AppearanceOptions.Columns = narrow ? 1 : 3;
         bool stackedHeading = narrow || enlarged && ActualWidth < 1120;
         ArrangeHeading(ConnectionHeading, ConnectionHeadingBadge, stackedHeading);
-        ArrangeHeading(PairHeading, PairHeadingBadge, stackedHeading);
-        Reflow(PairActions, CancelPairingButton, stackedHeading);
-        CancelPairingButton.Margin = stackedHeading ? new Thickness(0, 14, 0, 0) : new Thickness(20, 0, 0, 0);
         Reflow(TransportPicker, UsbChoice, ActualWidth < 660);
         Reflow(Pedals, BrakeInstrument, ActualWidth < 660);
-        Reflow(PairLayout, QrRegion, ActualWidth < 900);
-        Reflow(RecordingActions, RecordingButtons, ActualWidth < 960);
+        if (PairHeading != null)
+        {
+            ArrangeHeading(PairHeading, PairHeadingBadge, stackedHeading);
+            Reflow(PairActions, CancelPairingButton, stackedHeading);
+            CancelPairingButton.Margin = stackedHeading ? new Thickness(0, 14, 0, 0) : new Thickness(20, 0, 0, 0);
+            Reflow(PairLayout, QrRegion, ActualWidth < 900);
+            QrRegion.Padding = ActualWidth < 900 ? new Thickness(0, 24, 0, 0) : new Thickness(24, 0, 0, 0);
+            QrRegion.BorderThickness = ActualWidth < 900 ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
+        }
+        if (RecordingActions != null) Reflow(RecordingActions, RecordingButtons, ActualWidth < 960);
         Reflow(ConnectionCardGrid, SetupController, narrow);
-        QrRegion.Padding = ActualWidth < 900 ? new Thickness(0, 24, 0, 0) : new Thickness(24, 0, 0, 0);
-        QrRegion.BorderThickness = ActualWidth < 900 ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
         SetupController.BorderThickness = narrow ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
         SetupController.Margin = narrow ? new Thickness(24, 18, 24, 0) : default;
     }
@@ -249,6 +252,7 @@ public partial class MainWindow
 
     private void ShowPage(FrameworkElement page)
     {
+        EnsurePage(page);
         if (page != ConnectionPanel && page != PairPanel) _pairAfterSelection = false;
         if (!ReferenceEquals(_activeView, page))
         {
@@ -265,6 +269,7 @@ public partial class MainWindow
         _selectingNavigation = true;
         selected.IsChecked = true;
         _selectingNavigation = false;
+        UpdateComposition();
         Refresh();
         UpdatePreviewSchedule();
     }
@@ -314,9 +319,9 @@ public partial class MainWindow
             ("Connection", (adapter?.Usb != null || adapter == null && UsbSelected) ? "Direct USB" : "Wi-Fi / LAN"),
             ("Selected adapter", adapter?.Name ?? "No adapter selected"),
             ("Address", adapter?.Address.ToString() ?? "Unavailable"),
-            ("Phone", HealthPhoneValue.Text),
-            ("Controls", HealthInputValue.Text),
-            ("Controller output", HealthOutputValue.Text)
+            ("Phone", PhoneSummary),
+            ("Controls", InputSummary),
+            ("Controller output", _controllerSummary)
         };
         var panel = new StackPanel();
         foreach (var (label, value) in details)
@@ -333,15 +338,25 @@ public partial class MainWindow
         if (ShowReceiverDialog(dialog)) OnCopyConnectionInfo(sender, args);
     }
 
-    private void OnBuildDetails(object sender, RoutedEventArgs args)
+    private bool _openingBuildDetails;
+
+    private async void OnBuildDetails(object sender, RoutedEventArgs args)
     {
-        var details = new StackPanel();
-        details.Children.Add(new TextBlock { Text = BuildStatus.Text, Style = (Style)FindResource("Supporting") });
-        var copy = new Button { Content = "Copy build information", HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(0, 12, 0, 0) };
-        copy.Click += OnCopyBuild;
-        details.Children.Add(copy);
-        ShowReceiverDialog(new ReceiverConfirmation(this, "Build & runtime details", details));
+        if (_openingBuildDetails || _closing) return;
+        _openingBuildDetails = true;
+        try
+        {
+            string build = await GetBuildDetailsAsync();
+            if (_closing || !HelpPanel.IsVisible) return;
+            var details = new StackPanel();
+            details.Children.Add(new TextBlock { Text = build, Style = (Style)FindResource("Supporting") });
+            var copy = new Button { Content = "Copy build information", HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 12, 0, 0) };
+            copy.Click += OnCopyBuild;
+            details.Children.Add(copy);
+            ShowReceiverDialog(new ReceiverConfirmation(this, "Build & runtime details", details));
+        }
+        finally { _openingBuildDetails = false; }
     }
 
     private void OnDismissMessage(object sender, RoutedEventArgs args) => SetText(DiagnosticStatus, "");
@@ -358,6 +373,7 @@ public partial class MainWindow
     {
         _pairText = null;
         _pairingPage = false;
+        if (PairQr == null) return;
         PairQr.Source = null;
         SetVisible(QrFrame, false);
         SetVisible(CopyButton, false);
@@ -454,18 +470,41 @@ public partial class MainWindow
         SessionActions.Margin = new Thickness(0, shown ? 12 : 16, 0, 0);
     }
 
+    private ReceiverView? _healthView;
+    private string _controllerSummary = "Not running";
+    private string PhoneSummary => _healthView?.Connected == true ? "Connected" :
+        _healthView?.Authenticating == true ? "Authenticating" : "Not connected";
+    private string InputSummary => _healthView?.Armed == true ? "Controls active" :
+        _healthView?.WaitingForNeutralProof == true ? "Waiting for neutral" :
+        _healthView?.ControlsInterrupted == true || _healthView?.Recovering == true ? "Waiting for fresh input" : "Inactive";
+
     private void PresentHealth(ReceiverView view, ReceiverPresentation state)
     {
-        SetText(HealthPhoneValue, view.Connected ? "Connected" : view.Authenticating ? "Authenticating" : "Not connected");
-        SetText(HealthPhoneDetail, view.Connected ? "Authenticated connection to this Receiver." : "Waiting for a phone to connect.");
-        ApplyBadge(HealthPhoneBadge, HealthPhoneValue, view.Connected ? StatusTone.Good : StatusTone.Neutral);
-        SetText(HealthInputValue, view.Armed ? "Controls active" : view.WaitingForNeutralProof ? "Waiting for neutral" :
-            view.ControlsInterrupted || view.Recovering ? "Waiting for fresh input" : "Inactive");
-        SetText(HealthInputDetail, view.Armed ? "Fresh input is being accepted." :
-            view.Connected ? "Controls activate automatically when ready." : "No controls are being accepted from a phone.");
-        ApplyBadge(HealthInputBadge, HealthInputValue, view.Armed ? StatusTone.Good : StatusTone.Neutral);
-        SetText(HealthOutputValue, state.Controller);
-        var (detail, tone) = state.Controller switch
+        _healthView = view;
+        _controllerSummary = state.Controller;
+        RenderHealth();
+    }
+
+    private void SetControllerSummary(string text)
+    {
+        _controllerSummary = text;
+        if (HelpControllerStatus != null) SetText(HelpControllerStatus, text);
+    }
+
+    private void RenderHealth()
+    {
+        if (HealthPhoneValue == null) return;
+        bool connected = _healthView?.Connected == true;
+        bool armed = _healthView?.Armed == true;
+        SetText(HealthPhoneValue, PhoneSummary);
+        SetText(HealthPhoneDetail, connected ? "Authenticated connection to this Receiver." : "Waiting for a phone to connect.");
+        ApplyBadge(HealthPhoneBadge, HealthPhoneValue, connected ? StatusTone.Good : StatusTone.Neutral);
+        SetText(HealthInputValue, InputSummary);
+        SetText(HealthInputDetail, armed ? "Fresh input is being accepted." :
+            connected ? "Controls activate automatically when ready." : "No controls are being accepted from a phone.");
+        ApplyBadge(HealthInputBadge, HealthInputValue, armed ? StatusTone.Good : StatusTone.Neutral);
+        SetText(HealthOutputValue, _controllerSummary);
+        var (detail, tone) = _controllerSummary switch
         {
             "Output verified" => ("Windows readback matched the submitted controller report.", StatusTone.Good),
             "Confirmed controller output mismatch" => ("Windows readback differed from the submitted report.", StatusTone.Error),
@@ -474,7 +513,7 @@ public partial class MainWindow
             _ => ("Windows controller status is shown independently of the phone connection.", StatusTone.Neutral)
         };
         SetText(HealthOutputDetail, detail);
-        SetText(HelpControllerStatus, state.Controller);
+        SetText(HelpControllerStatus, _controllerSummary);
         ApplyBadge(HealthOutputBadge, HealthOutputValue, tone);
     }
 
