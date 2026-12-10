@@ -255,6 +255,7 @@ if (args is ["--worker-priority-bench", var intervals])
     WorkerPriorityChecks.Measure(int.Parse(intervals));
     return;
 }
+if (args is ["--feedback-deadline"]) { FeedbackDeadlineChecks.Run(); return; }
 if (args is ["--feedback-failure"]) { await FeedbackFailureChecks(); return; }
 if (args is ["--neutral-feedback"]) { await NeutralFeedbackChecks.Run(); return; }
 if (args is ["--neutral-feedback-ipv6"]) { await NeutralFeedbackChecks.Run(IPAddress.IPv6Loopback); return; }

@@ -19,7 +19,7 @@ public sealed class LatencyTrace
     public static long NowUs => ToUs(Stopwatch.GetTimestamp());
     public static long ToUs(long ticks) => (long)(ticks * (1_000_000d / Stopwatch.Frequency));
 
-    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport, HostGap, HostCompleted, FeedbackCoalesced, SafetyEvent, IngressTotals, HostGapAdmission, HostGapWait, HostGapPreviousWork, HostGapSelectionWork, HostGapPostWake, FeedbackProcessing, FeedbackOverwrite, HostMovementWait, FeedbackScheduler }
+    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport, HostGap, HostCompleted, FeedbackCoalesced, SafetyEvent, IngressTotals, HostGapAdmission, HostGapWait, HostGapPreviousWork, HostGapSelectionWork, HostGapPostWake, FeedbackProcessing, FeedbackOverwrite, HostMovementWait, FeedbackScheduler, FeedbackDeadlineWait }
 
     public readonly record struct Sample(Stage Kind, ulong Session, ulong Sequence, string? Pipe,
         long A, long B = 0, long C = 0, long D = 0, long E = 0, long F = 0, long G = 0, int Flags = 0);

@@ -181,6 +181,13 @@ internal sealed class CompactLatencyTrace
                     m[2].Add(sample.C - sample.A); // intentional pacing remainder
                     exceptional = sample.B - sample.A >= 30_000 || sample.D - sample.C >= 30_000;
                     break;
+                case LatencyTrace.Stage.FeedbackDeadlineWait:
+                    lane.Session = sample.Session;
+                    CountCategory(lane, sample.Flags);
+                    if (sample.Flags is 3 or 4)
+                        m[sample.Flags - 3].Add(Math.Max(0, sample.C - sample.B));
+                    exceptional = sample.D != 0 || sample.Flags is 3 or 4 && sample.C - sample.B >= 5_000;
+                    break;
                 case LatencyTrace.Stage.FeedbackScheduler:
                     lane.Session = sample.Session;
                     CountCategory(lane, sample.Flags);

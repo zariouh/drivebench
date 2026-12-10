@@ -882,12 +882,23 @@ public sealed class RemoteReceiver : IAsyncDisposable
         (_output.Ready ? 2 : 0) | (s.Input.Faulted ? 4 : 0) |
         (s.Samples >= 8 && s.Input.Clock.Valid(now) ? 8 : 0) | (s.Input.Recovering ? 16 : 0) | (!accepted ? 32 : 0));
 
+    private static long FeedbackNow() => MonoClock.Us;
+
+    private void RecordFeedbackWait(int category, ulong session = 0, ulong sequence = 0,
+        long entered = 0, long due = 0, long woke = 0, int error = 0)
+    {
+        if (Latency.Compact) Latency.Add(new(LatencyTrace.Stage.FeedbackDeadlineWait, session, sequence,
+            null, entered, due, woke, error, Flags: category));
+    }
+
     private async Task FeedbackLoop()
     {
         var stop = _stop.Token;
         using var native = _dedicatedFeedback && OperatingSystem.IsWindows() ? new NativeFeedbackSend(_udp!) : null;
         var key = new byte[32];
         Latency.RecordFeedbackCadence(FeedbackCadence.StatusIntervalUs, FeedbackCadence.NeutralIntervalUs);
+        using var preciseWait = _dedicatedFeedback ? new FeedbackDeadlineWait(_feedbackWake, stop, FeedbackNow) : null;
+        RecordFeedbackWait(preciseWait?.HighResolution == true ? 0 : 1, error: preciseWait?.InitializationError ?? 0);
         if (_dedicatedFeedback)
         {
             FeedbackThreadId = Environment.CurrentManagedThreadId;
@@ -911,9 +922,31 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 long now = MonoClock.Us;
                 if (candidate.Sequence == 0 || now < due)
                 {
-                    int delay = candidate.Sequence == 0 ? Timeout.Infinite : (int)((due - now + 999) / 1000);
-                    if (_dedicatedFeedback) _feedbackWake.Wait(delay, stop);
-                    else await _feedbackWake.WaitAsync(delay, stop).ConfigureAwait(false);
+                    if (candidate.Sequence == 0)
+                    {
+                        if (_dedicatedFeedback) _feedbackWake.Wait(stop);
+                        else await _feedbackWake.WaitAsync(stop).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        int previousFailure = preciseWait?.Failure ?? 0;
+                        FeedbackDeadlineWait.Wake wake;
+                        if (preciseWait != null) wake = preciseWait.Wait(due);
+                        else
+                        {
+                            try
+                            {
+                                wake = await _feedbackWake.WaitAsync((int)((due - now + 999) / 1000), stop)
+                                    .ConfigureAwait(false) ? FeedbackDeadlineWait.Wake.Work : FeedbackDeadlineWait.Wake.Timeout;
+                            }
+                            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                            { wake = FeedbackDeadlineWait.Wake.Cancelled; }
+                        }
+                        long woke = MonoClock.Us;
+                        RecordFeedbackWait(2 + (int)wake, session!.Id, candidate.Sequence, now, due, woke);
+                        if (preciseWait is { Failure: not 0 } && previousFailure == 0)
+                            RecordFeedbackWait(7, session.Id, candidate.Sequence, error: preciseWait.Failure);
+                    }
                     continue;
                 }
 
