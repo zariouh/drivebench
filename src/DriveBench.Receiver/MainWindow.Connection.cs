@@ -338,6 +338,7 @@ public partial class MainWindow
         ++_connectionAttempt;
         RecordConnection("prepare", adapter);
         string stage = "package";
+        string previousStatus = Status.Text, previousHint = StatusHint.Text;
         SetText(Status, "Preparing Receiver");
         SetText(StatusHint, "Starting the selected connection and checking the virtual controller.");
         _startingOutput = true;
@@ -367,7 +368,12 @@ public partial class MainWindow
             if (prepared == null)
             {
                 startup?.Preparation("blocked by older DriveBench test application");
-                if (!_closing) SetText(SetupHint, "Close the older DriveBench PC test application, then try again.");
+                if (!_closing)
+                {
+                    SetText(Status, previousStatus);
+                    SetText(StatusHint, previousHint);
+                    SetText(SetupHint, "Close the older DriveBench PC test application, then try again.");
+                }
                 return;
             }
             _receiver = prepared;
