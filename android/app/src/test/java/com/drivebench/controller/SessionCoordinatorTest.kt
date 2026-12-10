@@ -151,6 +151,20 @@ class SessionCoordinatorTest {
         s.feedback(2,0,1_153_001);assertFalse(s.canArm(true,1_153_001))
         neutral(s,1_153_002);assertTrue(s.canArm(true,1_153_002))
     }
+    @Test fun newerRejectedStatusCannotConsumeTheOlderEligibleProofAndEchoTimeMustMatch() {
+        val s = SessionCoordinator(PauseHistory())
+        s.connected()
+        val at = 1_000_000L
+        s.ack(ControlAck(false, true, true, 1, 0, "Ready", true), at)
+        s.sending(1, SendPlan(1, false, false), at)
+        s.sending(2, SendPlan(1, false, false), at + 1_000)
+        s.feedback(2, 32, at + 2_000, inputSentUs = at + 1_000)
+        s.feedback(1, 0, at + 3_000, inputSentUs = at + 1)
+        assertFalse(s.canArm(true, at + 3_000))
+        s.feedback(1, 0, at + 4_000, inputSentUs = at)
+        assertTrue(s.canArm(true, at + 4_000))
+    }
+
     @Test fun delayedOrRepeatedNeutralFeedbackCannotRenewProof() {
         val (s,_)=ready()
         s.sending(2,SendPlan(1,false,false),1_000_000)

@@ -1,38 +1,69 @@
 namespace DriveBench.Transport;
 
-// Owned by the Receiver gate. The fast lane applies only to admitted neutral input while paused.
+// Session-scoped mailbox under the Receiver gate. Only the feedback worker selects
+// or starts an attempt. Admission never consults a transmission deadline.
 internal struct FeedbackCadence
 {
-    internal const long StatusIntervalUs = 50_000;
+    internal const long StatusIntervalUs = 25_000;
     internal const long NeutralIntervalUs = 25_000;
+    internal const long MaximumProofResidenceUs = 150_000;
 
-    internal readonly record struct NeutralEcho(ulong Sequence, uint Epoch, long SentUs, long AdmittedUs);
+    internal readonly record struct Candidate(ulong Sequence, uint Epoch, long SentUs, long AdmittedUs,
+        long OfferedUs, bool Accepted, bool Neutral);
 
-    private long _lastStatusUs, _lastNeutralOfferUs;
-    private NeutralEcho _latestNeutral;
-    private ulong _lastPausedEcho;
+    private uint _epoch;
+    private Candidate _status, _neutral;
+    private long _lastAttempt, _lastNeutralAttempt;
 
-    internal bool Offer(InputPacket input, bool accepted, bool paused, long now, out long due)
+    internal int Invalidate(uint epoch, bool paused)
     {
-        bool neutral = paused && accepted && !input.Armed && !input.Stop && !input.Suspend && input.Neutral;
-        if (neutral)
+        int count = 0;
+        if (_epoch != epoch)
         {
-            if (_latestNeutral.Epoch != input.Epoch) _lastNeutralOfferUs = 0;
-            _latestNeutral = new(input.Sequence, input.Epoch, input.SentUs, now);
+            if (_status.Sequence != 0) count++;
+            _status = default;
+            _epoch = epoch;
         }
+        if (_neutral.Sequence != 0 && (!paused || _neutral.Epoch != epoch))
+        {
+            _neutral = default;
+            count++;
+        }
+        return count;
+    }
 
-        // Rejection/status traffic cannot consume the next neutral opportunity.
-        long last = neutral ? _lastNeutralOfferUs : _lastStatusUs;
-        long interval = neutral ? NeutralIntervalUs : StatusIntervalUs;
-        due = last == 0 ? now : last + interval;
-        if (now < due) return false;
-        _lastStatusUs = now;
-        if (neutral) _lastNeutralOfferUs = now;
+    internal bool Offer(Candidate candidate, out bool coalesced)
+    {
+        ref Candidate pending = ref (candidate.Neutral ? ref _neutral : ref _status);
+        bool wake = pending.Sequence == 0;
+        coalesced = !wake;
+        if (candidate.Sequence >= pending.Sequence) pending = candidate;
+        return wake;
+    }
+
+    internal Candidate Peek(long now, out long due, out bool expired)
+    {
+        expired = _neutral.Sequence != 0 && now - _neutral.AdmittedUs >= MaximumProofResidenceUs;
+        if (expired) _neutral = default;
+        var candidate = _neutral.Sequence != 0 ? _neutral : _status;
+        long last = candidate.Neutral ? _lastNeutralAttempt : _lastAttempt;
+        long interval = candidate.Neutral ? NeutralIntervalUs : StatusIntervalUs;
+        due = last == 0 ? candidate.OfferedUs : Math.Max(candidate.OfferedUs, last + interval);
+        return candidate;
+    }
+
+    internal bool Take(Candidate candidate)
+    {
+        if (!candidate.Neutral) { _status = default; return false; }
+        _neutral = default;
+        if (_status.Sequence == 0 || _status.Sequence > candidate.Sequence) return false;
+        _status = default;
         return true;
     }
 
-    internal NeutralEcho LatestUnsentNeutral(uint epoch) =>
-        _latestNeutral.Epoch == epoch && _latestNeutral.Sequence > _lastPausedEcho ? _latestNeutral : default;
-
-    internal void MarkPausedEcho(ulong sequence) => _lastPausedEcho = Math.Max(_lastPausedEcho, sequence);
+    internal void StartAttempt(Candidate candidate, long now)
+    {
+        _lastAttempt = now;
+        if (candidate.Neutral) _lastNeutralAttempt = now;
+    }
 }

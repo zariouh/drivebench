@@ -255,6 +255,7 @@ if (args is ["--worker-priority-bench", var intervals])
     WorkerPriorityChecks.Measure(int.Parse(intervals));
     return;
 }
+if (args is ["--feedback-failure"]) { await FeedbackFailureChecks(); return; }
 if (args is ["--neutral-feedback"]) { await NeutralFeedbackChecks.Run(); return; }
 if (args is ["--neutral-feedback-ipv6"]) { await NeutralFeedbackChecks.Run(IPAddress.IPv6Loopback); return; }
 if (args is ["--neutral-feedback-rate"]) { await NeutralFeedbackChecks.MeasureRate(); return; }
@@ -673,62 +674,7 @@ Check(!clock.Deadline(Packet(sent:800_000),1_010_000,out _,out var timingReason)
     Check(gapServer.View.Armed,"live authenticated fresh source recovers after420ms without manual Resume");
 }
 
-// A valid phone stream must not be stalled by the receiver's outgoing feedback.
-{
-    int holdFeedback=0,failFeedback=0;
-    var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var reverseOutput=new FakeOutput();
-    await using var reverseServer=new RemoteReceiver(reverseOutput, async token=>
-    {
-        if(Interlocked.Exchange(ref failFeedback,0)==1) throw new SocketException((int)SocketError.NetworkUnreachable);
-        if(Volatile.Read(ref holdFeedback)==0) return;
-        entered.TrySetResult();await release.Task.WaitAsync(token);
-    });
-    reverseServer.Start(IPAddress.Loopback,0,0);
-    var pairing=reverseServer.OpenPairing(IPAddress.Loopback)!.Value.Text;
-    await using var reversePhone=await TestPhone.Connect(reverseServer,pairing.Split("token=")[1],false);
-    await reversePhone.Wait(()=>reverseServer.View.Sync && reversePhone.NeutralFeedback,"feedback test setup");
-    reversePhone.SourceAgeUs=25_000;reversePhone.Arm();
-    await reversePhone.Wait(()=>reverseServer.View.Armed && reversePhone.Armed,"feedback test arm");
-    reversePhone.Throttle=65535;
-    await reversePhone.Wait(()=>reverseOutput.Report.Throttle==255,"feedback test input");
-    Volatile.Write(ref holdFeedback,1);
-    try
-    {
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        ulong before=reverseServer.View.ReceivedSequence;
-        await Task.Delay(500);
-        Check(reverseServer.View.Armed && reverseOutput.Report.Throttle==255,
-            "continuous input remains armed while outgoing feedback is stalled");
-        Check(reverseServer.View.ReceivedSequence>=before+3,
-            "UDP receive keeps admitting fresh sequences while feedback is blocked");
-    }
-    finally { Volatile.Write(ref holdFeedback,0);release.TrySetResult(); }
-    Volatile.Write(ref failFeedback,1);
-    await reversePhone.Wait(()=>reverseServer.ReceiveTimingReport.Contains("return feedback send failed"),"return send error observed");
-    Check(reverseServer.View.Armed && reverseOutput.Report.Throttle==255,"return-only send failure cannot cancel fresh forward input");
-    reversePhone.SendInput=false;
-    await reversePhone.Wait(()=>!reverseServer.View.Armed && reverseOutput.Report.IsNeutral,"post-feedback silence");
-    Check(reverseOutput.Report.IsNeutral,"real silence still expires after the feedback-path fix");
-    // Old-session cancellation must free the feedback worker without releasing its test gate.
-    entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    reversePhone.SourceAgeUs=0;reversePhone.Throttle=0;reversePhone.SendInput=true;
-    Volatile.Write(ref holdFeedback,1);
-    try
-    {
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        Volatile.Write(ref holdFeedback,0);
-        await reversePhone.Close();
-        await reversePhone.Wait(()=>!reverseServer.View.Connected,"blocked feedback session closed");
-        await using var nextPhone=await TestPhone.Connect(reverseServer,reversePhone.Credential,true);
-        await nextPhone.Wait(()=>reverseServer.View.Sync && nextPhone.NeutralFeedback,"feedback worker after canceled peer");
-        Check(nextPhone.Session!=reversePhone.Session && !reverseServer.View.Armed,
-            "closing a peer cancels its blocked feedback and a new session gets feedback unarmed");
-    }
-    finally { Volatile.Write(ref holdFeedback,0);release.TrySetResult(); }
-}
+await FeedbackFailureChecks();
 
 // Real sockets with deliberately blocked admission: ingress must stay independent and bounded.
 async Task Until(Func<bool> condition)
@@ -909,6 +855,63 @@ async Task VerifyTracedOutput(HostConnection bridge)
     tracedPhone.Throttle = 32768;
     await tracedPhone.Wait(() => bridge.Status.Report.Throttle == 128, "traced UDP through output bridge");
     Check(bridge.AppliedNetworkSequence > 0, "traced receiver and bridge deliver authenticated UDP");
+}
+
+async Task FeedbackFailureChecks()
+{
+    int holdFeedback=0,failFeedback=0;
+    var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var reverseOutput=new FakeOutput();
+    await using var reverseServer=new RemoteReceiver(reverseOutput, async token=>
+    {
+        if(Interlocked.Exchange(ref failFeedback,0)==1) throw new SocketException((int)SocketError.NetworkUnreachable);
+        if(Volatile.Read(ref holdFeedback)==0) return;
+        entered.TrySetResult();await release.Task.WaitAsync(token);
+    });
+    reverseServer.Start(IPAddress.Loopback,0,0);
+    var pairing=reverseServer.OpenPairing(IPAddress.Loopback)!.Value.Text;
+    await using var reversePhone=await TestPhone.Connect(reverseServer,pairing.Split("token=")[1],false);
+    await reversePhone.Wait(()=>reverseServer.View.Sync && reversePhone.NeutralFeedback,"feedback test setup");
+    reversePhone.SourceAgeUs=25_000;reversePhone.Arm();
+    await reversePhone.Wait(()=>reverseServer.View.Armed && reversePhone.Armed,"feedback test arm");
+    reversePhone.Throttle=65535;
+    await reversePhone.Wait(()=>reverseOutput.Report.Throttle==255,"feedback test input");
+    Volatile.Write(ref holdFeedback,1);
+    try
+    {
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        ulong before=reverseServer.View.ReceivedSequence;
+        await Task.Delay(500);
+        Check(reverseServer.View.Armed && reverseOutput.Report.Throttle==255,
+            "continuous input remains armed while outgoing feedback is stalled");
+        Check(reverseServer.View.ReceivedSequence>=before+3,
+            "UDP receive keeps admitting fresh sequences while feedback is blocked");
+    }
+    finally { Volatile.Write(ref holdFeedback,0);release.TrySetResult(); }
+    Volatile.Write(ref failFeedback,1);
+    await reversePhone.Wait(()=>reverseServer.ReceiveTimingReport.Contains("return feedback send failed"),"return send error observed");
+    Check(reverseServer.View.Armed && reverseOutput.Report.Throttle==255,"return-only send failure cannot cancel fresh forward input");
+    reversePhone.SendInput=false;
+    await reversePhone.Wait(()=>!reverseServer.View.Armed && reverseOutput.Report.IsNeutral,"post-feedback silence");
+    Check(reverseOutput.Report.IsNeutral,"real silence still expires after the feedback-path fix");
+    // Old-session cancellation must free the feedback worker without releasing its test gate.
+    entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    reversePhone.SourceAgeUs=0;reversePhone.Throttle=0;reversePhone.SendInput=true;
+    Volatile.Write(ref holdFeedback,1);
+    try
+    {
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Volatile.Write(ref holdFeedback,0);
+        await reversePhone.Close();
+        await reversePhone.Wait(()=>!reverseServer.View.Connected,"blocked feedback session closed");
+        await using var nextPhone=await TestPhone.Connect(reverseServer,reversePhone.Credential,true);
+        await nextPhone.Wait(()=>reverseServer.View.Sync && nextPhone.NeutralFeedback,"feedback worker after canceled peer");
+        Check(nextPhone.Session!=reversePhone.Session && !reverseServer.View.Armed,
+            "closing a peer cancels its blocked feedback and a new session gets feedback unarmed");
+    }
+    finally { Volatile.Write(ref holdFeedback,0);release.TrySetResult(); }
 }
 
 sealed class FakeOutput : IOutputOwner

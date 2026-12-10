@@ -9,6 +9,7 @@ data class SendPlan(val epoch: Long, val armed: Boolean, val stop: Boolean,
     val disconnect: String? = null, val suspend: Boolean = false, val phase: DrivePhase? = null,
     val withoutInput: Boolean = false, val buttonInteractive: Boolean = false, val gameTapUs: Long = 0) {
     internal var freshness: FreshnessDecision? = null
+    internal var physicalNeutralEligible = true
 }
 
 /** Serializes intent and authenticated PC state. No socket/UI work under this lock. */
@@ -215,7 +216,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         } else false
     }
     fun feedback(echoed: Long, flags: Int, now: Long, feedbackSequence: Long = 0,
-                 socketReceiptUs: Long = 0, pcGeneratedUs: Long = 0, pcSentUs: Long = 0)=synchronized(gate) {
+                 socketReceiptUs: Long = 0, pcGeneratedUs: Long = 0, pcSentUs: Long = 0, inputSentUs: Long = 0)=synchronized(gate) {
         if(closed) return@synchronized
         val previousFeedback = if (flight != null) feedbackReceivedUs else 0L
         feedbackReceivedUs=now
@@ -224,17 +225,16 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         val reason = when {
             input == null || sent == null -> FlightReason.UNKNOWN_ECHO
             echoed <= lastEcho -> FlightReason.DUPLICATE
+            inputSentUs != 0L && inputSentUs != input.sentUs -> FlightReason.UNKNOWN_ECHO
             sent.epoch != view.epoch -> FlightReason.WRONG_EPOCH
-            sent.armed || sent.stop || sent.suspend || sent.withoutInput || flags and 33 != 0 -> FlightReason.INELIGIBLE
+            sent.armed || sent.stop || sent.suspend || !sent.physicalNeutralEligible || sent.withoutInput || flags and 33 != 0 -> FlightReason.INELIGIBLE
             now-input.sentUs !in 0..NEUTRAL_PROOF_MAX_AGE_US -> FlightReason.EXPIRED
             else -> FlightReason.ACCEPTED
         }
-        if (input != null && echoed > lastEcho) {
+        if (input != null && reason == FlightReason.ACCEPTED) {
             lastEcho = echoed
-            if (reason == FlightReason.ACCEPTED) {
-                neutralEpoch = input.plan.epoch; neutralAt = input.sentUs
-                proofSequence = echoed
-            }
+            neutralEpoch = input.plan.epoch; neutralAt = input.sentUs
+            proofSequence = echoed
         }
         if (!view.armed || sent?.armed == false) flight?.add(FlightKind.PROOF, now, flightSession, view.epoch,
             echoed, feedbackSequence, a=input?.sentUs ?: 0, b=input?.let { now-it.sentUs } ?: -1,
@@ -503,7 +503,10 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             snapshot.producedUs > interactiveSince && now - snapshot.producedUs in 0..50_000
         if (!buttonInteractive || !gameButtonEligible()) gameTap.cancel()
         SendPlan(view.epoch,active,false,phase=view.phase,
-            buttonInteractive = buttonInteractive, gameTapUs = gameTap.current(now, view.epoch))
+            buttonInteractive = buttonInteractive, gameTapUs = gameTap.current(now, view.epoch)).also {
+            it.physicalNeutralEligible = view.phase == DrivePhase.PAUSED &&
+                snapshot.activationInputBlock(now, view.epoch) == ResumeBlock.NONE
+        }
     }
     fun close(now: Long = 0)=synchronized(gate) {
         closed=true;sentPlans.clear();pcRecovering=false

@@ -17,39 +17,44 @@ internal static class NeutralFeedbackChecks
     {
         const long start = 1_000_000;
         var cadence = new FeedbackCadence();
-        // Relative arrival times of 864–869. The rejected 867 occupied the standard slot before
-        // 868 and 869 were admitted in that same burst. A proof had already aged on the way in.
-        Check(cadence.Offer(Probe(864, start - 12_000), true, true, start, out _), "first proof offer");
-        cadence.MarkPausedEcho(864);
-        Check(!cadence.Offer(Probe(865, start + 20_000), true, true, start + 24_973, out _), "sub-25ms offer");
-        Check(cadence.Offer(Probe(866, start + 29_000), true, true, start + 33_630, out long due) && due == start + 25_000,
-            "would lose the intermediate proof under the old cadence");
-        cadence.MarkPausedEcho(866);
-        Check(cadence.Offer(Probe(867, start + 30_000), false, true, start + 90_181, out _), "slow rejection status missing");
-        Check(cadence.LatestUnsentNeutral(1).Sequence == 0, "rejected packet became proof");
-        Check(cadence.Offer(Probe(868, start + 72_000), true, true, start + 90_234, out _), "rejection stole the neutral slot");
-        Check(!cadence.Offer(Probe(869, start + 88_000), true, true, start + 90_243, out _), "burst is unpaced");
-        Check(cadence.LatestUnsentNeutral(1) == new FeedbackCadence.NeutralEcho(869, 1, start + 88_000, start + 90_243),
-            "delayed writer did not get the newest admitted neutral and its original timestamp");
-        Check(cadence.LatestUnsentNeutral(2).Sequence == 0, "old epoch proof remained publishable");
-        cadence.MarkPausedEcho(869);
-        Check(cadence.LatestUnsentNeutral(1).Sequence == 0, "already signed proof selected again");
+        cadence.Invalidate(1, paused: true);
+        static FeedbackCadence.Candidate Candidate(ulong sequence, long at, bool neutral = false, bool accepted = true,
+            uint epoch = 1) => new(sequence, epoch, at - 10_000, at - 100, at, accepted, neutral);
+        Check(cadence.Offer(Candidate(1, start), out bool coalesced) && !coalesced, "first status must wake");
+        var first = cadence.Peek(start, out long due, out _);
+        Check(first.Sequence == 1 && due == start, "initial ordinary deadline");
+        cadence.Take(first);
+        cadence.StartAttempt(first, start);
+        cadence.Offer(Candidate(2, start + 10_000, accepted: false), out _);
+        Check(!cadence.Offer(Candidate(3, start + 11_000, accepted: false), out coalesced) && coalesced,
+            "latest ordinary replaced pending status");
+        var rejected = cadence.Peek(start + 11_000, out due, out _);
+        Check(rejected.Sequence == 3 && !rejected.Accepted && rejected.SentUs == start + 1_000 &&
+            due == start + 25_000, "status policy or exact rejection echo");
 
-        var rejected = new FeedbackCadence();
-        foreach (var p in new[] { Probe(1, start, flags: 3), Probe(2, start, flags: 18),
-                     Probe(3, start, flags: 34), Probe(4, start, throttle: 1000) })
-        {
-            rejected.Offer(p, true, true, start + (long)p.Sequence, out _);
-            Check(rejected.LatestUnsentNeutral(1).Sequence == 0, "nonproof input was cached");
-        }
-        rejected.Offer(Probe(5, start), false, true, start + 20, out _);
-        Check(rejected.LatestUnsentNeutral(1).Sequence == 0, "rejected neutral entered cache");
-        var driving = new FeedbackCadence();
-        Check(driving.Offer(Probe(1, start, flags: 3), true, false, start, out _), "initial driving status");
-        Check(!driving.Offer(Probe(2, start + 49_999, flags: 3), true, false, start + 49_999, out _), "driving accelerated");
-        Check(driving.Offer(Probe(3, start + 50_000, flags: 3), true, false, start + 50_000, out _), "driving due boundary");
-        Check(driving.LatestUnsentNeutral(1).Sequence == 0, "driving or recovery input cached as proof");
-        Console.WriteLine("PASS captured burst pattern, independent neutral/status cadence, newest eligible echo, original timestamp, epoch and duplicate guards");
+        Check(cadence.Offer(Candidate(4, start + 12_000, neutral: true), out _), "new neutral must wake");
+        cadence.Offer(Candidate(5, start + 13_000, accepted: false), out _);
+        cadence.Offer(Candidate(6, start + 14_000, neutral: true), out _);
+        var proof = cadence.Peek(start + 14_000, out due, out _);
+        Check(proof.Sequence == 6 && proof.Neutral && proof.Accepted && proof.AdmittedUs == start + 13_900 &&
+            due == start + 14_000, "ordinary rejection must never consume the neutral slot");
+        Check(cadence.Take(proof), "older ordinary observation did not retire with proof");
+        cadence.StartAttempt(proof, start + 14_000);
+        cadence.Offer(Candidate(7, start + 15_000, neutral: true), out _);
+        proof = cadence.Peek(start + 70_000, out due, out _);
+        Check(due == start + 39_000, "neutral deadline must follow the last actual attempt");
+        cadence.Take(proof);
+        cadence.StartAttempt(proof, start + 70_000);
+        cadence.Offer(Candidate(8, start + 71_000), out _);
+        cadence.Peek(start + 71_000, out due, out _);
+        Check(due == start + 95_000, "late attempt repaid a missed slot");
+        cadence.Offer(Candidate(9, start + 72_000, neutral: true), out _);
+        Check(cadence.Invalidate(2, paused: true) == 2 && cadence.Peek(start, out _, out _).Sequence == 0,
+            "previous epoch retained pending candidates");
+        cadence.Offer(Candidate(10, start + 90_000, neutral: true, epoch: 2), out _);
+        Check(cadence.Peek(start + 240_000, out _, out bool expired).Sequence == 0 && expired,
+            "stale proof selected");
+        Console.WriteLine("PASS one 25 ms scheduler, protected neutral slot, latest coalescing, exact echo, expiry, epoch and no catch-up");
     }
 
     internal static async Task Run(IPAddress? target = null)

@@ -19,7 +19,7 @@ public sealed class LatencyTrace
     public static long NowUs => ToUs(Stopwatch.GetTimestamp());
     public static long ToUs(long ticks) => (long)(ticks * (1_000_000d / Stopwatch.Frequency));
 
-    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport, HostGap, HostCompleted, FeedbackCoalesced, SafetyEvent, IngressTotals, HostGapAdmission, HostGapWait, HostGapPreviousWork, HostGapSelectionWork, HostGapPostWake, FeedbackProcessing, FeedbackOverwrite, HostMovementWait }
+    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport, HostGap, HostCompleted, FeedbackCoalesced, SafetyEvent, IngressTotals, HostGapAdmission, HostGapWait, HostGapPreviousWork, HostGapSelectionWork, HostGapPostWake, FeedbackProcessing, FeedbackOverwrite, HostMovementWait, FeedbackScheduler }
 
     public readonly record struct Sample(Stage Kind, ulong Session, ulong Sequence, string? Pipe,
         long A, long B = 0, long C = 0, long D = 0, long E = 0, long F = 0, long G = 0, int Flags = 0);
@@ -40,6 +40,13 @@ public sealed class LatencyTrace
     private string? _hostRuntime;
     private string? _hostMovementWait;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _workers = new();
+    private string? _feedbackCadence;
+
+    public void RecordFeedbackCadence(long ordinaryUs, long neutralUs)
+    {
+        if (Compact) _feedbackCadence = $"worker-v2,{ordinaryUs},{neutralUs}";
+    }
+
     public void RecordWorker(string role)
     {
         if (Compact && OperatingSystem.IsWindows()) _workers.TryAdd(role, GetCurrentThreadId());
@@ -133,6 +140,7 @@ public sealed class LatencyTrace
                 writer.WriteLine($"build,{build},minimal");
                 writer.WriteLine($"ipc_mode,{IpcExecution.Mode}");
                 writer.WriteLine($"execution_profile,{WindowsExecutionProfile.Metadata(_source, recording: true)}");
+                if (_feedbackCadence != null) writer.WriteLine($"feedback_cadence,{_feedbackCadence}");
                 foreach (var worker in _workers) writer.WriteLine($"worker,{worker.Key},{worker.Value}");
                 if (_hostRuntime != null) writer.WriteLine($"host_runtime,{_hostRuntime}");
                 if (_hostMovementWait != null) writer.WriteLine($"host_movement_wait,{_hostMovementWait}");

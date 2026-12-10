@@ -787,9 +787,11 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             var last=0L
             var lastReceipt=0L
             val buffer=ByteArray(256)
+            val datagram = DatagramPacket(buffer, buffer.size)
             while (s.alive) {
                 try {
-                    val datagram=DatagramPacket(buffer,buffer.size); s.udp!!.receive(datagram)
+                    datagram.length = buffer.size
+                    s.udp!!.receive(datagram)
                     val run = latency.active
                     val receipt = now() // Preview already stamps the socket boundary even when detailed capture is off.
                     val feedback=LanWire.feedback(buffer.copyOf(datagram.length),s.id,s.statusKey)
@@ -811,7 +813,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                     }
                     val previous=if (BuildConfig.FLIGHT_RECORDER) last else 0L
                     last=feedback.sequence; val time=now()
-                    s.state.feedback(feedback.echoed,feedback.flags,time,feedback.sequence,receipt,feedback.receivedUs,feedback.sentUs)
+                    s.state.feedback(feedback.echoed,feedback.flags,time,feedback.sequence,receipt,feedback.receivedUs,feedback.sentUs,feedback.echoedUs)
                     if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.FEEDBACK_STATE, time)
                     val processed=if (BuildConfig.FLIGHT_RECORDER || run != null) now() else 0L
                     run?.event(AndroidLatencyTrace.Event.feedback, s.id, feedback.sequence, receipt,

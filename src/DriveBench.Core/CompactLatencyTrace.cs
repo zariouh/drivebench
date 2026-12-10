@@ -181,6 +181,20 @@ internal sealed class CompactLatencyTrace
                     m[2].Add(sample.C - sample.A); // intentional pacing remainder
                     exceptional = sample.B - sample.A >= 30_000 || sample.D - sample.C >= 30_000;
                     break;
+                case LatencyTrace.Stage.FeedbackScheduler:
+                    lane.Session = sample.Session;
+                    CountCategory(lane, sample.Flags);
+                    if (sample.Flags is 2 or 3)
+                    {
+                        m[0].Add(sample.A); // Candidate availability to send call.
+                        m[1].Add(sample.B); // Intentional wait.
+                        m[2].Add(sample.C); // Lateness past the selected deadline.
+                        m[3].Add(sample.D); // Status encoding and authentication.
+                        m[4].Add(sample.E); // Neutral proof age lower bound.
+                        m[5].Add(sample.F); // Neutral proof age upper bound.
+                    }
+                    exceptional = sample.Flags == 6 || sample.Flags is 2 or 3 && sample.C >= 25_000;
+                    break;
                 case LatencyTrace.Stage.FeedbackOverwrite:
                 case LatencyTrace.Stage.FeedbackCoalesced:
                     lane.Session = sample.Session;
