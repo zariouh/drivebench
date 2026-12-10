@@ -188,7 +188,7 @@ class GyroCalibrationTest {
         var sequence = 0L
         fun plan(us: Long, angle: Double, echo: Boolean = false, sensorUs: Long = us): SendPlan {
             engine.gyroSteering = gyro.sample(RotationSample(twist(angle), sensorUs * 1000), us * 1000)
-            engine.gyroReady = gyro.calibrated
+            engine.gyroReady = gyro.calibrated && gyro.referenceUsable
             val snapshot = engine.inputForSession(state.view, us, 0, sensorUs, true,
                 gyroPoseNeutral = gyro.measuredNeutral)!!
             if (state.view.phase == DrivePhase.PAUSED) assertEquals(Controls(), snapshot.controls)
@@ -204,7 +204,9 @@ class GyroCalibrationTest {
         assertEquals(DrivePhase.PAUSED, state.view.phase)
         plan(1_080_000, 0.0, sensorUs = 1_029_000)
         assertEquals(DrivePhase.PAUSED, state.view.phase)
-        plan(1_090_000, 0.0)
+        plan(1_090_000, 0.0, echo = true)
+        assertEquals(DrivePhase.PAUSED, state.view.phase)
+        plan(1_090_500, 0.0)
         assertEquals(DrivePhase.ARM_PENDING, state.view.phase)
         ack(1_091_000, 2, armed = true)
         plan(1_100_000, 18.0)
@@ -218,7 +220,9 @@ class GyroCalibrationTest {
         plan(1_150_000, 18.0, echo = true)
         plan(1_160_000, 18.0)
         assertEquals(DrivePhase.PAUSED, state.view.phase)
-        plan(1_170_000, 0.0)
+        plan(1_170_000, 0.0, echo = true)
+        assertEquals(DrivePhase.PAUSED, state.view.phase)
+        plan(1_170_500, 0.0)
         assertEquals(DrivePhase.ARM_PENDING, state.view.phase)
     }
 

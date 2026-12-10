@@ -1,12 +1,12 @@
-name: Phase 7B.2 Android gyro input
+name: Phase 7B.3 gravity steering and feedback
 
 on:
   push:
-    branches: [experiment/phase7b2-android-gyro-input]
+    branches: [experiment/phase7b3-gravity-feedback]
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the verified Android-only prerelease
+        description: Publish the verified Windows and Android prerelease
         type: boolean
         default: false
       verification_run:
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   package:
-    if: "!inputs.publish && github.ref_name == 'experiment/phase7b2-android-gyro-input'"
+    if: "!inputs.publish && github.ref_name == 'experiment/phase7b3-gravity-feedback'"
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -31,16 +31,16 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
-      - name: Check the Phase 7B.1 lineage and Windows scope
+      - name: Check the Phase 7B.2 lineage and unchanged Host
         run: |
-          baseline=9bfbe6a8ac1529707a28c45e23640850a6dbba1a
+          baseline=410b4c99795cb190c2068ee7e7acf1012e243006
           git merge-base --is-ancestor "$baseline" HEAD
-          git diff --exit-code "$baseline" HEAD -- src tests tools scripts Directory.Build.props
+          git diff --exit-code "$baseline" HEAD -- src/DriveBench.Host Directory.Build.props
       - name: Run functional Android tests and lint
         working-directory: android
         run: |
           sh ./gradlew --no-daemon -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true \
-            -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true testPreviewReleaseUnitTest lintPreviewRelease
+            -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true -PdrivebenchGravityFeedback=true testPreviewReleaseUnitTest lintPreviewRelease
           python3 - <<'PY'
           from pathlib import Path
           from xml.etree import ElementTree
@@ -62,16 +62,16 @@ jobs:
             test -n "${!key}"
           done
           umask 077
-          export DRIVEBENCH_PREVIEW_KEYSTORE="$(mktemp "$RUNNER_TEMP/phase7b2-key.XXXXXXXX")"
+          export DRIVEBENCH_PREVIEW_KEYSTORE="$(mktemp "$RUNNER_TEMP/phase7b3-key.XXXXXXXX")"
           trap 'rm -f "$DRIVEBENCH_PREVIEW_KEYSTORE"' EXIT
           printf '%s' "$DRIVEBENCH_PREVIEW_KEYSTORE_B64" | base64 --decode > "$DRIVEBENCH_PREVIEW_KEYSTORE"
           unset DRIVEBENCH_PREVIEW_KEYSTORE_B64
           sdk="$ANDROID_HOME/build-tools/35.0.0"
-          output="$RUNNER_TEMP/phase7b2"
+          output="$RUNNER_TEMP/phase7b3"
           mkdir -p "$output"
-          candidate="$output/DriveBench-Android-0.3.64-gyro-input.apk"
-          restore="$output/DriveBench-Android-0.3.63-input-diagnostics-restore.apk"
-          old=9bfbe6a8ac1529707a28c45e23640850a6dbba1a
+          candidate="$output/DriveBench-Android-0.3.65-gravity-feedback.apk"
+          restore="$output/DriveBench-Android-0.3.64-gyro-input-restore.apk"
+          old=410b4c99795cb190c2068ee7e7acf1012e243006
 
           verify_apk() {
             local apk="$1" code="$2" version="$3" revision="$4" badging certs flags manifest
@@ -92,26 +92,26 @@ jobs:
           }
 
           sh ./gradlew --no-daemon -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true \
-            -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true assemblePreviewRelease
+            -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true -PdrivebenchGravityFeedback=true assemblePreviewRelease
           cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$candidate"
-          verify_apk "$candidate" 70 0.3.64-gyro-input "$GITHUB_SHA"
+          verify_apk "$candidate" 72 0.3.65-gravity-feedback "$GITHUB_SHA"
 
-          git worktree add --detach "$RUNNER_TEMP/phase7b2-baseline" "$old"
-          cat > "$RUNNER_TEMP/phase7b2-restore.gradle" <<'GRADLE'
+          git worktree add --detach "$RUNNER_TEMP/phase7b3-baseline" "$old"
+          cat > "$RUNNER_TEMP/phase7b3-restore.gradle" <<'GRADLE'
           gradle.beforeProject { project ->
               project.pluginManager.withPlugin('com.android.application') {
                   project.androidComponents.finalizeDsl { android ->
-                      android.defaultConfig.versionCode = 71
-                      android.defaultConfig.versionName = '0.3.63-input-diagnostics-restore'
+                      android.defaultConfig.versionCode = 73
+                      android.defaultConfig.versionName = '0.3.64-gyro-input-restore'
                   }
               }
           }
           GRADLE
-          cd "$RUNNER_TEMP/phase7b2-baseline/android"
-          GITHUB_SHA="$old" sh ./gradlew --no-daemon -I "$RUNNER_TEMP/phase7b2-restore.gradle" \
-            -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true -PdrivebenchInputDiagnostics=true assemblePreviewRelease
+          cd "$RUNNER_TEMP/phase7b3-baseline/android"
+          GITHUB_SHA="$old" sh ./gradlew --no-daemon -I "$RUNNER_TEMP/phase7b3-restore.gradle" \
+            -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true assemblePreviewRelease
           cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$restore"
-          verify_apk "$restore" 71 0.3.63-input-diagnostics-restore "$old"
+          verify_apk "$restore" 73 0.3.64-gyro-input-restore "$old"
           cd "$output"
           printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt
           sha256sum "${candidate##*/}" "${restore##*/}" > SHA256SUMS.txt
@@ -120,9 +120,9 @@ jobs:
           test -c /dev/kvm
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-          curl -fsSLo "$RUNNER_TEMP/phase7b2-reference.apk" --retry 3 \
-            https://github.com/zariouh/drivebench/releases/download/android-phase7b1-v0.3.63/DriveBench-Android-0.3.63-input-diagnostics.apk
-          echo "4bf8393da48122a858fa241eb1da1032994f41e157ba00c008ed406224bb6bbe  $RUNNER_TEMP/phase7b2-reference.apk" | sha256sum -c
+          curl -fsSLo "$RUNNER_TEMP/phase7b3-reference.apk" --retry 3 \
+            https://github.com/zariouh/drivebench/releases/download/android-phase7b2-v0.3.64/DriveBench-Android-0.3.64-gyro-input.apk
+          echo "be574e39aa344c7e2f58b31dfa536aa1f6e73b6aa7a2a1f0f327c472a8df1aa9  $RUNNER_TEMP/phase7b3-reference.apk" | sha256sum -c
       - name: Verify upgrade, launch and rollback on Android API 35
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -133,11 +133,41 @@ jobs:
           script: bash android/tools/check-phase7-upgrade.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: phase7b2-verified-android
-          path: ${{ runner.temp }}/phase7b2
+          name: phase7b3-verified-android
+          path: ${{ runner.temp }}/phase7b3
+          if-no-files-found: error
+  windows:
+    if: "!inputs.publish && github.ref_name == 'experiment/phase7b3-gravity-feedback'"
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Verify authenticated feedback, neutral proof and cancellation
+        shell: pwsh
+        run: |
+          dotnet build tests/DriveBench.NetworkTests -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($suite in 'neutral-feedback', 'neutral-feedback-ipv6', 'feedback-failure', 'android-neutral-arm') {
+            dotnet run --no-build --project tests/DriveBench.NetworkTests -c Release -- --$suite
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Output "::notice title=Functional feedback suite::$suite passed"
+          }
+      - name: Build and check the portable package and separate Host
+        shell: pwsh
+        run: |
+          ./scripts/package-wifi.ps1
+          $zip = Get-Item artifacts/portable/DriveBench-Windows-Receiver-0.3.48-Host-0.3.34-x64.zip
+          ./scripts/check-portable-windows.ps1 -Zip $zip.FullName -FunctionalOnly -Evidence (Join-Path $PWD 'artifacts/startup-evidence')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phase7b3-verified-windows
+          path: artifacts/portable
           if-no-files-found: error
   publish:
-    if: inputs.publish && github.ref_name == 'experiment/phase7b2-android-gyro-input'
+    if: inputs.publish && github.ref_name == 'experiment/phase7b3-gravity-feedback'
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -154,14 +184,20 @@ jobs:
               .head_sha == $sha and .head_branch == $branch and .conclusion == "success" and
               .path == ".github/workflows/android-phase7b1-input-diagnostics.yml"'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" |
-            jq -e '[.jobs[] | select(.name == "package" and .conclusion == "success")] | length == 1'
+            jq -e '[.jobs[] | select(.conclusion == "success") | .name] | sort == ["package","windows"]'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: phase7b2-verified-android
+          name: phase7b3-verified-android
           github-token: ${{ github.token }}
           run-id: ${{ inputs.verification_run }}
           path: assets
-      - name: Publish the isolated diagnostics prerelease
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: phase7b3-verified-windows
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.verification_run }}
+          path: windows
+      - name: Publish the isolated Android and Windows prerelease
         working-directory: assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -169,28 +205,33 @@ jobs:
           RUN_ID: ${{ inputs.verification_run }}
         run: |
           set -euo pipefail
-          tag=android-phase7b2-v0.3.64
+          tag=phase7b3-gravity-feedback
           test "$(cat SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           sha256sum -c SHA256SUMS.txt
+          zip=DriveBench-Windows-Receiver-0.3.48-Host-0.3.34-x64.zip
+          test "$(tr -d '\r' < ../windows/WINDOWS_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          mv "../windows/$zip" .
+          test "$(unzip -p "$zip" docs/SOURCE_COMMIT.txt | tr -d '\r')" = "$GITHUB_SHA"
+          sha256sum "$zip" >> SHA256SUMS.txt
           cat > notes.md <<NOTES
-          Android 0.3.64-gyro-input (version code 70). Install over the existing DriveBench Preview APK. Compatible with Windows Receiver 0.3.47 and Host 0.3.34.
+          Android 0.3.65-gravity-feedback (version code 72), Windows Receiver 0.3.48 and Host 0.3.34. Install over the existing Preview and center in a supported grip.
 
-          Gyro sampling requests and fallback publication follow the selected UDP rate. Live steering retains relative quaternion twist to support flat grips. Optional recording includes gravity-referenced comparison angles where observable. Physical accuracy, latency and recording overhead await measurement.
+          Gravity projection drives gyro steering. If the phone is too flat the app releases the controls and waits for fresh physical neutral. The Windows worker schedules ordinary feedback at 25 ms and protects eligible neutral proof. Physical accuracy, latency and recording overhead await measurement.
 
           Start and stop the capture under Settings → Advanced → Latency recording. Stop before exporting. [Diagnostic schema]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/android/INPUT-DIAGNOSTICS.md)
 
-          For rollback, install the signed 0.3.63-input-diagnostics-restore APK (version code 71) over the candidate. It restores the Phase 7B.1 Android source while retaining app data. No uninstall or Windows change is required.
+          For rollback, install the signed 0.3.64-gyro-input-restore APK (version code 73) over the candidate. It restores the Phase 7B.2 Android source while retaining app data. No uninstall is required. For Windows rollback close Receiver and open the separately extracted Phase 7A Receiver 0.3.47 / Host 0.3.34 package.
 
           Source: $GITHUB_SHA
           Verification: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID
           NOTES
-          gh release create "$tag" DriveBench-Android-0.3.64-gyro-input.apk \
-            DriveBench-Android-0.3.63-input-diagnostics-restore.apk SHA256SUMS.txt SOURCE_COMMIT.txt \
+          gh release create "$tag" DriveBench-Android-0.3.65-gravity-feedback.apk \
+            DriveBench-Android-0.3.64-gyro-input-restore.apk SHA256SUMS.txt SOURCE_COMMIT.txt "$zip" \
             --target "$GITHUB_SHA" --draft --prerelease --latest=false \
-            --title 'DriveBench Android 0.3.64 · Phase 7B.2 Gyro Input' --notes-file notes.md
+            --title 'DriveBench Phase 7B.3 · Gravity steering and feedback' --notes-file notes.md
           gh release view "$tag" --json isDraft,isPrerelease,targetCommitish,assets |
             jq -e --arg sha "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha and
               ([.assets[] | select(.size > 0) | .name] | sort) ==
-              ["DriveBench-Android-0.3.63-input-diagnostics-restore.apk","DriveBench-Android-0.3.64-gyro-input.apk","SHA256SUMS.txt","SOURCE_COMMIT.txt"]'
+              ["DriveBench-Android-0.3.64-gyro-input-restore.apk","DriveBench-Android-0.3.65-gravity-feedback.apk","DriveBench-Windows-Receiver-0.3.48-Host-0.3.34-x64.zip","SHA256SUMS.txt","SOURCE_COMMIT.txt"]'
           gh release edit "$tag" --draft=false --latest=false
           test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
