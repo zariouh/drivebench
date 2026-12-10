@@ -10,6 +10,18 @@ internal static class FeedbackDeadlineChecks
 
     internal static void Run()
     {
+        var trace = new CompactLatencyTrace();
+        trace.Add(new(LatencyTrace.Stage.FeedbackDeadlineWait, 1, 1, null, 10, 100, 90, Flags: 2));
+        trace.Add(new(LatencyTrace.Stage.FeedbackDeadlineWait, 1, 2, null, 10, 100, 125, Flags: 3));
+        trace.Add(new(LatencyTrace.Stage.FeedbackDeadlineWait, 1, 3, null, 10, 100, 200, Flags: 4));
+        trace.Add(new(LatencyTrace.Stage.FeedbackDeadlineWait, 1, 4, null, 10, 100, 900, Flags: 5));
+        using var csv = new StringWriter();
+        trace.Write(csv);
+        var rows = csv.ToString().Split(Environment.NewLine);
+        Check(rows.Any(row => row.StartsWith("metric,FeedbackDeadlineWait,0,25,")) &&
+            rows.Any(row => row.StartsWith("metric,FeedbackDeadlineWait,1,100,")) &&
+            rows.Contains("category,FeedbackDeadlineWait,5,1"), "wait categories or overshoot accounting");
+
         using var work = new SemaphoreSlim(0, 1);
         using var stop = new CancellationTokenSource();
         long clock = 100;
@@ -25,6 +37,15 @@ internal static class FeedbackDeadlineChecks
             using var precise = new FeedbackDeadlineWait(work, stop.Token, () => MonoClock.Us);
             Check(precise.HighResolution, $"native timer unavailable: {precise.InitializationError}");
             Check(precise.Wait(MonoClock.Us + 20_000) == FeedbackDeadlineWait.Wake.Timer, "native timer did not wake");
+            using var early = new FeedbackDeadlineWait(work, stop.Token, () => clock, arm: (_, _) =>
+            {
+                work.Release();
+                return true;
+            });
+            Check(early.Wait(10_000) == FeedbackDeadlineWait.Wake.Work && work.CurrentCount == 0,
+                "pending ordinary deadline blocked a new-work wake");
+            early.Dispose();
+            Check(!early.HighResolution, "native timer remained active after disposal");
             using var waiting = new ManualResetEventSlim();
             using var failed = new FeedbackDeadlineWait(work, stop.Token, () => clock, arm: (_, relative) =>
             {
