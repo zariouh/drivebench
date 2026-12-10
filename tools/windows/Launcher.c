@@ -5,6 +5,8 @@
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command, int show)
 {
+    LARGE_INTEGER entry;
+    BOOL hasEntry = QueryPerformanceCounter(&entry);
     WCHAR image[32768];
     WCHAR directory[32768];
     WCHAR receiver[32768];
@@ -29,6 +31,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command, int s
     // This launcher owns only its process environment. Use the Receiver runtimeconfig.
     SetEnvironmentVariableW(L"DOTNET_TieredCompilation", NULL);
     SetEnvironmentVariableW(L"COMPlus_TieredCompilation", NULL);
+    WCHAR timestamp[32];
+    if (hasEntry && SUCCEEDED(StringCchPrintfW(timestamp, ARRAYSIZE(timestamp), L"%lld", entry.QuadPart)))
+        SetEnvironmentVariableW(L"DRIVEBENCH_LAUNCH_QPC", timestamp);
+    else
+        SetEnvironmentVariableW(L"DRIVEBENCH_LAUNCH_QPC", NULL);
     if (!CreateProcessW(receiver, NULL, NULL, NULL, FALSE, 0, NULL, directory, &startup, &child))
         goto failed;
 

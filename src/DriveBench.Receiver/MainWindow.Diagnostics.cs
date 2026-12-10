@@ -150,7 +150,8 @@ public partial class MainWindow
             $"Windows output ready: {availability.Ready}\nWindows readback: {readback}\n" +
             "The phone's saved TCP destination and pre-TLS failures are available in the Android report.\n" +
             "\nConnection history (up to 24 events)\n" + string.Join('\n', _connectionHistory) +
-            "\n" + (receiver?.ConnectionEvents ?? "") + "\n\nController history\n" + string.Join('\n', _controllerHistory);
+            "\n" + (receiver?.ConnectionEvents ?? "") + "\n\nController history\n" + string.Join('\n', _controllerHistory) +
+            (_startup == null ? "" : "\n\n" + _startup.Report());
     }
 
     private async void OnExportDiagnostics(object sender, RoutedEventArgs e)

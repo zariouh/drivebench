@@ -7,6 +7,8 @@ namespace DriveBench.Transport;
 public sealed record OutputAvailability(bool Ready, bool CanArm, string Reason);
 public enum OutputReadback { Unavailable, DryRun, Verifying, VerificationUnavailable, Matches, PersistentMismatch }
 
+public enum HostStartupPoint { ProcessCreated, IpcConnected, ControllerReported }
+
 public interface IOutputOwner
 {
     OutputAvailability Availability => new(Ready, CanArm, Ready ? "Waiting for the PC controller to confirm neutral" : "PC controller unavailable — click Restart controller on PC");
@@ -158,7 +160,8 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             ? OutputReadback.PersistentMismatch : OutputReadback.VerificationUnavailable;
     }
     public ulong AppliedNetworkSequence { get { lock (_gate) return _applied; } }
-    public async Task StartAsync(string executable, bool real, CancellationToken token, string? managedAssembly = null)
+    public async Task StartAsync(string executable, bool real, CancellationToken token, string? managedAssembly = null,
+        Action<HostStartupPoint>? startupObserver = null)
     {
         string name = "DriveBench-" + Guid.NewGuid().ToString("N");
         _pipeName = name;
@@ -175,11 +178,14 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         TestHostStartup?.Invoke(start);
         _host = Process.Start(start) ?? throw new IOException("Could not start output host");
         _processId = _host.Id;
+        startupObserver?.Invoke(HostStartupPoint.ProcessCreated);
         FlightRecording.Record(FlightKind.HOST_STATE, FlightRecorder.NowUs, a: _host.Id, reason: FlightReason.START);
         var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         try { await pipe.ConnectAsync(10_000, token); }
         catch { pipe.Dispose(); throw; }
+        startupObserver?.Invoke(HostStartupPoint.IpcConnected);
         await AttachAsync(pipe, token, name);
+        startupObserver?.Invoke(HostStartupPoint.ControllerReported);
     }
     // The same pump/status/watchdog can be exercised over a test duplex stream without a virtual driver.
     internal async Task AttachAsync(Stream stream, CancellationToken token, string? pipeName = null,

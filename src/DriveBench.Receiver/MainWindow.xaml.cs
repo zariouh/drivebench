@@ -16,6 +16,7 @@ using QRCoder;
 namespace DriveBench.Receiver;
 public partial class MainWindow : Window
 {
+    private readonly ReceiverStartup? _startup;
     private bool UsbSelected => UsbChoice.IsChecked == true;
     private Task _timingWrite = Task.CompletedTask;
     private Task _startupCleanup = Task.CompletedTask;
@@ -94,14 +95,18 @@ public partial class MainWindow : Window
 
     public MainWindow() : this(new(null, null, null)) { }
 
-    internal MainWindow(ReceiverRecording recording, bool loadConnection = true, string? testHostExecutable = null)
+    internal MainWindow(ReceiverRecording recording, bool loadConnection = true, string? testHostExecutable = null, ReceiverStartup? startup = null)
     {
+        _startup = startup;
         _recording = recording;
         _testHostExecutable = testHostExecutable;
         _tracksConnection = loadConnection;
         _preferences = ReceiverPreferences.Load(out _persistedPreferences);
+        _startup?.Mark(StartupPoint.PreferencesLoaded);
         _darkCaption = ReceiverAppearance.Apply(System.Windows.Application.Current.Resources, _preferences.Theme);
+        _startup?.Mark(StartupPoint.ThemeApplied);
         InitializeComponent();
+        _startup?.Mark(StartupPoint.ShellConstructed);
         ReceiverCaption.Attach(this);
         ConnectionButton.IsChecked = true;
         SystemParameters.StaticPropertyChanged += OnSystemAppearanceChanged;
@@ -133,9 +138,17 @@ public partial class MainWindow : Window
         _timer.Tick += (_, _) => TickReceiver();
         _previewTimer.Tick += (_, _) => UpdatePreview();
         if (recording.StartupNotice != null) ShowPage(HelpPanel);
+        _startup?.Mark(StartupPoint.WindowInitialized);
     }
 
-    private async Task ReplaceController(bool automatic = false, string trigger = "manual")
+    protected override void OnContentRendered(EventArgs e)
+    {
+        base.OnContentRendered(e);
+        if (_startup?.Mark(StartupPoint.FirstContentRendered) == true)
+            Dispatcher.InvokeAsync(() => { if (!_closing) _startup.Mark(StartupPoint.DispatcherInput); }, DispatcherPriority.Input);
+    }
+
+    private async Task ReplaceController(bool automatic = false, string trigger = "manual", ReceiverStartup? startup = null)
     {
         await _controllerGate.WaitAsync(_lifetime.Token);
         HostConnection? starting = null;
@@ -158,7 +171,13 @@ public partial class MainWindow : Window
             var host = starting = new HostConnection(); _host = host;
             host.Interrupted += reason => _receiver?.OutputHostInterrupted(host, reason, host.WatchdogTiming ?? host.Identity);
             host.SourceLeaseExpired += deadline => _receiver?.OutputSourceExpired(deadline, host);
-            await host.StartAsync(HostExecutable, _testHostExecutable == null, _lifetime.Token);
+            await host.StartAsync(HostExecutable, _testHostExecutable == null, _lifetime.Token,
+                startupObserver: startup == null ? null : stage => startup.Mark(stage switch
+                {
+                    HostStartupPoint.ProcessCreated => StartupPoint.HostCreated,
+                    HostStartupPoint.IpcConnected => StartupPoint.IpcConnected,
+                    _ => StartupPoint.ControllerReported
+                }));
             if (_recording.ActiveDirectory != null) _recordingHostCount++;
             _lifetime.Token.ThrowIfCancellationRequested();
             if (_stopping) return;
@@ -172,10 +191,12 @@ public partial class MainWindow : Window
                 if (!host.Ready || MonoClock.Us >= until) throw new IOException(host.Availability.Reason);
                 await Task.Delay(20,_lifetime.Token);
             }
+            startup?.Mark(StartupPoint.ControllerNeutralReady);
             _receiver?.RecordOutputLifecycle($"Output ready {host.Identity} host-epoch={host.Status.Epoch}");
         }
         catch (Exception ex)
         {
+            startup?.Failure("controller", ex);
             string reason = "PC controller could not restart. " + ex.Message + " · Click Restart controller on PC";
             if (_receiver is { } receiver)
                 receiver.TryPrepareOutputRecovery(() => _output.Replace(null, reason), allowArmed: true);

@@ -17,7 +17,8 @@ internal static class ReceiverUiCorrections
         {
             Source = new Uri("/DriveBench.Receiver;component/Themes/Controls.xaml", UriKind.Relative)
         });
-        var window = new MainWindow(new(null, null, null), loadConnection: false, Path.GetFullPath(host));
+        var startup = new ReceiverStartup(recordingRestart: false);
+        var window = new MainWindow(new(null, null, null), loadConnection: false, Path.GetFullPath(host), startup);
         Exception? failure = null;
         app.Startup += async (_, _) =>
         {
@@ -40,10 +41,16 @@ internal static class ReceiverUiCorrections
         {
             window.Show();
             var adapter = new ReceiverAdapter("fixture-lan", IPAddress.Loopback, "Local test", null);
+            typeof(MainWindow).GetField("_autoPreparePending", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, true);
             var operation = (Task)Invoke("QueueConnection", adapter, false, true)!;
             await operation.WaitAsync(TimeSpan.FromSeconds(15));
             var receiver = Field<RemoteReceiver>("_receiver");
             Assert(receiver.ListeningEndpoint?.Address.Equals(IPAddress.Loopback) == true, "the actual TCP listener is ready");
+
+            Assert(new[] { StartupPoint.FirstContentRendered, StartupPoint.DispatcherInput, StartupPoint.ListenerReady,
+                StartupPoint.HostCreated, StartupPoint.IpcConnected, StartupPoint.ControllerReported,
+                StartupPoint.ControllerNeutralReady, StartupPoint.AutomaticPreparationFinished }.All(startup.Reached),
+                "first render, UI responsiveness and actual dry-run Host readiness milestones were reached");
 
             Invoke("OnPairFromSaved", window, new RoutedEventArgs());
             Assert(Element<FrameworkElement>("PairPanel").IsVisible && Field<string>("_pairText").Length > 0,
@@ -78,6 +85,9 @@ internal static class ReceiverUiCorrections
             Assert(summary.Contains("stage=failed/bind-listener") && summary.Contains("error=IOException") &&
                 summary.Contains("Listener: 127.0.0.1:") && !summary.Contains("private test sentinel"),
                 "recording-off diagnostics use the listener owner and redact raw exception messages");
+            Assert(summary.Contains("Startup timing v1") && summary.Contains("Automatic preparation: listener and controller ready"),
+                "startup milestones are exported in the ordinary Windows summary");
+            Console.WriteLine("PASS startup milestones reflect real window events, listener binding, IPC and dry-run neutral readiness");
             Console.WriteLine("PASS live WPF pairing, renewal and cancellation, preview scheduling, and sanitized recording-off diagnostics");
         }
 

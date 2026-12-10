@@ -39,6 +39,7 @@ public partial class MainWindow
         FitWorkArea();
         // Only a validated preference from an earlier run can auto-start.
         _autoPreparePending = _preferences.Connection != null;
+        _startup?.Preparation(_autoPreparePending ? "validating remembered connection" : "no remembered connection");
         await LoadAdaptersAsync(prepareRemembered: _autoPreparePending);
     }
 
@@ -222,6 +223,7 @@ public partial class MainWindow
     {
         if (_closing || _connectionBusy || _connectionNeedsCleanup) return;
         int scan = ++_scanRevision;
+        var initialScan = _startup?.Mark(StartupPoint.AdapterScanStarted) == true ? _startup : null;
         bool usb = UsbSelected;
         var saved = _preferences.Connection;
         var selected = _selectedAdapter;
@@ -232,6 +234,7 @@ public partial class MainWindow
             var result = await Task.Run(() =>
             {
                 var (adapters, present) = ReceiverAdapter.Enumerate(usb);
+                initialScan?.Mark(StartupPoint.AdaptersEnumerated);
                 var remembered = saved?.Usb == usb && prepareRemembered ? ReceiverAdapter.SelectRemembered(adapters, saved) : null;
                 return (adapters, present, remembered);
             });
@@ -244,17 +247,24 @@ public partial class MainWindow
             _usbLinkPresent = result.present;
             SetAdapterChoices(result.adapters, choice);
             if (prepareRemembered && saved != null && result.remembered == null)
+            {
+                initialScan?.Preparation("remembered adapter unavailable or no longer matches");
                 SetText(SetupHint, "The remembered connection could not be verified. Select the intended adapter to continue.");
+            }
             if (_pairAfterSelection && ConnectionPanel.IsVisible && choice != null)
             {
                 _pairAfterSelection = false;
                 await RequestConnection(pair: true);
             }
             else if (prepareRemembered && result.remembered is { } adapter && !_explicitlyStopped)
+            {
+                if (_connectionAttempt == 0) _startup?.Mark(StartupPoint.RememberedAdapterValidated);
                 await QueueConnection(adapter, pair && (PairPanel.IsVisible || ConnectionPanel.IsVisible), navigate: false);
+            }
         }
         catch (Exception ex) when (ex is NetworkInformationException or InvalidOperationException)
         {
+            initialScan?.Failure("adapter-scan", ex);
             if (scan == _scanRevision && !_closing)
             {
                 _scanning = false;
@@ -322,6 +332,9 @@ public partial class MainWindow
 
     private async Task StartReceiverAsync(ReceiverAdapter adapter)
     {
+        var startup = _connectionAttempt == 0 && _autoPreparePending ? _startup : null;
+        startup?.Mark(StartupPoint.AutomaticPreparationStarted);
+        startup?.Preparation("in progress");
         ++_connectionAttempt;
         RecordConnection("prepare", adapter);
         string stage = "package";
@@ -337,14 +350,23 @@ public partial class MainWindow
                 foreach (var app in oldApps) app.Dispose();
                 if (oldApps.Length > 0) return null;
                 if (!File.Exists(HostExecutable)) throw new IOException("Extract the full portable package.");
+                startup?.Mark(StartupPoint.PackageChecked);
                 stage = "open-trust";
                 if (_testHostExecutable != null) return new RemoteReceiver(_output);
                 var trust = TrustedDeviceStore.OpenUserStore();
-                try { return new RemoteReceiver(_output, trust, _admissionTrace); }
+                startup?.Mark(StartupPoint.TrustStoreOpened);
+                stage = "prepare-certificate";
+                try
+                {
+                    var receiver = new RemoteReceiver(_output, trust, _admissionTrace);
+                    startup?.Mark(StartupPoint.CertificatePrepared);
+                    return receiver;
+                }
                 catch { trust.Dispose(); throw; }
             });
             if (prepared == null)
             {
+                startup?.Preparation("blocked by older DriveBench test application");
                 if (!_closing) SetText(SetupHint, "Close the older DriveBench PC test application, then try again.");
                 return;
             }
@@ -353,6 +375,7 @@ public partial class MainWindow
             stage = "bind-listener";
             if (_testHostExecutable != null) _receiver.Start(adapter.Address, 0, 0);
             else _receiver.Start(adapter.Address, usb: adapter.Usb);
+            startup?.Mark(StartupPoint.ListenerReady);
             _recordingConnectionStarted = _recording.ActiveDirectory != null;
             _boundAdapter = adapter;
             RecordConnection("listening", adapter, _receiver.ControlPort);
@@ -376,13 +399,24 @@ public partial class MainWindow
             _timer.Start();
             UpdateStopAction(true);
             Refresh();
-            try { await ReplaceController(trigger: "startup"); }
+            try
+            {
+                await ReplaceController(trigger: "startup", startup: startup);
+                if (startup?.Reached(StartupPoint.ControllerNeutralReady) == true)
+                    startup.Preparation("listener and controller ready");
+            }
             catch (OperationCanceledException) when (_closing) { }
-            catch (Exception) { /* Replacement retains the failure and the bounded policy can retry. */ }
+            catch (Exception)
+            {
+                startup?.Preparation("listener ready; initial controller startup failed");
+                // Replacement retains the failure and the bounded policy can retry.
+            }
             finally { _recovery.Complete(); }
         }
         catch (Exception ex)
         {
+            startup?.Failure(stage, ex);
+            startup?.Preparation("failed");
             RecordConnection($"failed/{stage}", adapter, error: ex);
             _timer.Stop();
             var errors = new List<string>();
@@ -399,7 +433,7 @@ public partial class MainWindow
                 SetText(DiagnosticStatus, stage switch
                 {
                     "package" => "Extract the full portable package, then reopen DriveBench.exe.",
-                    "open-trust" => "Saved pairing could not be opened. Check the Windows user and close other Receiver instances.",
+                    "open-trust" or "prepare-certificate" => "Saved pairing could not be opened. Check the Windows user and close other Receiver instances.",
                     "bind-listener" => "Couldn’t listen on this address. Check that the selected connection is still available and close other Receiver instances.",
                     _ => "Connection preparation failed. Export details from Diagnostics."
                 });
@@ -407,6 +441,8 @@ public partial class MainWindow
         }
         finally
         {
+            if (_closing) startup?.Preparation("closed during preparation");
+            startup?.Mark(StartupPoint.AutomaticPreparationFinished);
             _startingOutput = false;
             if (!_closing && RestartButton != null) RestartButton.IsEnabled = _receiver != null;
         }
