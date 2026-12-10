@@ -56,13 +56,16 @@ internal static class ReceiverUiCorrections
             Assert(Element<FrameworkElement>("PairPanel").IsVisible && Field<string>("_pairText").Length > 0,
                 "Pair another phone opens an actual invitation");
             long deadline = Field<long>("_qrUntil");
-            receiver.CancelPairing(deadline);
+            await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert(receiver.CancelPairing(deadline), "the Receiver invalidates the active invitation");
             Invoke("Refresh", new object?[] { null });
-            Assert(Element<Button>("RegenerateButton").IsVisible && Element<Button>("RegenerateButton").IsEnabled,
-                "an invalidated invitation has a direct renewal action");
-            Invoke("OnNewQr", window, new RoutedEventArgs());
+            await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            var regenerate = Element<Button>("RegenerateButton");
+            Assert(regenerate.IsVisible && regenerate.IsEnabled,
+                $"an invalidated invitation has a direct renewal action (visibility={regenerate.Visibility}, visible={regenerate.IsVisible}, enabled={regenerate.IsEnabled}, invitation={receiver.View.PairingExpiresUs != 0})");
+            regenerate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert(Field<long>("_qrUntil") > deadline, "renewal creates a fresh invitation");
-            Invoke("OnCancelPair", window, new RoutedEventArgs());
+            Element<Button>("CancelPairingButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert(receiver.View.PairingExpiresUs == 0 && !Element<FrameworkElement>("PairPanel").IsVisible,
                 "Cancel dismisses and invalidates the actual invitation");
 

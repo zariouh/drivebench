@@ -163,5 +163,8 @@ public partial class MainWindow
                 break;
         }
         holder.Content = content;
+        // Connect the visual now so actions that immediately focus a control
+        // (the pairing copy button, for example) have a presentation source.
+        holder.ApplyTemplate();
     }
 }
