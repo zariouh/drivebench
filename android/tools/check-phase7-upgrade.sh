@@ -3,11 +3,11 @@ set -Eeuo pipefail
 phase=setup
 trap 'printf "::error title=APK upgrade smoke::%s failed at line %s\n" "$phase" "$LINENO"' ERR
 package=com.drivebench.controller.preview
-baseline="$RUNNER_TEMP/phase7b3-reference.apk"
-candidate="$RUNNER_TEMP/phase7b3/DriveBench-Android-0.3.65-gravity-feedback.apk"
-restore="$RUNNER_TEMP/phase7b3/DriveBench-Android-0.3.64-gyro-input-restore.apk"
+baseline="$RUNNER_TEMP/phase7b4-reference.apk"
+candidate="$RUNNER_TEMP/phase7b4/DriveBench-Android-0.3.66-feedback-precision.apk"
+restore="$RUNNER_TEMP/phase7b4/DriveBench-Android-0.3.65-gravity-feedback-restore.apk"
 
-phase='install published version 70'
+phase='install published version 72'
 adb install "$baseline"
 package_identity() {
   adb shell dumpsys package "$package" | tr -d '\r' |
@@ -38,5 +38,5 @@ check_update() {
   printf '::notice title=In-place APK verification::%s (%s) launched with the original app ID, private data directory and first-install time\n' "$version" "$code"
 }
 
-check_update "$candidate" 72 0.3.65-gravity-feedback
-check_update "$restore" 73 0.3.64-gyro-input-restore
+check_update "$candidate" 74 0.3.66-feedback-precision
+check_update "$restore" 75 0.3.65-gravity-feedback-restore
