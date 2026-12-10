@@ -117,6 +117,7 @@ internal class CockpitHud {
 
     private companion object {
         val safetyPauses = listOf(PauseCause.UI_DELAY, PauseCause.GYRO_DELAY, PauseCause.FEEDBACK_DELAY,
-            PauseCause.RECOVERY_TIMEOUT, PauseCause.INPUT_DISABLED, PauseCause.DISPLAY_UNAVAILABLE)
+            PauseCause.RECOVERY_TIMEOUT, PauseCause.INPUT_DISABLED, PauseCause.DISPLAY_UNAVAILABLE,
+            PauseCause.GYRO_REFERENCE_FLAT, PauseCause.GYRO_MEASUREMENT_INVALID, PauseCause.GYRO_DISPLAY_ROTATION)
     }
 }

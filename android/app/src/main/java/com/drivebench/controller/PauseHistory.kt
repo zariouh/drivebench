@@ -7,8 +7,15 @@ enum class PauseCause(val message: String) {
     CONNECTION_MENU("Connection menu opened"), MODE_CHANGED("Steering mode changed"),
     CENTER_CHANGED("Gyro center changed"), UI_DELAY("Phone input update was delayed"),
     GYRO_DELAY("Motion sensor update was delayed"), FEEDBACK_DELAY("PC input feedback was delayed"),
-    INPUT_DISABLED("Phone controls became inactive"), RECOVERY_TIMEOUT("Input recovery timed out · Reconnect"), DISPLAY_UNAVAILABLE("Controller display became unavailable")
+    INPUT_DISABLED("Phone controls became inactive"), RECOVERY_TIMEOUT("Input recovery timed out · Reconnect"), DISPLAY_UNAVAILABLE("Controller display became unavailable"),
+    GYRO_REFERENCE_FLAT("Gyro reference unavailable — phone too flat"),
+    GYRO_MEASUREMENT_INVALID("Gyro measurement invalid"),
+    GYRO_DISPLAY_ROTATION("Display rotation invalidated gyro calibration"),
+    GYRO_SUBSCRIPTION_RESTART("Gyro sensor subscription restarted")
 }
+
+internal fun GravityReference.lossCause() =
+    if (this == GravityReference.FLAT_SAMPLE) PauseCause.GYRO_REFERENCE_FLAT else PauseCause.GYRO_MEASUREMENT_INVALID
 
 /** First cause wins until a new activation; later generic PC replies cannot erase it. */
 class PauseHistory {

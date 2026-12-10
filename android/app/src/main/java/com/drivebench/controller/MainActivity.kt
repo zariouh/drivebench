@@ -183,7 +183,7 @@ class MainActivity : Activity() {
                 if (wasUsable && !gyro.referenceUsable && link.view.connected) {
                     // Use a full release rather than the fast freshness recovery, which can
                     // otherwise resume with held controls. Preserve the manually chosen center.
-                    link.prepareControls(PauseCause.CENTER_CHANGED)
+                    link.prepareControls(gyro.gravityReference.lossCause())
                     engine.setPaused(true)
                     engine.releaseAll()
                 }
@@ -413,7 +413,7 @@ class MainActivity : Activity() {
         recordCalibration()
         inputBoundary(InputBoundary.CALIBRATION, 0)
         // Sensor coordinates stay fixed to the device when Android reverses the display.
-        link.prepareControls(PauseCause.CENTER_CHANGED)
+        link.prepareControls(PauseCause.GYRO_DISPLAY_ROTATION)
         if (link.view.connected) engine.setPaused(true)
         engine.releaseAll()
         engine.gyroSteering = 0f
@@ -1362,7 +1362,7 @@ class MainActivity : Activity() {
             // supply a fresh sample and the normal Receiver proof before activation.
             if (gyro.calibrated) {
                 if (resumed && link.view.connected) {
-                    link.prepareControls(PauseCause.CENTER_CHANGED)
+                    link.prepareControls(PauseCause.GYRO_SUBSCRIPTION_RESTART)
                     engine.setPaused(true)
                 }
                 gyro.clearMotion()

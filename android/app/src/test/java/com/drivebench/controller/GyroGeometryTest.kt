@@ -78,6 +78,10 @@ class GyroGeometryTest {
         assertTrue(abs(compare(gyro, grip(0.0, 65.0, 20.0)).output) > 0)
         assertTrue(compare(gyro, grip(0.0, 16.0, 20.0)).valid) // Above 0.25 g, below 0.30 g.
         assertEquals(GravityReference.FLAT_SAMPLE, compare(gyro, pitch(8.0)).gravityReference)
+        val generation = gyro.calibrationGeneration
+        assertEquals(PauseCause.GYRO_REFERENCE_FLAT, gyro.gravityReference.lossCause())
+        assertNotEquals(PauseCause.CENTER_CHANGED, gyro.gravityReference.lossCause())
+        assertEquals("Gyro reference unavailable — phone too flat", gyro.gravityReference.lossCause().message)
         assertFalse(gyro.measuredNeutral)
         val stillFlat = compare(gyro, grip(0.0, 16.0, 20.0))
         assertFalse(stillFlat.valid)
@@ -87,6 +91,10 @@ class GyroGeometryTest {
         assertFalse(gyro.measuredNeutral)
         assertTrue(compare(gyro, grip(70.0, 20.0, 0.0)).valid)
         assertTrue(gyro.measuredNeutral)
+        assertEquals(generation, gyro.calibrationGeneration)
+        gyro.sample(RotationSample(Quaternion(Double.NaN, 0.0, 0.0, 1.0), now), now)
+        assertEquals(PauseCause.GYRO_MEASUREMENT_INVALID, gyro.gravityReference.lossCause())
+        assertEquals(GyroCalibrationReason.INVALID_MEASUREMENT, gyro.calibrationReason)
     }
 
     @Test fun compactExportSamplesPoseAndRetainsValidityTransitionsBetweenTicks() {
