@@ -42,7 +42,7 @@ data class PhoneSnapshot(val controls: Controls = Controls(), val producedUs: Lo
     val enabled: Boolean = false, val armGeneration: Long = 0, val sensorReady: Boolean = true, val disabledReason: DisabledReason = DisabledReason.NONE, val recoveryEpoch: Long = 0,
     val contactResets: List<ContactReset> = emptyList(),
     val latencyStamp: AndroidLatencyTrace.Stamp? = null,
-    val publicationId: Long = 0, val gyroPoseNeutral: Boolean = false,
+    val publicationId: Long = 0, val gyroPoseNeutral: Boolean = false, val gyroAngle: Double = 0.0,
     // Set only by the main publisher before the snapshot is made visible.
     internal var diagnosticPublicationUs: Long = 0, internal var diagnosticSensorNs: Long = 0,
     internal var diagnosticSensorCallbackUs: Long = 0, internal var diagnosticSensorConsumedUs: Long = 0)
@@ -70,7 +70,7 @@ object LanWire {
     }
     fun input(session: Long, sequence: Long, epoch: Long, key: ByteArray, snapshot: PhoneSnapshot,
               now: Long, armed: Boolean, stop: Boolean, suspend: Boolean = false,
-              buttonProtocol: Boolean = false, interactive: Boolean = false, gameTapUs: Long = 0): ByteArray {
+              buttonProtocol: Boolean = false, interactive: Boolean = false, gameTapUs: Long = 0, postureProof: Boolean = false): ByteArray {
         require(session > 0 && sequence > 0 && epoch in 1..0xffff_ffffL)
         val uiAge = (now-snapshot.producedUs).coerceAtLeast(0)
         val sensorAge = if (snapshot.gyro) (now-snapshot.sensorUs).coerceAtLeast(0) else 0
@@ -79,6 +79,7 @@ object LanWire {
         var flags = (if (armed) 1 else 0) or (if (healthyUi) 2 else 0) or
             (if (snapshot.gyro && healthySensor) 4 else 0) or (if (snapshot.gyro) 8 else 0) or (if (stop) 16 else 0) or (if (suspend) 32 else 0)
         if (buttonProtocol && interactive) flags = flags or 64
+        if (postureProof) flags = flags or 128
         val output = if (armed && !stop && !suspend) snapshot.controls else Controls()
         fun axis(value: Float): Short = (value.takeIf { it.isFinite() } ?: 0f).coerceIn(-1f,1f).times(32767).roundToInt().toShort()
         fun pedal(value: Float): Short = (value.takeIf { it.isFinite() } ?: 0f).coerceIn(0f,1f).times(65535).roundToInt().toShort()

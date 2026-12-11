@@ -18,6 +18,7 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
     public const int ButtonSize = 96;
     internal const byte ButtonVersion = 4;
     public bool Interactive => ButtonProtocol && (Flags & 64) != 0;
+    public bool PostureProof => (Flags & 128) != 0;
     public bool Armed => (Flags & 1) != 0;
     public bool Gyro => (Flags & 8) != 0;
     public bool Stop => (Flags & 16) != 0;
@@ -49,7 +50,7 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
         if (!b[..4].SequenceEqual("DRC1"u8) || b[4] != (buttons ? ButtonVersion : 1) || b[5] != 1 ||
             !Wire.Authentic(b, key, b.Length - 16)) return false;
         ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(b[6..]);
-        if ((flags & ~(buttons ? 127 : 63)) != 0 || b[44..48].IndexOfAnyExcept((byte)0) >= 0 ||
+        if ((flags & ~(buttons ? 255 : 191)) != 0 || b[44..48].IndexOfAnyExcept((byte)0) >= 0 ||
             b[50..56].IndexOfAnyExcept((byte)0) >= 0 || b[68..72].IndexOfAnyExcept((byte)0) >= 0) return false;
         p = new(flags, BinaryPrimitives.ReadUInt64LittleEndian(b[8..]), BinaryPrimitives.ReadUInt64LittleEndian(b[16..]),
             BinaryPrimitives.ReadInt64LittleEndian(b[24..]), BinaryPrimitives.ReadInt64LittleEndian(b[32..]),
@@ -57,7 +58,8 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
             BinaryPrimitives.ReadUInt16LittleEndian(b[56..]), BinaryPrimitives.ReadUInt16LittleEndian(b[58..]),
             BinaryPrimitives.ReadUInt32LittleEndian(b[60..]), BinaryPrimitives.ReadUInt32LittleEndian(b[64..]),
             buttons, buttons ? BinaryPrimitives.ReadInt64LittleEndian(b[72..]) : 0);
-        return p.Sequence > 0 && p.Sequence <= long.MaxValue && p.SentUs > 0 && p.SampleUs > 0 &&
+        return (!p.PostureProof || !p.Armed && !p.Stop && !p.Suspend && p.Gyro && p.Neutral && p.GameTapUs == 0) &&
+            p.Sequence > 0 && p.Sequence <= long.MaxValue && p.SentUs > 0 && p.SampleUs > 0 &&
             p.SampleUs <= p.SentUs && p.Steering != short.MinValue && p.GameTapUs >= 0 &&
             (p.GameTapUs == 0 || p.Interactive && !p.Stop && !p.Suspend && p.GameTapUs <= p.SentUs);
     }
@@ -179,6 +181,35 @@ public sealed class Admission
         ChallengeUs=now;RecoveryUntilUs=now+RecoveryWindowUs;Reason="Recovering — waiting for fresh controls";
         return true;
     }
+    public bool PostureSuspended { get; private set; }
+    private long _postureSince;
+    private InputPacket _postureProof;
+    internal bool HasPostureProof => _postureProof.Sequence != 0;
+    private void ClearPosture()
+    {
+        PostureSuspended = false;
+        _postureProof = default;
+    }
+
+    internal bool SuspendPosture(uint epoch, long now, bool driverReady)
+    {
+        if (epoch != Epoch || !Armed || !Gyro || !driverReady || !Clock.Valid(now)) return false;
+        Disarm("Gyro posture suspended");
+        _postureSince = now;
+        PostureSuspended = true;
+        return true;
+    }
+
+    internal bool ReacquirePosture(uint epoch, long now, bool driverReady)
+    {
+        if (epoch != Epoch || !PostureSuspended || !driverReady ||
+            _postureProof.Sequence == 0 || !Clock.Deadline(_postureProof, now, out _) ||
+            !Clock.ProducedAfter(_postureProof, now - 50_000, now)) return false;
+        ClearPosture();
+        Grant(now);
+        return true;
+    }
+
     public bool Gyro { get; private set; }
     public ulong Sequence { get; private set; }
     public long DeadlineUs { get; private set; }
@@ -186,6 +217,7 @@ public sealed class Admission
     private long _neutralRequiredAfterUs;
     internal void InvalidateNeutral(long now)
     {
+        ClearPosture();
         LastNeutralUs = 0;
         _neutralRequiredAfterUs = now;
     }
@@ -198,11 +230,13 @@ public sealed class Admission
     public void Disarm(string reason, bool fault = false)
     {
         if (Epoch == uint.MaxValue) throw new InvalidDataException("Epoch exhausted; reconnect");
+        ClearPosture();
         _intent=false;Recovering=false;RecoveryUntilUs=0;
         Epoch++; Armed = false; DeadlineUs = 0; LastNeutralUs = 0; Faulted = fault; Reason = reason;
     }
     public bool Expire(long now)
     {
+        if (PostureSuspended && !Clock.Valid(now)) ClearPosture();
         if((Armed || Recovering) && !Clock.Valid(now)) { Disarm("Input clock confidence lost",true);return true; }
         if(Recovering && now>=RecoveryUntilUs) { Disarm("Input recovery timed out",true);return true; }
         if(Armed && now>=DeadlineUs) return SuspendInput(now,"Input source deadline expired");
@@ -212,9 +246,15 @@ public sealed class Admission
     public bool Arm(bool gyro, long now, bool driverReady)
     {
         Expire(now);
-        if (Armed || Recovering || !driverReady || !Clock.Valid(now) || LastNeutralUs == 0 || now - LastNeutralUs > 100_000 || Gyro != gyro)
+        if (Armed || Recovering || PostureSuspended || !driverReady || !Clock.Valid(now) || LastNeutralUs == 0 || now - LastNeutralUs > 100_000 || Gyro != gyro)
         { Reason = "Waiting for fresh neutral controls and a stable connection"; return false; }
-        Epoch++; Armed = true; _intent=true; DeadlineUs = now + InputTiming.SourceHoldUs; Faulted = false; Reason = "Driving"; return true;
+        Grant(now);
+        return true;
+    }
+    private void Grant(long now)
+    {
+        if (Epoch == uint.MaxValue) throw new InvalidDataException("Epoch exhausted; reconnect");
+        Epoch++; Armed = true; _intent=true; DeadlineUs = now + InputTiming.SourceHoldUs; Faulted = false; Reason = "Driving";
     }
     public bool Accept(InputPacket p, ulong session, long now, out long deadline, bool driverReady = true)
     {
@@ -225,6 +265,17 @@ public sealed class Admission
         if (p.Stop) { LastRejection = "Stop"; Sequence = p.Sequence; Disarm("Controls released"); return false; }
         // A Stop from immediately before a recovery challenge still cancels intent; replayed sequences do not.
         if (p.Epoch != Epoch) { LastRejection = "Epoch"; return false; }
+        if (PostureSuspended && !p.PostureProof)
+        {
+            // A newer heartbeat without a usable pose cancels earlier proof,
+            // even if it has no fresh sensor timestamp of its own.
+            Sequence = p.Sequence;
+            _postureProof = default;
+            LastRejection = "Posture";
+            return false;
+        }
+        if (p.PostureProof && (!PostureSuspended || p.Armed || p.Suspend || !p.Gyro || !p.Neutral || p.GameTapUs != 0))
+        { LastRejection = "Posture"; return false; }
         if(p.Suspend)
         {
             Sequence=p.Sequence;LastRejection="Suspended";
@@ -236,6 +287,13 @@ public sealed class Admission
             (p.Gyro && ((p.Flags & 4) == 0 || p.SensorAgeUs > 50_000)))
         { LastRejection = "PhoneAge"; if (Armed) SuspendInput(now,"Fresh phone input stopped"); return false; }
         Sequence = p.Sequence; LastReceivedUs = now; EchoedUs = p.SentUs;
+        if (PostureSuspended)
+        {
+            if (!p.PostureProof || !Clock.ProducedAfter(p, _postureSince, now))
+            { LastRejection = "Posture"; return false; }
+            _postureProof = p;
+            return true;
+        }
         if (!p.Armed)
         {
             if (Armed) { LastRejection = "Released"; Disarm("Controls released"); return false; }

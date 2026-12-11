@@ -3,7 +3,7 @@ package com.drivebench.controller
 /** Applies session boundaries on the input owner and publishes only to an established session. */
 internal fun ControlEngine.inputForSession(connection: LinkView, nowUs: Long, touchUs: Long,
                                             sensorUs: Long, focused: Boolean, publicationId: Long = 0,
-                                            gyroPoseNeutral: Boolean = false): PhoneSnapshot? {
+                                            gyroPoseNeutral: Boolean = false, gyroAngle: Double = 0.0): PhoneSnapshot? {
     bindConnection(connection)
     if (!connection.connected) return null
 
@@ -16,7 +16,7 @@ internal fun ControlEngine.inputForSession(connection: LinkView, nowUs: Long, to
     }
     return PhoneSnapshot(output(), nowUs, if (gyro) sensorUs else touchUs, sensorUs,
         gyro, disabled == DisabledReason.NONE, connection.armGeneration, gyroReady,
-        disabled, connection.epoch, contactResets, publicationId = publicationId, gyroPoseNeutral = gyroPoseNeutral)
+        disabled, connection.epoch, contactResets, publicationId = publicationId, gyroPoseNeutral = gyroPoseNeutral, gyroAngle = gyroAngle)
 }
 
 /** Immutable, detached copies: the renderer never reads or mutates the control engine. */
@@ -88,6 +88,8 @@ internal class GyroSampleMailbox {
     @Volatile private var slot: RotationSample? = null
     @Volatile var retired = false
         private set
+    @Volatile var invalidMeasurementNs = 0L
+        private set
     private var lastAcceptedTimestamp = 0L // sensor worker only
     val latest get() = if (retired) null else slot
 
@@ -102,6 +104,7 @@ internal class GyroSampleMailbox {
         } else if (timestamp > lastAcceptedTimestamp) {
             // A corrupt newer measurement invalidates the mailbox without forgetting the
             // previous accepted timestamp. A duplicate or older callback cannot replace it.
+            invalidMeasurementNs = timestamp
             slot = null
         }
         return sample

@@ -46,6 +46,7 @@ class MainActivity : Activity() {
     private var sensor: Sensor? = null
     private var sensorThread: HandlerThread? = null
     private var motionInput: MotionInput? = null
+    private var observedInvalidGyroNs = 0L
     private var lastGyroSample: RotationSample? = null
     private var lastGyroEvaluationNs = 0L
     private var gyroDisplayRotation: Int? = null
@@ -165,6 +166,12 @@ class MainActivity : Activity() {
             val now = SystemClock.elapsedRealtimeNanos()
             // Use the new sensor sample once. Re-evaluate a held sample at the existing
             // interval so touch bursts cannot repeatedly advance the gyro filter.
+            val invalidAt = motionInput?.invalidMeasurementNs ?: 0L
+            if (link.view.posturePending && (sample == null || now - sample.timestamp !in 0..50_000_000L ||
+                    invalidAt > observedInvalidGyroNs)) {
+                link.prepareControls(if (invalidAt > observedInvalidGyroNs) PauseCause.GYRO_MEASUREMENT_INVALID else PauseCause.GYRO_DELAY)
+            }
+            observedInvalidGyroNs = maxOf(observedInvalidGyroNs, invalidAt)
             if (engine.mode == DrivingMode.GYRO && sample != null &&
                 now - sample.timestamp in 0..50_000_000L &&
                 gyroEvaluationDue(sample, lastGyroSample, now, lastGyroEvaluationNs)
@@ -183,7 +190,9 @@ class MainActivity : Activity() {
                 if (wasUsable && !gyro.referenceUsable && link.view.connected) {
                     // Use a full release rather than the fast freshness recovery, which can
                     // otherwise resume with held controls. Preserve the manually chosen center.
-                    link.prepareControls(gyro.gravityReference.lossCause())
+                    if (gyro.gravityReference == GravityReference.FLAT_SAMPLE && !neutralControls)
+                        link.suspendGyroPosture()
+                    else link.prepareControls(gyro.gravityReference.lossCause())
                     engine.setPaused(true)
                     engine.releaseAll()
                 }
@@ -191,6 +200,10 @@ class MainActivity : Activity() {
                 lastGyroEvaluationNs = now
             }
             engine.gyroReady=gyro.calibrated && gyro.referenceUsable
+            if (link.view.postureGrant && engine.paused && engine.mode == DrivingMode.GYRO &&
+                (sample == null || now - sample.timestamp !in 0..50_000_000L || !engine.gyroReady)) {
+                link.prepareControls(if (gyro.needsUpright) PauseCause.GYRO_REFERENCE_FLAT else PauseCause.GYRO_DELAY)
+            }
             val connection = link.view
             val nowUs = now / 1000
             val sensorUs = (sample?.timestamp ?: 0L) / 1000
@@ -198,7 +211,7 @@ class MainActivity : Activity() {
             val snapshot = engine.inputForSession(
                 connection, nowUs, touchUs, sensorUs,
                 inputAvailable, publicationId,
-                gyroPoseNeutral = sample != null && sample === lastGyroSample && gyro.measuredNeutral
+                gyroPoseNeutral = sample != null && sample === lastGyroSample && gyro.measuredNeutral, gyroAngle = gyro.rawGravityAngle
             )
             if (latency.active != null && (snapshot?.enabled != true || neutralControls)) latency.clearTouch()
             if (snapshot != null) {
@@ -1067,6 +1080,7 @@ class MainActivity : Activity() {
 
     private fun releaseTouchesForSettings() {
         pad.cancelNeutralHaptics()
+        if (link.view.posturePending) link.prepareControls(PauseCause.SETTINGS)
         engine.releaseAll("Control Center opened")
         // Clear Android's existing touch targets before the modal takes over.
         val now = SystemClock.uptimeMillis()
@@ -1392,6 +1406,7 @@ class MainActivity : Activity() {
         val diagnosticId = SystemClock.elapsedRealtimeNanos()
         private val samples = GyroSampleMailbox()
         val latest get() = samples.latest
+        val invalidMeasurementNs get() = samples.invalidMeasurementNs
         fun clear() = samples.clear()
         fun retire() {
             samples.retire()

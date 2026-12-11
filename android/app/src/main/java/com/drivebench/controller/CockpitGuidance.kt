@@ -56,7 +56,7 @@ internal class CockpitHud {
                 CockpitNotice("Return throttle to its starting dot", warning = true)
             !connection.connected && !connection.offlinePractice ->
                 CockpitNotice(presentation.message)
-            connection.connected && connection.phase == DrivePhase.ARM_PENDING ->
+            connection.posturePending || connection.connected && connection.phase == DrivePhase.ARM_PENDING ->
                 CockpitNotice("Preparing controls · waiting for PC")
             connection.connected && connection.phase != DrivePhase.DRIVING ->
                 pauseNotice(pauseReason, gyroAvailable && !calibrated, activationBlock)

@@ -201,6 +201,7 @@ if (args is ["--game-button"]) { await AutomaticDrivingChecks.Run(); await GameB
 if (args is ["--pairing"]) { await AutomaticPairingChecks.Run(); return; }
 if (args is ["--discovery"]) { await DiscoveryChecks.Run(); return; }
 if (args is ["--usb"]) { await PersistentTrustChecks.RunUsb(); return; }
+if (args is ["--posture"]) { await PostureChecks.Run(); return; }
 if (args is ["--persistent-trust"]) { await PersistentTrustChecks.Run(); return; }
 if (args is ["--receiver-lifecycle"]) { await ReceiverLifecycleChecks.Run(); return; }
 if (args is ["--admission-trace"]) { await AdmissionTraceChecks.Run(); return; }
@@ -984,10 +985,20 @@ sealed class TestPhone : IAsyncDisposable
     public volatile bool Terminal;
     public string? TerminalCause { get; private set; }
     public volatile Func<Task>? BeforeControlReply;
+    public volatile bool Gyro;
+    public volatile bool SendPostureProof;
+    public volatile short Steering;
+    public bool PostureSupported { get; private set; }
+    private volatile bool _postureSuspended;
+    public bool PostureSuspended => _postureSuspended;
+    public void PostureCommand(string name, uint? expectedEpoch = null)
+    {
+        lock (_gate) { _command++; _commandName = name; _requestedEpoch = expectedEpoch ?? _epoch; }
+    }
     public void Arm(uint? expectedEpoch = null) { lock (_gate) { _command++; _commandName = "arm"; _requestedEpoch = expectedEpoch ?? _epoch; } }
     public void Stop() { lock (_gate) { _command++; _commandName = "stop"; } }
     public static async Task<TestPhone> Connect(RemoteReceiver receiver, string token, bool resume, bool supportsRecovery=true,
-        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false, IPAddress? target=null, bool dedicatedInput=false, bool dedicatedFeedbackReader=false)
+        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false, IPAddress? target=null, bool dedicatedInput=false, bool dedicatedFeedbackReader=false, bool posture=false)
     {
         target ??= IPAddress.Loopback;
         var p = new TestPhone();
@@ -1001,8 +1012,8 @@ sealed class TestPhone : IAsyncDisposable
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             object hello = persistent
                 ? new { v = 1, recovery = supportsRecovery ? 4 : 3, token = resume ? "" : token, resume,
-                    name = "Loopback test phone", auth = 2, device = deviceId, gameButton = buttonVersion, automaticControls = automatic ? 1 : 0, link = usb ? "usb" : null }
-                : new { v = 1, recovery = supportsRecovery ? 4 : 3, token, resume, name = "Loopback test phone", gameButton = buttonVersion, automaticControls = automatic ? 1 : 0, link = usb ? "usb" : null };
+                    name = "Loopback test phone", auth = 2, device = deviceId, gameButton = buttonVersion, posture = posture ? 1 : 0, automaticControls = automatic ? 1 : 0, link = usb ? "usb" : null }
+                : new { v = 1, recovery = supportsRecovery ? 4 : 3, token, resume, name = "Loopback test phone", gameButton = buttonVersion, posture = posture ? 1 : 0, automaticControls = automatic ? 1 : 0, link = usb ? "usb" : null };
             await ControlFraming.WriteAsync(p._tls, hello, timeout.Token);
             var welcome = await ControlFraming.ReadAsync(p._tls, timeout.Token);
             if (welcome.GetProperty("type").GetString() == "error")
@@ -1019,6 +1030,7 @@ sealed class TestPhone : IAsyncDisposable
             if(welcome.GetProperty("type").GetString()=="error") throw new InvalidDataException(welcome.GetProperty("reason").GetString());
             if (automatic && welcome.GetProperty("automaticControls").GetInt32() != 1)
                 throw new InvalidDataException("Receiver does not support automatic controls");
+            p.PostureSupported = welcome.TryGetProperty("posture", out var support) && support.GetInt32() == 1;
             p.Buttons = welcome.TryGetProperty("gameButton", out var buttons) && buttons.GetInt32() == 2;
             if (welcome.GetProperty("inputBytes").GetInt32() != (p.Buttons ? InputPacket.ButtonSize : InputPacket.Size))
                 throw new InvalidDataException("Unexpected input format");
@@ -1057,11 +1069,12 @@ sealed class TestPhone : IAsyncDisposable
                 if (BeforeControlReply is { } pause) await pause();
                 long command; string name; uint epoch;
                 lock (_gate) { command = _command; name = _commandName; epoch = _requestedEpoch; }
-                await ControlFraming.WriteAsync(_tls!, new { phone2, phone3 = MonoClock.Us - 123_456, command = name, request = command, gyro = false, epoch }, _stop.Token);
+                await ControlFraming.WriteAsync(_tls!, new { phone2, phone3 = MonoClock.Us - 123_456, command = name, request = command, gyro = Gyro, epoch }, _stop.Token);
                 var ack = await ControlFraming.ReadAsync(_tls!, _stop.Token);
                 lock (_gate)
                 {
                     _epoch = ack.GetProperty("epoch").GetUInt32();
+                    _postureSuspended = ack.TryGetProperty("postureSuspended", out var posture) && posture.GetBoolean();
                     _armed = ack.GetProperty("armed").GetBoolean();
                     _recovering = ack.GetProperty("recovering").GetBoolean();
                     _ready = ack.GetProperty("ready").GetBoolean();
@@ -1146,8 +1159,10 @@ sealed class TestPhone : IAsyncDisposable
         long tapAge = Interlocked.Exchange(ref _queuedTapAgeUs, -1);
         if (tapAge >= 0) _gameTapUs = now - tapAge;
         Volatile.Write(ref _sentInputSequence, sequence);
-        var packet = new InputPacket((ushort)((armed ? 3 : 2) | (foreground ? 64 : 0)), Session, sequence,
-            sent, sent - SourceAgeUs, epoch, 0, 0, armed ? Throttle : (ushort)0, 0, SourceAgeUs,
+        var packet = new InputPacket((ushort)((armed ? 3 : 2) | (foreground ? 64 : 0) |
+            (Gyro ? 12 : 0) | (SendPostureProof && !armed ? 128 : 0)), Session, sequence,
+            sent, sent - SourceAgeUs, epoch, armed ? Steering : (short)0, 0,
+            armed ? Throttle : (ushort)0, Gyro ? SourceAgeUs : 0, SourceAgeUs,
             Buttons, foreground ? _gameTapUs : 0);
         return packet.Encode(_inputKey);
     }

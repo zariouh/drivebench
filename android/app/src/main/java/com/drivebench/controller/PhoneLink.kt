@@ -397,9 +397,14 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         ui = null
     }
 
-    internal fun prepareControls(cause: PauseCause) = synchronized(connectionGate) {
+    internal fun suspendGyroPosture() = synchronized(connectionGate) {
+        current?.state?.suspendGyroPosture(now())
         snapshot = PhoneSnapshot()
+    }
+
+    internal fun prepareControls(cause: PauseCause) = synchronized(connectionGate) {
         current?.state?.release(cause, now())
+        snapshot = PhoneSnapshot()
     }
     internal fun suspendStaleTouch() {
         val s = current ?: return
@@ -518,7 +523,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             tls.startHandshake()
             val input=DataInputStream(tls.inputStream); val output=DataOutputStream(tls.outputStream)
             step(s,ConnectionStep.PAIR_SEND)
-            val hello = JSONObject().put("v", 1).put("recovery", 4).put("automaticControls", 1).put("gameButton", 2)
+            val hello = JSONObject().put("v", 1).put("recovery", 4).put("automaticControls", 1).put("gameButton", 2).put("posture", 1)
                 .put("token", s.request.invitationToken).put("resume", s.request.resume).put("name", Build.MODEL)
                 .put("auth", 2).put("device", s.request.saved?.device.orEmpty())
             if (s.request.transport == ConnectionTransport.USB) hello.put("link", "usb")
@@ -604,7 +609,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 if(current!==s || !s.alive) throw IOException("Cancelled")
                 if (s.usb != null)
                     transportReport += "; TCP and UDP pinned; Receiver confirmed USB"
-                s.state.connected(now())
+                s.state.connected(now(), welcome.optInt("posture") == 1)
             }
             tls.soTimeout=2500
             step(s,ConnectionStep.INPUT_CHANNEL)
@@ -621,7 +626,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 }
                 s.step=ConnectionStep.CONTROL_READ
                 val tick=read(input); val phone2=now(); require(tick.getString("type")=="tick")
-                val (command, requestedEpoch) = s.state.controlRequest()
+                val (command, requestedEpoch) = s.state.controlRequest(snapshot, now())
                 s.step=ConnectionStep.CONTROL_WRITE
                 write(output,JSONObject().put("phone2",phone2).put("phone3",now()).put("command",command.name).put("request",command.id).put("gyro",command.gyro).put("epoch", requestedEpoch))
                 s.step=ConnectionStep.CONTROL_READ
@@ -634,7 +639,8 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                     break
                 }
                 s.state.ack(ControlAck(ack.getBoolean("armed"),ack.getBoolean("ready"),ack.getBoolean("sync"),
-                    ack.getLong("epoch"),ack.getLong("command"),ack.getString("reason"),ack.getBoolean("real"),ack.getBoolean("recovering"),ack.getLong("recoveries"), ack.getBoolean("terminal")),now())
+                    ack.getLong("epoch"),ack.getLong("command"),ack.getString("reason"),ack.getBoolean("real"),ack.getBoolean("recovering"),ack.getLong("recoveries"), ack.getBoolean("terminal"),
+                    ack.optBoolean("postureSuspended")), now(), snapshot)
                 val failure = s.state.terminalFailure()
                 if (failure != null) {
                     end(s, failure)
@@ -718,7 +724,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         val wireSnapshot = if (plan.withoutInput) noInteractiveInput else p
                         val artEncode = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
                         val bytes = LanWire.input(s.id, ++sequence, plan.epoch, s.inputKey, wireSnapshot, time,
-                            plan.armed, plan.stop, plan.suspend, s.buttonProtocol, plan.buttonInteractive, plan.gameTapUs)
+                            plan.armed, plan.stop, plan.suspend, s.buttonProtocol, plan.buttonInteractive, plan.gameTapUs, plan.postureProof)
                         if (BuildConfig.ART_ENGINEERING) art?.elapsed(ArtLabTrace.Stage.PACKET_ENCODING, artEncode)
                         val encoded = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
                         if (!s.state.sending(sequence, plan, time)) return@send true

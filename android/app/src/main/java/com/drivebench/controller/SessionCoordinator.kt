@@ -4,12 +4,14 @@ enum class DrivePhase { PAUSED, STOP_PENDING, ARM_PENDING, DRIVING, RECOVERING }
 private val PauseCause.recoverable get()=this==PauseCause.UI_DELAY || this==PauseCause.GYRO_DELAY
 data class LinkCommand(val id: Long = 0, val name: String = "none", val gyro: Boolean = false)
 data class ControlAck(val armed: Boolean, val ready: Boolean, val sync: Boolean, val epoch: Long,
-    val command: Long, val reason: String, val real: Boolean, val recovering: Boolean = false, val recoveries: Long = 0, val terminal: Boolean = false)
+    val command: Long, val reason: String, val real: Boolean, val recovering: Boolean = false, val recoveries: Long = 0, val terminal: Boolean = false, val postureSuspended: Boolean = false)
 data class SendPlan(val epoch: Long, val armed: Boolean, val stop: Boolean,
     val disconnect: String? = null, val suspend: Boolean = false, val phase: DrivePhase? = null,
     val withoutInput: Boolean = false, val buttonInteractive: Boolean = false, val gameTapUs: Long = 0) {
     internal var freshness: FreshnessDecision? = null
     internal var physicalNeutralEligible = true
+    internal var postureProof = false
+    internal var postureBoundary = 0L
 }
 
 /** Serializes intent and authenticated PC state. No socket/UI work under this lock. */
@@ -32,13 +34,55 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private var closed=false
     private var interactive = true
     private val gameTap = GameButtonTap()
-    private fun gameButtonEligible() = interactive && view.connected && view.ready && view.sync &&
+    private fun gameButtonEligible() = interactive && view.connected && view.ready && view.sync && !posture &&
         (view.phase == DrivePhase.DRIVING && view.armed || view.phase == DrivePhase.PAUSED && view.releaseConfirmed)
 
     internal fun tapGameButton(now: Long): Boolean = synchronized(gate) {
         !closed && terminalReason == null && gameButtonEligible() && gameTap.tap(now, view.epoch)
     }
     internal fun canTapGameButton() = synchronized(gate) { !closed && terminalReason == null && gameButtonEligible() }
+    private var postureSupported = false
+    private var posture = false
+    private var postureGrant = false
+    private var postureLostAt = 0L
+    private var postureReacquiredAt = 0L
+    private var postureProofAt = 0L
+
+    private fun clearPosture(now: Long, reason: String) {
+        if (posture) pauses.transient("Posture reacquisition invalidated", now, reason)
+        posture = false
+        postureGrant = false
+        postureProofAt = 0L
+        postureReacquiredAt = 0L
+    }
+
+    internal fun suspendGyroPosture(now: Long) = synchronized(gate) {
+        if (closed || terminalReason != null) return@synchronized
+        pauses.transient("Gravity reference lost", now)
+        if (posture && view.phase != DrivePhase.ARM_PENDING) {
+            postureLostAt = now
+            postureReacquiredAt = 0L
+            postureProofAt = 0L
+            return@synchronized
+        }
+        if (postureSupported && interactive && !disconnecting && view.phase == DrivePhase.DRIVING &&
+            view.armed && view.ready && view.sync && command.gyro) {
+            clearPosture(now, "new posture suspension")
+            posture = true
+            postureLostAt = now
+            requestedEpoch = view.epoch
+            releaseLocked(PauseCause.GYRO_REFERENCE_FLAT.message, now, postureStop = true)
+        } else releaseLocked(PauseCause.GYRO_REFERENCE_FLAT.message, now)
+    }
+
+    private fun postureSample(snapshot: PhoneSnapshot, now: Long) =
+        interactive && !disconnecting && posture && snapshot.gyro && snapshot.sensorReady &&
+            snapshot.armGeneration == view.armGeneration && snapshot.recoveryEpoch == view.epoch &&
+            snapshot.sensorUs > maxOf(postureLostAt, activationAfter) && now - snapshot.sensorUs in 0..50_000 &&
+            snapshot.producedUs > maxOf(postureLostAt, activationAfter) && now - snapshot.producedUs in 0..50_000 &&
+            snapshot.disabledReason == DisabledReason.ENGINE_PAUSED && snapshot.controls.brake == 0f &&
+            snapshot.controls.throttle == 0f
+
     private var interactiveSince = 0L
     private var releaseEpochLimit = 0L
     private var activationAfter = 0L
@@ -106,15 +150,21 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     fun stage(stage: LinkStage, reason: String)=synchronized(gate) {
         if(!closed) publish(view.copy(stage=stage,reason=reason))
     }
-    fun connected(now: Long = 0)=synchronized(gate) {
+    fun connected(now: Long = 0, postureSupported: Boolean = false)=synchronized(gate) {
         if (!closed) {
+            this.postureSupported = postureSupported
             activationAfter = now
             publish(LinkView(connected=true,reason="Paired · preparing the controls…",stage=LinkStage.SYNCHRONIZING),
                 HudEvent.SESSION_OPEN, now)
         }
     }
     fun command(): LinkCommand=synchronized(gate) { command }
-    internal fun controlRequest() = synchronized(gate) { command to requestedEpoch }
+    internal fun controlRequest(snapshot: PhoneSnapshot? = null, now: Long = 0) = synchronized(gate) {
+        if (view.phase == DrivePhase.ARM_PENDING && command.name == "posture-arm" &&
+            snapshot != null && !postureSample(snapshot, now))
+            releaseLocked("Fresh gyro posture proof unavailable", now)
+        command to requestedEpoch
+    }
     val acceptedRecoveries get()=synchronized(gate) { lastRecoveries }
     fun canArm(feedbackFresh: Boolean, now: Long)=synchronized(gate) {
         refreshNeutral(now); terminalReason == null && ConnectionPolicy.canArm(view,feedbackFresh)
@@ -131,7 +181,10 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         val previous=prior.view
         if (previous.phase == DrivePhase.RECOVERING && next.phase != DrivePhase.RECOVERING)
             freshnessDecision = null
-        val visible=if(previous==next) previous else next
+        val grant = postureGrant && next.phase == DrivePhase.DRIVING
+        val display = if (next.posturePending == posture && next.postureGrant == grant) next
+            else next.copy(posturePending = posture, postureGrant = grant)
+        val visible=if(previous==display) previous else display
         flight?.let { traceEligibility(visible, it) }
         val old = prior.evidence
         val changed = visible !== previous || pauseReason != prior.pauseReason ||
@@ -209,6 +262,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         if (!closed && terminalReason == null && (interactive || !plan.armed && !plan.buttonInteractive) &&
             (!disconnecting || !plan.armed && !plan.buttonInteractive) &&
             (plan.gameTapUs == 0L || plan.gameTapUs == gameTap.current(sentUs, plan.epoch)) &&
+            (!plan.postureProof || posture && plan.postureBoundary == postureLostAt) &&
             plan.epoch == view.epoch && (plan.phase == null || plan.phase == view.phase)) {
             sentPlans[sequence]=SentInput(plan,sentUs)
             if(sentPlans.size>128) sentPlans.remove(sentPlans.keys.first())
@@ -227,14 +281,18 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             echoed <= lastEcho -> FlightReason.DUPLICATE
             inputSentUs != 0L && inputSentUs != input.sentUs -> FlightReason.UNKNOWN_ECHO
             sent.epoch != view.epoch -> FlightReason.WRONG_EPOCH
-            sent.armed || sent.stop || sent.suspend || !sent.physicalNeutralEligible || sent.withoutInput || flags and 33 != 0 -> FlightReason.INELIGIBLE
+            sent.armed || sent.stop || sent.suspend || (!sent.physicalNeutralEligible && !sent.postureProof) || sent.withoutInput || flags and 33 != 0 -> FlightReason.INELIGIBLE
             now-input.sentUs !in 0..NEUTRAL_PROOF_MAX_AGE_US -> FlightReason.EXPIRED
             else -> FlightReason.ACCEPTED
         }
         if (input != null && reason == FlightReason.ACCEPTED) {
             lastEcho = echoed
-            neutralEpoch = input.plan.epoch; neutralAt = input.sentUs
-            proofSequence = echoed
+            if (input.plan.postureProof) {
+                if (posture && input.plan.postureBoundary == postureLostAt && input.sentUs > postureLostAt && input.sentUs > activationAfter) postureProofAt = input.sentUs
+            } else {
+                neutralEpoch = input.plan.epoch; neutralAt = input.sentUs
+                proofSequence = echoed
+            }
         }
         if (!view.armed || sent?.armed == false) flight?.add(FlightKind.PROOF, now, flightSession, view.epoch,
             echoed, feedbackSequence, a=input?.sentUs ?: 0, b=input?.let { now-it.sentUs } ?: -1,
@@ -252,6 +310,25 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         refreshNeutral(now, event = HudEvent.FEEDBACK)
     }
     private fun activateWhenReady(snapshot: PhoneSnapshot, now: Long) {
+        if (posture) {
+            if (view.phase != DrivePhase.PAUSED || !view.releaseConfirmed || !postureSample(snapshot, now)) return
+            if (postureReacquiredAt == 0L) {
+                postureReacquiredAt = snapshot.sensorUs
+                pauses.transient("Gravity reference reacquired", now, "angle=${snapshot.gyroAngle} degrees")
+            }
+            if (!view.ready || !view.sync || !feedbackFresh(now, feedbackReceivedUs) ||
+                postureProofAt <= maxOf(activationAfter, postureLostAt) ||
+                now - postureProofAt !in 0..NEUTRAL_PROOF_MAX_AGE_US) return
+            command = LinkCommand(command.id + 1, "posture-arm", gyro = true)
+            requestedEpoch = view.epoch
+            pendingSince = now
+            gameTap.cancel()
+            timing.beginArm()
+            pauses.transient("Posture reacquisition requested", now)
+            publish(view.copy(phase = DrivePhase.ARM_PENDING, releaseConfirmed = false,
+                reason = "Preparing controls · waiting for PC"), HudEvent.ARM, now)
+            return
+        }
         if (!interactive || disconnecting || view.phase != DrivePhase.PAUSED ||
             neutralAt <= activationAfter || snapshot.producedUs <= activationAfter ||
             snapshot.activationInputBlock(now, view.epoch) != ResumeBlock.NONE ||
@@ -275,7 +352,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         if (available) interactiveSince = now
         else {
             gameTap.cancel()
-            if (view.phase == DrivePhase.DRIVING || view.phase == DrivePhase.ARM_PENDING)
+            if (posture || view.phase == DrivePhase.DRIVING || view.phase == DrivePhase.ARM_PENDING)
                 releaseLocked("Interactive controls suspended", now)
         }
     }
@@ -289,13 +366,15 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         releaseLocked("Disconnect requested", now)
     }
 
-    private fun releaseLocked(reason: String, now: Long) {
+    private fun releaseLocked(reason: String, now: Long, postureStop: Boolean = false) {
         gameTap.cancel()
         activationAfter = now
-        if (!view.connected || view.phase == DrivePhase.PAUSED || view.phase == DrivePhase.STOP_PENDING) return
+        val cancelPosture = posture && !postureStop
+        if (!postureStop) clearPosture(now, reason)
+        if (!view.connected || (!cancelPosture && (view.phase == DrivePhase.PAUSED || view.phase == DrivePhase.STOP_PENDING))) return
         // One grant or recovery challenge can be in flight when the release is requested.
         releaseEpochLimit = view.epoch + 2
-        command = LinkCommand(command.id + 1, "stop")
+        command = LinkCommand(command.id + 1, if (postureStop) "posture-stop" else "stop")
         pendingSince = now
         pcRecovering = false
         pauses.transient(reason, now)
@@ -306,6 +385,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private fun fail(reason: String, now: Long): String {
         terminalReason?.let { return it }
         val failure = "${reason.substringBefore(';').trimEnd('.', ' ')} · Reconnect"
+        clearPosture(now, reason)
         terminalReason = failure
         gameTap.cancel()
         capture(reason, now)
@@ -317,6 +397,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private fun suspendLocked(cause: PauseCause, now: Long, detail: String, reason: FreshnessReason,
                               snapshot: PhoneSnapshot): FreshnessDecision? {
         if(closed || view.phase!=DrivePhase.DRIVING) return null
+        clearPosture(now, cause.message)
         gameTap.cancel()
         val detectedAt = freshnessClock?.invoke() ?: 0
         val before = view
@@ -331,7 +412,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             snapshot.copy(contactResets = emptyList(), latencyStamp = null)
         ).also { freshnessDecision = it }
     }
-    fun ack(ack: ControlAck, now: Long)=synchronized(gate) {
+    fun ack(ack: ControlAck, now: Long, snapshot: PhoneSnapshot? = null)=synchronized(gate) {
         if(closed) return@synchronized
         require(ack.epoch in 1..0xffff_ffffL && ack.epoch>=view.epoch)
         require(ack.command in lastAck..command.id)
@@ -341,6 +422,9 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             fail(ack.reason, now)
             return@synchronized
         }
+        if (view.phase == DrivePhase.ARM_PENDING && command.name == "posture-arm" &&
+            ack.command == command.id && ack.armed && snapshot != null && !postureSample(snapshot, now))
+            releaseLocked("Fresh gyro posture proof unavailable at acknowledgement", now)
         val progressed=ack.recoveries>lastRecoveries
         lastAck=ack.command
         var phase=view.phase;var confirmed=false;var generation=view.armGeneration
@@ -350,6 +434,8 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                     fail("PC state changed while releasing controls", now)
                     return@synchronized
                 }
+                if (posture && !ack.postureSuspended) clearPosture(now, "Receiver declined suspension")
+                if (posture) pauses.transient("Posture suspension entered", now, "epoch=${ack.epoch}")
                 activationAfter = now
                 phase = DrivePhase.PAUSED
                 confirmed = true
@@ -360,6 +446,13 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             DrivePhase.ARM_PENDING -> if (ack.command == command.id) {
                 when {
                     ack.armed && ack.ready && ack.sync && !ack.recovering && ack.epoch == requestedEpoch + 1 -> {
+                        if (posture && command.name == "posture-arm") {
+                            pauses.transient("Posture reacquisition authorized and completed", now,
+                                "epoch=${ack.epoch} sample-to-grant-us=${now-postureReacquiredAt} angle=${snapshot?.gyroAngle}")
+                            posture = false
+                            postureProofAt = 0L
+                            postureGrant = true
+                        }
                         generation++
                         grantedSince = now
                         armDenials = 0
@@ -367,6 +460,11 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                     }
                     !ack.armed && !ack.recovering && ack.epoch == requestedEpoch && ++armDenials < 3 -> {
                         // The PC may lose neutral readiness before the request arrives. Require new proof before retrying.
+                        if (posture && !ack.postureSuspended) clearPosture(now, "Receiver withdrew posture authorization")
+                        if (posture) {
+                            pauses.transient("Posture arm declined; waiting for fresh proof", now)
+                            armDenials = 0
+                        }
                         activationAfter = now
                         phase = DrivePhase.PAUSED
                         confirmed = true
@@ -406,6 +504,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                 }
             }
             DrivePhase.PAUSED -> {
+                if (posture && !ack.postureSuspended) clearPosture(now, "Receiver withdrew posture authorization")
                 if (ack.armed || ack.recovering || ack.epoch != view.epoch) {
                     fail("Unexpected PC control state", now)
                     return@synchronized
@@ -444,7 +543,17 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         }
         val delayed=SenderHealth.feedbackDelayed(now,feedbackUs)
         refreshNeutral(now,delayed)
+        if (posture && view.phase == DrivePhase.ARM_PENDING && !postureSample(snapshot, now))
+            releaseLocked("Fresh gyro posture proof unavailable", now)
         activateWhenReady(snapshot, now)
+        if (posture && (view.phase == DrivePhase.PAUSED || view.phase == DrivePhase.ARM_PENDING)) {
+            val proof = postureSample(snapshot, now)
+            return@synchronized SendPlan(view.epoch, false, false, phase = view.phase, withoutInput = !proof).also {
+                it.physicalNeutralEligible = false
+                it.postureProof = proof
+                it.postureBoundary = postureLostAt
+            }
+        }
         if (view.phase == DrivePhase.ARM_PENDING) {
             // The control tick can outlive the Receiver's existing proof. Keep a genuinely
             // neutral, fresh sample available in the pending epoch while the grant is in flight.
@@ -509,6 +618,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         }
     }
     fun close(now: Long = 0)=synchronized(gate) {
+        clearPosture(now, "session retired")
         closed=true;sentPlans.clear();pcRecovering=false
         gameTap.cancel()
         publish(view.copy(connected=false,armed=false,phase=DrivePhase.PAUSED,releaseConfirmed=false,neutralConfirmed=false),

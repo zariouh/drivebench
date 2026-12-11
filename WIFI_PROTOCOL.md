@@ -134,3 +134,33 @@ A single production coordinator owns Paused/StopPending/ArmPending/Driving, comm
 ## Current constraint: no new heartbeat
 
 The user explicitly excludes a periodic network heartbeat. Receiver0.3.5 preserves the original admission-driven status producer and separate bounded send worker. No fake input or repeated neutral packet renews active source freshness. Android0.3.4 already holds WIFI_MODE_FULL_LOW_LATENCY only while foreground+connected and releases it on background/disconnect/destruction. The user report confirms held, not physical activation. See WIFI_LOCK_REVIEW_2026-11-01.md.
+
+### Temporary gyro posture release (capability 1)
+
+Peers opt in with `posture: 1` in the authenticated hello/welcome exchange,
+alongside automatic controls. Legacy peers use ordinary Stop and Arm.
+
+`posture-stop` carries the currently armed gyro epoch in the existing TLS
+command frame. Receiver checks the current session, request order, clock,
+Host readiness and epoch. It releases output, advances the epoch, and reports
+`postureSuspended` in the acknowledgement. The released state has no
+freshness-recovery countdown. The ordinary session and clock checks continue.
+
+Input flag 0x80 is reserved for negotiated posture proof. The authenticated
+packet uses the acknowledged released epoch and carries a fresh gyro source
+with zero controller output and no button gesture. Admission checks packet age,
+ordering, session and the post-release source boundary. A newer neutral
+heartbeat without the marker withdraws pending proof. Accepted posture
+packets use the protected zero-output feedback lane. The phone tracks their
+echoes separately from physical-neutral evidence.
+
+`posture-arm` uses the released epoch. Receiver requires a current posture
+suspension, fresh admitted posture evidence and the existing Host neutral
+barrier. An accepted grant advances the epoch again. The phone waits for the
+authenticated grant and publishes a fresh snapshot in the new generation.
+No driving input is inferred from the zero-output proof packet. Stop, output
+replacement, lost clock confidence and session teardown remove the exception.
+Phone lifecycle and calibration changes send ordinary Stop. Re-flattening
+while a grant is in flight cancels it with ordinary Stop and returns to the
+normal activation contract. A later confirmed active gyro session can start
+another posture suspension.

@@ -56,7 +56,12 @@ class ControlEngine {
             val active = connection.connected &&
                 (connection.phase == DrivePhase.DRIVING || connection.phase == DrivePhase.RECOVERING)
             bindSession(active, connection.armGeneration)
-            if (active) setPaused(false)
+            if (active) {
+                val steering = gyroSteering
+                val restoring = paused && connection.postureGrant
+                setPaused(false)
+                if (restoring) gyroSteering = steering
+            }
             return
         }
         if (sessionGeneration != PRACTICE_GENERATION) {
@@ -179,6 +184,8 @@ class GyroSteering {
     private var centerSquared = 0.0
     internal var gravityReference = GravityReference.UNAVAILABLE
         private set
+    internal var rawGravityAngle = 0.0
+        private set
     internal val referenceUsable get() = gravityReference == GravityReference.USABLE
     internal val needsUpright get() = gravityReference == GravityReference.FLAT_CENTER ||
         gravityReference == GravityReference.FLAT_SAMPLE
@@ -254,6 +261,7 @@ class GyroSteering {
         }
         var angle = Math.toDegrees(atan2(centerY*x - centerX*y, centerX*x + centerY*y))
         if (angle >= 180) angle -= 360
+        rawGravityAngle = angle
         val direction = if (inverted) 1.0 else -1.0
         val deadZone = 1.2
         measuredNeutral = abs(angle) <= deadZone

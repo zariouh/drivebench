@@ -103,3 +103,15 @@ The dedicated Windows feedback worker uses a high-resolution, one-shot timer whe
 The additive Windows compact stage `FeedbackDeadlineWait` uses categories 0 native selected, 1 fallback selected, 2 work wake, 3 native timer wake, 4 ordinary timeout, 5 cancellation, 6 deadline already due at wait entry, and 7 native failure followed by fallback. The stage counts finite wait attempts via completion categories 2–6. The sample records entry, the exact deadline being waited on, wake observation and an optional native error. Histogram 0 measures native wake overshoot and histogram 1 ordinary timeout overshoot, each nonnegative and relative to that wait's deadline. Work and cancellation wakes contribute no overshoot. This measures the worker's first observation after a timer signal, which can include OS dispatch delay. Subsequent gate and encode work contributes to the separate `FeedbackScheduler` send-deadline metric. The Phase 7B.3 feedback measurements remain comparable.
 
 Android pause history distinguishes a flat-phone reference loss, an invalid gyro measurement, display rotation and sensor subscription restart from manual centering. Unusable posture still uses the same release path and requires physically neutral reactivation proof. Pause causes are appended to the existing enumeration without changing earlier values.
+
+### Phase 8B posture events
+
+The bounded pause history records posture loss, acknowledgement of suspension,
+the first usable sample eligible for a posture proof, arm request, grant, and
+invalidation. Event timestamps are phone elapsed-realtime milliseconds.
+Angles are signed gravity-relative degrees before dead zone and smoothing.
+`sample-to-grant-us` is the time from the first eligible physical measurement
+after release acknowledgement to the authenticated Receiver grant, in the
+phone's monotonic clock. It does not include Windows controller submission
+or game presentation. Ordinary physical-neutral and freshness metrics retain
+their definitions.

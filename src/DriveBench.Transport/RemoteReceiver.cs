@@ -63,6 +63,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         public long LastCommand;
         public bool ButtonProtocol;
         public bool AutomaticControls;
+        public bool PostureProtocol;
         public bool DisconnectRequested;
         public bool ClosingOnPc;
         public readonly TaskCompletionSource ControlEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -485,7 +486,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     AcceptedSequence = s.AcceptedSequence, PhoneName = s.WelcomeSent ? s.PhoneName : null, Authenticating = !s.WelcomeSent,
                     Resuming = s.Resuming, ControlsInterrupted = s.Input.Faulted || s.DisconnectRequested,
                     WaitingForNeutralProof = s.AutomaticControls && sync && availability.CanArm && !s.Input.Armed && !s.Input.Recovering &&
-                        !s.Input.Faulted && s.Input.LastNeutralUs == 0
+                        !s.Input.Faulted && !s.Input.PostureSuspended && s.Input.LastNeutralUs == 0
                 };
             }
         }
@@ -585,6 +586,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 buttonVersion.ValueKind == JsonValueKind.Number && buttonVersion.TryGetInt32(out int version) && version == 2;
             bool automatic = hello.TryGetProperty("automaticControls", out var controlsVersion) &&
                 controlsVersion.ValueKind == JsonValueKind.Number && controlsVersion.TryGetInt32(out int controls) && controls == 1;
+            bool posture = automatic && hello.TryGetProperty("posture", out var postureVersion) &&
+                postureVersion.ValueKind == JsonValueKind.Number && postureVersion.TryGetInt32(out int postureValue) && postureValue == 1;
             string presented = hello.GetProperty("token").GetString() ?? "";
             bool resume = hello.GetProperty("resume").GetBoolean();
             string? phoneName = hello.GetProperty("name").GetString();
@@ -634,7 +637,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 // A valid invitation grants one session. Check and consume it before releasing the gate.
                 _bootstrap = null; _pairUntil = 0;
                 if (!persistent) _credential = credential;
-                session = new Session(_stop.Token) { Address = address, PhoneName = string.IsNullOrWhiteSpace(phoneName) ? null : TrustedDeviceStore.FriendlyName(phoneName), ButtonProtocol = buttons, AutomaticControls = automatic, Resuming = resume }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
+                session = new Session(_stop.Token) { Address = address, PhoneName = string.IsNullOrWhiteSpace(phoneName) ? null : TrustedDeviceStore.FriendlyName(phoneName), ButtonProtocol = buttons, AutomaticControls = automatic, PostureProtocol = posture, Resuming = resume }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
                 _active = session; _output.Disarm();
                 FreezeReceive((resume ? "Phone reconnected" : "Phone paired") + (_usb == null ? "" : " over USB"));
                 FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch,
@@ -644,7 +647,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             await ControlFraming.WriteAsync(tls, new { type = "welcome", v = 1, session = session.Id, inputPort = InputPort,
                 inputKey = Convert.ToBase64String(session.InKey), statusKey = Convert.ToBase64String(session.OutKey), credential,
                 auth = persistent ? 2 : 1, device = deviceId,
-                receiverVersion = Version, link = _usb != null ? "usb" : "wifi", recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, automaticControls = automatic ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
+                receiverVersion = Version, link = _usb != null ? "usb" : "wifi", recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, automaticControls = automatic ? 1 : 0, posture = posture ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
             lock (_gate) session.WelcomeSent = true;
             while (!session.Stop.IsCancellationRequested)
             {
@@ -668,6 +671,19 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     {
                         session.LastCommand = id;
                         if (command == "stop") { if(session.Input.Armed) FreezeReceive("Phone requested neutral output over TLS"); session.Input.Disarm("Controls released"); _output.Disarm(); }
+                        else if (session.PostureProtocol && command == "posture-stop")
+                        {
+                            if (!reply.TryGetProperty("epoch", out var expected) || !expected.TryGetUInt32(out uint epoch) ||
+                                !session.Input.SuspendPosture(epoch, MonoClock.Us, _output.Ready))
+                                session.Input.Disarm("Posture suspension unavailable; controls released");
+                            _output.Disarm();
+                        }
+                        else if (session.PostureProtocol && command == "posture-arm")
+                        {
+                            if (session.Samples >= 8 && reply.TryGetProperty("epoch", out var expected) &&
+                                expected.TryGetUInt32(out uint epoch) && session.Input.ReacquirePosture(epoch, MonoClock.Us, _output.CanArm))
+                                session.Diagnostics.ResetRejection();
+                        }
                         else if (command == "suspend")
                         {
                             if(session.Input.Armed && session.Input.SuspendInput(MonoClock.Us,"Phone requested temporary neutral")) _output.Disarm();
@@ -691,7 +707,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                             (sync ? 4 : 0) | (availability.Ready ? 8 : 0),
                         reason: command switch { "arm" => FlightReason.ARM, "stop" => FlightReason.STOP,
                             "suspend" => FlightReason.SUSPEND, _ => FlightReason.NONE });
-                    ack = new { type = "ack", epoch = session.Input.Epoch, armed = session.Input.Armed, recovering = session.Input.Recovering, recoveries = session.Input.RecoveryCount,
+                    ack = new { type = "ack", epoch = session.Input.Epoch, armed = session.Input.Armed, recovering = session.Input.Recovering, recoveries = session.Input.RecoveryCount, postureSuspended = session.Input.PostureSuspended,
                         sync, ready = availability.Ready && (session.Input.Armed || availability.CanArm), real = _output.Status.RealDriver, command = session.LastCommand,
                         terminal, closeCause = session.ClosingOnPc ? "receiverClosing" : null, reason = ConnectionReason(session, sync, availability) };
                 }
@@ -768,15 +784,17 @@ public sealed class RemoteReceiver : IAsyncDisposable
             _ingress.Stage("auth");
             if (s != null && !s.DisconnectRequested && !(s.AutomaticControls && s.Input.Faulted) &&
                 endpoint.Address.Equals(s.Address) &&
-                (s.Endpoint == null || s.Endpoint.Equals(endpoint)) && InputPacket.TryDecode(buffer, s.InKey, out var packet) && packet.ButtonProtocol == s.ButtonProtocol)
+                (s.Endpoint == null || s.Endpoint.Equals(endpoint)) && InputPacket.TryDecode(buffer, s.InKey, out var packet) && packet.ButtonProtocol == s.ButtonProtocol && (!packet.PostureProof || s.PostureProtocol))
             {
                 decoded = MonoClock.Us;
                 _ingress.Stage("admission");
                 // Original source timestamps govern freshness. Ingress time is diagnostic only.
                 long now = MonoClock.Us;
                 uint before = s.Input.Epoch; bool wasArmed = s.Input.Armed, wasRecovering = s.Input.Recovering;
+                bool firstPostureProof = packet.PostureProof && !s.Input.HasPostureProof;
                 bool accepted = s.Input.Accept(packet, s.Id, now, out long deadline, _output.CanArm);
                 admitted = MonoClock.Us;
+                if (accepted && firstPostureProof) Notify(s);
                 FlightRecording.Record(FlightKind.INPUT_ARRIVAL, receivedUs, s.Id, packet.Epoch, packet.Sequence,
                     a: packet.SentUs, b: packet.SampleUs, c: packet.UiAgeUs, d: packet.SensorAgeUs, flags: packet.Flags);
                 FlightRecording.Record(FlightKind.INPUT_ADMISSION, admitted, s.Id, s.Input.Epoch, packet.Sequence,
@@ -821,7 +839,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 if (s.ButtonProtocol && packet.Session == s.Id && packet.Epoch == s.Input.Epoch)
                 {
                     // A fresh foreground tap while idle never needs a gyro sample or a driving lease.
-                    bool idleProof = !s.Input.Armed && !packet.Armed && packet.Neutral &&
+                    bool idleProof = !s.Input.PostureSuspended && !packet.PostureProof && !s.Input.Armed && !packet.Armed && packet.Neutral &&
                         (packet.Flags & 2) != 0 && packet.UiAgeUs <= 50_000 &&
                         now >= receivedUs && now - receivedUs < 40_000;
                     bool ready = packet.GameTapUs > 0 && s.Samples >= 8 && before == s.Input.Epoch && !wasRecovering && !s.Input.Recovering &&
