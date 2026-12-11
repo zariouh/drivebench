@@ -1,0 +1,4 @@
+PASS packaged Host high-resolution timer startup, recording=False
+PASS packaged Host high-resolution timer startup, recording=True
+PASS packaged Host reports missing ViGEmBus
+PASS packaged Host loads from the extracted ZIP and retires its process (IPC both)

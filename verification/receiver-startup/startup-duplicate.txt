@@ -1,0 +1,1 @@
+PASS: single-instance acquisition rejects the duplicate without closing the running Receiver.
