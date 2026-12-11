@@ -1,4 +1,4 @@
-param([string] $Destination = 'artifacts/portable')
+param([string] $Destination = 'artifacts/portable', [switch] $StartupCandidates)
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
@@ -71,26 +71,52 @@ try {
         $versions[$component] = $actual.ToString(3)
     }
     $revision | Set-Content -Encoding ascii (Join-Path $stage 'docs/SOURCE_COMMIT.txt')
-    Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object {
-        $path = [IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\', '/')
-        "$((Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant())  $path"
-    } | Set-Content -Encoding utf8NoBOM (Join-Path $stage 'docs/SHA256SUMS.txt')
-
-    $name = "DriveBench-Windows-Receiver-$($versions.Receiver)-Host-$($versions.Host)-x64.zip"
-    $zip = [IO.Compression.ZipFile]::Open((Join-Path $releaseRoot $name), [IO.Compression.ZipArchiveMode]::Create)
-    try {
-        Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object {
+    function Write-PortableZip([string] $Name) {
+        $manifest = Join-Path $stage 'docs/SHA256SUMS.txt'
+        Get-ChildItem -LiteralPath $stage -File -Recurse | Where-Object FullName -ne $manifest | Sort-Object FullName | ForEach-Object {
             $path = [IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\', '/')
-            $entry = $zip.CreateEntry($path, [IO.Compression.CompressionLevel]::Optimal)
-            $entry.LastWriteTime = [DateTimeOffset]'2000-01-01T00:00:00Z'
-            $source = [IO.File]::OpenRead($_.FullName)
-            try {
-                $destinationStream = $entry.Open()
-                try { $source.CopyTo($destinationStream) }
-                finally { $destinationStream.Dispose() }
-            } finally { $source.Dispose() }
+            "$((Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant())  $path"
+        } | Set-Content -Encoding utf8NoBOM $manifest
+
+        $zip = [IO.Compression.ZipFile]::Open((Join-Path $releaseRoot $Name), [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object {
+                $path = [IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\', '/')
+                $entry = $zip.CreateEntry($path, [IO.Compression.CompressionLevel]::Optimal)
+                $entry.LastWriteTime = [DateTimeOffset]'2000-01-01T00:00:00Z'
+                $source = [IO.File]::OpenRead($_.FullName)
+                try {
+                    $destinationStream = $entry.Open()
+                    try { $source.CopyTo($destinationStream) }
+                    finally { $destinationStream.Dispose() }
+                } finally { $source.Dispose() }
+            }
+        } finally { $zip.Dispose() }
+    }
+
+    $stem = "DriveBench-Windows-Receiver-$($versions.Receiver)-Host-$($versions.Host)"
+    if ($StartupCandidates) {
+        Write-PortableZip "$stem-Conventional-x64.zip"
+        $experiment = Join-Path $publishRoot 'ReadyToRun'
+        dotnet publish src/DriveBench.Receiver -c Release -r win-x64 --self-contained true -o $experiment `
+            -p:RuntimeFrameworkVersion=10.0.14 -p:DriveBenchExecutionLab=false -p:DriveBenchSoakWindows=false `
+            -p:DriveBenchMinimalDiagnostics=true -p:DriveBenchFlightRecorder=false -p:DriveBenchHostFlightRecorder=false `
+            -p:DriveBenchReceiverReadyToRun=true -p:PublishReadyToRun=true -p:PublishReadyToRunComposite=false
+        if ($LASTEXITCODE -ne 0) { throw 'Receiver-only ReadyToRun publish failed.' }
+        # Verify the SDK's actual output before composing the experimental ZIP.
+        $normalReceiver = Join-Path $publishRoot 'Receiver'
+        Get-ChildItem -LiteralPath $experiment -File -Recurse -Filter '*.dll' | ForEach-Object {
+            $relative = [IO.Path]::GetRelativePath($experiment, $_.FullName)
+            if ($relative -ne 'DriveBench.Receiver.dll' -and
+                (Get-FileHash -LiteralPath $_.FullName).Hash -ne (Get-FileHash -LiteralPath (Join-Path $normalReceiver $relative)).Hash) {
+                throw "ReadyToRun publish changed a shared DLL: $relative"
+            }
         }
-    } finally { $zip.Dispose() }
+        Copy-Item -LiteralPath (Join-Path $experiment 'DriveBench.Receiver.dll') -Destination $app -Force
+        Write-PortableZip "$stem-Receiver-ReadyToRun-Experiment-x64.zip"
+    } else {
+        Write-PortableZip "$stem-x64.zip"
+    }
     $revision | Set-Content -Encoding ascii (Join-Path $releaseRoot 'WINDOWS_SOURCE_COMMIT.txt')
 } finally {
     if (Test-Path -LiteralPath $publishRoot) { Remove-Item -LiteralPath $publishRoot -Recurse -Force }
