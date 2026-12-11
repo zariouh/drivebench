@@ -167,7 +167,9 @@ class MainActivity : Activity() {
             // Use the new sensor sample once. Re-evaluate a held sample at the existing
             // interval so touch bursts cannot repeatedly advance the gyro filter.
             val invalidAt = motionInput?.invalidMeasurementNs ?: 0L
-            if (link.view.posturePending && (sample == null || now - sample.timestamp !in 0..50_000_000L ||
+            val stateBeforeSample = link.view
+            val restoringPosture = stateBeforeSample.posturePending || stateBeforeSample.postureGrant && engine.paused
+            if (restoringPosture && (sample == null || now - sample.timestamp !in 0..50_000_000L ||
                     invalidAt > observedInvalidGyroNs)) {
                 link.prepareControls(if (invalidAt > observedInvalidGyroNs) PauseCause.GYRO_MEASUREMENT_INVALID else PauseCause.GYRO_DELAY)
             }
@@ -200,8 +202,8 @@ class MainActivity : Activity() {
                 lastGyroEvaluationNs = now
             }
             engine.gyroReady=gyro.calibrated && gyro.referenceUsable
-            if (link.view.postureGrant && engine.paused && engine.mode == DrivingMode.GYRO &&
-                (sample == null || now - sample.timestamp !in 0..50_000_000L || !engine.gyroReady)) {
+            if (stateBeforeSample.postureGrant && engine.paused && engine.mode == DrivingMode.GYRO &&
+                link.view.postureGrant && !engine.gyroReady) {
                 link.prepareControls(if (gyro.needsUpright) PauseCause.GYRO_REFERENCE_FLAT else PauseCause.GYRO_DELAY)
             }
             val connection = link.view
