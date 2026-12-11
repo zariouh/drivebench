@@ -1,3 +1,5 @@
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.IO.Pipes;
 using DriveBench.Core;
@@ -502,16 +504,36 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         try
         {
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(25));
+            var host = _host;
+            // Borrow the Process-owned handle until worker retirement. Process.HasExited on
+            // Windows duplicates a handle to make a zero-time wait on every live check.
+            var handle = OperatingSystem.IsWindows() ? host?.SafeHandle : null;
             while (await timer.WaitForNextTickAsync(_stop.Token))
             {
                 long now = Stopwatch.GetTimestamp();
-                if (_host is { HasExited: true }) { Fail(HostExitReason(_host.ExitCode)); return; }
+                if (host != null && HostHasExited(host, handle)) { Fail(HostExitReason(host.ExitCode)); return; }
                 if (CheckWatchdog(now, start, lastCheck)) return;
                 lastCheck = now;
             }
         }
         catch (OperationCanceledException) { }
     }
+    private static bool HostHasExited(Process host, SafeProcessHandle? handle)
+    {
+        const uint signaled = 0, timeout = 258;
+        if (handle != null)
+        {
+            uint result = WaitForSingleObject(handle, 0);
+            if (result == signaled) return true;
+            if (result == timeout) return false;
+        }
+        // Keep the ordinary Process check on other platforms or if the native wait failed.
+        return host.HasExited;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
+
     internal bool CheckWatchdog(long now, long start, long lastCheck)
     {
         // The mailbox is written only after Submit and Readback return on the device writer.

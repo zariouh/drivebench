@@ -20,6 +20,7 @@ public partial class MainWindow
     private FrameworkElement? _activeView;
     private bool _selectingNavigation;
     private bool _compactWarningLayout;
+    private string? _usbDetails, _lanDetails, _pairedFooter;
     private readonly System.Windows.Threading.DispatcherTimer _previewTimer = new(
         System.Windows.Threading.DispatcherPriority.Render) { Interval = TimeSpan.FromSeconds(1d / 60) };
 
@@ -448,8 +449,10 @@ public partial class MainWindow
             Output.SetResourceReference(TextBlock.ForegroundProperty, ToneBrush(state.Tone));
         }
         SetText(PhoneLabel, view.Connected ? view.PhoneName ?? "Controller phone" : "Connecting phone");
-        SetText(Details, $"{(usb ? "Direct USB" : "Wi-Fi / LAN")} · {Environment.MachineName}");
-        SetText(ConnectionFooter, view.Connected ? $"Paired to {Environment.MachineName}" : "Establishing trusted connection");
+        SetText(Details, usb ? _usbDetails ??= $"Direct USB · {Environment.MachineName}"
+            : _lanDetails ??= $"Wi-Fi / LAN · {Environment.MachineName}");
+        SetText(ConnectionFooter, view.Connected ? _pairedFooter ??= $"Paired to {Environment.MachineName}"
+            : "Establishing trusted connection");
         SetText(SessionActionTitle, view.Armed ? "You’re connected." : "Controls activate automatically.");
         SetText(SessionActionHint, view.Armed ? (warning ? "Review the output warning before continuing." : "Minimize DriveBench and return to your game.")
             : state.Detail);
@@ -541,12 +544,22 @@ public partial class MainWindow
         double steering = Math.Clamp(report.Steering * 100d / short.MaxValue, -100, 100);
         double throttle = report.Throttle * 100d / byte.MaxValue;
         double brake = report.Brake * 100d / byte.MaxValue;
-        SteeringPreview.Value = steering;
-        ThrottlePreview.Value = throttle;
-        BrakePreview.Value = brake;
-        SetText(SteeringText, $"{steering:+0;-0;0}%");
-        SetText(ThrottleText, $"{throttle:0}%");
-        SetText(BrakeText, $"{brake:0}%");
+        UpdateMeter(SteeringPreview, SteeringText, steering, "+0;-0;0");
+        UpdateMeter(ThrottlePreview, ThrottleText, throttle, "0");
+        UpdateMeter(BrakePreview, BrakeText, brake, "0");
         SetText(MenuState, report.Start ? "Menu pressed" : "Menu released");
     }
+    private static void UpdateMeter(System.Windows.Controls.Primitives.RangeBase meter, TextBlock label, double value,
+        string format)
+    {
+        if (meter.Value != value) meter.Value = value;
+        Span<char> text = stackalloc char[32];
+        if (value.TryFormat(text[..^1], out int length, format))
+        {
+            text[length++] = '%';
+            if (!label.Text.AsSpan().SequenceEqual(text[..length])) label.Text = new string(text[..length]);
+        }
+        else SetText(label, value.ToString(format) + "%");
+    }
+
 }
