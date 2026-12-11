@@ -37,7 +37,7 @@ internal class PairInfo private constructor(val endpoint: PcEndpoint, val pin: S
 
 enum class DisabledReason { NONE, ENGINE_PAUSED, WINDOW_FOCUS, BACKGROUND, GYRO_UNCALIBRATED }
 
-data class PhoneSnapshot(val controls: Controls = Controls(), val producedUs: Long = 0,
+data class PhoneSnapshot(val controls: Controls = Controls.NEUTRAL, val producedUs: Long = 0,
     val steeringUs: Long = 0, val sensorUs: Long = 0, val gyro: Boolean = false,
     val enabled: Boolean = false, val armGeneration: Long = 0, val sensorReady: Boolean = true, val disabledReason: DisabledReason = DisabledReason.NONE, val recoveryEpoch: Long = 0,
     val contactResets: List<ContactReset> = emptyList(),
@@ -55,52 +55,142 @@ object LanWire {
         val expected=pin.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         return MessageDigest.isEqual(MessageDigest.getInstance("SHA-256").digest(encoded),expected)
     }
+    const val STATUS_SIZE = 80
+    private const val TAG_SIZE = 16
+
+    // One context per direction and authenticated session. doFinal restores the initialized
+    // key state per the JCA contract. The provider may still allocate its result internally.
+    internal class PacketMac(key: ByteArray) {
+        private val mac = Mac.getInstance("HmacSHA256").apply {
+            require(key.size == 32)
+            init(SecretKeySpec(key, "HmacSHA256"))
+        }
+        private val digest = ByteArray(32)
+        private val computedTag = ByteArray(TAG_SIZE)
+        private val receivedTag = ByteArray(TAG_SIZE)
+
+        private fun digest(bytes: ByteArray, offset: Int, prefix: Int) {
+            mac.update(bytes, offset, prefix)
+            mac.doFinal(digest, 0)
+        }
+
+        fun sign(bytes: ByteArray, prefix: Int) {
+            val start = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
+            try {
+                digest(bytes, 0, prefix)
+                digest.copyInto(bytes, prefix, 0, TAG_SIZE)
+            } finally { digest.fill(0) }
+            if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.INPUT_AUTHENTICATION, start)
+        }
+
+        fun authentic(bytes: ByteArray, offset: Int, prefix: Int): Boolean {
+            try {
+                digest(bytes, offset, prefix)
+                digest.copyInto(computedTag, endIndex = TAG_SIZE)
+                bytes.copyInto(receivedTag, startIndex = offset + prefix, endIndex = offset + prefix + TAG_SIZE)
+                return MessageDigest.isEqual(computedTag, receivedTag)
+            } finally {
+                digest.fill(0)
+                computedTag.fill(0)
+                receivedTag.fill(0)
+            }
+        }
+    }
+
     fun sign(bytes: ByteArray, prefix: Int, key: ByteArray) {
-        require(key.size == 32 && bytes.size == prefix + 16)
-        val start = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
-        val mac = Mac.getInstance("HmacSHA256"); mac.init(SecretKeySpec(key, "HmacSHA256"))
-        if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.INPUT_MAC_SETUP, start)
-        mac.update(bytes, 0, prefix); mac.doFinal().copyInto(bytes, prefix, 0, 16)
-        if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.INPUT_AUTHENTICATION, start)
+        require(key.size == 32 && prefix >= 0 && bytes.size - prefix == TAG_SIZE)
+        PacketMac(key).sign(bytes, prefix)
     }
-    fun authentic(bytes: ByteArray, prefix: Int, key: ByteArray): Boolean {
-        if (key.size != 32 || bytes.size != prefix + 16) return false
-        val mac = Mac.getInstance("HmacSHA256"); mac.init(SecretKeySpec(key,"HmacSHA256")); mac.update(bytes,0,prefix)
-        return MessageDigest.isEqual(mac.doFinal().copyOf(16), bytes.copyOfRange(prefix,bytes.size))
-    }
+
+    fun authentic(bytes: ByteArray, prefix: Int, key: ByteArray): Boolean =
+        key.size == 32 && prefix >= 0 && bytes.size - prefix == TAG_SIZE && PacketMac(key).authentic(bytes, 0, prefix)
+
     fun input(session: Long, sequence: Long, epoch: Long, key: ByteArray, snapshot: PhoneSnapshot,
               now: Long, armed: Boolean, stop: Boolean, suspend: Boolean = false,
-              buttonProtocol: Boolean = false, interactive: Boolean = false, gameTapUs: Long = 0, postureProof: Boolean = false): ByteArray {
-        require(session > 0 && sequence > 0 && epoch in 1..0xffff_ffffL)
-        val uiAge = (now-snapshot.producedUs).coerceAtLeast(0)
-        val sensorAge = if (snapshot.gyro) (now-snapshot.sensorUs).coerceAtLeast(0) else 0
-        val healthyUi = snapshot.producedUs > 0 && now >= snapshot.producedUs && uiAge <= 50_000
-        val healthySensor = snapshot.sensorReady && snapshot.sensorUs > 0 && now >= snapshot.sensorUs && sensorAge <= 50_000
-        var flags = (if (armed) 1 else 0) or (if (healthyUi) 2 else 0) or
-            (if (snapshot.gyro && healthySensor) 4 else 0) or (if (snapshot.gyro) 8 else 0) or (if (stop) 16 else 0) or (if (suspend) 32 else 0)
-        if (buttonProtocol && interactive) flags = flags or 64
-        if (postureProof) flags = flags or 128
-        val output = if (armed && !stop && !suspend) snapshot.controls else Controls()
-        fun axis(value: Float): Short = (value.takeIf { it.isFinite() } ?: 0f).coerceIn(-1f,1f).times(32767).roundToInt().toShort()
-        fun pedal(value: Float): Short = (value.takeIf { it.isFinite() } ?: 0f).coerceIn(0f,1f).times(65535).roundToInt().toShort()
-        val b = ByteBuffer.allocate(if (buttonProtocol) BUTTON_INPUT_SIZE else INPUT_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-        b.put(byteArrayOf(0x44,0x52,0x43,0x31)); b.put(if (buttonProtocol) 4 else 1); b.put(1); b.putShort(flags.toShort())
-        b.putLong(session); b.putLong(sequence); b.putLong(now)
-        b.putLong(snapshot.steeringUs.takeIf { it in 1..now } ?: 1); b.putInt(epoch.toInt()); b.putInt(0)
-        b.putShort(axis(output.steering)); b.putShort(0); b.putShort(0); b.putShort(0)
-        b.putShort(pedal(output.brake)); b.putShort(pedal(output.throttle))
-        b.putInt(sensorAge.coerceAtMost(0xffff_ffffL).toInt()); b.putInt(uiAge.coerceAtMost(0xffff_ffffL).toInt()); b.putInt(0)
-        if (buttonProtocol) b.putLong(if (interactive && !stop && !suspend) gameTapUs else 0)
-        return b.array().also { sign(it,it.size-16,key) }
+              buttonProtocol: Boolean = false, interactive: Boolean = false, gameTapUs: Long = 0, postureProof: Boolean = false): ByteArray =
+        InputEncoder(PacketMac(key), buttonProtocol).apply {
+            encode(session, sequence, epoch, snapshot, now, armed, stop, suspend, interactive, gameTapUs, postureProof)
+        }.bytes
+
+    internal class InputEncoder(private val mac: PacketMac, private val buttonProtocol: Boolean) {
+        val bytes = ByteArray(if (buttonProtocol) BUTTON_INPUT_SIZE else INPUT_SIZE)
+        private val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+
+        fun encode(session: Long, sequence: Long, epoch: Long, snapshot: PhoneSnapshot,
+                   now: Long, armed: Boolean, stop: Boolean, suspend: Boolean,
+                   interactive: Boolean, gameTapUs: Long, postureProof: Boolean) {
+            require(session > 0 && sequence > 0 && epoch in 1..0xffff_ffffL)
+            val uiAge = (now - snapshot.producedUs).coerceAtLeast(0)
+            val sensorAge = if (snapshot.gyro) (now - snapshot.sensorUs).coerceAtLeast(0) else 0
+            val healthyUi = snapshot.producedUs > 0 && now >= snapshot.producedUs && uiAge <= 50_000
+            val healthySensor = snapshot.sensorReady && snapshot.sensorUs > 0 && now >= snapshot.sensorUs && sensorAge <= 50_000
+            var flags = (if (armed) 1 else 0) or (if (healthyUi) 2 else 0) or
+                (if (snapshot.gyro && healthySensor) 4 else 0) or (if (snapshot.gyro) 8 else 0) or
+                (if (stop) 16 else 0) or (if (suspend) 32 else 0)
+            if (buttonProtocol && interactive) flags = flags or 64
+            if (postureProof) flags = flags or 128
+            val output = if (armed && !stop && !suspend) snapshot.controls else Controls.NEUTRAL
+            b.clear()
+            b.putInt(0x31435244); b.put(if (buttonProtocol) 4 else 1); b.put(1); b.putShort(flags.toShort())
+            b.putLong(session); b.putLong(sequence); b.putLong(now)
+            b.putLong(if (snapshot.steeringUs in 1..now) snapshot.steeringUs else 1L)
+            b.putInt(epoch.toInt()); b.putInt(0)
+            b.putShort(axis(output.steering)); b.putShort(0); b.putShort(0); b.putShort(0)
+            b.putShort(pedal(output.brake)); b.putShort(pedal(output.throttle))
+            b.putInt(sensorAge.coerceAtMost(0xffff_ffffL).toInt()); b.putInt(uiAge.coerceAtMost(0xffff_ffffL).toInt())
+            b.putInt(0)
+            if (buttonProtocol) b.putLong(if (interactive && !stop && !suspend) gameTapUs else 0L)
+            mac.sign(bytes, b.position())
+        }
+
+        private fun axis(value: Float): Short =
+            (if (value.isFinite()) value else 0f).coerceIn(-1f, 1f).times(32767).roundToInt().toShort()
+
+        private fun pedal(value: Float): Short =
+            (if (value.isFinite()) value else 0f).coerceIn(0f, 1f).times(65535).roundToInt().toShort()
     }
+
     data class Feedback(val flags: Int, val sequence: Long, val echoed: Long, val echoedUs: Long,
                         val receivedUs: Long, val sentUs: Long, val applied: Long)
+
     fun feedback(bytes: ByteArray, session: Long, key: ByteArray): Feedback? {
-        if (bytes.size != 80 || !bytes.copyOfRange(0,4).contentEquals(byteArrayOf(0x44,0x52,0x43,0x31)) ||
-            bytes[4] != 1.toByte() || bytes[5] != 2.toByte() || !authentic(bytes,64,key)) return null
-        val b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN); val flags=b.getShort(6).toInt() and 65535
-        if (flags and 63 != flags || b.getLong(8) != session) return null
-        val f=Feedback(flags,b.getLong(16),b.getLong(24),b.getLong(32),b.getLong(40),b.getLong(48),b.getLong(56))
-        return f.takeIf { it.sequence>0 && it.echoed>0 && it.echoedUs>0 && it.receivedUs>0 && it.sentUs>=it.receivedUs && it.applied>=0 }
+        if (bytes.size != STATUS_SIZE || key.size != 32) return null
+        val reader = FeedbackDecoder(bytes, session, PacketMac(key))
+        return if (reader.decode(0, bytes.size)) Feedback(reader.flags, reader.sequence, reader.echoed,
+            reader.echoedUs, reader.receivedUs, reader.sentUs, reader.applied) else null
+    }
+
+    // Fields belong to the receive worker and are valid only until its next decode.
+    internal class FeedbackDecoder(private val bytes: ByteArray, private val session: Long, private val mac: PacketMac) {
+        private val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        var flags = 0
+            private set
+        var sequence = 0L
+            private set
+        var echoed = 0L
+            private set
+        var echoedUs = 0L
+            private set
+        var receivedUs = 0L
+            private set
+        var sentUs = 0L
+            private set
+        var applied = 0L
+            private set
+
+        fun decode(offset: Int, length: Int): Boolean {
+            if (length != STATUS_SIZE || offset < 0 || offset > bytes.size - length) return false
+            if (b.getInt(offset) != 0x31435244 || b.get(offset + 4) != 1.toByte() ||
+                b.get(offset + 5) != 2.toByte() || !mac.authentic(bytes, offset, STATUS_SIZE - TAG_SIZE)) return false
+            flags = b.getShort(offset + 6).toInt() and 65535
+            if (flags and 63 != flags || b.getLong(offset + 8) != session) return false
+            sequence = b.getLong(offset + 16)
+            echoed = b.getLong(offset + 24)
+            echoedUs = b.getLong(offset + 32)
+            receivedUs = b.getLong(offset + 40)
+            sentUs = b.getLong(offset + 48)
+            applied = b.getLong(offset + 56)
+            return sequence > 0 && echoed > 0 && echoedUs > 0 && receivedUs > 0 && sentUs >= receivedUs && applied >= 0
+        }
     }
 }

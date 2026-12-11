@@ -5,7 +5,7 @@ import kotlin.math.*
 enum class DrivingMode { TOUCH, GYRO }
 enum class Role { STEER, PEDALS, BRAKE, THROTTLE }
 data class Contact(val id: Int, val role: Role, var originX: Float, var originY: Float, var x: Float, var y: Float)
-data class Controls(val steering: Float = 0f, val brake: Float = 0f, val throttle: Float = 0f)
+data class Controls(val steering: Float = 0f, val brake: Float = 0f, val throttle: Float = 0f) { companion object { internal val NEUTRAL = Controls() } }
 data class ContactReset(val sequence: Long, val reason: String, val contacts: Int)
 
 /** Input rules independent of Android, so pointer ownership and release behavior can be verified. */
