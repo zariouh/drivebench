@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
+using System.Reflection.PortableExecutable;
 using System.Runtime.CompilerServices;
 using System.Text;
+using DriveBench.Core;
 
 namespace DriveBench.Receiver;
 
@@ -11,7 +14,10 @@ internal enum StartupPoint
     PreferencesLoaded, ThemeApplied, ShellConstructed, WindowInitialized, FirstContentRendered, DispatcherInput,
     AdapterScanStarted, AdaptersEnumerated, RememberedAdapterValidated, AutomaticPreparationStarted,
     PackageChecked, TrustStoreOpened, CertificatePrepared, ListenerReady, HostCreated, IpcConnected,
-    ControllerReported, ControllerNeutralReady, AutomaticPreparationFinished
+    ControllerReported, ControllerNeutralReady, AutomaticPreparationFinished,
+    OnStartupEntered, ApplicationResourcesStarted, ApplicationResourcesLoaded, WindowCreationStarted,
+    WindowConstructorEntered, PreferenceAccessStarted, PreferenceBytesRead, WindowXamlStarted, WindowShowStarted,
+    HostPreparationStarted, HostNeutralWaitStarted
 }
 
 /// <summary>One monotonic timestamp per startup boundary, with no disk writes.</summary>
@@ -40,7 +46,10 @@ internal sealed class ReceiverStartup
     }
 
     internal bool Mark(StartupPoint point) =>
-        Interlocked.CompareExchange(ref _stamps[(int)point], Stopwatch.GetTimestamp(), 0) == 0;
+        Mark(point, Stopwatch.GetTimestamp());
+
+    internal bool Mark(StartupPoint point, long stamp) =>
+        Interlocked.CompareExchange(ref _stamps[(int)point], stamp, 0) == 0;
 
     internal bool Reached(StartupPoint point) => Volatile.Read(ref _stamps[(int)point]) != 0;
 
@@ -49,12 +58,15 @@ internal sealed class ReceiverStartup
     internal void Failure(string stage, Exception error) =>
         Interlocked.CompareExchange(ref _failure, $"{stage} {error.GetType().Name} (0x{error.HResult:X8})", null);
 
-    internal string Report()
+    internal string Report(bool recording = false)
     {
         long origin = _stamps[(int)StartupPoint.LauncherEntry];
         string basis = origin == 0 ? "ManagedEntry" : "LauncherEntry";
         if (origin == 0) origin = _managedEntry;
-        var text = new StringBuilder($"Startup timing v1 · {_entry}\nWindows QPC frequency: {Stopwatch.Frequency} ticks/s\nElapsed from {basis}\n");
+        var text = new StringBuilder($"Startup timing v2 · {_entry}\nWindows QPC frequency: {Stopwatch.Frequency} ticks/s\nElapsed from {basis}\n");
+        text.AppendLine($"Build variant: {BuildVariant()}");
+        text.AppendLine(WindowsExecutionProfile.Metadata("receiver", recording));
+        text.AppendLine($"ReadyToRun override (DOTNET/COMPlus): {Environment.GetEnvironmentVariable("DOTNET_ReadyToRun") ?? "default"} / {Environment.GetEnvironmentVariable("COMPlus_ReadyToRun") ?? "default"}");
         foreach (var point in Enum.GetValues<StartupPoint>())
         {
             long stamp = Volatile.Read(ref _stamps[(int)point]);
@@ -63,5 +75,23 @@ internal sealed class ReceiverStartup
         }
         return text.AppendLine($"Automatic preparation: {_preparation}")
             .AppendLine($"First failure: {_failure ?? "none recorded"}").ToString();
+    }
+
+    private static string BuildVariant()
+    {
+        // Inspect the deployed image on export. No file access is added to startup.
+        try
+        {
+            using var file = File.OpenRead(typeof(ReceiverStartup).Assembly.Location);
+            using var pe = new PEReader(file);
+            int nativeHeader = pe.PEHeaders.CorHeader?.ManagedNativeHeaderDirectory.RelativeVirtualAddress ?? 0;
+            if (nativeHeader == 0) return "Conventional";
+            return pe.GetSectionData(nativeHeader).GetReader().ReadUInt32() == 0x00525452
+                ? "Receiver-only ReadyToRun experiment" : "Unknown managed native header";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException or ArgumentException)
+        {
+            return "Unavailable";
+        }
     }
 }

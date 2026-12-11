@@ -13,10 +13,12 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        long startupEntered = Stopwatch.GetTimestamp();
         base.OnStartup(e);
         var request = ReceiverRecording.ReadStartup();
         var startup = new ReceiverStartup(request.IsRestart);
         startup.Mark(StartupPoint.ApplicationStartup);
+        startup.Mark(StartupPoint.OnStartupEntered, startupEntered);
         using var user = WindowsIdentity.GetCurrent();
         _instance = new Mutex(false, $@"Local\DriveBench.Receiver.{user.User?.Value}");
         try { _ownsInstance = _instance.WaitOne(request.IsRestart ? TimeSpan.FromSeconds(10) : TimeSpan.Zero); }
@@ -31,8 +33,17 @@ public partial class App : Application
         startup.Mark(StartupPoint.InstanceAcquired);
         var recording = ReceiverRecording.Open(request);
         startup.Mark(StartupPoint.RecordingConfigured);
-        Trace.WriteLine(WindowsExecutionProfile.Metadata("receiver", recording.ActiveDirectory != null));
+        startup.Mark(StartupPoint.ApplicationResourcesStarted);
+        Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/DriveBench.Receiver;component/Themes/Controls.xaml", UriKind.Relative)
+        });
+        startup.Mark(StartupPoint.ApplicationResourcesLoaded);
+        if (Debugger.IsAttached)
+            Trace.WriteLine(WindowsExecutionProfile.Metadata("receiver", recording.ActiveDirectory != null));
+        startup.Mark(StartupPoint.WindowCreationStarted);
         MainWindow = new MainWindow(recording, startup: startup);
+        startup.Mark(StartupPoint.WindowShowStarted);
         MainWindow.Show();
     }
 

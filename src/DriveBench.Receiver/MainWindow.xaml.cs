@@ -23,7 +23,6 @@ public partial class MainWindow : Window
     private bool _startingOutput;
     private Task _identityDiscoveryCleanup = Task.CompletedTask;
     private long _savedReceiveFault = -1;
-    private readonly string _timingPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DriveBench-receiver-timing.log");
     private HostConnection? _host;
     private readonly OutputSlot _output = new();
     private readonly RecoveryPolicy _recovery = new();
@@ -98,13 +97,15 @@ public partial class MainWindow : Window
     internal MainWindow(ReceiverRecording recording, bool loadConnection = true, string? testHostExecutable = null, ReceiverStartup? startup = null)
     {
         _startup = startup;
+        startup?.Mark(StartupPoint.WindowConstructorEntered);
         _recording = recording;
         _testHostExecutable = testHostExecutable;
         _tracksConnection = loadConnection;
-        _preferences = ReceiverPreferences.Load(out _persistedPreferences);
+        _preferences = ReceiverPreferences.Load(out _persistedPreferences, startup: startup);
         _startup?.Mark(StartupPoint.PreferencesLoaded);
         _darkCaption = ReceiverAppearance.Apply(System.Windows.Application.Current.Resources, _preferences.Theme);
         _startup?.Mark(StartupPoint.ThemeApplied);
+        _startup?.Mark(StartupPoint.WindowXamlStarted);
         InitializeComponent();
         _startup?.Mark(StartupPoint.ShellConstructed);
         ReceiverCaption.Attach(this);
@@ -504,7 +505,11 @@ public partial class MainWindow : Window
     }
     private Task SaveReceiveTiming(string report) => Task.Run(() =>
     {
-        try { File.WriteAllText(_timingPath, report); }
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DriveBench-receiver-timing.log");
+            File.WriteAllText(path, report);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Debug.WriteLine("Receive timing report unavailable: " + ex.Message); }
     });
     private static async Task CleanupAsync(Func<Task> cleanup, string name, List<string> errors)

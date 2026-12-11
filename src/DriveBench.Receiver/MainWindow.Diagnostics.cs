@@ -151,7 +151,7 @@ public partial class MainWindow
             "The phone's saved TCP destination and pre-TLS failures are available in the Android report.\n" +
             "\nConnection history (up to 24 events)\n" + string.Join('\n', _connectionHistory) +
             "\n" + (receiver?.ConnectionEvents ?? "") + "\n\nController history\n" + string.Join('\n', _controllerHistory) +
-            (_startup == null ? "" : "\n\n" + _startup.Report());
+            (_startup == null ? "" : "\n\n" + _startup.Report(_recording.ActiveDirectory != null));
     }
 
     private async void OnExportDiagnostics(object sender, RoutedEventArgs e)

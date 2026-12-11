@@ -88,7 +88,7 @@ internal static class ReceiverUiCorrections
             Assert(summary.Contains("stage=failed/bind-listener") && summary.Contains("error=IOException") &&
                 summary.Contains("Listener: 127.0.0.1:") && !summary.Contains("private test sentinel"),
                 "recording-off diagnostics use the listener owner and redact raw exception messages");
-            Assert(summary.Contains("Startup timing v1") && summary.Contains("Automatic preparation: listener and controller ready"),
+            Assert(summary.Contains("Startup timing v2") && summary.Contains("Automatic preparation: listener and controller ready"),
                 "startup milestones are exported in the ordinary Windows summary");
             Console.WriteLine("PASS startup milestones reflect real window events, listener binding, IPC and dry-run neutral readiness");
             Console.WriteLine("PASS live WPF pairing, renewal and cancellation, preview scheduling, and sanitized recording-off diagnostics");

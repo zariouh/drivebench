@@ -141,7 +141,10 @@ public partial class MainWindow
         UpdatePreviewSchedule();
     }
 
-    private void OnWindowSizeChanged(object sender, SizeChangedEventArgs args) => UpdateComposition();
+    private void OnWindowSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (args.WidthChanged) UpdateComposition();
+    }
 
     private void UpdateComposition()
     {

@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace DriveBench.Receiver;
 
@@ -9,17 +10,24 @@ internal sealed record ReceiverPreferences(ReceiverTheme Theme, RememberedConnec
     private static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "DriveBench", "receiver-preferences.json");
 
-    internal static ReceiverPreferences Load(out ReceiverPreferences? persisted, string? path = null)
+    internal static ReceiverPreferences Load(out ReceiverPreferences? persisted, string? path = null, ReceiverStartup? startup = null)
     {
+        startup?.Mark(StartupPoint.PreferenceAccessStarted);
         path ??= FilePath;
         persisted = null;
         try
         {
-            var file = new FileInfo(path);
-            if (file.Exists && file.Length <= 4096 && JsonSerializer.Deserialize<ReceiverPreferences>(File.ReadAllBytes(path)) is { } value)
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (file.Length <= 4096)
             {
-                if (Enum.IsDefined(value.Theme)) persisted = value;
-                return persisted ?? value with { Theme = ReceiverTheme.System };
+                Span<byte> data = stackalloc byte[(int)file.Length];
+                file.ReadExactly(data);
+                startup?.Mark(StartupPoint.PreferenceBytesRead);
+                if (JsonSerializer.Deserialize(data, ReceiverPreferencesJson.Default.ReceiverPreferences) is { } value)
+                {
+                    if (Enum.IsDefined(value.Theme)) persisted = value;
+                    return persisted ?? value with { Theme = ReceiverTheme.System };
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -35,7 +43,7 @@ internal sealed record ReceiverPreferences(ReceiverTheme Theme, RememberedConnec
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(this));
+            File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(this, ReceiverPreferencesJson.Default.ReceiverPreferences));
             File.Move(temporary, path, overwrite: true);
             persisted = this;
             return true;
@@ -46,3 +54,6 @@ internal sealed record ReceiverPreferences(ReceiverTheme Theme, RememberedConnec
         }
     }
 }
+
+[JsonSerializable(typeof(ReceiverPreferences))]
+internal partial class ReceiverPreferencesJson : JsonSerializerContext;
