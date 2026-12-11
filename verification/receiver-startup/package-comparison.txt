@@ -1,0 +1,6 @@
+Conventional ZIP 66241684 bytes, 433 file digests, source a0b3b65f4d71daad7744b2fcd0bcb14565d6f84a
+Existing ReadyToRun images: 137 (including the bundled WPF and framework assemblies)
+Phase 8B ReadyToRun inventory and hashes match Candidate A. Runtime configurations match.
+ReadyToRun ZIP 66374409 bytes, delta +132725 bytes
+Receiver DLL 500736 to 761856 bytes
+Only app/DriveBench.Receiver.dll differs apart from the regenerated checksum manifest.
