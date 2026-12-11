@@ -65,7 +65,9 @@ class ControllerView internal constructor(
     private var renderHeight=0f
     fun publishRenderState(controls: Controls = engine.output()) {
         neutralPedalHaptics.synchronize(engine,hapticsAvailable())
-        renderState=ControlRenderState.capture(engine,calibrated(),width,height,controls)
+        val previous = renderState
+        val next = ControlRenderState.capture(engine, calibrated(), width, height, controls, previous)
+        if (next !== previous) renderState = next
     }
     private fun hapticsAvailable()=hasWindowFocus() && isShown
     private fun resetNeutralHaptics() { neutralPedalHaptics.reset() }
@@ -202,7 +204,8 @@ class ControllerView internal constructor(
             paint.color=Color.WHITE
             canvas.drawCircle(centerX+output.steering*54,left.bottom-20,6f,paint)
         }
-        state.contacts.forEach { point ->
+        for (i in state.contacts.indices) {
+            val point = state.contacts[i]
             val color=if (point.role==Role.BRAKE ||
                 (point.role==Role.PEDALS && output.brake>0f) ||
                 (point.role==Role.THROTTLE && state.needsNeutral)) red else blue

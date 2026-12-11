@@ -217,7 +217,8 @@ class MainActivity : Activity() {
             )
             if (latency.active != null && (snapshot?.enabled != true || neutralControls)) latency.clearTouch()
             if (snapshot != null) {
-                val visible = if (neutralControls) snapshot.copy(controls = Controls()) else snapshot
+                val visible = if (neutralControls && snapshot.controls !== Controls.NEUTRAL)
+                    snapshot.copy(controls = Controls.NEUTRAL) else snapshot
                 if (diagnostics != null) {
                     visible.diagnosticSensorNs = sample?.timestamp ?: 0L
                     if (sample?.capture === diagnostics) visible.diagnosticSensorCallbackUs = sample.callbackUs
@@ -527,11 +528,17 @@ class MainActivity : Activity() {
         practiceLabel.setTextColor(if (issue) Color.rgb(243, 196, 128) else Color.rgb(181,198,212))
         practiceLabel.visibility = if (primary) View.VISIBLE else View.GONE
     }
+    private var displayedSteering = Int.MIN_VALUE
+    private var displayedThrottle = Int.MIN_VALUE
+    private var displayedBrake = Int.MIN_VALUE
+    private var lastReadoutPresentation: ConnectionPolicy.Presentation? = null
+
     private fun refreshReadout() {
         syncInputPulse()
         val status=link.cockpitConnection()
         val connection=status.view
-        val presentation=ConnectionPolicy.present(connection,status.feedbackFresh,status.disconnecting)
+        val presentation = ConnectionPolicy.present(connection, status.feedbackFresh, status.disconnecting, lastReadoutPresentation)
+        lastReadoutPresentation = presentation
         connectionHub?.update(connection)
         val badgeChanged = connectionButton.tag != presentation.badge
         showConnectionBadge(presentation.badge)
@@ -543,9 +550,20 @@ class MainActivity : Activity() {
         updateGameButton(connection)
         val output = engine.output()
         val steer = (output.steering * 100).roundToInt()
-        setIfChanged(steeringReadout, "STEER ${if (steer >= 0) "+" else ""}$steer%")
-        setIfChanged(throttleReadout, "THROTTLE ${(output.throttle * 100).roundToInt()}%")
-        setIfChanged(brakeReadout, "BRAKE ${(output.brake * 100).roundToInt()}%")
+        val throttle = (output.throttle * 100).roundToInt()
+        val brake = (output.brake * 100).roundToInt()
+        if (displayedSteering != steer) {
+            displayedSteering = steer
+            steeringReadout.text = "STEER ${if (steer >= 0) "+" else ""}$steer%"
+        }
+        if (displayedThrottle != throttle) {
+            displayedThrottle = throttle
+            throttleReadout.text = "THROTTLE $throttle%"
+        }
+        if (displayedBrake != brake) {
+            displayedBrake = brake
+            brakeReadout.text = "BRAKE $brake%"
+        }
         val visible = controlCenter == null && connectionHub == null
         val notice = cockpitHud.select(connection, presentation, status.pauseReason,
             gyroMode, sensorAvailable, gyro.calibrated, engine.throttleNeedsNeutral(),

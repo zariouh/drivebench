@@ -75,7 +75,8 @@ object ConnectionPolicy {
         else -> Badge.DRY_RUN
     }
     data class Presentation(val badge: Badge, val message: String)
-    fun present(view: LinkView, feedbackFresh: Boolean, disconnecting: Boolean = false): Presentation {
+    fun present(view: LinkView, feedbackFresh: Boolean, disconnecting: Boolean = false,
+                previous: Presentation? = null): Presentation {
         val message = when {
             view.stage == LinkStage.FAILED || view.stage == LinkStage.RECEIVER_CLOSED -> view.reason
             view.offlinePractice -> PRACTICE_NOTICE
@@ -88,6 +89,7 @@ object ConnectionPolicy {
             !feedbackFresh -> "Paired · waiting for the PC input channel"
             else -> "Preparing controls"
         }
-        return Presentation(badge(view, feedbackFresh && !disconnecting), message)
+        val badge = badge(view, feedbackFresh && !disconnecting)
+        return if (previous?.badge == badge && previous.message == message) previous else Presentation(badge, message)
     }
 }
