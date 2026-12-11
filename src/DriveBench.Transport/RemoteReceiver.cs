@@ -59,7 +59,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
         public bool WelcomeSent;
         public bool Resuming;
         public bool DisconnectedOnPc;
-        public IPEndPoint? Endpoint;
+        public (ushort Port, SocketAddress Address)? Endpoint;
+        public void PinEndpoint(ushort port) =>
+            Endpoint ??= (port, new IPEndPoint(Address, port).Serialize());
         public int Samples;
         public long LastCommand;
         public bool ButtonProtocol;
@@ -785,7 +787,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             _ingress.Stage("auth");
             if (s != null && !s.DisconnectRequested && !(s.AutomaticControls && s.Input.Faulted) &&
                 (endpoint with { Port = 0 }) == s.PeerAddress &&
-                (s.Endpoint == null || s.Endpoint.Port == endpoint.Port) && InputPacket.TryDecode(buffer, s.InKey, out var packet) && packet.ButtonProtocol == s.ButtonProtocol && (!packet.PostureProof || s.PostureProtocol))
+                (s.Endpoint == null || s.Endpoint.Value.Port == endpoint.Port) && InputPacket.TryDecode(buffer, s.InKey, out var packet) && packet.ButtonProtocol == s.ButtonProtocol && (!packet.PostureProof || s.PostureProtocol))
             {
                 decoded = MonoClock.Us;
                 _ingress.Stage("admission");
@@ -829,7 +831,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 if (accepted)
                 {
                     s.AcceptedSequence = packet.Sequence;
-                    if (s.Endpoint == null && !packet.Armed && packet.Neutral) s.Endpoint = new IPEndPoint(s.Address, endpoint.Port);
+                    if (s.Endpoint == null && !packet.Armed && packet.Neutral) s.PinEndpoint(endpoint.Port);
                     if (s.Endpoint != null && packet.Armed && s.Input.Armed)
                     {
                         if (Latency.Compact) _output.Publish(packet.Report, deadline, packet.Sequence, s.Id, admitted);
@@ -848,7 +850,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     switch (s.GameButton.Observe(packet, s.Input.Clock, now, ready, out long gameButtonDeadline))
                     {
                         case GameButtonCommand.Pulse:
-                            s.Endpoint ??= new IPEndPoint(s.Address, endpoint.Port);
+                            s.PinEndpoint(endpoint.Port);
                             _output.PulseGameButton(gameButtonDeadline);
                             break;
                         case GameButtonCommand.Cancel:
@@ -915,6 +917,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         var stop = _stop.Token;
         using var native = _dedicatedFeedback && OperatingSystem.IsWindows() ? new NativeFeedbackSend(_udp!) : null;
         var key = new byte[32];
+        var bytes = new byte[Wire.StatusSize]; // The feedback worker owns it until the send completes or drains.
         Latency.RecordFeedbackCadence(FeedbackCadence.StatusIntervalUs, FeedbackCadence.NeutralIntervalUs);
         using var preciseWait = _dedicatedFeedback ? new FeedbackDeadlineWait(_feedbackWake, stop, FeedbackNow) : null;
         RecordFeedbackWait(preciseWait?.HighResolution == true ? 0 : 1, error: preciseWait?.InitializationError ?? 0);
@@ -977,7 +980,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         else await _beforeFeedbackSend(token).ConfigureAwait(false);
                     }
 
-                    IPEndPoint destination;
+                    SocketAddress destination;
                     ushort flags;
                     uint generation;
                     ulong sequence, applied;
@@ -994,7 +997,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                             if (Latency.Compact)
                                 Latency.Add(new(LatencyTrace.Stage.FeedbackCoalesced, session.Id, candidate.Sequence, null, 0));
                         }
-                        destination = session.Endpoint!;
+                        destination = session.Endpoint!.Value.Address;
                         flags = FeedbackFlags(session, picked, candidate.Accepted);
                         generation = session.FeedbackGeneration;
                         applied = _output.AppliedNetworkSequence;
@@ -1003,8 +1006,12 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     }
 
                     long encoding = MonoClock.Us;
-                    var bytes = Wire.Status(session.Id, sequence, flags, candidate.Sequence, candidate.SentUs,
-                        candidate.AdmittedUs, applied, key);
+                    try
+                    {
+                        Wire.WriteStatus(bytes, session.Id, sequence, flags, candidate.Sequence, candidate.SentUs,
+                            candidate.AdmittedUs, applied, key);
+                    }
+                    finally { CryptographicOperations.ZeroMemory(key); }
                     long encoded = MonoClock.Us;
                     FlightRecording.Record(FlightKind.FEEDBACK_ENCODED, encoded, session.Id, candidate.Epoch,
                         candidate.Sequence, sequence, b: encoded - encoding, c: BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(48)));

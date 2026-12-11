@@ -14,8 +14,6 @@ public sealed unsafe class NativeFeedbackSend : IDisposable
     private readonly ManualResetEvent _cancelled = new(false);
     private readonly WaitHandle[] _wait;
     private readonly SafeSocketHandle _socket;
-    private IPEndPoint? _endpoint;
-    private SocketAddress? _address;
 
     public NativeFeedbackSend(Socket socket)
     {
@@ -23,27 +21,22 @@ public sealed unsafe class NativeFeedbackSend : IDisposable
         _wait = [_cancelled, _completed];
     }
 
-    public void Send(byte[] payload, IPEndPoint destination, CancellationToken token)
+    public void Send(byte[] payload, SocketAddress destination, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!ReferenceEquals(destination, _endpoint))
-        {
-            _address = destination.Serialize();
-            _endpoint = destination;
-        }
 
         bool retained = false;
         try
         {
             _socket.DangerousAddRef(ref retained);
             nint handle = _socket.DangerousGetHandle();
-            fixed (byte* bytes = payload, address = _address!.Buffer.Span)
+            fixed (byte* bytes = payload, address = destination.Buffer.Span)
             {
                 _completed.Reset();
                 NativeOverlapped operation = new() { EventHandle = _completed.SafeWaitHandle.DangerousGetHandle() | 1 };
                 Buffer buffer = new() { Length = (uint)payload.Length, Data = bytes };
                 // Separate, event-signalled completion even if Winsock is bound to IOCP elsewhere.
-                int result = WSASendTo(handle, &buffer, 1, null, 0, address, _address.Size, &operation, 0);
+                int result = WSASendTo(handle, &buffer, 1, null, 0, address, destination.Size, &operation, 0);
                 if (result != 0)
                 {
                     int error = Marshal.GetLastPInvokeError();

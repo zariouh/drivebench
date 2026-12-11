@@ -95,19 +95,31 @@ public static class Wire
         finally { CryptographicOperations.ZeroMemory(hash); }
     }
 
+    internal const int StatusSize = 80;
     public static byte[] Status(ulong session, ulong sequence, ushort flags, ulong echoedSequence, long echoedUs,
         long receivedUs, ulong appliedSequence, byte[] key)
     {
-        byte[] b = new byte[80]; "DRC1"u8.CopyTo(b); b[4] = 1; b[5] = 2;
-        BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(6), flags);
-        BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(8), session);
-        BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(16), sequence);
-        BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(24), echoedSequence);
-        BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(32), echoedUs);
-        BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(40), receivedUs);
-        BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(48), MonoClock.Us);
-        BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(56), appliedSequence);
-        Sign(b, key, 64); return b;
+        var bytes = new byte[StatusSize];
+        WriteStatus(bytes, session, sequence, flags, echoedSequence, echoedUs, receivedUs, appliedSequence, key);
+        return bytes;
+    }
+
+    internal static void WriteStatus(Span<byte> bytes, ulong session, ulong sequence, ushort flags, ulong echoedSequence,
+        long echoedUs, long receivedUs, ulong appliedSequence, byte[] key)
+    {
+        if (bytes.Length != StatusSize) throw new ArgumentException("Invalid status buffer length.", nameof(bytes));
+        "DRC1"u8.CopyTo(bytes);
+        bytes[4] = 1;
+        bytes[5] = 2;
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes[6..], flags);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[8..], session);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[16..], sequence);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[24..], echoedSequence);
+        BinaryPrimitives.WriteInt64LittleEndian(bytes[32..], echoedUs);
+        BinaryPrimitives.WriteInt64LittleEndian(bytes[40..], receivedUs);
+        BinaryPrimitives.WriteInt64LittleEndian(bytes[48..], MonoClock.Us);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[56..], appliedSequence);
+        Sign(bytes, key, 64); // Every byte belongs to a field or the 16-byte tag.
     }
 }
 
