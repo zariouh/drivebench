@@ -201,6 +201,7 @@ if (args is ["--game-button"]) { await AutomaticDrivingChecks.Run(); await GameB
 if (args is ["--pairing"]) { await AutomaticPairingChecks.Run(); return; }
 if (args is ["--discovery"]) { await DiscoveryChecks.Run(); return; }
 if (args is ["--usb"]) { await PersistentTrustChecks.RunUsb(); return; }
+if (args is ["--startup-readiness"]) { await HostStartupReadinessChecks.Run(); return; }
 if (args is ["--posture"]) { await PostureChecks.Run(); return; }
 if (args is ["--persistent-trust"]) { await PersistentTrustChecks.Run(); return; }
 if (args is ["--receiver-lifecycle"]) { await ReceiverLifecycleChecks.Run(); return; }

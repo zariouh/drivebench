@@ -169,6 +169,7 @@ public partial class MainWindow : Window
                 _receiver?.RecordOutputLifecycle($"Previous output retired {previous.Identity}");
             }
             _lifetime.Token.ThrowIfCancellationRequested();
+            startup?.Mark(StartupPoint.HostPreparationStarted);
             var host = starting = new HostConnection(); _host = host;
             host.Interrupted += reason => _receiver?.OutputHostInterrupted(host, reason, host.WatchdogTiming ?? host.Identity);
             host.SourceLeaseExpired += deadline => _receiver?.OutputSourceExpired(deadline, host);
@@ -184,14 +185,8 @@ public partial class MainWindow : Window
             if (_stopping) return;
             if (_receiver != null) _receiver.InstallOutput(host);
             else _output.Replace(host);
-            long until = MonoClock.Us + 2_000_000;
-            // A valid Arm can win after neutral acknowledgement but before this UI continuation.
-            while (!host.CanArm && _receiver?.View.Armed != true)
-            {
-                _lifetime.Token.ThrowIfCancellationRequested();
-                if (!host.Ready || MonoClock.Us >= until) throw new IOException(host.Availability.Reason);
-                await Task.Delay(20,_lifetime.Token);
-            }
+            startup?.Mark(StartupPoint.HostNeutralWaitStarted);
+            await host.WaitForStartupNeutralAsync(() => _receiver?.View.Armed == true, _lifetime.Token);
             startup?.Mark(StartupPoint.ControllerNeutralReady);
             _receiver?.RecordOutputLifecycle($"Output ready {host.Identity} host-epoch={host.Status.Epoch}");
         }

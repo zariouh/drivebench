@@ -103,6 +103,9 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private GameButtonCommand _gameButtonCommand;
     private long _gameButtonUntilUs;
     private HostStatus _status;
+    // Only the startup/replacement continuation installs a waiter. It shares
+    // status and lifecycle ordering with the existing authoritative gate.
+    private TaskCompletionSource? _startupReadinessChanged;
     private const int SequenceHistoryCapacity = 128;
     private readonly Dictionary<ulong, ulong> _mapping = new(SequenceHistoryCapacity);
     private readonly Queue<ulong> _mappedSequences = new(SequenceHistoryCapacity);
@@ -204,13 +207,57 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             ? Task.Factory.StartNew(() => Pump(true), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()
             : Task.Run(() => Pump(false));
         _tasks = [Task.Run(ReadStatus), pump, Task.Run(Supervise)];
-        long until = MonoClock.Us + 10_000_000;
-        while (!Ready)
+        try { await WaitForStartupReadinessAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false); }
+        catch (TimeoutException)
         {
-            lock (_gate) { if (_fault) throw new IOException(_failureReason); }
-            if (MonoClock.Us >= until) { Fail("Output host startup timed out"); throw new IOException("Output host startup timed out"); }
-            await Task.Delay(10, token);
+            const string reason = "Output host startup timed out";
+            Fail(reason);
+            throw new IOException(reason);
         }
+    }
+
+    public async Task WaitForStartupNeutralAsync(Func<bool> alreadyArmed, CancellationToken token)
+    {
+        try { await WaitForStartupReadinessAsync(TimeSpan.FromSeconds(2), token, alreadyArmed).ConfigureAwait(false); }
+        catch (TimeoutException) { throw new IOException(Availability.Reason); }
+    }
+
+    internal async Task WaitForStartupReadinessAsync(TimeSpan budget, CancellationToken token, Func<bool>? alreadyArmed = null)
+    {
+        long started = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            // A phone can Arm after the neutral acknowledgement and before the
+            // continuation runs. Read that state outside the Host gate.
+            if (alreadyArmed?.Invoke() == true) return;
+
+            TaskCompletionSource signal;
+            TimeSpan remaining;
+            lock (_gate)
+            {
+                if (_fault) throw new IOException(_failureReason);
+                if (_closing) throw new IOException("Output host closed during startup");
+                if (alreadyArmed == null ? Ready : CanArm) return;
+                if (alreadyArmed != null && !_ready) throw new IOException(Availability.Reason);
+                remaining = budget - Stopwatch.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero) throw new TimeoutException();
+                signal = _startupReadinessChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+            try { await signal.Task.WaitAsync(remaining, token).ConfigureAwait(false); }
+            catch (TimeoutException) { /* Recheck the authoritative state at the deadline. */ }
+            finally
+            {
+                lock (_gate)
+                    if (ReferenceEquals(_startupReadinessChanged, signal)) _startupReadinessChanged = null;
+            }
+        }
+    }
+
+    private void SignalStartupReadinessLocked()
+    {
+        _startupReadinessChanged?.TrySetResult();
+        _startupReadinessChanged = null;
     }
     public void Disarm()
     {
@@ -436,6 +483,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 DisarmLocked(); // Validate and retire the same epoch under one lock.
             }
             lostNeutralAcknowledgment = neutralAcknowledged && !NeutralAcknowledgedLocked;
+            if (_startupReadinessChanged != null) SignalStartupReadinessLocked();
         }
         if (expired || lostNeutralAcknowledgment) Wake();
         if (expired) SourceLeaseExpired?.Invoke(expiredDeadline);
@@ -547,7 +595,10 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             $" checkpoint-sample-qpc={sampled} qpc-frequency={Stopwatch.Frequency}";
     }
     private void MarkFailedLocked(string reason)
-    { _fault = _failureClaimed = true; _failureReason = reason; _ready = false; _report = default; }
+    {
+        _fault = _failureClaimed = true; _failureReason = reason; _ready = false; _report = default;
+        SignalStartupReadinessLocked();
+    }
     private void Fail(string reason)
     {
         lock (_gate)
@@ -634,6 +685,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 if (!_closing) DisarmLocked();
                 _closing = true;
                 _ready = false;
+                SignalStartupReadinessLocked();
                 failed = _failureClaimed;
             }
             StopCommunication(kill: false);
