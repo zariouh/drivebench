@@ -19,6 +19,14 @@ if [[ ${1:-} == phase8b ]]; then
   candidate_version=0.3.67-posture-reacquisition
   restore_code=77
   restore_version=0.3.66-feedback-precision-restore
+elif [[ ${1:-} == phase10 ]]; then
+  baseline="$RUNNER_TEMP/phase10-reference.apk"
+  candidate="$RUNNER_TEMP/phase10/DriveBench-Android-0.3.68-android-allocations.apk"
+  restore="$RUNNER_TEMP/phase10/DriveBench-Android-0.3.67-posture-reacquisition-restore.apk"
+  candidate_code=78
+  candidate_version=0.3.68-android-allocations
+  restore_code=79
+  restore_version=0.3.67-posture-reacquisition-restore
 fi
 
 phase='install published baseline'

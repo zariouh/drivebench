@@ -1,0 +1,189 @@
+name: Phase 10 Android allocation optimization
+
+on:
+  push:
+    branches: [experiment/phase10-android-allocations]
+    tags: [android-phase10-v0.3.68]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/experiment/phase10-android-allocations'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - name: Verify published Phase 9 and unchanged Windows sources
+        run: |
+          baseline=9bfdd248fa0cf941979ea9a9a76506450184defa
+          test "$(git rev-parse windows-phase9-receiver-v0.3.53^{commit})" = "$baseline"
+          test "$(git rev-parse phase8b-posture-reacquisition^{commit})" = c727f6990268b582ea32c82df1389734d740f457
+          git merge-base --is-ancestor "$baseline" HEAD
+          git diff --exit-code "$baseline" HEAD -- src Directory.Build.props scripts .github/workflows/receiver-ui-redesign.yml
+      - name: Run functional Android tests and lint
+        working-directory: android
+        run: |
+          sh ./gradlew --no-daemon -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true \
+            -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true -PdrivebenchGravityFeedback=true -PdrivebenchFeedbackPrecision=true -PdrivebenchPostureReacquisition=true -PdrivebenchPhase10=true testPreviewReleaseUnitTest lintPreviewRelease
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          suites = [ElementTree.parse(p).getroot() for p in Path('app/build/test-results/testPreviewReleaseUnitTest').glob('TEST-*.xml')]
+          counts = {key: sum(int(suite.get(key, '0')) for suite in suites) for key in ('tests', 'failures', 'errors', 'skipped')}
+          assert counts['tests'] > 0 and counts['failures'] == counts['errors'] == 0
+          print(f'::notice title=Android unit tests and lint::{len(suites)} suites; {counts}')
+          PY
+      - name: Build and verify signed minimal diagnostics and rollback APKs
+        working-directory: android
+        env:
+          DRIVEBENCH_PREVIEW_KEYSTORE_B64: ${{ secrets.DRIVEBENCH_PREVIEW_KEYSTORE_B64 }}
+          DRIVEBENCH_PREVIEW_STORE_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_STORE_PASSWORD }}
+          DRIVEBENCH_PREVIEW_KEY_ALIAS: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_ALIAS }}
+          DRIVEBENCH_PREVIEW_KEY_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for key in DRIVEBENCH_PREVIEW_KEYSTORE_B64 DRIVEBENCH_PREVIEW_STORE_PASSWORD DRIVEBENCH_PREVIEW_KEY_ALIAS DRIVEBENCH_PREVIEW_KEY_PASSWORD; do
+            test -n "${!key}"
+          done
+          umask 077
+          export DRIVEBENCH_PREVIEW_KEYSTORE="$(mktemp "$RUNNER_TEMP/phase10-key.XXXXXXXX")"
+          trap 'rm -f "$DRIVEBENCH_PREVIEW_KEYSTORE"' EXIT
+          printf '%s' "$DRIVEBENCH_PREVIEW_KEYSTORE_B64" | base64 --decode > "$DRIVEBENCH_PREVIEW_KEYSTORE"
+          unset DRIVEBENCH_PREVIEW_KEYSTORE_B64
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          output="$RUNNER_TEMP/phase10"
+          mkdir -p "$output"
+          candidate="$output/DriveBench-Android-0.3.68-android-allocations.apk"
+          restore="$output/DriveBench-Android-0.3.67-posture-reacquisition-restore.apk"
+          old=c727f6990268b582ea32c82df1389734d740f457
+
+          verify_apk() {
+            local apk="$1" code="$2" version="$3" revision="$4" badging certs flags manifest
+            certs="$("$sdk/apksigner" verify --print-certs "$apk")"
+            mapfile -t signers < <(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' <<< "$certs")
+            [[ ${#signers[@]} == 1 && ${signers[0]} == dc53ee70c0f322e8417a77c34e0dae4dcaf72806c34fa607e7742d30120f2c6c ]]
+            badging="$("$sdk/aapt" dump badging "$apk")"
+            grep -Fq "package: name='com.drivebench.controller.preview' versionCode='$code' versionName='$version'" <<< "$badging"
+            ! grep -q application-debuggable <<< "$badging"
+            manifest="$("$sdk/aapt" dump xmltree "$apk" AndroidManifest.xml)"
+            ! grep -Eq 'ArtLabActivity|android:testOnly|E: instrumentation' <<< "$manifest"
+            flags=app/build/generated/source/buildConfig/previewRelease/com/drivebench/controller/BuildConfig.java
+            grep -Fq 'MINIMAL_DIAGNOSTICS = true;' "$flags"
+            grep -Fq 'FLIGHT_RECORDER = false;' "$flags"
+            grep -Fq 'ART_ENGINEERING = false;' "$flags"
+            grep -Fq 'WIFI_LOW_LATENCY = true;' "$flags"
+            grep -Fq "SOURCE_REVISION = \"$revision\";" "$flags"
+            printf '::notice title=Verified signed APK::%s (%s) at %s\n' "$version" "$code" "$revision"
+          }
+
+          sh ./gradlew --no-daemon -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true \
+            -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true -PdrivebenchGravityFeedback=true -PdrivebenchFeedbackPrecision=true -PdrivebenchPostureReacquisition=true -PdrivebenchPhase10=true assemblePreviewRelease
+          cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$candidate"
+          verify_apk "$candidate" 78 0.3.68-android-allocations "$GITHUB_SHA"
+
+          git worktree add --detach "$RUNNER_TEMP/phase10-baseline" "$old"
+          cat > "$RUNNER_TEMP/phase10-restore.gradle" <<'GRADLE'
+          gradle.beforeProject { project ->
+              project.pluginManager.withPlugin('com.android.application') {
+                  project.androidComponents.finalizeDsl { android ->
+                      android.defaultConfig.versionCode = 79
+                      android.defaultConfig.versionName = '0.3.67-posture-reacquisition-restore'
+                  }
+              }
+          }
+          GRADLE
+          cd "$RUNNER_TEMP/phase10-baseline/android"
+          GITHUB_SHA="$old" sh ./gradlew --no-daemon -I "$RUNNER_TEMP/phase10-restore.gradle" \
+            -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true -PdrivebenchGravityFeedback=true -PdrivebenchFeedbackPrecision=true -PdrivebenchPostureReacquisition=true assemblePreviewRelease
+          cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$restore"
+          verify_apk "$restore" 79 0.3.67-posture-reacquisition-restore "$old"
+          cd "$output"
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt
+          printf '%s\n' "$old" > RESTORATION_SOURCE_COMMIT.txt
+          sha256sum "${candidate##*/}" "${restore##*/}" > SHA256SUMS.txt
+      - name: Prepare the signed in-place upgrade test
+        run: |
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          curl -fsSLo "$RUNNER_TEMP/phase10-reference.apk" --retry 3 \
+            https://github.com/zariouh/drivebench/releases/download/phase8b-posture-reacquisition/DriveBench-Android-0.3.67-posture-reacquisition.apk
+          echo "0351aaefb93ab507c091f0d0acaf86fb17824449602619793fd2566a2c59a7fa  $RUNNER_TEMP/phase10-reference.apk" | sha256sum -c
+      - name: Verify upgrade, launch and rollback on Android API 35
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: Nexus 6
+          script: bash android/tools/check-phase7-upgrade.sh phase10
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phase10-verified-android
+          path: ${{ runner.temp }}/phase10
+          if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/tags/android-phase10-v0.3.68'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Find the successful exact-revision Android verification
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          run="$(gh api "repos/$GH_REPO/actions/workflows/android-phase10.yml/runs?branch=experiment%2Fphase10-android-allocations&status=success&event=push&head_sha=$GITHUB_SHA" |
+            jq -er --arg sha "$GITHUB_SHA" '.workflow_runs | map(select(.head_sha == $sha and .conclusion == "success")) | first.id')"
+          test "$run" -gt 0
+          gh api "repos/$GH_REPO/actions/runs/$run/jobs" |
+            jq -e '.jobs | any(.name == "package" and .conclusion == "success")'
+          printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: phase10-verified-android
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.evidence.outputs.run }}
+          path: assets
+      - name: Publish the isolated Android prerelease
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ steps.evidence.outputs.run }}
+        run: |
+          set -euo pipefail
+          test "$(cat SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          test "$(cat RESTORATION_SOURCE_COMMIT.txt)" = c727f6990268b582ea32c82df1389734d740f457
+          sha256sum -c SHA256SUMS.txt
+          cat > notes.md <<NOTES
+          Android 0.3.68-android-allocations (78). Continue using the [accepted Phase 9 Windows ReadyToRun package]($GITHUB_SERVER_URL/$GH_REPO/releases/tag/windows-phase9-receiver-v0.3.53).
+
+          Install the signed 0.3.67 restoration APK (79) over this app to return to the previous Android behavior while keeping settings and pairing. Do not uninstall the app.
+
+          [Engineering report]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/android/PHASE10-ALLOCATIONS.md)
+          Source $GITHUB_SHA
+          Verification $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$RUN_ID
+          NOTES
+          gh release create "$GITHUB_REF_NAME" *.apk SHA256SUMS.txt SOURCE_COMMIT.txt RESTORATION_SOURCE_COMMIT.txt \
+            --verify-tag --draft --prerelease --latest=false \
+            --title 'DriveBench Phase 10 · Android allocation optimization' --notes-file notes.md
+          gh release view "$GITHUB_REF_NAME" --json isDraft,isPrerelease,assets |
+            jq -e '.isDraft and .isPrerelease and ([.assets[] | select(.size > 0) | .name] | sort) ==
+              ["DriveBench-Android-0.3.67-posture-reacquisition-restore.apk","DriveBench-Android-0.3.68-android-allocations.apk",
+               "RESTORATION_SOURCE_COMMIT.txt","SHA256SUMS.txt","SOURCE_COMMIT.txt"]'
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
