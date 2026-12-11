@@ -23,15 +23,27 @@ class ControlEngine {
     var gyroSteering = 0f
     var gyroReady = false
     private var gyroThrottleNeedsNeutral = false
-    private val active = linkedMapOf<Int, Contact>()
-    val contacts: List<Contact> get() = active.values.toList()
+    // At most two assigned roles in either mode. Android pointer IDs and event pointer
+    // count are independent of role occupancy.
+    private val active = ArrayList<Contact>(2)
+    internal val contactCount get() = active.size
+    internal fun contactAt(index: Int) = active[index]
+    internal fun contactFor(role: Role): Contact? {
+        for (i in active.indices) if (active[i].role == role) return active[i]
+        return null
+    }
+    private fun contactIndex(id: Int): Int {
+        for (i in active.indices) if (active[i].id == id) return i
+        return -1
+    }
+    val contacts: List<Contact> get() = active.toList()
     internal val hasContacts: Boolean get() = active.isNotEmpty()
     var throttleDirection=ThrottleDirection.UP
         set(value) {
             if(field==value) return
             // Release only this gesture. The dispatcher admits contacts on real DOWN events,
             // so a MOVE from the held pointer cannot re-enter with the reversed direction.
-            active.values.firstOrNull { it.role==Role.PEDALS }?.id?.let { up(it) }
+            contactFor(Role.PEDALS)?.id?.let { up(it) }
             field=value
         }
     private var sessionGeneration = 0L
@@ -80,7 +92,8 @@ class ControlEngine {
     }
     /** Re-express held touches in the new panel-local frame after an inset moves the view. */
     internal fun offsetTouchFrame(dx: Float, dy: Float) {
-        for (contact in active.values) {
+        for (i in active.indices) {
+            val contact = active[i]
             contact.originX += dx
             contact.originY += dy
             contact.x += dx
@@ -88,42 +101,62 @@ class ControlEngine {
         }
     }
     fun down(id: Int, role: Role, x: Float, y: Float): Boolean {
-        if (paused || !x.isFinite() || !y.isFinite() || id in active || active.values.any { it.role == role }) return false
+        if (paused || !x.isFinite() || !y.isFinite() || contactIndex(id) >= 0 || contactFor(role) != null) return false
         val valid = if (mode == DrivingMode.TOUCH) role == Role.STEER || role == Role.PEDALS
             else role == Role.BRAKE || role == Role.THROTTLE
         if (!valid) return false
-        active[id] = Contact(id, role, x, y, x, y)
+        active.add(Contact(id, role, x, y, x, y))
         return true
     }
     fun move(id: Int, x: Float, y: Float) {
-        val point = active[id] ?: return
-        if (!x.isFinite() || !y.isFinite()) { up(id); return }
-        point.x = x; point.y = y
+        val index = contactIndex(id)
+        if (index >= 0) moveAt(index, x, y)
     }
+
+    internal fun moveAt(index: Int, x: Float, y: Float): Boolean {
+        if (!x.isFinite() || !y.isFinite()) { releaseAt(index); return false }
+        val point = active[index]
+        point.x = x; point.y = y
+        return true
+    }
+
     fun up(id: Int) {
-        when (active.remove(id)?.role) {
-            Role.THROTTLE -> gyroThrottleNeedsNeutral = false
-            else -> Unit
+        val index = contactIndex(id)
+        if (index >= 0) releaseAt(index)
+    }
+
+    internal fun releaseAt(index: Int) {
+        if (active.removeAt(index).role == Role.THROTTLE) gyroThrottleNeedsNeutral = false
+    }
+
+    private val pedalScratch = AdaptivePedalMapper.Result()
+    private var lastOutput = Controls.NEUTRAL
+
+    private fun controls(steering: Float, brake: Float = 0f, throttle: Float = 0f): Controls {
+        if (lastOutput.steering.toBits() != steering.toBits() || lastOutput.brake.toBits() != brake.toBits() ||
+            lastOutput.throttle.toBits() != throttle.toBits()) {
+            lastOutput = if (steering.toBits() == 0 && brake.toBits() == 0 && throttle.toBits() == 0)
+                Controls.NEUTRAL else Controls(steering, brake, throttle)
         }
+        return lastOutput
     }
     fun output(): Controls {
-        if (paused || (mode == DrivingMode.GYRO && !gyroReady)) return Controls()
-        fun value(role: Role) = active.values.firstOrNull { it.role == role }
+        if (paused || (mode == DrivingMode.GYRO && !gyroReady)) return Controls.NEUTRAL
         val distance = travel.coerceIn(40f, 140f)
         val neutral = 12f
         fun amount(displacement: Float) = ((displacement - neutral) / (distance - neutral)).coerceIn(0f, 1f).pow(1.15f)
         if (mode == DrivingMode.TOUCH) {
-            val steering = value(Role.STEER)?.let { ((it.x - it.originX) / distance).coerceIn(-1f, 1f) } ?: 0f
-            val pedal = value(Role.PEDALS) ?: return Controls(steering)
-            val pedals=AdaptivePedalMapper.map(pedal.originX-pedal.x,pedal.originY-pedal.y,pedalSettings,throttleDirection)
-            return Controls(steering,pedals.brake,pedals.throttle)
+            val steering = contactFor(Role.STEER)?.let { ((it.x - it.originX) / distance).coerceIn(-1f, 1f) } ?: 0f
+            val pedal = contactFor(Role.PEDALS) ?: return controls(steering)
+            AdaptivePedalMapper.mapInto(pedal.originX-pedal.x, pedal.originY-pedal.y, pedalSettings, throttleDirection, pedalScratch)
+            return controls(steering, pedalScratch.brake, pedalScratch.throttle)
         }
-        val brake = value(Role.BRAKE)?.let { amount(it.originY - it.y) } ?: 0f
-        val rawThrottle = value(Role.THROTTLE)?.let { amount(it.originY - it.y) } ?: 0f
+        val brake = contactFor(Role.BRAKE)?.let { amount(it.originY - it.y) } ?: 0f
+        val rawThrottle = contactFor(Role.THROTTLE)?.let { amount(it.originY - it.y) } ?: 0f
         if (rawThrottle <= .01f) gyroThrottleNeedsNeutral = false
         if (brake > .02f && rawThrottle > .01f) gyroThrottleNeedsNeutral = true
         val throttle = if (brake > .02f || gyroThrottleNeedsNeutral) 0f else rawThrottle
-        return Controls(gyroSteering.takeIf { it.isFinite() }?.coerceIn(-1f, 1f) ?: 0f, brake, throttle)
+        return controls(if (gyroSteering.isFinite()) gyroSteering.coerceIn(-1f, 1f) else 0f, brake, throttle)
     }
     fun throttleNeedsNeutral(): Boolean = mode == DrivingMode.GYRO && gyroThrottleNeedsNeutral
 }
