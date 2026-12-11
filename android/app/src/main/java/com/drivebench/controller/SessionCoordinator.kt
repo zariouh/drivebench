@@ -5,13 +5,51 @@ private val PauseCause.recoverable get()=this==PauseCause.UI_DELAY || this==Paus
 data class LinkCommand(val id: Long = 0, val name: String = "none", val gyro: Boolean = false)
 data class ControlAck(val armed: Boolean, val ready: Boolean, val sync: Boolean, val epoch: Long,
     val command: Long, val reason: String, val real: Boolean, val recovering: Boolean = false, val recoveries: Long = 0, val terminal: Boolean = false, val postureSuspended: Boolean = false)
-data class SendPlan(val epoch: Long, val armed: Boolean, val stop: Boolean,
-    val disconnect: String? = null, val suspend: Boolean = false, val phase: DrivePhase? = null,
-    val withoutInput: Boolean = false, val buttonInteractive: Boolean = false, val gameTapUs: Long = 0) {
+class SendPlan(epoch: Long, armed: Boolean, stop: Boolean,
+    disconnect: String? = null, suspend: Boolean = false, phase: DrivePhase? = null,
+    withoutInput: Boolean = false, buttonInteractive: Boolean = false, gameTapUs: Long = 0) {
+    var epoch = epoch
+        private set
+    var armed = armed
+        private set
+    var stop = stop
+        private set
+    var disconnect = disconnect
+        private set
+    var suspend = suspend
+        private set
+    var phase = phase
+        private set
+    var withoutInput = withoutInput
+        private set
+    var buttonInteractive = buttonInteractive
+        private set
+    var gameTapUs = gameTapUs
+        private set
     internal var freshness: FreshnessDecision? = null
     internal var physicalNeutralEligible = true
     internal var postureProof = false
     internal var postureBoundary = 0L
+
+    // The sender exclusively owns this scratch object. Sending copies proof fields into the history.
+    internal fun reset(epoch: Long, armed: Boolean, stop: Boolean, disconnect: String? = null,
+                       suspend: Boolean = false, phase: DrivePhase? = null, withoutInput: Boolean = false,
+                       buttonInteractive: Boolean = false, gameTapUs: Long = 0): SendPlan {
+        this.epoch = epoch
+        this.armed = armed
+        this.stop = stop
+        this.disconnect = disconnect
+        this.suspend = suspend
+        this.phase = phase
+        this.withoutInput = withoutInput
+        this.buttonInteractive = buttonInteractive
+        this.gameTapUs = gameTapUs
+        freshness = null
+        physicalNeutralEligible = true
+        postureProof = false
+        postureBoundary = 0
+        return this
+    }
 }
 
 /** Serializes intent and authenticated PC state. No socket/UI work under this lock. */
@@ -102,8 +140,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private var lastProofExpiryUs=0L
     private var lastExpiredProofAgeUs=0L
     private var feedbackReceivedUs=0L
-    private data class SentInput(val plan: SendPlan, val sentUs: Long)
-    private val sentPlans=LinkedHashMap<Long,SentInput>()
+    private val sentPlans = SentInputHistory()
     internal var flight: FlightRecorder? = null
     internal var hud: HudTransitionRecorder? = null
     internal var activationAvailabilityChanged: (() -> Unit)? = null
@@ -265,8 +302,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             (plan.gameTapUs == 0L || plan.gameTapUs == gameTap.current(sentUs, plan.epoch)) &&
             (!plan.postureProof || posture && plan.postureBoundary == postureLostAt) &&
             plan.epoch == view.epoch && (plan.phase == null || plan.phase == view.phase)) {
-            sentPlans[sequence]=SentInput(plan,sentUs)
-            if(sentPlans.size>128) sentPlans.remove(sentPlans.keys.first())
+            sentPlans.register(sequence, plan, sentUs)
             true
         } else false
     }
@@ -275,33 +311,32 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         if(closed) return@synchronized
         val previousFeedback = if (flight != null) feedbackReceivedUs else 0L
         feedbackReceivedUs=now
-        val input = sentPlans[echoed]
-        val sent = input?.plan
+        val sent = sentPlans.find(echoed)
         val reason = when {
-            input == null || sent == null -> FlightReason.UNKNOWN_ECHO
+            sent == null -> FlightReason.UNKNOWN_ECHO
             echoed <= lastEcho -> FlightReason.DUPLICATE
-            inputSentUs != 0L && inputSentUs != input.sentUs -> FlightReason.UNKNOWN_ECHO
+            inputSentUs != 0L && inputSentUs != sent.sentUs -> FlightReason.UNKNOWN_ECHO
             sent.epoch != view.epoch -> FlightReason.WRONG_EPOCH
             sent.armed || sent.stop || sent.suspend || (!sent.physicalNeutralEligible && !sent.postureProof) || sent.withoutInput || flags and 33 != 0 -> FlightReason.INELIGIBLE
-            now-input.sentUs !in 0..NEUTRAL_PROOF_MAX_AGE_US -> FlightReason.EXPIRED
+            now-sent.sentUs !in 0..NEUTRAL_PROOF_MAX_AGE_US -> FlightReason.EXPIRED
             else -> FlightReason.ACCEPTED
         }
-        if (input != null && reason == FlightReason.ACCEPTED) {
+        if (sent != null && reason == FlightReason.ACCEPTED) {
             lastEcho = echoed
-            if (input.plan.postureProof) {
-                if (posture && input.plan.postureBoundary == postureLostAt && input.sentUs > postureLostAt && input.sentUs > activationAfter) postureProofAt = input.sentUs
+            if (sent.postureProof) {
+                if (posture && sent.postureBoundary == postureLostAt && sent.sentUs > postureLostAt && sent.sentUs > activationAfter) postureProofAt = sent.sentUs
             } else {
-                neutralEpoch = input.plan.epoch; neutralAt = input.sentUs
+                neutralEpoch = sent.epoch; neutralAt = sent.sentUs
                 proofSequence = echoed
             }
         }
         if (!view.armed || sent?.armed == false) flight?.add(FlightKind.PROOF, now, flightSession, view.epoch,
-            echoed, feedbackSequence, a=input?.sentUs ?: 0, b=input?.let { now-it.sentUs } ?: -1,
+            echoed, feedbackSequence, a=sent?.sentUs ?: 0, b=sent?.let { now-it.sentUs } ?: -1,
             c=if(previousFeedback > 0) now-previousFeedback else 0, d=sent?.epoch ?: 0,
             flags=flags, reason=reason)
         this.feedbackSequence = feedbackSequence
         echoedSequence = echoed
-        echoedSentUs = input?.sentUs ?: 0
+        echoedSentUs = sent?.sentUs ?: 0
         echoedEpoch = sent?.epoch ?: 0
         this.socketReceiptUs = socketReceiptUs
         this.pcGeneratedUs = pcGeneratedUs
@@ -538,13 +573,16 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             releaseLocked("Interactive controls suspended", now)
 
     }
-    fun plan(snapshot: PhoneSnapshot, now: Long, feedbackUs: Long): SendPlan?=synchronized(gate) {
+    fun plan(snapshot: PhoneSnapshot, now: Long, feedbackUs: Long): SendPlan? =
+        planInto(SendPlan(0, false, false), snapshot, now, feedbackUs)
+
+    internal fun planInto(destination: SendPlan, snapshot: PhoneSnapshot, now: Long, feedbackUs: Long): SendPlan? = synchronized(gate) {
         senderFreshness = null
         if(closed || !view.connected) return@synchronized null
-        terminalReason?.let { return@synchronized SendPlan(view.epoch, false, false, disconnect = it) }
+        terminalReason?.let { return@synchronized destination.reset(view.epoch, false, false, disconnect = it) }
         if((view.phase==DrivePhase.STOP_PENDING || view.phase==DrivePhase.ARM_PENDING) && now-pendingSince>2_000_000) {
             refreshNeutral(now)
-            return@synchronized SendPlan(view.epoch, false, false, fail("PC control acknowledgement timed out", now))
+            return@synchronized destination.reset(view.epoch, false, false, fail("PC control acknowledgement timed out", now))
         }
         val delayed=SenderHealth.feedbackDelayed(now,feedbackUs)
         refreshNeutral(now,delayed)
@@ -553,7 +591,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         activateWhenReady(snapshot, now)
         if (posture && (view.phase == DrivePhase.PAUSED || view.phase == DrivePhase.ARM_PENDING)) {
             val proof = postureSample(snapshot, now)
-            return@synchronized SendPlan(view.epoch, false, false, phase = view.phase, withoutInput = !proof).also {
+            return@synchronized destination.reset(view.epoch, false, false, phase = view.phase, withoutInput = !proof).also {
                 it.physicalNeutralEligible = false
                 it.postureProof = proof
                 it.postureBoundary = postureLostAt
@@ -564,18 +602,18 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             // neutral, fresh sample available in the pending epoch while the grant is in flight.
             val neutral = interactive && !disconnecting && snapshot.gyro == command.gyro &&
                 snapshot.activationInputBlock(now, requestedEpoch) == ResumeBlock.NONE
-            return@synchronized SendPlan(view.epoch, false, false, phase = view.phase, withoutInput = !neutral)
+            return@synchronized destination.reset(view.epoch, false, false, phase = view.phase, withoutInput = !neutral)
         }
         if (view.phase == DrivePhase.STOP_PENDING ||
             (!interactive && view.phase != DrivePhase.RECOVERING)) {
             // Keep the UDP cadence without presenting a fresh input during a TLS transition.
-            return@synchronized SendPlan(view.epoch, false, false,
+            return@synchronized destination.reset(view.epoch, false, false,
                 phase = view.phase, withoutInput = true)
         }
         if (view.phase == DrivePhase.RECOVERING && (!interactive || snapshot.producedUs <= interactiveSince)) {
             if (now - recoverySince >= RECOVERY_WINDOW_US)
-                return@synchronized SendPlan(view.epoch, false, false, fail("Input recovery timed out", now))
-            else return@synchronized SendPlan(view.epoch, false, false, suspend = true, phase = view.phase, withoutInput = true)
+                return@synchronized destination.reset(view.epoch, false, false, fail("Input recovery timed out", now))
+            else return@synchronized destination.reset(view.epoch, false, false, suspend = true, phase = view.phase, withoutInput = true)
         }
         val health=SenderHealth.interruption(snapshot,now,feedbackUs)
         if(view.phase==DrivePhase.DRIVING || view.phase==DrivePhase.RECOVERING) {
@@ -587,7 +625,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             if(health!=null && !health.recoverable && !oldEnginePause) {
                 if (view.phase == DrivePhase.DRIVING && now - grantedSince <= 50_000 &&
                     snapshot.armGeneration != view.armGeneration) return@synchronized null
-                return@synchronized SendPlan(view.epoch, false, false, fail(health.message, now))
+                return@synchronized destination.reset(view.epoch, false, false, fail(health.message, now))
             }
             else if(view.phase==DrivePhase.DRIVING) {
                 if(snapshot.armGeneration!=view.armGeneration) {
@@ -602,12 +640,12 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         }
         if(view.phase==DrivePhase.RECOVERING) {
             if(now-recoverySince>=RECOVERY_WINDOW_US)
-                return@synchronized SendPlan(view.epoch, false, false, fail("Input recovery timed out", now))
+                return@synchronized destination.reset(view.epoch, false, false, fail("Input recovery timed out", now))
             else {
                 // Only the input owner can publish the new epoch. Never relabel a cached snapshot here.
                 val fresh=pcRecovering && health==null && snapshot.armGeneration==view.armGeneration &&
                     snapshot.recoveryEpoch==view.epoch && snapshot.producedUs>challengeObserved
-                return@synchronized SendPlan(view.epoch,fresh,false,suspend=!fresh,phase=view.phase).also {
+                return@synchronized destination.reset(view.epoch,fresh,false,suspend=!fresh,phase=view.phase).also {
                     if (!fresh) it.freshness = freshnessDecision?.takeIf { decision -> decision.command == command.id }
                 }
             }
@@ -616,7 +654,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         val buttonInteractive = interactive && !disconnecting && (active || view.phase == DrivePhase.PAUSED && view.releaseConfirmed) &&
             snapshot.producedUs > interactiveSince && now - snapshot.producedUs in 0..50_000
         if (!buttonInteractive || !gameButtonEligible()) gameTap.cancel()
-        SendPlan(view.epoch,active,false,phase=view.phase,
+        destination.reset(view.epoch,active,false,phase=view.phase,
             buttonInteractive = buttonInteractive, gameTapUs = gameTap.current(now, view.epoch)).also {
             it.physicalNeutralEligible = view.phase == DrivePhase.PAUSED &&
                 snapshot.activationInputBlock(now, view.epoch) == ResumeBlock.NONE

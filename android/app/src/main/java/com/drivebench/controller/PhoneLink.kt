@@ -687,6 +687,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     private val noInteractiveInput = PhoneSnapshot()
     private fun startDatagrams(s: Session, inputMac: LanWire.PacketMac, feedbackMac: LanWire.PacketMac) {
         val encoder = LanWire.InputEncoder(inputMac, s.buttonProtocol)
+        val planBuffer = SendPlan(0, false, false)
         var sequence=0L
         var previousRun: AndroidLatencyTrace.Run? = null
         var previousWake = 0L
@@ -724,7 +725,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         previousRun = run
                         previousWake = time
                         val artPlan = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
-                        val plan = s.state.plan(p, time, s.state.lastFeedbackUs)
+                        val plan = s.state.planInto(planBuffer, p, time, s.state.lastFeedbackUs)
                         if (BuildConfig.ART_ENGINEERING) art?.elapsed(ArtLabTrace.Stage.SENDER_PLAN, artPlan)
                         incident = s.state.senderFreshness
                         if (plan == null) return@send true
