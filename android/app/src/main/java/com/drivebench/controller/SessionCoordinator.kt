@@ -179,8 +179,9 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                         overrideBlock: ResumeBlock? = null) {
         val prior=publication
         val previous=prior.view
-        if (previous.phase == DrivePhase.RECOVERING && next.phase != DrivePhase.RECOVERING)
+        if (previous.phase == DrivePhase.RECOVERING && next.phase != DrivePhase.RECOVERING) {
             freshnessDecision = null
+        }
         val grant = postureGrant && next.phase == DrivePhase.DRIVING
         val display = if (next.posturePending == posture && next.postureGrant == grant) next
             else next.copy(posturePending = posture, postureGrant = grant)
@@ -480,6 +481,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             }
             DrivePhase.DRIVING -> when {
                 ack.recovering -> {
+                    postureGrant = false
                     require(ack.epoch>view.epoch)
                     recoverySince=now;recoveryBaseEpoch=view.epoch;challengeObserved=now;pcRecovering=true
                     pauses.transient("PC: "+ack.reason,now);timing.pause(now,"Temporary neutral: "+ack.reason,view.phase,view.armGeneration,command.id)
@@ -492,7 +494,10 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                 if(ack.recovering && ack.epoch>recoveryBaseEpoch) {
                     // The PC can recover and suspend again between two observed ACKs.
                     // Only a completed fresh-source admission is progress.
-                    if(progressed) { require(ack.epoch>view.epoch); recoverySince=now }
+                    if (progressed) {
+                        require(ack.epoch > view.epoch)
+                        recoverySince = now
+                    }
                     if(!pcRecovering || ack.epoch!=view.epoch) challengeObserved=now
                     pcRecovering=true
                 } else if(ack.command>=command.id) {
