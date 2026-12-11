@@ -101,3 +101,62 @@ Check that the window responds immediately to navigation, the phone reconnects,
 and controls arm normally. Keep the Phase 7B.4 installation separately
 extracted for rollback. Changes to startup timing and gameplay performance have
 not been measured in this candidate.
+
+## Phase 8C startup candidates
+
+The reference is the published Phase 8B Windows package at
+`c727f6990268b582ea32c82df1389734d740f457`. The pending flat-phone button
+follow-up and Android are outside this branch.
+
+### What the startup path does
+
+| Interval | Work on the path | Phase 8C decision |
+| --- | --- | --- |
+| Launcher through managed entry | Resolve the portable executable, create its process, load the bundled runtime and enter managed code. | Keep the launcher and deployment. Its QPC stamp distinguishes an ordinary launch from direct execution or recording restart. |
+| Managed entry through OnStartup | Construct the WPF application, initialize its dispatcher and previously load the application dictionary via generated initialization. | Load the same dictionary after the instance lock. A duplicate avoids that work. Ordinary launches still need the dictionary. |
+| Recording setup through preferences/theme | The original interval also included diagnostic metadata formatting, the Window base constructor and field initializers, special-folder resolution, and JSON. | Desktop lookup runs only if a detailed report is written. Normal startup skips debug-message formatting with no debugger. Read the bounded preference file through a single handle and use generated JSON metadata. |
+| Theme through first render | Apply registry-backed theme/text scale and accessibility colors, parse the initial BAML, connect events, set up native chrome, and measure/layout/paint. Shared WPF styles and template bodies are already deferred by WPF where supported. | Keep the font, resources and visual tree. Size changes now run width-only composition only when width changes. The connected preview is collapsed, but its tree is constructed early. Keep it there to avoid a construction spike when the phone becomes active. |
+| Adapter validation through listener | Enumerate adapters and open trust in background operations, bind the authenticated listener, configure LAN discovery if applicable, and save effective settings. | Keep ownership and ordering. The second certificate import stays separate for Schannel and renewal lifetime. The LAN identity recheck remains fresh. |
+| Listener through Host neutral | The Receiver creates IPC resources and starts Host. Host connects its pipe, initializes ViGEm and the virtual pad, runs XInput slot/neutral verification and enumeration-cache alignment, then publishes completed status. Receiver sees pipe status or observes the completed mailbox through the existing watchdog. | Replace the Receiver's 10 ms and 20 ms startup polling loops with waits notified by authoritative status, fault or closure. Preserve 10 s and 2 s budgets, current-epoch neutral, cancellation, and process retirement. Keep Host and its internal verification wait unchanged. |
+
+The physical Phase 8A report was a recording restart. Its 340 ms boundary
+covered more than preferences. Its 705 ms shell interval included BAML and
+construction. Its 507 ms IPC-to-controller interval included multiple Host and
+Receiver stages. The single measured certificate import was about 19 ms.
+These observations support separating the stages without assigning a time
+saving to an individual change.
+
+The native status mailbox carries completed Host observations and does not
+signal independently. Phase 8C still uses the existing 25 ms supervisor
+observation cadence for that mailbox. The new continuation notification occurs
+when a qualifying observation is available. It does not change the Host,
+runtime configuration, IPC writer, watchdog, feedback or input policies.
+
+### Variant and timing evidence
+
+Candidate A uses the existing publishing policy. Candidate B compiles only
+`DriveBench.Receiver.dll` using non-composite Crossgen2. The published
+experimental DLL replaces its IL counterpart inside a copy of the conventional
+payload. The verifier checks the PE ReadyToRun header and requires all other
+payload files to match by SHA-256, apart from the regenerated checksum
+inventory. It also compares the original runtime configurations and bundled
+ReadyToRun framework assemblies against the published Phase 8B ZIP.
+Candidate B includes Receiver operational code and remains experimental.
+
+`Startup timing v2` preserves the original milestone boundaries and adds
+OnStartup entry, application dictionary load, window creation/constructor,
+preference access/read, BAML entry, Show entry, and Host preparation and
+neutral-wait entry. The export includes the exact source, observed bundled
+image format and runtime configuration. The variant is determined by reading
+the deployed Receiver PE header only when exporting. These intervals cannot
+time JIT, driver initialization or monitor presentation in isolation.
+
+To compare physically, close all Receivers and use the same Windows user,
+display settings and remembered USB connection. Start the root
+`DriveBench.exe` in each separate extraction. Export Windows diagnostics
+after controller readiness without restarting for recording. Compare launcher
+to ContentRendered, DispatcherInput, ListenerReady and ControllerNeutralReady.
+Record cold and warm runs separately and keep the launch conditions comparable.
+Confirm reconnect, steering and nonzero posture reacquisition in the usual
+120 Hz USB gameplay session. A single launch does not establish a reliable
+difference. Automated startup measurements and profiling were omitted.

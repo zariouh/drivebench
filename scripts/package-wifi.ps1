@@ -1,4 +1,4 @@
-param([string] $Destination = 'artifacts/portable', [switch] $StartupCandidates)
+param([string] $Destination = 'artifacts/portable', [switch] $StartupCandidates, [switch] $SkipReadyToRun)
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
@@ -97,6 +97,10 @@ try {
     $stem = "DriveBench-Windows-Receiver-$($versions.Receiver)-Host-$($versions.Host)"
     if ($StartupCandidates) {
         Write-PortableZip "$stem-Conventional-x64.zip"
+        if ($SkipReadyToRun) {
+            $revision | Set-Content -Encoding ascii (Join-Path $releaseRoot 'WINDOWS_SOURCE_COMMIT.txt')
+            return
+        }
         $experiment = Join-Path $publishRoot 'ReadyToRun'
         dotnet publish src/DriveBench.Receiver -c Release -r win-x64 --self-contained true -o $experiment `
             -p:RuntimeFrameworkVersion=10.0.14 -p:DriveBenchExecutionLab=false -p:DriveBenchSoakWindows=false `

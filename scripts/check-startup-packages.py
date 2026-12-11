@@ -81,7 +81,7 @@ def main():
 
     normal = inspect(args.conventional)
     print(f"Conventional ZIP {normal['size']} bytes, {len(normal['inventory'])} file digests, source {normal['source']}")
-    print("ReadyToRun images:", " ".join(sorted(normal["r2r"])))
+    print(f"Existing ReadyToRun images: {len(normal['r2r'])} (including the bundled WPF and framework assemblies)")
     assert RECEIVER not in normal["r2r"]
     assert normal["runtime"]["Receiver"]["configProperties"]["System.Runtime.TieredCompilation"] is False
     assert "System.Runtime.TieredCompilation" not in normal["runtime"]["Host"]["configProperties"]
@@ -104,7 +104,7 @@ def main():
         changed = {name for name in normal["inventory"] if normal["inventory"][name] != experiment["inventory"][name]}
         assert changed == {RECEIVER}, changed
         print(f"ReadyToRun ZIP {experiment['size']} bytes, delta {experiment['size'] - normal['size']:+} bytes")
-        print(f"Receiver DLL {normal['receiverBytes']} → {experiment['receiverBytes']} bytes")
+        print(f"Receiver DLL {normal['receiverBytes']} to {experiment['receiverBytes']} bytes")
         print("Only app/DriveBench.Receiver.dll differs apart from the regenerated checksum manifest.")
 
 

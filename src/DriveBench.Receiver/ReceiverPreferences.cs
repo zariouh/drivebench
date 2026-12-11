@@ -18,9 +18,10 @@ internal sealed record ReceiverPreferences(ReceiverTheme Theme, RememberedConnec
         try
         {
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            if (file.Length <= 4096)
+            long size = file.Length;
+            if (size <= 4096)
             {
-                Span<byte> data = stackalloc byte[(int)file.Length];
+                Span<byte> data = stackalloc byte[(int)size];
                 file.ReadExactly(data);
                 startup?.Mark(StartupPoint.PreferenceBytesRead);
                 if (JsonSerializer.Deserialize(data, ReceiverPreferencesJson.Default.ReceiverPreferences) is { } value)
