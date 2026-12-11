@@ -70,10 +70,31 @@ public static class Wire
     public static string Token() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     public static bool EqualToken(string? a, string? b) => a is { Length: 43 } && b is { Length: 43 } &&
         CryptographicOperations.FixedTimeEquals(System.Text.Encoding.ASCII.GetBytes(a), System.Text.Encoding.ASCII.GetBytes(b));
-    public static void Sign(byte[] bytes, byte[] key, int prefix) => HMACSHA256.HashData(key, bytes.AsSpan(0, prefix)).AsSpan(0, 16).CopyTo(bytes.AsSpan(prefix));
-    public static bool Authentic(ReadOnlySpan<byte> bytes, byte[] key, int prefix) =>
-        key.Length == 32 && bytes.Length == prefix + 16 && CryptographicOperations.FixedTimeEquals(
-            HMACSHA256.HashData(key, bytes[..prefix]).AsSpan(0, 16), bytes[prefix..]);
+    public static void Sign(byte[] bytes, byte[] key, int prefix) => Sign(bytes.AsSpan(), key, prefix);
+
+    private static void Sign(Span<byte> bytes, ReadOnlySpan<byte> key, int prefix)
+    {
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        try
+        {
+            HMACSHA256.HashData(key, bytes[..prefix], hash);
+            hash[..16].CopyTo(bytes[prefix..]);
+        }
+        finally { CryptographicOperations.ZeroMemory(hash); }
+    }
+
+    public static bool Authentic(ReadOnlySpan<byte> bytes, byte[] key, int prefix)
+    {
+        if (key.Length != 32 || prefix < 0 || bytes.Length - prefix != 16) return false;
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        try
+        {
+            HMACSHA256.HashData(key, bytes[..prefix], hash);
+            return CryptographicOperations.FixedTimeEquals(hash[..16], bytes[prefix..]);
+        }
+        finally { CryptographicOperations.ZeroMemory(hash); }
+    }
+
     public static byte[] Status(ulong session, ulong sequence, ushort flags, ulong echoedSequence, long echoedUs,
         long receivedUs, ulong appliedSequence, byte[] key)
     {
