@@ -70,7 +70,7 @@ class InputPublicationTest {
 
     @Test fun fasterFallbackCannotReevaluateHeldGyroEarlyOrRenewSensorFreshness() {
         val p = RotationSample(Quaternion(0.0, 0.0, 0.0, 1.0), 1_000_000_000)
-        val next = p.copy(timestamp = p.timestamp + 8_000_000)
+        val next = RotationSample(p.rotation, p.timestamp + 8_000_000)
         val first = p.timestamp
         assertFalse(gyroEvaluationDue(p, p, first + 8_000_000, first))
         assertFalse(gyroEvaluationDue(p, p, first + 15_999_999, first))

@@ -66,10 +66,13 @@ data class ControlRenderState(val controls: Controls = Controls.NEUTRAL, val mod
 
 /** MotionEvent uses uptime, whereas network/sensor freshness uses elapsed realtime. */
 object InputEventTime {
-    fun elapsedUs(eventUptimeMs: Long, uptimeNowMs: Long, elapsedNowUs: Long): Long? {
-        val ageMs=uptimeNowMs-eventUptimeMs
-        if(ageMs !in 0..50) return null
-        return (elapsedNowUs-(ageMs+1)*1000).takeIf { it>0 }
+    fun elapsedUs(eventUptimeMs: Long, uptimeNowMs: Long, elapsedNowUs: Long): Long? =
+        positiveElapsedUs(eventUptimeMs, uptimeNowMs, elapsedNowUs).takeIf { it > 0 }
+
+    internal fun positiveElapsedUs(eventUptimeMs: Long, uptimeNowMs: Long, elapsedNowUs: Long): Long {
+        val ageMs = uptimeNowMs - eventUptimeMs
+        if (ageMs !in 0..50) return 0
+        return (elapsedNowUs - (ageMs + 1) * 1000).coerceAtLeast(0)
     }
 }
 
@@ -77,7 +80,8 @@ object InputEventTime {
 class InputDispatchProgress {
     private var positionUs=0L
     fun position(eventUptimeMs: Long, uptimeNowMs: Long, elapsedNowUs: Long): Boolean {
-        val source=InputEventTime.elapsedUs(eventUptimeMs,uptimeNowMs,elapsedNowUs) ?: return false
+        val source = InputEventTime.positiveElapsedUs(eventUptimeMs, uptimeNowMs, elapsedNowUs)
+        if (source == 0L) return false
         positionUs=source;return true
     }
     fun reset() { positionUs = 0 }

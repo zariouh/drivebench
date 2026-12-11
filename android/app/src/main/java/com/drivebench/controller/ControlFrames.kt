@@ -15,20 +15,24 @@ internal class ControlFrames(private val input: DataInputStream, private val out
         .onMalformedInput(CodingErrorAction.REPLACE)
         .onUnmappableCharacter(CodingErrorAction.REPLACE)
 
-    fun read(): JSONObject {
+    fun read(): JSONObject = JSONObject(readText())
+
+    internal fun readText(): String {
         val length = input.readUnsignedShort()
         require(length in 2..bytes.size)
         try {
             input.readFully(bytes, 0, length)
-            return JSONObject(String(bytes, 0, length, Charsets.UTF_8))
+            return String(bytes, 0, length, Charsets.UTF_8)
         } finally { bytes.fill(0, 0, length) }
     }
 
-    fun write(value: JSONObject) {
+    fun write(value: JSONObject) = writeText(value.toString())
+
+    internal fun writeText(text: String) {
         buffer.clear()
         utf8.reset()
         try {
-            require(utf8.encode(CharBuffer.wrap(value.toString()), buffer, true).isUnderflow)
+            require(utf8.encode(CharBuffer.wrap(text), buffer, true).isUnderflow)
             require(utf8.flush(buffer).isUnderflow)
             val length = buffer.position()
             require(length in 2..bytes.size)

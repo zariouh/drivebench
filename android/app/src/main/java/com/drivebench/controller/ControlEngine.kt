@@ -173,17 +173,31 @@ data class Quaternion(val x: Double, val y: Double, val z: Double, val w: Double
 
 }
 
-data class RotationSample private constructor(private val x: Double, private val y: Double,
+class RotationSample private constructor(private val x: Double, private val y: Double,
     private val z: Double, private val w: Double, val timestamp: Long) {
     constructor(rotation: Quaternion, timestamp: Long) : this(rotation.x, rotation.y, rotation.z, rotation.w, timestamp)
     val rotation get() = Quaternion(x, y, z, w)
 
     // Preserve the original second normalization, including its rounding, once per detached
     // sample. Held-sample filter evaluations can then reuse the same projection.
-    private val length = sqrt(x*x + y*y + z*z + w*w)
-    internal val projectionValid = length.isFinite() && length >= .00001
-    internal val projectionX = if (projectionValid) 2 * ((x/length)*(z/length) - (w/length)*(y/length)) else 0.0
-    internal val projectionY = if (projectionValid) 2 * ((y/length)*(z/length) + (w/length)*(x/length)) else 0.0
+    internal val projectionValid: Boolean
+    internal val projectionX: Double
+    internal val projectionY: Double
+    init {
+        val length = sqrt(x*x + y*y + z*z + w*w)
+        projectionValid = length.isFinite() && length >= .00001
+        if (projectionValid) {
+            val nx = x/length
+            val ny = y/length
+            val nz = z/length
+            val nw = w/length
+            projectionX = 2 * (nx*nz - nw*ny)
+            projectionY = 2 * (ny*nz + nw*nx)
+        } else {
+            projectionX = 0.0
+            projectionY = 0.0
+        }
+    }
 
     // Written by the sensor worker before the volatile mailbox store.
     internal var capture: CompactInputDiagnostics? = null

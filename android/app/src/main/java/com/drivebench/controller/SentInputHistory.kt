@@ -18,16 +18,18 @@ internal class SentInputHistory {
     private val records = Array(128) { Entry() }
     private var next = 0
     private var count = 0
+    private var highestRegistered = Long.MIN_VALUE
 
     fun register(sequence: Long, plan: SendPlan, sentUs: Long) {
         // The real sender increments its sequence. Retain the previous map's replacement
         // semantics if an existing sequence is registered again, without changing eviction order.
-        val current = if (count > 0 && sequence <= records[(next + records.lastIndex) % records.size].sequence)
+        val current = if (count > 0 && sequence <= highestRegistered)
             find(sequence) else null
         val entry = current ?: records[next].also {
             next = (next + 1) % records.size
             if (count < records.size) count++
         }
+        highestRegistered = maxOf(highestRegistered, sequence)
         entry.sequence = sequence
         entry.sentUs = sentUs
         entry.epoch = plan.epoch
@@ -53,5 +55,6 @@ internal class SentInputHistory {
     fun clear() {
         count = 0
         next = 0
+        highestRegistered = Long.MIN_VALUE
     }
 }
