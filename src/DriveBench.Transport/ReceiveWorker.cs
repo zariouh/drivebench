@@ -13,12 +13,12 @@ internal sealed class ReceiveWorker
     {
         internal readonly byte[] Bytes = new byte[InputPacket.ButtonSize];
         internal int Length;
-        internal IPEndPoint? Endpoint;
+        internal DatagramSource Endpoint;
         internal long ReceivedUs;
     }
     private readonly Slot[] _ring = Enumerable.Range(0, Capacity).Select(_ => new Slot()).ToArray();
     private readonly Socket _socket;
-    private readonly Action<byte[], IPEndPoint, long> _process;
+    private readonly Action<byte[], DatagramSource, long> _process;
     private readonly Action<string> _failed;
     private readonly AdmissionTrace? _trace;
     private readonly LatencyTrace? _latency;
@@ -30,7 +30,7 @@ internal sealed class ReceiveWorker
     private string _stage = "idle";
     private int _running = 1, _remaining = 2;
     private Exception? _failure;
-    internal ReceiveWorker(Socket socket, Action<byte[], IPEndPoint, long> process, Action<string> failed,
+    internal ReceiveWorker(Socket socket, Action<byte[], DatagramSource, long> process, Action<string> failed,
         AdmissionTrace? trace = null, LatencyTrace? latency = null)
     { _socket = socket; _process = process; _failed = failed; _trace = trace; _latency = latency; }
     internal Action? AfterWorkerCleanupForTest { get; set; }
@@ -94,11 +94,13 @@ internal sealed class ReceiveWorker
         try
         {
             trace?.Start(reader: true);
+            var address = new SocketAddress(_socket.AddressFamily);
+            int capacity = address.Size;
             while (Volatile.Read(ref _running) != 0)
             {
-                EndPoint endpoint = new IPEndPoint(_socket.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
+                address.Size = capacity; // ReceiveFrom replaces Size with the returned sockaddr length.
                 int count;
-                try { count = _socket.ReceiveFrom(buffer, SocketFlags.None, ref endpoint); }
+                try { count = _socket.ReceiveFrom(buffer, SocketFlags.None, address); }
                 catch (SocketException ex) when (OperatingSystem.IsWindows() && ex.SocketErrorCode == SocketError.ConnectionReset)
                 {
                     // Winsock can report ICMP Port Unreachable on the next receive after
@@ -113,7 +115,7 @@ internal sealed class ReceiveWorker
                 }
                 long at = MonoClock.Us;
                 Interlocked.Exchange(ref _lastReceiveUs, at); Interlocked.Increment(ref _received);
-                if (count is not (InputPacket.Size or InputPacket.ButtonSize))
+                if (count is not (InputPacket.Size or InputPacket.ButtonSize) || !DatagramSource.TryRead(address, out var endpoint))
                 {
                     trace?.Reader(FlightKind.ADMISSION_SOCKET_READ, default, -1, _head, Volatile.Read(ref _tail), at,
                         flags: count, timeUs: at);
@@ -134,7 +136,7 @@ internal sealed class ReceiveWorker
                     continue;
                 }
                 var slot = _ring[(int)(head % Capacity)];
-                buffer.AsSpan(0,count).CopyTo(slot.Bytes); slot.Endpoint = (IPEndPoint)endpoint; slot.ReceivedUs = at; slot.Length = count;
+                buffer.AsSpan(0,count).CopyTo(slot.Bytes); slot.Endpoint = endpoint; slot.ReceivedUs = at; slot.Length = count;
                 Volatile.Write(ref _head,head+1);
                 trace?.Reader(FlightKind.ADMISSION_PUBLISHED, packet, head, head + 1, Volatile.Read(ref _tail), at);
                 trace?.Reader(FlightKind.ADMISSION_SET_ENTER, packet, head, head + 1, Volatile.Read(ref _tail), at);
@@ -181,7 +183,7 @@ internal sealed class ReceiveWorker
                 byte[] buffer = slot.Length == InputPacket.Size ? legacy : buttons;
                 slot.Bytes.AsSpan(0, slot.Length).CopyTo(buffer);
                 trace?.BeginConsume(buffer, tail, head, slot.ReceivedUs);
-                var endpoint = slot.Endpoint!; long at = slot.ReceivedUs;
+                var endpoint = slot.Endpoint; long at = slot.ReceivedUs;
                 Volatile.Write(ref _tail,tail+1); // Copy first: producer may now reuse this slot.
                 trace?.Dequeued(Volatile.Read(ref _head), tail+1);
                 long start = MonoClock.Us; Max(ref _maxQueueUs,Math.Max(0,start-at)); Stage("processing");

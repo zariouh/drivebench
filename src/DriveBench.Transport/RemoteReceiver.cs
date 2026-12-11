@@ -44,7 +44,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         "BeforeOutputReplacement" => 16, _ => 255
     };
     internal static readonly LatencyTrace Latency = new("receiver");
-    private sealed class Session(CancellationToken token)
+    private sealed class Session(CancellationToken token, IPAddress address)
     {
         public readonly CancellationTokenSource Stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         public readonly Admission Input = new();
@@ -53,7 +53,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
         public bool Retired;
         public ulong Id = BinaryPrimitives.ReadUInt64LittleEndian(RandomNumberGenerator.GetBytes(8)) & 0x7fff_ffff_ffff_ffff;
         public readonly byte[] InKey = RandomNumberGenerator.GetBytes(32), OutKey = RandomNumberGenerator.GetBytes(32);
-        public required IPAddress Address;
+        public readonly IPAddress Address = address;
+        public readonly DatagramSource PeerAddress = DatagramSource.ForAddress(address);
         public string? PhoneName;
         public bool WelcomeSent;
         public bool Resuming;
@@ -637,7 +638,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 // A valid invitation grants one session. Check and consume it before releasing the gate.
                 _bootstrap = null; _pairUntil = 0;
                 if (!persistent) _credential = credential;
-                session = new Session(_stop.Token) { Address = address, PhoneName = string.IsNullOrWhiteSpace(phoneName) ? null : TrustedDeviceStore.FriendlyName(phoneName), ButtonProtocol = buttons, AutomaticControls = automatic, PostureProtocol = posture, Resuming = resume }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
+                session = new Session(_stop.Token, address) { PhoneName = string.IsNullOrWhiteSpace(phoneName) ? null : TrustedDeviceStore.FriendlyName(phoneName), ButtonProtocol = buttons, AutomaticControls = automatic, PostureProtocol = posture, Resuming = resume }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
                 _active = session; _output.Disarm();
                 FreezeReceive((resume ? "Phone reconnected" : "Phone paired") + (_usb == null ? "" : " over USB"));
                 FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch,
@@ -771,7 +772,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             if (session != null) { session.ControlEnded.TrySetResult(); session.Stop.Cancel(); session.Stop.Dispose(); session.Changed.Dispose(); CryptographicOperations.ZeroMemory(session.InKey); CryptographicOperations.ZeroMemory(session.OutKey); }
         }
     }
-    private void ProcessDatagram(byte[] buffer, IPEndPoint endpoint, long receivedUs)
+    private void ProcessDatagram(byte[] buffer, DatagramSource endpoint, long receivedUs)
     {
         bool wakeFeedback = false;
         long waiting = MonoClock.Us, entered=waiting, decoded=waiting, admitted=waiting, published=waiting;
@@ -783,8 +784,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
             var s = _active;
             _ingress.Stage("auth");
             if (s != null && !s.DisconnectRequested && !(s.AutomaticControls && s.Input.Faulted) &&
-                endpoint.Address.Equals(s.Address) &&
-                (s.Endpoint == null || s.Endpoint.Equals(endpoint)) && InputPacket.TryDecode(buffer, s.InKey, out var packet) && packet.ButtonProtocol == s.ButtonProtocol && (!packet.PostureProof || s.PostureProtocol))
+                (endpoint with { Port = 0 }) == s.PeerAddress &&
+                (s.Endpoint == null || s.Endpoint.Port == endpoint.Port) && InputPacket.TryDecode(buffer, s.InKey, out var packet) && packet.ButtonProtocol == s.ButtonProtocol && (!packet.PostureProof || s.PostureProtocol))
             {
                 decoded = MonoClock.Us;
                 _ingress.Stage("admission");
@@ -828,7 +829,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 if (accepted)
                 {
                     s.AcceptedSequence = packet.Sequence;
-                    if (s.Endpoint == null && !packet.Armed && packet.Neutral) s.Endpoint = endpoint;
+                    if (s.Endpoint == null && !packet.Armed && packet.Neutral) s.Endpoint = new IPEndPoint(s.Address, endpoint.Port);
                     if (s.Endpoint != null && packet.Armed && s.Input.Armed)
                     {
                         if (Latency.Compact) _output.Publish(packet.Report, deadline, packet.Sequence, s.Id, admitted);
@@ -847,7 +848,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     switch (s.GameButton.Observe(packet, s.Input.Clock, now, ready, out long gameButtonDeadline))
                     {
                         case GameButtonCommand.Pulse:
-                            s.Endpoint ??= endpoint;
+                            s.Endpoint ??= new IPEndPoint(s.Address, endpoint.Port);
                             _output.PulseGameButton(gameButtonDeadline);
                             break;
                         case GameButtonCommand.Cancel:
