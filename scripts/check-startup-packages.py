@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect the actual PE headers and compare Phase 8C distributions."""
+"""Inspect portable packages and verify Receiver-only ReadyToRun isolation."""
 import argparse
 import hashlib
 import json
@@ -77,6 +77,9 @@ def main():
     parser.add_argument("--baseline")
     parser.add_argument("--experiment")
     parser.add_argument("--source")
+    parser.add_argument("--receiver-version", default="0.3.52-preview")
+    parser.add_argument("--transport-version", default="0.3.23")
+    parser.add_argument("--core-version", default="0.3.15")
     args = parser.parse_args()
 
     normal = inspect(args.conventional)
@@ -87,15 +90,19 @@ def main():
     assert "System.Runtime.TieredCompilation" not in normal["runtime"]["Host"]["configProperties"]
     if args.source:
         assert normal["source"] == args.source
-        for component, version in (("Receiver", "0.3.52-preview"), ("Transport", "0.3.23"), ("Core", "0.3.15")):
+        for component, version in (
+            ("Receiver", args.receiver_version), ("Transport", args.transport_version), ("Core", args.core_version)
+        ):
             assert f"DriveBench.{component}/{version}" in normal["versions"]
     if args.baseline:
         baseline = inspect(args.baseline)
-        assert normal["r2r"] == baseline["r2r"]
+        expect = baseline["r2r"] - {RECEIVER}
+        assert normal["r2r"] == expect
         assert normal["runtime"] == baseline["runtime"]
-        for name in baseline["r2r"]:
-            assert normal["inventory"][name] == baseline["inventory"][name], name
-        print("Phase 8B ReadyToRun inventory and hashes match Candidate A. Runtime configurations match.")
+        for name in baseline["inventory"].keys() & normal["inventory"].keys():
+            if name.startswith("app/") and not name.rsplit("/", 1)[-1].startswith("DriveBench."):
+                assert normal["inventory"][name] == baseline["inventory"][name], name
+        print("Bundled framework ReadyToRun inventory, shared runtime and third-party hashes match the baseline.")
     if args.experiment:
         experiment = inspect(args.experiment)
         assert experiment["source"] == normal["source"]

@@ -87,7 +87,7 @@ internal sealed class ReceiverStartup
             int nativeHeader = pe.PEHeaders.CorHeader?.ManagedNativeHeaderDirectory.RelativeVirtualAddress ?? 0;
             if (nativeHeader == 0) return "Conventional";
             return pe.GetSectionData(nativeHeader).GetReader().ReadUInt32() == 0x00525452
-                ? "Receiver-only ReadyToRun experiment" : "Unknown managed native header";
+                ? "Receiver-only ReadyToRun" : "Unknown managed native header";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException or ArgumentException)
         {
