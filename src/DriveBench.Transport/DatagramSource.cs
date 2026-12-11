@@ -21,7 +21,7 @@ internal readonly record struct DatagramSource(AddressFamily Family, ulong Addre
     {
         // sockaddr_in / sockaddr_in6 layout used by Windows and .NET's Unix socket PAL.
         // Compare the identity fields only, ignoring padding and IPv6 flow information.
-        var bytes = address.Buffer.Span;
+        var bytes = address.Buffer.Span[..address.Size];
         switch (address.Family)
         {
             case AddressFamily.InterNetwork when bytes.Length >= 16:

@@ -192,6 +192,7 @@ if (args is ["--portable-host", var packagedHost])
         }
     }
 }
+if (args is ["--allocation-contracts"]) { await AllocationChecks.Run(); return; }
 if (args is ["--compact-diagnostics"]) { await CompactDiagnosticsChecks.Run(); return; }
 if (args is ["--compact-diagnostics-cost", var diagnosticMode]) { await CompactDiagnosticsChecks.Measure(diagnosticMode == "minimal"); return; }
 if (args is ["--bridge-sequence-map"]) { await BridgeSequenceMapChecks.Run(); return; }
@@ -980,6 +981,11 @@ sealed class TestPhone : IAsyncDisposable
     public volatile ushort Throttle;
     private ulong _sentInputSequence;
     public ulong SentInputSequence => Volatile.Read(ref _sentInputSequence);
+    internal byte[] EncodeNeutralProbeForTest(ulong sequence)
+    {
+        long now = MonoClock.Us;
+        return new InputPacket(2, Session, sequence, now, now, Epoch, 0, 0, 0, 0, 0, Buttons).Encode(_inputKey);
+    }
     public bool Armed { get { lock (_gate) return _armed; } }
     public uint Epoch { get { lock (_gate) return _epoch; } }
     public long Acknowledged { get { lock (_gate) return _acknowledged; } }
