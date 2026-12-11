@@ -58,20 +58,42 @@ internal data class UsbInterface(val name: String, val index: Int, val prefix: I
             }
         }
 
-        fun find(pc: String, discover: Boolean = false): UsbInterface? {
-            val candidates = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-                .filter { tetherName.matches(it.name) && it.isUp }
-                .flatMap { iface ->
-                    iface.interfaceAddresses.mapNotNull { address ->
-                        val ip = address.address
-                        if (ip !is Inet4Address && !(ip is Inet6Address && ip.isLinkLocalAddress)) return@mapNotNull null
-                        val host = ip.hostAddress?.substringBefore('%') ?: return@mapNotNull null
-                        UsbInterface(iface.name, iface.index, Ipv4Prefix(host, address.networkPrefixLength.toInt()))
+        fun find(pc: String, discover: Boolean = false, expected: UsbInterface? = null): UsbInterface? {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            val peer = usbLinkLocal(pc)
+            var matched: UsbInterface? = null
+            var ambiguous = false
+            var fallback: UsbInterface? = null
+            var fallbackAmbiguous = false
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!tetherName.matches(iface.name) || !iface.isUp) continue
+                for (binding in iface.interfaceAddresses) {
+                    val ip = binding.address
+                    val ipv6 = ip is Inet6Address && ip.isLinkLocalAddress
+                    if (ip !is Inet4Address && !ipv6 || ipv6 != (peer != null)) continue
+                    val host = ip.hostAddress?.substringBefore('%') ?: continue
+                    val length = binding.networkPrefixLength.toInt()
+                    val same = expected != null && expected.name == iface.name && expected.index == iface.index &&
+                        expected.prefix.address == host && expected.prefix.length == length
+                    val prefix = if (same) expected!!.prefix else Ipv4Prefix(host, length)
+                    val allowed = iface.index > 0 && if (peer == null)
+                        length in 1..30 && host != pc && prefix.matches(pc)
+                    else ip != peer
+                    if (!allowed && !discover) continue
+                    val candidate = if (same) expected!! else UsbInterface(iface.name, iface.index, prefix)
+                    if (allowed) {
+                        if (matched == null) matched = candidate
+                        else if (matched != candidate) ambiguous = true
+                    }
+                    if (discover) {
+                        if (fallback == null) fallback = candidate
+                        else if (fallback != candidate) fallbackAmbiguous = true
                     }
                 }
-            return choose(candidates, pc) ?: if (discover)
-                candidates.distinct().singleOrNull { it.linkLocal == (usbLinkLocal(pc) != null) }
-                else null
+            }
+            return if (matched != null && !ambiguous) matched
+                else if (discover && !fallbackAmbiguous) fallback else null
         }
     }
 

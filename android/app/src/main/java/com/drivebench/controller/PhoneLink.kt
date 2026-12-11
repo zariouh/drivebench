@@ -521,7 +521,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             tls.enabledProtocols=tls.supportedProtocols.filter { it=="TLSv1.2" || it=="TLSv1.3" }.toTypedArray()
             step(s,ConnectionStep.TLS_HANDSHAKE)
             tls.startHandshake()
-            val input=DataInputStream(tls.inputStream); val output=DataOutputStream(tls.outputStream)
+            val frames = ControlFrames(DataInputStream(tls.inputStream), DataOutputStream(tls.outputStream))
             step(s,ConnectionStep.PAIR_SEND)
             val hello = JSONObject().put("v", 1).put("recovery", 4).put("automaticControls", 1).put("gameButton", 2).put("posture", 1)
                 .put("token", s.request.invitationToken).put("resume", s.request.resume).put("name", Build.MODEL)
@@ -531,10 +531,10 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 val (device, credential) = vault.enrollment(s.request.pin)
                 hello.put("enrollDevice", device).put("enrollCredential", credential)
             }
-            write(output, hello)
+            frames.write(hello)
             stage(s, LinkStage.APPROVAL, if (s.request.resume) "Reconnecting to your PC…" else "Completing pairing with your PC…")
             step(s, if (s.request.resume) ConnectionStep.RECONNECT_AUTH else ConnectionStep.PC_APPROVAL)
-            var welcome=read(input)
+            var welcome=frames.read()
             if (welcome.optString("type") == "error" && welcome.optString("code") == "transport") {
                 end(s, "Choose the same connection type in DriveBench and Receiver.", outcome = PairingOutcome.INCOMPATIBLE)
                 return
@@ -549,8 +549,8 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             }
             if (s.request.resume) {
                 val proof = s.request.reconnectProof(welcome.getString("type"), welcome.getInt("auth"), welcome.getString("nonce"))
-                write(output, JSONObject().put("type", "proof").put("proof", proof))
-                welcome = read(input)
+                frames.write(JSONObject().put("type", "proof").put("proof", proof))
+                welcome = frames.read()
                 if (welcome.optString("type") != "welcome") throw IOException("Receiver rejected saved pairing")
             }
             step(s,ConnectionStep.SESSION_SETUP)
@@ -575,6 +575,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             fun trafficMac(field: String): LanWire.PacketMac {
                 val started = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
                 val key = Base64.getDecoder().decode(welcome.getString(field))
+                welcome.remove(field)
                 try {
                     val mac = LanWire.PacketMac(key)
                     if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.INPUT_MAC_SETUP, started)
@@ -624,6 +625,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             step(s,ConnectionStep.INPUT_CHANNEL)
             startDatagrams(s, inputMac, feedbackMac)
             var nextUsbCheck = now()
+            val controlReply = JSONObject()
             while (s.alive) {
                 if (s.usb != null && now() >= nextUsbCheck) {
                     nextUsbCheck = now() + 500_000
@@ -634,12 +636,12 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                     }
                 }
                 s.step=ConnectionStep.CONTROL_READ
-                val tick=read(input); val phone2=now(); require(tick.getString("type")=="tick")
+                val tick=frames.read(); val phone2=now(); require(tick.getString("type")=="tick")
                 val (command, requestedEpoch) = s.state.controlRequest(snapshot, now())
                 s.step=ConnectionStep.CONTROL_WRITE
-                write(output,JSONObject().put("phone2",phone2).put("phone3",now()).put("command",command.name).put("request",command.id).put("gyro",command.gyro).put("epoch", requestedEpoch))
+                frames.write(controlReply.put("phone2",phone2).put("phone3",now()).put("command",command.name).put("request",command.id).put("gyro",command.gyro).put("epoch", requestedEpoch))
                 s.step=ConnectionStep.CONTROL_READ
-                val ack=read(input); require(ack.getString("type")=="ack")
+                val ack=frames.read(); require(ack.getString("type")=="ack")
                 if (!s.alive || current !== s) break
                 if (ConnectionPolicy.receiverClosed(ack.getBoolean("terminal"), ack.getBoolean("armed"),
                         ack.getBoolean("recovering"), ack.optString("closeCause"))) {
@@ -680,7 +682,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         }
     }
     private fun usbStillPresent(s: Session) = runCatching {
-        UsbInterface.find(s.request.endpoint.host) == s.usb &&
+        UsbInterface.find(s.request.endpoint.host, expected = s.usb) == s.usb &&
             (s.network == null || s.usb?.let(::selectUsbNetwork) == s.network)
     }.getOrDefault(false)
 
@@ -858,14 +860,5 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 }
             }
         },"DriveBenchFeedback").start()
-    }
-    private fun read(input: DataInputStream): JSONObject {
-        val length=input.readUnsignedShort(); require(length in 2..4096)
-        val bytes=ByteArray(length); input.readFully(bytes)
-        return JSONObject(String(bytes,Charsets.UTF_8))
-    }
-    private fun write(output: DataOutputStream, value: JSONObject) {
-        val bytes=value.toString().toByteArray(Charsets.UTF_8); require(bytes.size in 2..4096)
-        output.writeShort(bytes.size); output.write(bytes); output.flush()
     }
 }

@@ -29,11 +29,26 @@ data class Ipv4Prefix(val address: String, val length: Int) {
 
 object Ipv4 {
     fun number(address: String): Long? {
-        val parts=address.split('.')
-        if(parts.size!=4) return null
-        val octets=parts.map { it.toIntOrNull() ?: return null }
-        if(octets.any { it !in 0..255 } || octets.joinToString(".")!=address) return null
-        return octets.fold(0L) { value,octet -> (value shl 8) or octet.toLong() }
+        var result = 0L
+        var octet = 0
+        var digits = 0
+        var separators = 0
+        for (character in address) {
+            if (character == '.') {
+                if (digits == 0 || separators == 3) return null
+                result = (result shl 8) or octet.toLong()
+                separators++
+                octet = 0
+                digits = 0
+            } else {
+                if (character !in '0'..'9' || digits == 3 || digits > 0 && octet == 0) return null
+                octet = octet * 10 + (character - '0')
+                if (octet > 255) return null
+                digits++
+            }
+        }
+        if (separators != 3 || digits == 0) return null
+        return (result shl 8) or octet.toLong()
     }
 }
 
