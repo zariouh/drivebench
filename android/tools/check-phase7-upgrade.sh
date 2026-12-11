@@ -7,7 +7,21 @@ baseline="$RUNNER_TEMP/phase7b4-reference.apk"
 candidate="$RUNNER_TEMP/phase7b4/DriveBench-Android-0.3.66-feedback-precision.apk"
 restore="$RUNNER_TEMP/phase7b4/DriveBench-Android-0.3.65-gravity-feedback-restore.apk"
 
-phase='install published version 72'
+candidate_code=74
+candidate_version=0.3.66-feedback-precision
+restore_code=75
+restore_version=0.3.65-gravity-feedback-restore
+if [[ ${1:-} == phase8b ]]; then
+  baseline="$RUNNER_TEMP/phase8b-reference.apk"
+  candidate="$RUNNER_TEMP/phase8b/DriveBench-Android-0.3.67-posture-reacquisition.apk"
+  restore="$RUNNER_TEMP/phase8b/DriveBench-Android-0.3.66-feedback-precision-restore.apk"
+  candidate_code=76
+  candidate_version=0.3.67-posture-reacquisition
+  restore_code=77
+  restore_version=0.3.66-feedback-precision-restore
+fi
+
+phase='install published baseline'
 adb install "$baseline"
 package_identity() {
   adb shell dumpsys package "$package" | tr -d '\r' |
@@ -38,5 +52,5 @@ check_update() {
   printf '::notice title=In-place APK verification::%s (%s) launched with the original app ID, private data directory and first-install time\n' "$version" "$code"
 }
 
-check_update "$candidate" 74 0.3.66-feedback-precision
-check_update "$restore" 75 0.3.65-gravity-feedback-restore
+check_update "$candidate" "$candidate_code" "$candidate_version"
+check_update "$restore" "$restore_code" "$restore_version"
