@@ -140,7 +140,18 @@ data class Quaternion(val x: Double, val y: Double, val z: Double, val w: Double
 
 }
 
-data class RotationSample(val rotation: Quaternion, val timestamp: Long) {
+data class RotationSample private constructor(private val x: Double, private val y: Double,
+    private val z: Double, private val w: Double, val timestamp: Long) {
+    constructor(rotation: Quaternion, timestamp: Long) : this(rotation.x, rotation.y, rotation.z, rotation.w, timestamp)
+    val rotation get() = Quaternion(x, y, z, w)
+
+    // Preserve the original second normalization, including its rounding, once per detached
+    // sample. Held-sample filter evaluations can then reuse the same projection.
+    private val length = sqrt(x*x + y*y + z*z + w*w)
+    internal val projectionValid = length.isFinite() && length >= .00001
+    internal val projectionX = if (projectionValid) 2 * ((x/length)*(z/length) - (w/length)*(y/length)) else 0.0
+    internal val projectionY = if (projectionValid) 2 * ((y/length)*(z/length) + (w/length)*(x/length)) else 0.0
+
     // Written by the sensor worker before the volatile mailbox store.
     internal var capture: CompactInputDiagnostics? = null
     internal var callbackUs = 0L
@@ -154,8 +165,9 @@ data class RotationSample(val rotation: Quaternion, val timestamp: Long) {
             val y = values[1].toDouble()
             val z = values[2].toDouble()
             val w = if (values.size >= 4) values[3].toDouble() else sqrt((1 - x*x - y*y - z*z).coerceAtLeast(0.0))
-            val rotation = Quaternion(x, y, z, w).normalized() ?: return null
-            return RotationSample(rotation, timestamp)
+            val length = sqrt(x*x + y*y + z*z + w*w)
+            if (!length.isFinite() || length < .00001) return null
+            return RotationSample(x/length, y/length, z/length, w/length, timestamp)
         }
     }
 }
@@ -214,9 +226,9 @@ class GyroSteering {
     fun center(sample: RotationSample?, now: Long, displayRotation: Int? = null): Boolean {
         reset(GyroCalibrationReason.CENTER_REJECTED)
         if (sample == null || now - sample.timestamp !in 0..100_000_000L) return false
-        val q = sample.rotation.normalized() ?: return false
-        val x = q.screenUpX()
-        val y = q.screenUpY()
+        if (!sample.projectionValid) return false
+        val x = sample.projectionX
+        val y = sample.projectionY
         val squared = x*x + y*y
         if (squared < ACQUIRE_SQUARED) {
             gravityReference = GravityReference.FLAT_CENTER
@@ -244,9 +256,9 @@ class GyroSteering {
         observation?.begin()
         if (!calibrated) return 0f
         if (sample == null || now - sample.timestamp !in 0..100_000_000L) { reset(GyroCalibrationReason.INVALID_MEASUREMENT); return 0f }
-        val q = sample.rotation.normalized() ?: run { reset(GyroCalibrationReason.INVALID_MEASUREMENT); return 0f }
-        val x = q.screenUpX()
-        val y = q.screenUpY()
+        if (!sample.projectionValid) { reset(GyroCalibrationReason.INVALID_MEASUREMENT); return 0f }
+        val x = sample.projectionX
+        val y = sample.projectionY
         val squared = x*x + y*y
         gravityReference = if (squared < if (referenceUsable) LOSS_SQUARED else ACQUIRE_SQUARED)
             GravityReference.FLAT_SAMPLE else GravityReference.USABLE
