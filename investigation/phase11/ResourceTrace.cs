@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.Globalization;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Etlx;
-using Microsoft.Diagnostics.Tracing.Parsers.Clr;
 using Microsoft.Diagnostics.Tracing.Parsers;
 using Microsoft.Diagnostics.Tracing.Session;
 
@@ -130,12 +129,13 @@ if (includeStacks)
     using var indexed = TraceLog.OpenOrConvert(trace);
     using var output = File.CreateText(Path.Combine(folder, "allocation-stacks.csv"));
     output.WriteLine("phase,role,type,sampled_interval_bytes,known_frames,stack");
-    foreach (var allocation in indexed.Events.OfType<GCAllocationTickTraceData>())
+    using var indexedEvents = indexed.Events.GetSource();
+    indexedEvents.Clr.GCAllocationTick += allocation =>
     {
 #pragma warning disable CS0618
         var windows = At(allocation.TimeStampQPC, allocation.ProcessID).ToArray();
 #pragma warning restore CS0618
-        if (windows.Length == 0) continue;
+        if (windows.Length == 0) return;
         var frames = new List<string>();
         for (var frame = allocation.CallStack(); frame != null && frames.Count < 32; frame = frame.Caller)
             if (!string.IsNullOrEmpty(frame.CodeAddress.FullMethodName))
@@ -143,7 +143,8 @@ if (includeStacks)
         static string Quote(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
         foreach (var (phase, role) in windows)
             output.WriteLine($"{phase.Name},{role},{Quote(allocation.TypeName)},{allocation.AllocationAmount64},{frames.Count},{Quote(string.Join(" ← ", frames))}");
-    }
+    };
+    indexedEvents.Process();
 }
 return source.EventsLost == 0 && phases.All(phase => firstTick <= phase.Start && phase.End <= lastTick) ? 0 : 1;
 

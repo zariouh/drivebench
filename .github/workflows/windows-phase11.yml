@@ -12,7 +12,7 @@ jobs:
   packaged-profile:
     if: "!contains(github.event.head_commit.message, '[phase11-candidate]') && !contains(github.event.head_commit.message, '[phase11-120-stability]')"
     runs-on: windows-2022
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -26,26 +26,45 @@ jobs:
           if ($LASTEXITCODE) { throw 'Resource collector build failed' }
           curl.exe -fsSL --retry 2 -o artifacts/baseline.zip $env:BASELINE_URL
           if ($LASTEXITCODE -or (Get-FileHash artifacts/baseline.zip).Hash -ne $env:BASELINE_SHA) { throw 'Baseline ZIP digest differs' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: contains(github.event.head_commit.message, '[phase11-wpf-compare]')
+        with:
+          run-id: 49035420581
+          github-token: ${{ github.token }}
+          name: windows-release
+          path: artifacts/portable
       - shell: powershell
         env:
           DRIVEBENCH_PHASE11_STACKS: ${{ contains(github.event.head_commit.message, '[phase11-stacks]') && '1' || '0' }}
-        run: ./investigation/phase11/Profile-Wpf.ps1 -Zip artifacts/baseline.zip -Collector artifacts/collector/ResourceTrace.dll -Evidence artifacts/wpf-baseline
+          PHASE11_PROFILE_COMPARE: ${{ contains(github.event.head_commit.message, '[phase11-wpf-compare]') && '1' || '0' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $legs = if ($env:PHASE11_PROFILE_COMPARE -eq '1') { @('A1','B','A2') } else { @('baseline') }
+          foreach ($leg in $legs) {
+            $zip = if ($leg -eq 'B') { (Get-Item artifacts/portable/*.zip).FullName } else { 'artifacts/baseline.zip' }
+            if ($leg -eq 'B' -and (Get-FileHash $zip).Hash -ne '763e6386e31c1811afdeafd8639939b5730ef96d0ec65d6cff83f943ebcf6a88') { throw 'Unexpected candidate ZIP' }
+            ./investigation/phase11/Profile-Wpf.ps1 -Zip $zip -Collector artifacts/collector/ResourceTrace.dll -Evidence "artifacts/wpf-$leg" -Seconds 14
+          }
+          exit 0
       - shell: pwsh
         if: always()
         run: |
-          if (Test-Path artifacts/wpf-baseline/coverage.txt) {
-            python investigation/phase11/annotate-resources.py artifacts/wpf-baseline
-          } elseif (Test-Path artifacts/wpf-baseline/windows.csv) {
-            Write-Host "::notice title=Partial WPF capture::$( (Get-Content artifacts/wpf-baseline/windows.csv) -join ' | ')"
+          foreach ($folder in (Get-ChildItem artifacts/wpf-* -Directory)) {
+            if (Test-Path "$folder/coverage.txt") {
+              python investigation/phase11/annotate-resources.py $folder
+              if ($LASTEXITCODE) { throw "WPF annotation failed for $folder" }
+            } elseif (Test-Path "$folder/windows.csv") {
+              Write-Host "::notice title=Partial WPF capture::$( (Get-Content "$folder/windows.csv") -join ' | ')"
+            }
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: phase11-packaged-baseline-profile
           path: |
-            artifacts/wpf-baseline
-            !artifacts/wpf-baseline/resources.etl
-            !artifacts/wpf-baseline/resources.etlx
+            artifacts/wpf-*
+            !artifacts/wpf-*/resources.etl
+            !artifacts/wpf-*/resources.etlx
   native-active-reference:
     if: "!contains(github.event.head_commit.message, '[phase11-wpf-only]') && !contains(github.event.head_commit.message, '[phase11-candidate]')"
     runs-on: windows-2022
