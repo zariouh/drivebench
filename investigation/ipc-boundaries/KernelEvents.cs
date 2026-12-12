@@ -42,7 +42,7 @@ foreach (string path in Directory.GetFiles(directory, "drivebench-latency-*.csv"
         if (columns[0] == "worker") threads.Add(int.Parse(columns[2], CultureInfo.InvariantCulture));
         if (columns[0] == "process") pids.Add(int.Parse(columns[1], CultureInfo.InvariantCulture));
     }
-if (threads.Count == 0 || pids.Count != 2) throw new InvalidDataException("Missing Receiver/Host worker identities.");
+if (threads.Count == 0 || pids.Count < 2) throw new InvalidDataException("Missing Receiver/Host worker identities.");
 
 using var source = new ETWTraceEventSource(trace);
 using var output = new StreamWriter(Path.Combine(directory, "scheduler.csv"));
@@ -74,9 +74,11 @@ if (Environment.GetEnvironmentVariable("DRIVEBENCH_TRACE_JIT") == "1")
 {
     using var jit = new StreamWriter(Path.Combine(directory, "worker-jit.csv"));
     jit.WriteLine("tick,tid,pid,event,method");
+    const int jitLimit = 100_000;
+    int jitSeen = 0;
     void Jit(TraceEvent e, string kind, string name)
     {
-        if (!threads.Contains(e.ThreadID) || !pids.Contains(e.ProcessID)) return;
+        if (!pids.Contains(e.ProcessID) || jitSeen++ >= jitLimit) return;
 #pragma warning disable CS0618
         jit.WriteLine(FormattableString.Invariant($"{e.TimeStampQPC},{e.ThreadID},{e.ProcessID},{kind},{name.Replace(',', '|')}"));
 #pragma warning restore CS0618
@@ -84,6 +86,8 @@ if (Environment.GetEnvironmentVariable("DRIVEBENCH_TRACE_JIT") == "1")
     source.Clr.MethodJittingStarted += e => Jit(e, "start", $"{e.MethodNamespace}.{e.MethodName}");
     source.Clr.MethodLoadVerbose += e => Jit(e, "load", $"{e.MethodNamespace}.{e.MethodName}");
     source.Process();
+    File.WriteAllText(Path.Combine(directory, "jit-coverage.txt"),
+        FormattableString.Invariant($"retained={Math.Min(jitSeen, jitLimit)} omitted={Math.Max(0, jitSeen - jitLimit)}"));
 }
 else source.Process();
 File.WriteAllText(Path.Combine(directory, "scheduler-coverage.txt"),

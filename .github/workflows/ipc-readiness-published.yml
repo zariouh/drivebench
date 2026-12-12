@@ -1,0 +1,74 @@
+name: Cold JIT in the published ReadyToRun Receiver
+on:
+  push:
+    branches: [investigation/cross-phase-ipc]
+    paths: ['.github/workflows/ipc-readiness-published.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asset = 'DriveBench-Windows-Receiver-0.3.53-Host-0.3.34-Receiver-ReadyToRun-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP $asset
+          $published = Join-Path $env:RUNNER_TEMP 'published-wpf'
+          $app = Join-Path $published 'app'
+          $fixture = Join-Path $env:RUNNER_TEMP 'wpf-fixture'
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'wpf-evidence'
+          New-Item -Type Directory -Force $evidence | Out-Null
+          curl.exe -fsSL --retry 2 -o "$zip" "https://github.com/zariouh/drivebench/releases/download/windows-phase9-receiver-v0.3.53/$asset"
+          if ($LASTEXITCODE -or (Get-FileHash $zip).Hash -ne 'acd2621dd637e1e550d35d7f092c754a52d2ae1a7ff5403d602e43138b7a8291') {
+            throw 'Published WPF package identity check failed'
+          }
+          Expand-Archive $zip $published
+          dotnet publish tests/DriveBench.ReceiverVisuals -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$fixture"
+          if ($LASTEXITCODE) { throw 'WPF functional fixture build failed' }
+          foreach ($binary in 'DriveBench.Receiver.dll','DriveBench.Transport.dll','DriveBench.Core.dll','QRCoder.dll') {
+            Copy-Item "$app/$binary" "$fixture/$binary" -Force
+            $actual = Get-FileHash "$fixture/$binary"
+            if ($actual.Hash -ne (Get-FileHash "$app/$binary").Hash) { throw "Published $binary was not copied exactly" }
+            "$binary $($actual.Hash)" | Add-Content "$evidence/binaries.txt"
+          }
+          $driver = Test-Path (Join-Path $env:SystemRoot 'System32/drivers/ViGEmBus.sys')
+          Write-Host "::notice title=Runner ViGEm driver file::$driver"
+          dotnet build investigation/ipc-boundaries/KernelEvents.cs -c Release -o "$env:RUNNER_TEMP/readiness-collector"
+          if ($LASTEXITCODE) { throw 'ETW collector build failed' }
+          . ./investigation/ipc-readiness/etw.ps1
+          $collector = "$env:RUNNER_TEMP/readiness-collector/KernelEvents.dll"
+          $trace = Start-ReadinessTrace $collector $evidence
+          $test = Start-Process -PassThru "$fixture/DriveBench.ReceiverVisuals.exe" -ArgumentList @('--drive',"`"$app/DriveBench.Host.exe`"","`"$evidence`"") -RedirectStandardOutput "$evidence/fixture.stdout" -RedirectStandardError "$evidence/fixture.stderr"
+          try {
+            if (!$test.WaitForExit(155000) -or $test.ExitCode -ne 0) {
+              $errorSummary = (Get-Content "$evidence/fixture.stderr" -Tail 10) -join ' '
+              Write-Host "::error title=Native WPF fixture::exit=$($test.ExitCode) $errorSummary"
+              throw 'Native WPF functional workload failed'
+            }
+            $result = (Get-Content "$evidence/ui-workload.txt") -join '%0A'
+            Write-Host "::notice title=Published WPF orchestration::$result"
+          }
+          finally {
+            if (!$test.HasExited) {
+              Get-CimInstance Win32_Process -Filter "ParentProcessId = $($test.Id)" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+              Stop-Process -Id $test.Id -Force
+            }
+            Stop-ReadinessTrace $trace $collector $evidence
+          }
+      - run: python investigation/ipc-readiness/published-wpf.py wpf-evidence
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: published-readiness-etw
+          path: |
+            wpf-evidence
+            !wpf-evidence/scheduler.etl
+          if-no-files-found: ignore
