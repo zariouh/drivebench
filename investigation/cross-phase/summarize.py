@@ -88,7 +88,9 @@ def leg(path):
     sender = [r for r in rows(path / "sender.csv") if r["armed"]]
     feedback = rows(path / "feedback.csv")
     publication = rows(path / "publication.csv")
+    interval = sender[-1]["send_us"] - sender[0]["send_us"] if len(sender) > 1 else 0
     return {"peer_summary": (path / "peer.txt").read_text(encoding="utf-8-sig").strip(),
+            "armed_send_hz": (len(sender) - 1) * 1e6 / interval if interval else None,
             "receiver_summary": (path / "server.txt").read_text(encoding="utf-8-sig").strip(),
             "ingress": (path / "ingress.txt").read_text(encoding="utf-8-sig").strip(),
             "windows": named, "coverage": found, "tails": tails, "headers": header,

@@ -4,21 +4,38 @@ using System.Net;
 using DriveBench.Core;
 using DriveBench.Transport;
 
+if (args is ["--slot-probe"])
+{
+    await using var owner = new HostConnection();
+    var probe = new OutputSlot();
+    probe.Replace(owner);
+    for (int i = 0; i < 32; i++) { _ = probe.Ready; _ = probe.CanArm; }
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 32; i++) { _ = probe.Ready; _ = probe.CanArm; }
+    long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+    Console.WriteLine($"slot_queries=64 thread_allocated_B={bytes}");
+    return;
+}
 if (args.Length != 3) throw new ArgumentException("Expected Host path, evidence path and private marker path.");
 string host = Path.GetFullPath(args[0]);
 string output = Path.GetFullPath(args[1]);
 string markers = Path.GetFullPath(args[2]);
 Directory.CreateDirectory(output);
 Directory.CreateDirectory(markers);
-Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, output);
-using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable,
+    Environment.GetEnvironmentVariable("DRIVEBENCH_REPLAY_COMPACT") == "off" ? null : output);
+using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(7));
 await using var bridge = new HostConnection();
+var slot = new OutputSlot();
+await using var receiver = new RemoteReceiver(slot);
+bridge.Interrupted += reason => receiver.OutputHostInterrupted(bridge, reason, bridge.WatchdogTiming ?? bridge.Identity);
+bridge.SourceLeaseExpired += expiry => receiver.OutputSourceExpired(expiry, bridge);
 if (host.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
     await bridge.StartAsync(Environment.ProcessPath!, false, deadline.Token, host);
 else
     await bridge.StartAsync(host, false, deadline.Token);
-await bridge.WaitForStartupNeutralAsync(() => false, deadline.Token);
-await using var receiver = new RemoteReceiver(bridge);
+receiver.InstallOutput(bridge);
+await bridge.WaitForStartupNeutralAsync(() => receiver.View.Armed, deadline.Token);
 receiver.Start(IPAddress.Loopback, 0, 0);
 var invitation = receiver.OpenPairing(IPAddress.Parse("10.0.2.2")) ?? throw new IOException("No test invitation.");
 File.WriteAllText(Path.Combine(markers, "invite.tmp"), invitation.Text);
@@ -26,6 +43,20 @@ File.Move(Path.Combine(markers, "invite.tmp"), Path.Combine(markers, "invite"));
 
 using var receiverProcess = Process.GetCurrentProcess();
 using var hostProcess = Process.GetProcessById(bridge.ProcessId ?? throw new IOException("No Host process."));
+static Dictionary<int, double> CpuByThread(Process process)
+{
+    var result = new Dictionary<int, double>();
+    if (!OperatingSystem.IsWindows()) return result;
+    foreach (ProcessThread thread in process.Threads)
+    {
+        using (thread)
+        {
+            try { result.Add(thread.Id, thread.TotalProcessorTime.TotalMilliseconds); }
+            catch (System.ComponentModel.Win32Exception) { /* Thread retired during the snapshot. */ }
+        }
+    }
+    return result;
+}
 async Task Marker(string name)
 {
     string file = Path.Combine(markers, name);
@@ -35,11 +66,19 @@ await Marker("start");
 receiverProcess.Refresh(); hostProcess.Refresh();
 var receiverStart = receiverProcess.TotalProcessorTime;
 var hostStart = hostProcess.TotalProcessorTime;
+var receiverThreads = CpuByThread(receiverProcess);
+var hostThreads = CpuByThread(hostProcess);
 long alloc = GC.GetTotalAllocatedBytes(false), t0 = MonoClock.Us;
 var gcs = Enumerable.Range(0, 3).Select(GC.CollectionCount).ToArray();
 await Marker("stop");
 receiverProcess.Refresh(); hostProcess.Refresh();
 var view = receiver.View;
+var threads = new List<string> { "process,tid,cpu_ms" };
+foreach (var (process, name, start) in new[] { (receiverProcess, "receiver", receiverThreads), (hostProcess, "host", hostThreads) })
+    foreach (var (tid, cpu) in CpuByThread(process))
+        if (start.TryGetValue(tid, out double previous))
+            threads.Add(FormattableString.Invariant($"{name},{tid},{cpu - previous:F3}"));
+File.WriteAllLines(Path.Combine(output, "thread-cpu.csv"), threads);
 File.WriteAllText(Path.Combine(output, "server.txt"), string.Create(CultureInfo.InvariantCulture,
     $"measurement_us={MonoClock.Us-t0} receiver_cpu_ms={(receiverProcess.TotalProcessorTime-receiverStart).TotalMilliseconds:F2} host_cpu_ms={(hostProcess.TotalProcessorTime-hostStart).TotalMilliseconds:F2} receiver_allocated_B={GC.GetTotalAllocatedBytes(false)-alloc} receiver_gc={string.Join('/',Enumerable.Range(0,3).Select(i=>GC.CollectionCount(i)-gcs[i]))} connected={view.Connected} armed={view.Armed} accepted_seq={view.AcceptedSequence} applied_seq={view.AppliedSequence}"));
 File.WriteAllText(Path.Combine(output, "ingress.txt"), receiver.ReceiveTimingReport);

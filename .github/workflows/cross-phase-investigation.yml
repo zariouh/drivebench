@@ -1,8 +1,8 @@
-name: Cross-phase IPC investigation
+name: Production-path IPC brackets
 on:
   push:
     branches: [investigation/cross-phase-ipc]
-    paths: ['investigation/cross-phase/**', '.github/workflows/cross-phase-investigation.yml']
+    paths: ['.github/workflows/cross-phase-investigation.yml']
 
 permissions:
   contents: read
@@ -10,7 +10,7 @@ permissions:
 jobs:
   peers:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -38,7 +38,11 @@ jobs:
   windows-replay:
     needs: peers
     runs-on: windows-2022
-    timeout-minutes: 13
+    timeout-minutes: 21
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [android, outputslot]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -53,7 +57,7 @@ jobs:
           name: compiled-peers
           path: compiled-peers
       - shell: pwsh
-        run: ./investigation/cross-phase/run-windows.ps1
+        run: ./investigation/cross-phase/run-windows.ps1 -Scenario ${{ matrix.scenario }}
       - shell: bash
         if: always()
         run: |
@@ -72,6 +76,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: cross-phase-evidence
+          name: evidence-${{ matrix.scenario }}
           path: cross-phase-evidence
           if-no-files-found: ignore

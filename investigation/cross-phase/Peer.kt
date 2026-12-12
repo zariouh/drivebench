@@ -12,7 +12,6 @@ import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.locks.LockSupport
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
@@ -41,21 +40,6 @@ private fun number(frame: String, field: String) = Regex("\"$field\"\\s*:\\s*([0
 private fun flag(frame: String, field: String) = Regex("\"$field\"\\s*:\\s*(true|false)")
     .find(frame)?.groupValues?.get(1)?.toBooleanStrict() ?: error("Missing flag $field")
 
-private fun configureWindowsReplayTimer() {
-    if (!System.getProperty("os.name").startsWith("Windows")) return
-    // Windows HotSpot parks in millisecond units. Request finer process-local timing
-    // for the stand-in, preserving the actual Android algorithm in UdpPacing.kt.
-    val api = Class.forName("com.sun.jna.NativeLibrary")
-    val library = api.getMethod("getInstance", String::class.java).invoke(null, "winmm")
-    fun period(name: String): Int {
-        val function = api.getMethod("getFunction", String::class.java).invoke(library, name)
-        return function.javaClass.getMethod("invokeInt", Array<Any>::class.java)
-            .invoke(function, arrayOf<Any>(1)) as Int
-    }
-    check(period("timeBeginPeriod") == 0) { "Could not request Windows replay timer resolution" }
-    Runtime.getRuntime().addShutdownHook(Thread { period("timeEndPeriod") })
-}
-
 private class Exchange {
     @Volatile var snapshot = PhoneSnapshot()
     @Volatile var open = true
@@ -66,7 +50,7 @@ private class Exchange {
 
 // Thread-local bounded buffers, no per-row I/O during capture.
 private class Rows(private val columns: Int) {
-    private val data = LongArray(columns * 30_000)
+    private val data = LongArray(columns * 65_536)
     private var index = 0
     fun sender(seq: Long, awake: Long, due: Long, encode: Long, start: Long, finished: Long, snapshot: Long, armed: Boolean) {
         check(index <= data.size - columns)
@@ -92,12 +76,11 @@ private class Rows(private val columns: Int) {
 }
 
 fun main(args: Array<String>) {
-    configureWindowsReplayTimer()
     val markers = Path.of(args[0])
     val evidence = Path.of(args[1])
     val durationUs = args[2].toLong() * 1_000_000
     val warmUs = args[3].toLong() * 1_000_000
-    require(durationUs in 3_000_000..120_000_000 && warmUs in 1_000_000..20_000_000)
+    require(durationUs in 3_000_000..320_000_000 && warmUs in 1_000_000..20_000_000)
     val invite = PairInfo.parse(Files.readString(markers.resolve("invite")))
     require(invite.endpoint.host == "10.0.2.2")
     val trust = object : X509TrustManager {
@@ -133,7 +116,7 @@ fun main(args: Array<String>) {
     fun worker(name: String, action: () -> Unit) = thread(name = name) {
         try { action() } catch (error: Throwable) {
             if (link.open) fault.compareAndSet(null, error)
-        }
+        } finally { ReplayWait.retire() }
     }
     val controls = worker("replay-control") {
         while (link.open) {
@@ -193,7 +176,7 @@ fun main(args: Array<String>) {
             while (link.open) {
                 val rest = due - us()
                 if (rest <= 0) break
-                LockSupport.parkNanos(rest * 1_000)
+                ReplayWait.untilRemaining(rest * 1_000)
             }
         }
     }
@@ -239,7 +222,7 @@ fun main(args: Array<String>) {
     startRows.write(evidence.resolve("sender.csv"), "seq,awake_us,due_us,plan_us,send_us,returned_us,snapshot_us,armed")
     feedbackRows.write(evidence.resolve("feedback.csv"), "seq,echoed,arrival_us,authenticated_us,processed_us")
     publications.write(evidence.resolve("publication.csv"), "at_us,due_us,done_us")
-    Files.writeString(evidence.resolve("peer.txt"), "measurement_us=${end-now} armed_end=$armed recoveries=$recoveries java_cpu_ms=${cpu/1_000_000.0} gc=${gc.joinToString { "${it.name}:${it.collectionCount-gcStart.getValue(it.name)}" }}\n")
+    Files.writeString(evidence.resolve("peer.txt"), "timer=${ReplayWait.backend()} measurement_us=${end-now} armed_end=$armed recoveries=$recoveries java_cpu_ms=${cpu/1_000_000.0} gc=${gc.joinToString { "${it.name}:${it.collectionCount-gcStart.getValue(it.name)}" }}\n")
     fault.get()?.let { throw it }
     check(armed)
 }
