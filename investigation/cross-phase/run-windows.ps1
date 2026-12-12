@@ -1,6 +1,7 @@
 param(
     [ValidateSet('android','outputslot','boundaries','first-eviction','ready-cold','ready-steady','ready-overhead','ready-reader')][string]$Scenario = 'android',
-    [ValidateRange(10,320)][int]$Seconds = 305
+    [ValidateRange(10,320)][int]$Seconds = 305,
+    [switch]$UsePublishedHost
 )
 $ErrorActionPreference = 'Stop'
 $lab = $PSScriptRoot
@@ -27,10 +28,12 @@ $readinessLab = $Scenario.StartsWith('ready-')
 $boundaryLab = $readinessLab -or $Scenario -in 'boundaries','first-eviction'
 $collector = $null
 if ($boundaryLab) {
-    $boundaryHost = Join-Path $work 'boundary-host'
-    dotnet publish src/DriveBench.Host/DriveBench.Host.csproj -c Release -r win-x64 --self-contained true -p:DriveBenchIpcBoundaries=true -p:RuntimeFrameworkVersion=10.0.14 -o "$boundaryHost"
-    if ($LASTEXITCODE) { throw 'Boundary Host build failed' }
-    $publishedHost = Join-Path $boundaryHost 'DriveBench.Host.exe'
+    if (!$UsePublishedHost) {
+        $boundaryHost = Join-Path $work 'boundary-host'
+        dotnet publish src/DriveBench.Host/DriveBench.Host.csproj -c Release -r win-x64 --self-contained true -p:DriveBenchIpcBoundaries=true -p:RuntimeFrameworkVersion=10.0.14 -o "$boundaryHost"
+        if ($LASTEXITCODE) { throw 'Boundary Host build failed' }
+        $publishedHost = Join-Path $boundaryHost 'DriveBench.Host.exe'
+    }
     dotnet publish "$lab/ReceiverHarness.csproj" -c Release -r win-x64 --self-contained true -p:DriveBenchIpcBoundaries=true -p:RuntimeFrameworkVersion=10.0.14 -o "$harness"
     if ($LASTEXITCODE) { throw 'Boundary Receiver build failed' }
     dotnet build investigation/ipc-boundaries/KernelEvents.cs -c Release -o "$work/collector"

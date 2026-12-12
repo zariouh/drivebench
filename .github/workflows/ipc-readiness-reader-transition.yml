@@ -1,4 +1,4 @@
-name: Trace the recurring frame 10000 reader transition
+name: Verify the frame 10000 transition in the published Host
 on:
   push:
     branches: [investigation/cross-phase-ipc]
@@ -28,12 +28,12 @@ jobs:
           name: compiled-peers
           path: compiled-peers
       - shell: pwsh
-        run: ./investigation/cross-phase/run-windows.ps1 -Scenario ready-reader -Seconds 95
+        run: ./investigation/cross-phase/run-windows.ps1 -Scenario ready-reader -Seconds 95 -UsePublishedHost
       - run: python investigation/ipc-readiness/reader-transition.py cross-phase-evidence/B
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ready-reader-transition
+          name: published-host-reader-transition
           path: |
             cross-phase-evidence
             !cross-phase-evidence/**/scheduler.etl
