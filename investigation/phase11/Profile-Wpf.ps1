@@ -61,6 +61,11 @@ function Use-Control([string] $Id) {
 }
 function Snapshot([string] $Phase, [string] $Edge, $Process) {
     $Process.Refresh()
+    if ($Process.HasExited -or $null -eq $Process.TotalProcessorTime) {
+        if ($Process.Id -eq $receiver.Id) { throw "Receiver exited during $Phase" }
+        Write-Host "::notice title=Host resource sample unavailable::Host exited at $Phase $Edge. Packaged ViGEm is unavailable on this runner."
+        return
+    }
     $cpu = $Process.TotalProcessorTime.TotalMilliseconds.ToString([Globalization.CultureInfo]::InvariantCulture)
     "$Phase,$Edge,$([Diagnostics.Stopwatch]::GetTimestamp()),$($Process.Id),$cpu,$($Process.WorkingSet64),$($Process.PrivateMemorySize64),$($Process.HandleCount),$($Process.Threads.Count)" |
         Add-Content -Encoding ascii $resources
@@ -68,7 +73,7 @@ function Snapshot([string] $Phase, [string] $Edge, $Process) {
 function Measure-Phase([string] $Phase) {
     Start-Sleep -Seconds 2
     $hostProcess = Get-Process -Name DriveBench.Host -ErrorAction SilentlyContinue |
-        Where-Object Path -eq "$root\app\DriveBench.Host.exe" | Select-Object -First 1
+        Where-Object { !$_.HasExited -and $_.Path -eq "$root\app\DriveBench.Host.exe" } | Select-Object -First 1
     $hostId = if ($hostProcess) { $hostProcess.Id } else { 0 }
     Snapshot $Phase start $receiver
     if ($hostProcess) { Snapshot $Phase start $hostProcess }
