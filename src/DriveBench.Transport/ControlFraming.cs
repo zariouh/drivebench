@@ -1,4 +1,7 @@
+using System.Buffers;
 using System.Buffers.Binary;
+using System.Numerics;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace DriveBench.Transport;
@@ -6,19 +9,73 @@ namespace DriveBench.Transport;
 public static class ControlFraming
 {
     public const int Maximum = 4096;
-    public static async Task<JsonElement> ReadAsync(Stream stream, CancellationToken token)
+    private static readonly JsonSerializerOptions ReadOptions = new() { MaxDepth = 8 };
+
+    public static Task<JsonElement> ReadAsync(Stream stream, CancellationToken token) =>
+        new Reader().ReadAsync(stream, token).AsTask();
+
+    public static Task WriteAsync(Stream stream, object value, CancellationToken token) =>
+        WritePayloadAsync(stream, JsonSerializer.SerializeToUtf8Bytes(value), new byte[2], token).AsTask();
+
+    private static async ValueTask WritePayloadAsync(Stream stream, ReadOnlyMemory<byte> bytes, byte[] header, CancellationToken token)
     {
-        byte[] header = new byte[2]; await stream.ReadExactlyAsync(header, token);
-        int length = BinaryPrimitives.ReadUInt16BigEndian(header);
-        if (length is < 2 or > Maximum) throw new InvalidDataException("Invalid control record size");
-        byte[] bytes = new byte[length]; await stream.ReadExactlyAsync(bytes, token);
-        return JsonSerializer.Deserialize<JsonElement>(bytes, new JsonSerializerOptions { MaxDepth = 8 });
-    }
-    public static async Task WriteAsync(Stream stream, object value, CancellationToken token)
-    {
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(value);
         if (bytes.Length > Maximum) throw new InvalidDataException("Control record too large");
-        byte[] header = new byte[2]; BinaryPrimitives.WriteUInt16BigEndian(header, (ushort)bytes.Length);
-        await stream.WriteAsync(header, token); await stream.WriteAsync(bytes, token); await stream.FlushAsync(token);
+        BinaryPrimitives.WriteUInt16BigEndian(header, (ushort)bytes.Length);
+        await stream.WriteAsync(header, token);
+        await stream.WriteAsync(bytes, token);
+        await stream.FlushAsync(token);
+    }
+
+    // Owned by one sequential TLS worker. Deserializing a JsonElement detaches
+    // it from the supplied UTF-8, including while the next read reuses storage.
+    internal sealed class Reader
+    {
+        private readonly byte[] _header = new byte[2];
+        private byte[] _payload = [];
+
+        internal async ValueTask<JsonElement> ReadAsync(Stream stream, CancellationToken token)
+        {
+            await stream.ReadExactlyAsync(_header, token);
+            int length = BinaryPrimitives.ReadUInt16BigEndian(_header);
+            if (length is < 2 or > Maximum) throw new InvalidDataException("Invalid control record size");
+            if (_payload.Length < length) _payload = new byte[Math.Max(256, (int)BitOperations.RoundUpToPowerOf2((uint)length))];
+            try
+            {
+                await stream.ReadExactlyAsync(_payload.AsMemory(0, length), token);
+                return JsonSerializer.Deserialize<JsonElement>(_payload.AsSpan(0, length), ReadOptions);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(_payload.AsSpan(0, length));
+            }
+        }
+    }
+
+    // Used for recurring tick and ACK messages only. Enrollment and key material
+    // use the separate handshake encoder. The worker awaits TLS writes and flush
+    // before resetting either buffer.
+    internal sealed class EstablishedWriter : IDisposable
+    {
+        private readonly byte[] _header = new byte[2];
+        private readonly ArrayBufferWriter<byte> _payload = new(256);
+        private readonly Utf8JsonWriter _json;
+
+        internal EstablishedWriter() => _json = new Utf8JsonWriter(_payload);
+
+        internal async ValueTask WriteAsync(Stream stream, object value, CancellationToken token)
+        {
+            _json.Reset(_payload);
+            try
+            {
+                JsonSerializer.Serialize(_json, value);
+                await WritePayloadAsync(stream, _payload.WrittenMemory, _header, token);
+            }
+            finally
+            {
+                _payload.Clear();
+            }
+        }
+
+        public void Dispose() => _json.Dispose();
     }
 }

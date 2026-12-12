@@ -11,16 +11,18 @@ internal static class ResourceEfficiencyChecks
         byte[] frame = Frame(json);
         using var input = new MemoryStream(frame, writable: false);
         using var output = new MemoryStream(512);
+        var reader = new ControlFraming.Reader();
+        using var writer = new ControlFraming.EstablishedWriter();
         var message = new { type = "tick", pc1 = 19999999, message = "escaped\né" };
         JsonElement Read()
         {
             input.Position = 0;
-            return ControlFraming.ReadAsync(input, default).GetAwaiter().GetResult();
+            return reader.ReadAsync(input, default).GetAwaiter().GetResult();
         }
         void Write()
         {
             output.SetLength(0);
-            ControlFraming.WriteAsync(output, message, default).GetAwaiter().GetResult();
+            writer.WriteAsync(output, message, default).GetAwaiter().GetResult();
         }
 
         var original = Read();
@@ -38,6 +40,22 @@ internal static class ResourceEfficiencyChecks
         await Reject<JsonException>(Frame("{!"));
         await Reject<JsonException>(Frame(new string('[', 9) + new string(']', 9)));
         await Reject<OperationCanceledException>(frame, new CancellationToken(true));
+        using var shorter = new MemoryStream(Frame("""{"type":"ack"}"""));
+        var next = await reader.ReadAsync(shorter, default);
+        if (original.GetProperty("message").GetString() != message.message || next.GetProperty("type").GetString() != "ack")
+            throw new InvalidOperationException("Reusing the buffer changed a previously parsed control record.");
+        output.SetLength(0);
+        await writer.WriteAsync(output, new { type = "ack" }, default);
+        if (!output.GetBuffer().AsSpan(0, checked((int)output.Length)).SequenceEqual(Frame("""{"type":"ack"}""")))
+            throw new InvalidOperationException("A short control record retained data from its predecessor.");
+        using var tooLong = new MemoryStream();
+        try
+        {
+            await writer.WriteAsync(tooLong, new { type = "ack", reason = new string('x', ControlFraming.Maximum) }, default);
+            throw new InvalidOperationException("Oversized outgoing control record accepted.");
+        }
+        catch (InvalidDataException) when (tooLong.Length == 0) { }
+        Write(); // A failed encoding must leave the next write usable.
 
         await using var host = new HostConnection();
         var slot = new OutputSlot();

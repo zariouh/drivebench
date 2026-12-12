@@ -569,7 +569,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
             { ServerCertificate = serverCertificate, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13, ClientCertificateRequired = false }, auth.Token);
             controlStage = 2;
             FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, a: controlStage, reason: FlightReason.ACCEPTED);
-            JsonElement hello = await ControlFraming.ReadAsync(tls, auth.Token);
+            var controlReader = new ControlFraming.Reader();
+            JsonElement hello = await controlReader.ReadAsync(tls, auth.Token);
             if (hello.GetProperty("v").GetInt32() != 1 || !hello.TryGetProperty("recovery", out var recovery) || recovery.GetInt32() != 4)
             {
                 const string incompatible = "Update Android and the Windows Receiver from the same DriveBench release";
@@ -605,7 +606,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     if (_active != null || !_trust!.Contains(deviceId)) throw new InvalidDataException("Reconnect rejected");
                 nonce = Wire.Token();
                 await ControlFraming.WriteAsync(tls, new { type = "challenge", auth = 2, nonce, link = _usb != null ? "usb" : "wifi" }, auth.Token);
-                var response = await ControlFraming.ReadAsync(tls, auth.Token);
+                var response = await controlReader.ReadAsync(tls, auth.Token);
                 if (response.GetProperty("type").GetString() != "proof") throw new InvalidDataException("Invalid reconnect proof");
                 proof = response.GetProperty("proof").GetString() ?? "";
             }
@@ -652,14 +653,17 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 auth = persistent ? 2 : 1, device = deviceId,
                 receiverVersion = Version, link = _usb != null ? "usb" : "wifi", recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, automaticControls = automatic ? 1 : 0, posture = posture ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
             lock (_gate) session.WelcomeSent = true;
+            using var controlWriter = new ControlFraming.EstablishedWriter();
             while (!session.Stop.IsCancellationRequested)
             {
                 using var step = CancellationTokenSource.CreateLinkedTokenSource(session.Stop.Token); step.CancelAfter(TimeSpan.FromSeconds(2));
                 long pc1 = MonoClock.Us;
-                await ControlFraming.WriteAsync(tls, new { type = "tick", pc1 }, step.Token);
+                await controlWriter.WriteAsync(tls, new { type = "tick", pc1 }, step.Token);
                 controlStage = 4;
-                var reply = await ControlFraming.ReadAsync(tls, step.Token); long pc4 = MonoClock.Us;
-                string command = reply.GetProperty("command").GetString() ?? "none";
+                var reply = await controlReader.ReadAsync(tls, step.Token); long pc4 = MonoClock.Us;
+                var commandValue = reply.GetProperty("command");
+                string command = commandValue.ValueKind == JsonValueKind.String && commandValue.ValueEquals("none"u8)
+                    ? "none" : commandValue.GetString() ?? "none";
                 long id = reply.GetProperty("request").GetInt64();
                 object ack;
                 bool terminal;
@@ -715,7 +719,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         terminal, closeCause = session.ClosingOnPc ? "receiverClosing" : null, reason = ConnectionReason(session, sync, availability) };
                 }
                 controlStage = 5;
-                await ControlFraming.WriteAsync(tls, ack, step.Token);
+                await controlWriter.WriteAsync(tls, ack, step.Token);
                 if (terminal) break;
                 await session.Changed.WaitAsync(TimeSpan.FromMilliseconds(session.Samples < 8 ? 5 : 100),session.Stop.Token);
             }
