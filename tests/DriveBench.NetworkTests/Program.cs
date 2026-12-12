@@ -126,7 +126,7 @@ if (args is ["--portable-host", var packagedHost])
         string hostVersion = FileVersionInfo.GetVersionInfo(Path.ChangeExtension(packagedHost, ".dll")).ProductVersion!;
         if (!rows.Any(row => row.StartsWith("host_runtime,.NET ", StringComparison.Ordinal) &&
             row.Contains(",optimized-loop,", StringComparison.Ordinal) &&
-            row.Contains("quickjit-loops-env=default,quickjit-loops-config=False", StringComparison.Ordinal)) ||
+            row.Contains("quickjit-loops-env=default,quickjit-loops-config=false", StringComparison.OrdinalIgnoreCase)) ||
             !rows.Any(row => row.StartsWith("host_worker_start,", StringComparison.Ordinal)))
             throw new Exception("Package did not identify its Host runtime profile and worker start");
         if (rows[0] != "drivebench-latency-minimal-v1,host" ||
@@ -135,7 +135,7 @@ if (args is ["--portable-host", var packagedHost])
             !rows.Contains("host_movement_wait,precise; high-resolution timer created") ||
             !rows.Any(row => row.StartsWith("worker,ipc-reader,", StringComparison.Ordinal)) ||
             !rows.Any(row => row.StartsWith("execution_profile,", StringComparison.Ordinal) &&
-                row.Contains("tiering-config=True,tiering-env=default,tiering-env-legacy=default,host-tiering=default,", StringComparison.Ordinal)) ||
+                row.Contains("tiering-config=true,tiering-env=default,tiering-env-legacy=default,host-tiering=default,", StringComparison.OrdinalIgnoreCase)) ||
             !rows.Any(row => row.StartsWith("coverage,HostCompleted,", StringComparison.Ordinal)))
             throw new Exception("Packaged Host did not export completed reports in the expected minimal configuration");
         Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, null);
@@ -183,7 +183,7 @@ if (args is ["--portable-host", var packagedHost])
                     if (line.Contains(" Started dry-run ", StringComparison.Ordinal) &&
                         line.Contains($" output-pid={pid} ", StringComparison.Ordinal) &&
                         line.Contains("movement-wait=precise; high-resolution timer created;", StringComparison.Ordinal) &&
-                        line.Contains("quickjit-loops-env=default,quickjit-loops-config=False", StringComparison.Ordinal) &&
+                        line.Contains("quickjit-loops-env=default,quickjit-loops-config=false", StringComparison.OrdinalIgnoreCase) &&
                         line.Contains($"recording={(recording ? "on" : "off")},", StringComparison.Ordinal))
                         return true;
                 }
