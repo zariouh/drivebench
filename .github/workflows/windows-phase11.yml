@@ -10,6 +10,7 @@ env:
   BASELINE_SHA: 0ac36ca9b88a40af6211fd75e42d75670837a79f5a155945f86ee1706c51b9a0
 jobs:
   packaged-profile:
+    if: "!contains(github.event.head_commit.message, '[phase11-candidate]')"
     runs-on: windows-2022
     timeout-minutes: 12
     steps:
@@ -43,7 +44,7 @@ jobs:
             artifacts/wpf-baseline
             !artifacts/wpf-baseline/resources.etl
   native-active-reference:
-    if: "!contains(github.event.head_commit.message, '[phase11-wpf-only]')"
+    if: "!contains(github.event.head_commit.message, '[phase11-wpf-only]') && !contains(github.event.head_commit.message, '[phase11-candidate]')"
     runs-on: windows-2022
     timeout-minutes: 10
     steps:

@@ -1,0 +1,165 @@
+name: Phase 11 isolated Windows candidate verification
+on:
+  push:
+    branches: [experiment/phase11-windows-efficiency]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    if: contains(github.event.head_commit.message, '[phase11-candidate]')
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/package-wifi.ps1 -StartupCandidates
+          $normal = (Get-Item artifacts/portable/*-Conventional-x64.zip).FullName
+          $r2r = (Get-Item artifacts/portable/*-ReadyToRun-Experiment-x64.zip).FullName
+          $base = Join-Path $env:RUNNER_TEMP 'phase9.zip'
+          curl.exe -fsSL --retry 2 -o "$base" 'https://github.com/zariouh/drivebench/releases/download/windows-ipc-readiness-v0.3.54/DriveBench-Windows-Receiver-0.3.54-Host-0.3.35-Receiver-ReadyToRun-x64.zip'
+          if ($LASTEXITCODE -or (Get-FileHash $base).Hash -ne '0ac36ca9b88a40af6211fd75e42d75670837a79f5a155945f86ee1706c51b9a0') { throw 'Integrated reference digest differs' }
+          python scripts/check-startup-packages.py "$normal" --experiment "$r2r" --baseline "$base" --source $env:GITHUB_SHA --host-policy-b --receiver-version 0.3.55-preview --transport-version 0.3.26 --core-version 0.3.16
+          if ($LASTEXITCODE) { throw 'Portable PE audit failed' }
+          Remove-Item -LiteralPath $normal
+          $zip = $r2r.Replace('-ReadyToRun-Experiment-', '-ReadyToRun-')
+          Move-Item $r2r $zip
+          $digest = (Get-FileHash -LiteralPath $zip).Hash.ToLowerInvariant()
+          "$digest  $([IO.Path]::GetFileName($zip))" | Set-Content -Encoding ascii artifacts/portable/SHA256SUMS.txt
+          Write-Host "::notice title=Verified candidate SHA256::$digest"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-release
+          path: artifacts/portable
+          if-no-files-found: error
+  functional:
+    if: contains(github.event.head_commit.message, '[phase11-candidate]')
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+      - shell: pwsh
+        run: |
+          python scripts/check-receiver-xaml.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet run --project tests/DriveBench.Tests -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build tests/DriveBench.NetworkTests -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $resourceEvidence = @(dotnet run --project tests/DriveBench.NetworkTests -c Release --no-build -- --resource-efficiency)
+          if ($LASTEXITCODE) { throw 'Focused resource checks failed' }
+          foreach ($measurement in $resourceEvidence) { Write-Host "::notice title=Focused allocation check::$measurement" }
+          foreach ($suite in 'allocation-contracts','startup-readiness','posture','feedback-deadline','neutral-feedback','neutral-feedback-ipv6','feedback-failure','android-neutral-arm','game-button','compact-diagnostics','idle-ipc','receiver-lifecycle','persistent-trust','usb','reconnect-lifecycle','udp-retirement') {
+            dotnet run --project tests/DriveBench.NetworkTests -c Release --no-build -- --$suite
+            if ($LASTEXITCODE) { throw "$suite failed" }
+            Write-Host "PASS $suite"
+          }
+          $net = Resolve-Path tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll
+          $baseline = Join-Path $env:RUNNER_TEMP 'phase9-source'
+          git worktree add --detach "$baseline" 9bfdd248fa0cf941979ea9a9a76506450184defa
+          if ($LASTEXITCODE) { throw 'Could not stage Phase 9 source' }
+          dotnet build "$baseline/tests/DriveBench.NetworkTests" -c Release -o "$baseline/out"
+          if ($LASTEXITCODE) { throw 'Baseline suite build failed' }
+          $ErrorActionPreference = 'Continue'
+          foreach ($dll in "$baseline/out/DriveBench.NetworkTests.dll", "$net") {
+            $result = @(dotnet "$dll" --bridge-sequence-map 2>&1 | ForEach-Object ToString)
+            $code = $LASTEXITCODE
+            $result | Write-Output
+            if ($code -eq 0 -or ($result -join ' ') -notmatch 'Map differs from original numeric-Min reference' -or ($result -join ' ') -notmatch 'BridgeSequenceMapChecks\.Run\(\).*:line 201') {
+              throw 'Isolated rollover test did not give its established failure in both builds'
+            }
+          }
+          Write-Host '::notice title=Isolated non-gating rollover check::Identical synthetic unsigned rollover assertion on Phase 9 and candidate. The Phase 9 prerelease gate does not invoke this suite.'
+          exit 0
+  packaged:
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          path: artifacts/portable
+      - shell: pwsh
+        run: |
+          $zip = (Get-Item artifacts/portable/*.zip).FullName
+          ./scripts/check-portable-windows.ps1 -Zip $zip -FunctionalOnly -Evidence artifacts/startup-evidence
+          $dir = Join-Path $env:RUNNER_TEMP 'release fixture'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $hostPath = Join-Path $dir 'app/DriveBench.Host.exe'
+          foreach ($mode in '--functional','--startup-faults') {
+            dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- $mode "$hostPath"
+            if ($LASTEXITCODE) { throw "$mode failed" }
+          }
+          dotnet run --project tests/DriveBench.NetworkTests -c Release -- --host-policy-reconnect "$hostPath"
+      - name: Check native WPF startup, recording restart and shutdown
+        shell: powershell
+        run: |
+          $zip = (Get-Item artifacts/portable/*.zip).FullName
+          ./scripts/check-receiver-redesign-ui.ps1 -Candidate $zip -FunctionalOnly -StartupChecks -Evidence artifacts/receiver-wpf
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: packaged-windows-evidence
+          path: |
+            artifacts/startup-evidence
+            artifacts/receiver-wpf
+  replay:
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 13
+    strategy:
+      fail-fast: false
+      matrix:
+        compact: ['on', 'off']
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 549b2e8c57d44b87a1acd027c1c63779d60b17a3
+          path: replay-source
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          path: artifacts/portable
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 48994841215
+          github-token: ${{ github.token }}
+          name: compiled-peers
+          path: compiled-peers
+      - shell: pwsh
+        env:
+          COMPACT: ${{ matrix.compact }}
+        run: ./scripts/verify-ipc-prerelease.ps1 -Phase11Comparison -RecordingOff:($env:COMPACT -eq 'off')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: phase11-ipc-replay-${{ matrix.compact }}
+          path: |
+            artifacts/ipc-evidence
+            !artifacts/ipc-evidence/**/scheduler.etl

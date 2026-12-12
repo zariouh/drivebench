@@ -9,7 +9,11 @@ from summarize import leg
 
 root = Path(sys.argv[2])
 reference_only = "--integrated-reference" in sys.argv[3:]
-for flavor in ("baseline",) if reference_only else ("baseline", "candidate"):
+phase11 = "--phase11-comparison" in sys.argv[3:]
+flavors = ("baseline",) if reference_only else ("baseline", "candidate")
+if phase11:
+    flavors += ("baseline-repeat",)
+for flavor in flavors:
     path = root / flavor
 
     def read(name):
@@ -42,7 +46,7 @@ for flavor in ("baseline",) if reference_only else ("baseline", "candidate"):
     print(f"::notice title={flavor} integrated IPC replay::" + json.dumps(summary, separators=(",", ":")))
     assert "events_lost=0" in summary["coverage"] and "omitted=0" in summary["jit"]
     assert snapshot["windows"]["ipc"]["n"] > 10000
-    if reference_only or flavor == "candidate":
+    if reference_only or phase11 or flavor == "candidate":
         assert reader == ["Optimized"], reader
         assert len({name for name, _ in targets}) >= 4 and all(early for _, early in targets), targets
         assert "thread_allocated_B=0" in summary["slot"]
