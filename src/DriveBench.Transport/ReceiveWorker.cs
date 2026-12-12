@@ -163,6 +163,9 @@ internal sealed class ReceiveWorker
         byte[] legacy = new byte[InputPacket.Size];
         byte[] buttons = new byte[InputPacket.ButtonSize];
         var trace = _trace;
+#if DRIVEBENCH_IPC_BOUNDARIES
+        var queue = IpcBoundaryTrace.Open("queue", "dequeue_tick,depth_before_take,receive_us");
+#endif
         try
         {
             trace?.Start(reader: false);
@@ -184,6 +187,9 @@ internal sealed class ReceiveWorker
                 slot.Bytes.AsSpan(0, slot.Length).CopyTo(buffer);
                 trace?.BeginConsume(buffer, tail, head, slot.ReceivedUs);
                 var endpoint = slot.Endpoint; long at = slot.ReceivedUs;
+#if DRIVEBENCH_IPC_BOUNDARIES
+                queue?.Add([System.Diagnostics.Stopwatch.GetTimestamp(), head - tail, at]);
+#endif
                 Volatile.Write(ref _tail,tail+1); // Copy first: producer may now reuse this slot.
                 trace?.Dequeued(Volatile.Read(ref _head), tail+1);
                 long start = MonoClock.Us; Max(ref _maxQueueUs,Math.Max(0,start-at)); Stage("processing");

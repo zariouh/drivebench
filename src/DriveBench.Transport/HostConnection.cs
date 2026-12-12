@@ -326,12 +326,18 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             byte[] bytes = new byte[InputFrame.Size];
             using var native = dedicated && OperatingSystem.IsWindows()
                 ? new NativePipeIo((PipeStream)_pipe!, _stop.Token) : null;
+#if DRIVEBENCH_IPC_BOUNDARIES
+            var trace = IpcBoundaryTrace.Open("write", "session,net_seq,frame,epoch,accepted_us,select_attempt,selected,encode_start,encode_done,validate_attempt,validate_enter,write_start,api,pending,wait_return,io_done,write_done,calls,pending_calls,wait_ticks", _pipeName ?? "");
+#endif
             ulong sentNetwork = 0; uint sentEpoch = 0; long nextNeutralUs = 0;
             while (!_stop.IsCancellationRequested)
             {
                 InputFrame? frame = null; long expiredDeadline=0; long waitUntil;
                 ulong traceSession = 0, traceNetwork = 0;
                 long traceAcceptedUs = 0;
+#if DRIVEBENCH_IPC_BOUNDARIES
+                long selectionAttempt = trace == null ? 0 : Stopwatch.GetTimestamp();
+#endif
                 lock (_gate)
                 {
                     if (_fault || _closing) return;
@@ -377,20 +383,46 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 {
                     bool traceFrame = traceSession != 0 && _pipeName != null && RemoteReceiver.Latency.HasRoom;
                     // Pump is the sole writer and awaits each write before reusing the frame.
+#if DRIVEBENCH_IPC_BOUNDARIES
+                    bool observed = trace != null && value.Armed;
+                    long encodeStart = observed ? Stopwatch.GetTimestamp() : 0;
+#endif
                     value.Encode(bytes);
+#if DRIVEBENCH_IPC_BOUNDARIES
+                    long encodeDone = observed ? Stopwatch.GetTimestamp() : 0;
+#endif
                     FlightRecording.Record(FlightKind.HOST_BRIDGE, FlightRecorder.NowUs, traceSession,
                         value.Epoch, traceNetwork, a: (long)value.Sequence, b: _processId ?? 0,
                         flags: value.Armed ? 1 : 0);
                     BeforeIpcWriteForTest?.Invoke(value);
                     // A preempted pump may resume with a revoked or expired private copy.
+#if DRIVEBENCH_IPC_BOUNDARIES
+                    long validateAttempt = observed ? Stopwatch.GetTimestamp() : 0;
+                    long validateEnter = 0;
+#endif
                     lock (_gate)
                     {
+#if DRIVEBENCH_IPC_BOUNDARIES
+                        if (observed) validateEnter = Stopwatch.GetTimestamp();
+#endif
                         if (_stop.IsCancellationRequested || _fault || value.Epoch != _epoch ||
                             value.DeadlineTicks <= Stopwatch.GetTimestamp()) continue;
                     }
                     long writeUs = traceFrame ? MonoClock.Us : 0;
+#if DRIVEBENCH_IPC_BOUNDARIES
+                    long writeStart = observed ? Stopwatch.GetTimestamp() : 0;
+                    var operation = new IpcBoundaryTrace.NativeTransfer(observed);
+                    if (native != null && OperatingSystem.IsWindows()) native.Write(bytes, ref operation);
+                    else await _pipe!.WriteAsync(bytes, _stop.Token);
+                    if (observed) trace!.Add([unchecked((long)traceSession), unchecked((long)traceNetwork),
+                        unchecked((long)value.Sequence), value.Epoch, traceAcceptedUs, selectionAttempt, value.SentTicks,
+                        encodeStart, encodeDone, validateAttempt, validateEnter, writeStart, operation.FirstApi,
+                        operation.FirstPending, operation.LastWaitReturn, operation.LastCompletion, Stopwatch.GetTimestamp(),
+                        operation.Calls, operation.PendingCalls, operation.PendingWaitTicks]);
+#else
                     if (native != null && OperatingSystem.IsWindows()) native.Write(bytes);
                     else await _pipe!.WriteAsync(bytes, _stop.Token);
+#endif
                     AfterIpcWriteForTest?.Invoke(value);
                     if (traceFrame)
                         RemoteReceiver.Latency.Add(new(LatencyTrace.Stage.Bridge, traceSession, traceNetwork,

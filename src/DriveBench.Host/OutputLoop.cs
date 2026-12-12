@@ -133,9 +133,23 @@ internal sealed class OutputLoop : IDisposable
     public HostStatus Status { get { lock (_gate) return _status; } }
 
     public bool Accept(InputFrame frame, long readAt = 0)
+#if DRIVEBENCH_IPC_BOUNDARIES
     {
+        IpcBoundaryTrace.Admission timing = default;
+        return Accept(frame, readAt, ref timing);
+    }
+
+    internal bool Accept(InputFrame frame, long readAt, ref IpcBoundaryTrace.Admission timing)
+#endif
+    {
+#if DRIVEBENCH_IPC_BOUNDARIES
+        if (timing.Enabled) timing.Attempt = Stopwatch.GetTimestamp();
+#endif
         lock (_gate)
         {
+#if DRIVEBENCH_IPC_BOUNDARIES
+            if (timing.Enabled) timing.Entered = Stopwatch.GetTimestamp();
+#endif
             if (frame.GameButtonCommand != GameButtonCommand.None) return AcceptGameButton(frame);
             var previousState = _lease.State;
             uint previousEpoch = _lease.Epoch;
@@ -160,6 +174,9 @@ internal sealed class OutputLoop : IDisposable
             }
             // One pending signal covers every overwritten movement.
             if (transition || (accepted && frame.Armed)) _changed.Set();
+#if DRIVEBENCH_IPC_BOUNDARIES
+            if (timing.Enabled) timing.Published = Stopwatch.GetTimestamp();
+#endif
             return accepted;
         }
     }
@@ -234,6 +251,9 @@ internal sealed class OutputLoop : IDisposable
         bool real, LatencyTrace trace, string pipeName, CancellationToken token, HostProgressTrace? progress,
         HostStatusMailbox? completedStatus, HostWorkerCheckpoint? checkpoint, Func<PadReport, ControllerVerification>? observe)
     {
+#if DRIVEBENCH_IPC_BOUNDARIES
+        var boundary = IpcBoundaryTrace.Open("output", "frame,epoch,eligible,wait_start,wait_due,wait_return,wake,select_attempt,select_enter,selected,commit_attempt,commit_enter,submit_start,submit_done,verify_start,verify_done,status_published,verification", pipeName ?? "");
+#endif
         WaitHandle[] signals = [token.WaitHandle, _changed];
         WaitHandle[]? preciseSignals = _movementTimer is { } movementTimer
             ? [token.WaitHandle, _changed, movementTimer.Handle] : null;
@@ -436,6 +456,9 @@ internal sealed class OutputLoop : IDisposable
             }
             progress?.Mark(HostProgressTrace.Point.SubmitStarted, started);
             submit(output.Report);
+#if DRIVEBENCH_IPC_BOUNDARIES
+            long boundarySubmitted = boundary == null ? 0 : Stopwatch.GetTimestamp();
+#endif
             checkpoint?.Mark(HostWorkerPhase.BackendSubmitReturn);
             if (progress != null)
             {
@@ -455,7 +478,11 @@ internal sealed class OutputLoop : IDisposable
                 progress.RecordOutput(FlightKind.HOST_READBACK_START, reading, output.Epoch, output.Sequence);
             }
             checkpoint?.Mark(HostWorkerPhase.ReadbackEnter);
-            long verificationStart = observe == null ? 0 : Stopwatch.GetTimestamp();
+            long verificationStart = observe == null
+#if DRIVEBENCH_IPC_BOUNDARIES
+                && boundary == null
+#endif
+                ? 0 : Stopwatch.GetTimestamp();
             var verification = observe?.Invoke(output.Report) ?? default;
             bool matched = observe == null ? readback(output.Report) : verification.Kind == VerificationKind.Match;
             long completed = Timestamp();
@@ -523,6 +550,13 @@ internal sealed class OutputLoop : IDisposable
                 bool matching = output.Sequence != 0 && admission.Sequence == output.Sequence;
                 long eligibleAt = matching && decision.Kind == ActionKind.FreshMovement
                     ? Math.Max(admission.PendingSince, movementEligibleAt) : 0;
+#if DRIVEBENCH_IPC_BOUNDARIES
+                if (boundary != null && eligibleAt != 0)
+                    boundary.Add([unchecked((long)output.Sequence), output.Epoch, eligibleAt, lastWaitStart,
+                        lastWaitDue, lastWaitReturn, lastWake, selectionAttempt, selectionAcquired, selectedAt,
+                        commitAttempt, commitAcquired, started, boundarySubmitted, verificationStart, completed,
+                        published, (int)verification.Kind]);
+#endif
                 if (exceptional)
                 {
                     // The mailbox snapshot belongs to the selected frame only when the sequence

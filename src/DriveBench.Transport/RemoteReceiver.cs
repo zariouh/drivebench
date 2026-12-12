@@ -919,7 +919,11 @@ public sealed class RemoteReceiver : IAsyncDisposable
         var key = new byte[32];
         var bytes = new byte[Wire.StatusSize]; // The feedback worker owns it until the send completes or drains.
         Latency.RecordFeedbackCadence(FeedbackCadence.StatusIntervalUs, FeedbackCadence.NeutralIntervalUs);
-        using var preciseWait = _dedicatedFeedback ? new FeedbackDeadlineWait(_feedbackWake, stop, FeedbackNow) : null;
+        using var preciseWait = _dedicatedFeedback ? new FeedbackDeadlineWait(_feedbackWake, stop, FeedbackNow
+#if DRIVEBENCH_IPC_BOUNDARIES
+            , allowNative: Environment.GetEnvironmentVariable("DRIVEBENCH_TRACE_FEEDBACK_FALLBACK") != "1"
+#endif
+        ) : null;
         RecordFeedbackWait(preciseWait?.HighResolution == true ? 0 : 1, error: preciseWait?.InitializationError ?? 0);
         if (_dedicatedFeedback)
         {

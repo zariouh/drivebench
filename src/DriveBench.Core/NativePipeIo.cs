@@ -1,4 +1,7 @@
 using System.ComponentModel;
+#if DRIVEBENCH_IPC_BOUNDARIES
+using System.Diagnostics;
+#endif
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
@@ -42,12 +45,32 @@ public sealed unsafe class NativePipeIo : IDisposable
         _waits = [_completed, token.WaitHandle];
     }
 
-    public void ReadExactly(Span<byte> buffer) => Transfer(buffer, write: false);
+#if DRIVEBENCH_IPC_BOUNDARIES
+    public void ReadExactly(Span<byte> buffer)
+    {
+        IpcBoundaryTrace.NativeTransfer timing = default;
+        ReadExactly(buffer, ref timing);
+    }
+
+    public void Write(ReadOnlySpan<byte> buffer)
+    {
+        IpcBoundaryTrace.NativeTransfer timing = default;
+        Write(buffer, ref timing);
+    }
+
+    public void ReadExactly(Span<byte> buffer, ref IpcBoundaryTrace.NativeTransfer timing) =>
+        Transfer(ref MemoryMarshal.GetReference(buffer), buffer.Length, false, ref timing);
+
+    public void Write(ReadOnlySpan<byte> buffer, ref IpcBoundaryTrace.NativeTransfer timing) =>
+        Transfer(ref MemoryMarshal.GetReference(buffer), buffer.Length, true, ref timing);
+
+    private void Transfer(ref byte first, int length, bool write, ref IpcBoundaryTrace.NativeTransfer timing)
+#else
+    public void ReadExactly(Span<byte> buffer) => Transfer(ref MemoryMarshal.GetReference(buffer), buffer.Length, write: false);
     public void Write(ReadOnlySpan<byte> buffer) => Transfer(ref MemoryMarshal.GetReference(buffer), buffer.Length, write: true);
-    private void Transfer(Span<byte> buffer, bool write) =>
-        Transfer(ref MemoryMarshal.GetReference(buffer), buffer.Length, write);
 
     private void Transfer(ref byte first, int length, bool write)
+#endif
     {
         bool retained = false;
         try
@@ -63,6 +86,9 @@ public sealed unsafe class NativePipeIo : IDisposable
                     // Suppress IOCP delivery for this operation even when the other direction
                     // uses PipeStream's managed completion port on this same handle.
                     NativeOverlapped operation = new() { EventHandle = _completed.SafeWaitHandle.DangerousGetHandle() | 1 };
+#if DRIVEBENCH_IPC_BOUNDARIES
+                    if (timing.Enabled && timing.Calls++ == 0) timing.FirstApi = Stopwatch.GetTimestamp();
+#endif
                     bool done = write
                         ? WriteFile(handle, bytes + offset, (uint)(length - offset), null, &operation)
                         : ReadFile(handle, bytes + offset, (uint)(length - offset), null, &operation);
@@ -70,9 +96,20 @@ public sealed unsafe class NativePipeIo : IDisposable
                     {
                         int error = Marshal.GetLastPInvokeError();
                         if (error != IoPending) throw PipeError(error);
+#if DRIVEBENCH_IPC_BOUNDARIES
+                        long pendingAt = timing.Enabled ? Stopwatch.GetTimestamp() : 0;
+                        if (timing.Enabled && timing.PendingCalls++ == 0) timing.FirstPending = pendingAt;
+#endif
                         try
                         {
                             if (WaitHandle.WaitAny(_waits) != 0) _token.ThrowIfCancellationRequested();
+#if DRIVEBENCH_IPC_BOUNDARIES
+                            if (timing.Enabled)
+                            {
+                                timing.LastWaitReturn = Stopwatch.GetTimestamp();
+                                timing.PendingWaitTicks += timing.LastWaitReturn - pendingAt;
+                            }
+#endif
                         }
                         catch
                         {
@@ -86,6 +123,9 @@ public sealed unsafe class NativePipeIo : IDisposable
                     }
                     if (!GetOverlappedResult(handle, &operation, out uint transferred, wait: false))
                         throw PipeError(Marshal.GetLastPInvokeError());
+#if DRIVEBENCH_IPC_BOUNDARIES
+                    if (timing.Enabled) timing.LastCompletion = Stopwatch.GetTimestamp();
+#endif
                     if (transferred == 0) throw new EndOfStreamException("Output pipe closed");
                     offset += (int)transferred;
                 }
