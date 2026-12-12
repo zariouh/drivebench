@@ -1,0 +1,86 @@
+name: Publish verified Phase 11 Windows artifact
+on:
+  push:
+    branches: [release/phase11-publication]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: 4684d11004c6be7f678ca481c8c27404421fae17
+      TAG: windows-phase11-receiver-v0.3.55
+      ZIP: DriveBench-Windows-Receiver-0.3.55-Host-0.3.35-Receiver-ReadyToRun-x64.zip
+      DIGEST: 763e6386e31c1811afdeafd8639939b5730ef96d0ec65d6cff83f943ebcf6a88
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 4684d11004c6be7f678ca481c8c27404421fae17
+          persist-credentials: false
+      - name: Verify the accepted tag, artifact identity and exact-binary gates
+        run: |
+          set -eu
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16643166106" |
+            jq -e --arg sha "$SOURCE" '.name=="windows-release" and .expired==false and .workflow_run.id==49035420581 and .workflow_run.head_sha==$sha'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49035420581/jobs" |
+            jq -e '([.jobs[]|select(.conclusion=="success")|.name]|sort)==["functional","long-candidate","package","packaged","replay (off)","replay (on)","wpf-active-fixture"]'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49036097459/jobs" |
+            jq -e '[.jobs[]|select(.name=="packaged-profile" and .conclusion=="success")]|length==1'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49036015048/jobs" |
+            jq -e '[.jobs[]|select((.name|startswith("target-rate-stability")) and .conclusion=="success")]|length==2'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49035420581
+          name: windows-release
+          path: assets
+      - name: Audit the ZIP, publish and independently download it
+        run: |
+          set -eu
+          cd assets
+          printf '%s  %s\n' "$DIGEST" "$ZIP" | sha256sum --check
+          sha256sum --check SHA256SUMS.txt
+          test "$(unzip -p "$ZIP" docs/SOURCE_COMMIT.txt | tr -d '\r\n')" = "$SOURCE"
+          test "$(tr -d '\r\n' < WINDOWS_SOURCE_COMMIT.txt)" = "$SOURCE"
+          unzip -tq "$ZIP"
+          python - <<'PY'
+          import os, sys
+          sys.path.insert(0, "../scripts")
+          from importlib.util import spec_from_file_location, module_from_spec
+          spec = spec_from_file_location("verify", "../scripts/check-startup-packages.py")
+          verify = module_from_spec(spec)
+          spec.loader.exec_module(verify)
+          package = verify.inspect(os.environ["ZIP"])
+          assert package["source"] == os.environ["SOURCE"]
+          assert {f for f in package["r2r"] if f.startswith("app/DriveBench.")} == {verify.RECEIVER}
+          prop = "System.Runtime.TieredCompilation"
+          assert package["runtime"]["Host"]["configProperties"][prop] is True
+          assert package["runtime"]["Host"]["configProperties"][prop + ".QuickJitForLoops"] is False
+          assert package["runtime"]["Receiver"]["configProperties"][prop] is False
+          assert all(f["version"] == "10.0.14" for runtime in package["runtime"].values() for f in runtime["includedFrameworks"])
+          for component in ("Receiver/0.3.55-preview", "Transport/0.3.26", "Core/0.3.16"):
+              assert f"DriveBench.{component}" in package["versions"]
+          assert not any(f.startswith(("investigation/", "tests/")) for f in package["inventory"])
+          print(f"Verified {len(package['inventory'])} payload file hashes, compilation policy and source")
+          PY
+          cat > notes.md <<NOTES
+          Windows x64 Phase 11 prerelease. Receiver 0.3.55-preview, Transport 0.3.26, Host 0.3.35 and Core 0.3.16. Continue using Android 0.3.68 and your existing pairing and settings.
+
+          Extract the complete ZIP into its own folder and run DriveBench.exe. Roll back by closing it and launching the [published 0.3.54 package](https://github.com/zariouh/drivebench/releases/tag/windows-ipc-readiness-v0.3.54) from a separate folder.
+
+          Phase 11 reuses TLS framing buffers, removes allocations from status snapshots, skips redundant diagnostics rendering and narrows adapter revalidation. Matched Windows replay measured about 23–25% less Receiver allocation. Fifteen-minute 120 Hz workloads passed with no ingress overflows or recoveries. CPU, GC and latency results were mixed. The larger physical IPC and movement delays remain unresolved.
+
+          Bundled .NET 10.0.14, Receiver-only ReadyToRun and the verified Receiver and Host compilation policies carry forward. Hosted active controller tests used simulated output. The corrected normal-package WPF capture passed on the identical artifact.
+
+          Source commit $SOURCE
+          Package and functional verification https://github.com/$GITHUB_REPOSITORY/actions/runs/49035420581
+          Corrected WPF profile https://github.com/$GITHUB_REPOSITORY/actions/runs/49036097459
+          Sustained verification https://github.com/$GITHUB_REPOSITORY/actions/runs/49036015048
+          NOTES
+          gh release create "$TAG" "$ZIP" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt --verify-tag --prerelease --title 'DriveBench Windows 0.3.55 · Phase 11 resource efficiency' --notes-file notes.md
+          curl -fsSL --retry 3 -o published.zip "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$ZIP"
+          printf '%s  published.zip\n' "$DIGEST" | sha256sum --check
