@@ -2,21 +2,16 @@ param(
     [Parameter(Mandatory)][string] $Zip,
     [Parameter(Mandatory)][string] $Collector,
     [Parameter(Mandatory)][string] $Evidence,
-    [ValidateRange(10, 60)][int] $Seconds = 20,
-    [switch] $Active
+    [ValidateRange(10, 60)][int] $Seconds = 20
 )
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
-    throw 'Packaged workloads use the isolated hosted test guest.'
-}
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, PresentationCore, PresentationFramework, System.IO.Compression.FileSystem
 $null = New-Item -ItemType Directory -Force $Evidence
 $Evidence = (Resolve-Path $Evidence).Path
 $root = Join-Path $env:RUNNER_TEMP ('Phase11 WPF ' + [guid]::NewGuid().ToString('N'))
 [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $Zip).Path, $root)
 $receiver = $null
-$peer = $null
-$private = Join-Path $root 'peer-input'
+$private = Join-Path $root 'configuration'
 $null = New-Item -ItemType Directory -Force $private
 $collector = (Resolve-Path $Collector).Path
 $preferences = Join-Path $env:LOCALAPPDATA 'DriveBench/receiver-preferences.json'
@@ -123,60 +118,27 @@ try {
     } 'remembered LAN listener'
     "startup-remembered,$launch,$([Diagnostics.Stopwatch]::GetTimestamp()),$($receiver.Id),0" | Add-Content -Encoding ascii $rows
     Measure-Phase 'listening-unpaired'
-    Use-Control 'NewQrButton'
-    Use-Control 'CopyButton'
-    $invite = Wait-For {
-        $value = [System.Windows.Clipboard]::GetText()
-        if ($value.StartsWith('drivebench://pair?')) { $value }
-    } 'pairing clipboard text'
-    $inviteFile = Join-Path $private 'invite'
-    [IO.File]::WriteAllText($inviteFile, $invite)
-    [System.Windows.Clipboard]::Clear()
-    $python = (Get-Command python.exe).Source
-    $peer = Start-Process $python -ArgumentList @('investigation/phase11/inactive-peer.py',"`"$private`"") -PassThru -RedirectStandardError "$Evidence/peer.stderr"
-    $null = Wait-For { if ($peer.HasExited) { throw 'Inactive peer exited early.' }; Test-Path "$private/paired" } 'authenticated inactive phone'
-    Measure-Phase 'paired-diagnostics-hidden'
     Use-Control 'HelpButton'
-    Measure-Phase 'paired-diagnostics-visible'
+    Measure-Phase 'listening-diagnostics-visible'
+    Use-Control 'ConnectionButton'
+    Measure-Phase 'listening-diagnostics-hidden'
     $window = (Get-Window).GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
     $window.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Minimized)
-    Measure-Phase 'paired-minimized'
+    Measure-Phase 'listening-minimized'
     $window.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
-    if ($Active) {
-        Use-Control 'ConnectionButton'
-        $null = New-Item -ItemType File -Force "$private/drive"
-        $from = [Diagnostics.Stopwatch]::GetTimestamp()
-        $null = Wait-For { if ($peer.HasExited) { throw 'Active peer exited early.' }; Test-Path "$private/applied" } 'authenticated applied controller sequence'
-        $hostId = (Get-Process -Name DriveBench.Host | Where-Object { !$_.HasExited -and $_.Path -eq "$root\app\DriveBench.Host.exe" } | Select-Object -First 1).Id
-        "activation-through-applied,$from,$([Diagnostics.Stopwatch]::GetTimestamp()),$($receiver.Id),$hostId" | Add-Content -Encoding ascii $rows
-        Measure-Phase 'active-connection-visible'
-        Use-Control 'HelpButton'
-        Measure-Phase 'active-diagnostics-visible'
-        $window.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Minimized)
-        Measure-Phase 'active-minimized'
-        $window.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
-    }
-    $null = New-Item -ItemType File -Force "$private/stop"
-    if (!$peer.WaitForExit(7000) -or $peer.ExitCode -ne 0) { throw 'Inactive peer failed to complete.' }
-    if (Test-Path "$private/peer-summary.json") {
-        Copy-Item "$private/peer-summary.json" "$Evidence/peer-summary.json"
-        Write-Host "::notice title=Packaged WPF active sends::$(Get-Content "$Evidence/peer-summary.json" -Raw)"
-    }
-    # A short measurement starts after disconnect processing and keeps the authenticated session data separate.
-    Measure-Phase 'after-disconnect'
+    $null = Wait-For {
+        Get-NetTCPConnection -OwningProcess $receiver.Id -State Listen -LocalPort 49174 -ErrorAction SilentlyContinue
+    } 'listener retained while minimized'
     Stop-Receiver 'shutdown-remembered'
     $receiver = $null
 } catch {
     Write-Host "::error title=WPF profile failed::$($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"
-    if (Test-Path "$Evidence/peer.stderr") { Get-Content "$Evidence/peer.stderr" | Select-Object -Last 4 | ForEach-Object { Write-Host "::notice::$_" } }
     throw
 } finally {
-    if ($peer -and !$peer.HasExited) { $peer.Kill() }
     if ($receiver -and !$receiver.HasExited) {
         $null = $receiver.CloseMainWindow()
         if (!$receiver.WaitForExit(5000)) { $receiver.Kill() }
     }
-    if (Test-Path "$private/invite") { Remove-Item -LiteralPath "$private/invite" }
     if ($null -eq $old) { Remove-Item -LiteralPath $preferences -ErrorAction SilentlyContinue }
     else { [IO.File]::WriteAllBytes($preferences, $old) }
     $null = New-Item -ItemType File -Force "$Evidence/trace-stop"
