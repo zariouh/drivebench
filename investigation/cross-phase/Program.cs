@@ -17,6 +17,7 @@ if (args is ["--slot-probe"])
     return;
 }
 if (args.Length != 3) throw new ArgumentException("Expected Host path, evidence path and private marker path.");
+long entry = Stopwatch.GetTimestamp();
 string host = Path.GetFullPath(args[0]);
 string output = Path.GetFullPath(args[1]);
 string markers = Path.GetFullPath(args[2]);
@@ -30,12 +31,16 @@ var slot = new OutputSlot();
 await using var receiver = new RemoteReceiver(slot);
 bridge.Interrupted += reason => receiver.OutputHostInterrupted(bridge, reason, bridge.WatchdogTiming ?? bridge.Identity);
 bridge.SourceLeaseExpired += expiry => receiver.OutputSourceExpired(expiry, bridge);
+long hostStartRequest = Stopwatch.GetTimestamp();
+long[] milestones = new long[3];
+void Startup(HostStartupPoint point) => milestones[(int)point] = Stopwatch.GetTimestamp();
 if (host.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-    await bridge.StartAsync(Environment.ProcessPath!, false, deadline.Token, host);
+    await bridge.StartAsync(Environment.ProcessPath!, false, deadline.Token, host, Startup);
 else
-    await bridge.StartAsync(host, false, deadline.Token);
+    await bridge.StartAsync(host, false, deadline.Token, startupObserver: Startup);
 receiver.InstallOutput(bridge);
 await bridge.WaitForStartupNeutralAsync(() => receiver.View.Armed, deadline.Token);
+long neutral = Stopwatch.GetTimestamp();
 receiver.Start(IPAddress.Loopback, 0, 0);
 var invitation = receiver.OpenPairing(IPAddress.Parse("10.0.2.2")) ?? throw new IOException("No test invitation.");
 File.WriteAllText(Path.Combine(markers, "invite.tmp"), invitation.Text);
@@ -73,6 +78,9 @@ long qpcStart = Stopwatch.GetTimestamp();
 var gcs = Enumerable.Range(0, 3).Select(GC.CollectionCount).ToArray();
 await Marker("stop");
 long qpcStop = Stopwatch.GetTimestamp();
+File.WriteAllText(Path.Combine(output, "startup.csv"),
+    "frequency,entry,host_start_request,host_created,ipc_connected,controller_reported,owner_neutral" + Environment.NewLine +
+    FormattableString.Invariant($"{Stopwatch.Frequency},{entry},{hostStartRequest},{milestones[0]},{milestones[1]},{milestones[2]},{neutral}"));
 File.WriteAllText(Path.Combine(output, "window.txt"), FormattableString.Invariant($"{Stopwatch.Frequency},{qpcStart},{qpcStop}"));
 receiverProcess.Refresh(); hostProcess.Refresh();
 var view = receiver.View;

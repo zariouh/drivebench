@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('android','outputslot','boundaries','first-eviction')][string]$Scenario = 'android',
+    [ValidateSet('android','outputslot','boundaries','first-eviction','ready-cold','ready-steady','ready-overhead')][string]$Scenario = 'android',
     [ValidateRange(10,320)][int]$Seconds = 305
 )
 $ErrorActionPreference = 'Stop'
@@ -23,7 +23,8 @@ $harness = Join-Path $work 'harness'
 dotnet publish "$lab/ReceiverHarness.csproj" -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$harness"
 if ($LASTEXITCODE) { throw 'Harness build failed' }
 $publishedHost = $hostExe
-$boundaryLab = $Scenario -in 'boundaries','first-eviction'
+$readinessLab = $Scenario.StartsWith('ready-')
+$boundaryLab = $readinessLab -or $Scenario -in 'boundaries','first-eviction'
 $collector = $null
 if ($boundaryLab) {
     $boundaryHost = Join-Path $work 'boundary-host'
@@ -65,7 +66,7 @@ Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors |
 powercfg /getactivescheme | Set-Content "$evidence/power.txt"
 
 $errors = @()
-$legs = if ($Scenario -eq 'first-eviction') { 'first-eviction' } elseif ($boundaryLab) { 'off-1','trace','off-2','legacy','fallback','etw' } else { 'A1','B','A2' }
+$legs = if ($Scenario -eq 'first-eviction') { 'first-eviction' } elseif ($Scenario -eq 'boundaries') { 'off-1','trace','off-2','legacy','fallback','etw' } else { 'A1','B','A2' }
 foreach ($leg in $legs) {
     $variant = if ($Scenario -eq 'android') { $leg.Substring(0,1) } else { 'B' }
     $out = Join-Path $evidence $leg
@@ -81,11 +82,13 @@ foreach ($leg in $legs) {
     Write-Host "Starting $Scenario $leg (peer $variant, fixed $isFixed, 10s warmup, ${Seconds}s measured)"
     $peer = $null
     $traceProcess = $null
-    $env:DRIVEBENCH_IPC_BOUNDARIES_DIR = if ($boundaryLab -and $leg -notlike 'off-*') { $out } else { $null }
+    $recordBoundaries = $boundaryLab -and $leg -notlike 'off-*' -and ($Scenario -ne 'ready-overhead' -or $leg -eq 'B')
+    $env:DRIVEBENCH_IPC_BOUNDARIES_DIR = if ($recordBoundaries) { $out } else { $null }
+    $env:DRIVEBENCH_TRACE_SKIP_IPC_WARMUP = if ($readinessLab -and $Scenario -ne 'ready-overhead' -and $leg -ne 'B') { '1' } else { $null }
     $env:DRIVEBENCH_TRACE_ORIGINAL_SLOT = if ($leg -eq 'legacy') { '1' } else { $null }
     $env:DRIVEBENCH_TRACE_FEEDBACK_FALLBACK = if ($leg -eq 'fallback') { '1' } else { $null }
-    $env:DRIVEBENCH_TRACE_JIT = if ($leg -eq 'first-eviction') { '1' } else { $null }
-    if ($leg -in 'etw','first-eviction') {
+    $env:DRIVEBENCH_TRACE_JIT = if ($leg -eq 'first-eviction' -or $Scenario -eq 'ready-cold') { '1' } else { $null }
+    if ($leg -in 'etw','first-eviction' -or $Scenario -eq 'ready-cold') {
         $traceProcess = Start-Process -PassThru dotnet.exe -ArgumentList @("`"$collector`"",'capture',"`"$out`"") -RedirectStandardOutput "$out/etw.stdout" -RedirectStandardError "$out/etw.stderr"
         $timer = [Diagnostics.Stopwatch]::StartNew()
         while (!(Test-Path "$out/etw-ready") -and !$traceProcess.HasExited -and $timer.Elapsed.TotalSeconds -lt 12) {
@@ -93,6 +96,7 @@ foreach ($leg in $legs) {
         }
         if (!(Test-Path "$out/etw-ready")) { 'Kernel trace was unavailable at capture start.' | Set-Content "$out/etw-status.txt" }
     }
+    [Diagnostics.Stopwatch]::GetTimestamp() | Set-Content "$out/launch-tick.txt"
     $receiver = Start-Process -PassThru "$harness/DriveBench.NetworkTests.exe" -ArgumentList @("`"$hostExe`"","`"$out`"","`"$markers`"") -RedirectStandardOutput "$out/receiver.stdout" -RedirectStandardError "$out/receiver.stderr"
     try {
         $wait = [Diagnostics.Stopwatch]::StartNew()
