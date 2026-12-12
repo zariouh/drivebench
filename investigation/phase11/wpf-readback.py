@@ -19,9 +19,15 @@ for profile in sorted(Path(sys.argv[1]).glob("wpf-*")):
         for key in ("running_us", "dispatches", "ready_events"):
             scheduler[row["phase"]][key] += int(row[key])
     allocations = defaultdict(list)
+    runtime_events = defaultdict(dict)
     for row in rows("clr"):
-        if row["role"] == "receiver" and row["metric"].startswith("allocation-tick:"):
-            allocations[row["phase"]].append((int(row["total"]), row["metric"].split(":", 1)[1], int(row["count"])))
+        if row["role"] != "receiver":
+            continue
+        metric = row["metric"]
+        if metric.startswith("allocation-tick:"):
+            allocations[row["phase"]].append((int(row["total"]), metric.split(":", 1)[1], int(row["count"])))
+        else:
+            runtime_events[row["phase"]][metric] = (int(row["count"]), int(row["total"]))
 
     report = {}
     hz = int((profile / "coverage.txt").read_text().split("frequency=")[1].split()[0])
@@ -43,6 +49,7 @@ for profile in sorted(Path(sys.argv[1]).glob("wpf-*")):
     for name, index in (("startup-shutdown", 0), ("steady-state", 1)):
         data = {key: value for key, value in report.items() if (key.startswith(("startup-", "shutdown-")) == (index == 0))}
         print(f"::notice title={profile.name} {name}::" + json.dumps(data, separators=(",", ":")))
+    print(f"::notice title={profile.name} CLR contention and GC::" + json.dumps(runtime_events, separators=(",", ":")))
     with (profile / "allocation-stacks.csv").open(encoding="utf-8-sig") as handle:
         stacks = list(csv.DictReader(handle))
     resolved = [row for row in stacks if int(row["known_frames"]) > 0]
