@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('android','outputslot','boundaries','first-eviction','ready-cold','ready-steady','ready-overhead')][string]$Scenario = 'android',
+    [ValidateSet('android','outputslot','boundaries','first-eviction','ready-cold','ready-steady','ready-overhead','ready-reader')][string]$Scenario = 'android',
     [ValidateRange(10,320)][int]$Seconds = 305
 )
 $ErrorActionPreference = 'Stop'
@@ -66,7 +66,7 @@ Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors |
 powercfg /getactivescheme | Set-Content "$evidence/power.txt"
 
 $errors = @()
-$legs = if ($Scenario -eq 'first-eviction') { 'first-eviction' } elseif ($Scenario -eq 'boundaries') { 'off-1','trace','off-2','legacy','fallback','etw' } else { 'A1','B','A2' }
+$legs = if ($Scenario -eq 'ready-reader') { 'B' } elseif ($Scenario -eq 'first-eviction') { 'first-eviction' } elseif ($Scenario -eq 'boundaries') { 'off-1','trace','off-2','legacy','fallback','etw' } else { 'A1','B','A2' }
 foreach ($leg in $legs) {
     $variant = if ($Scenario -eq 'android') { $leg.Substring(0,1) } else { 'B' }
     $out = Join-Path $evidence $leg
@@ -90,8 +90,9 @@ foreach ($leg in $legs) {
     $env:DRIVEBENCH_TRACE_SKIP_IPC_WARMUP = if ($readinessLab -and $Scenario -ne 'ready-overhead' -and $leg -ne 'B') { '1' } else { $null }
     $env:DRIVEBENCH_TRACE_ORIGINAL_SLOT = if ($leg -eq 'legacy') { '1' } else { $null }
     $env:DRIVEBENCH_TRACE_FEEDBACK_FALLBACK = if ($leg -eq 'fallback') { '1' } else { $null }
-    $env:DRIVEBENCH_TRACE_JIT = if ($leg -eq 'first-eviction' -or $Scenario -eq 'ready-cold') { '1' } else { $null }
-    if ($leg -in 'etw','first-eviction' -or $Scenario -eq 'ready-cold') {
+    $env:DRIVEBENCH_TRACE_JIT = if ($leg -eq 'first-eviction' -or $Scenario -in 'ready-cold','ready-reader') { '1' } else { $null }
+    $env:DRIVEBENCH_TRACE_CAPTURE_SECONDS = if ($Scenario -eq 'ready-reader') { '125' } else { $null }
+    if ($leg -in 'etw','first-eviction' -or $Scenario -in 'ready-cold','ready-reader') {
         $traceProcess = Start-Process -PassThru dotnet.exe -ArgumentList @("`"$collector`"",'capture',"`"$out`"") -RedirectStandardOutput "$out/etw.stdout" -RedirectStandardError "$out/etw.stderr"
         $timer = [Diagnostics.Stopwatch]::StartNew()
         while (!(Test-Path "$out/etw-ready") -and !$traceProcess.HasExited -and $timer.Elapsed.TotalSeconds -lt 12) {

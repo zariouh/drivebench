@@ -26,7 +26,9 @@ if (mode == "capture")
         (ulong)(ClrTraceEventParser.Keywords.GC | (jit ? ClrTraceEventParser.Keywords.Jit |
             ClrTraceEventParser.Keywords.Loader | ClrTraceEventParser.Keywords.Compilation : 0)));
     File.WriteAllText(Path.Combine(directory, "etw-ready"), "");
-    using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(95));
+    int captureSeconds = int.TryParse(Environment.GetEnvironmentVariable("DRIVEBENCH_TRACE_CAPTURE_SECONDS"), out int requested)
+        ? Math.Clamp(requested, 10, 130) : 95;
+    using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(captureSeconds));
     while (!File.Exists(Path.Combine(directory, "etw-stop")))
         await Task.Delay(100, stop.Token);
     return 0;
