@@ -10,7 +10,7 @@ env:
   BASELINE_SHA: 0ac36ca9b88a40af6211fd75e42d75670837a79f5a155945f86ee1706c51b9a0
 jobs:
   packaged-profile:
-    if: "!contains(github.event.head_commit.message, '[phase11-candidate]')"
+    if: "!contains(github.event.head_commit.message, '[phase11-candidate]') && !contains(github.event.head_commit.message, '[phase11-120-stability]')"
     runs-on: windows-2022
     timeout-minutes: 12
     steps:
@@ -118,3 +118,68 @@ jobs:
         with:
           name: phase11-long-reference
           path: artifacts/long-reference
+  target-rate-stability:
+    if: contains(github.event.head_commit.message, '[phase11-120-stability]')
+    runs-on: windows-2022
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        drivebench: ['reference', 'candidate']
+    env:
+      DRIVEBENCH_VARIANT: ${{ matrix.drivebench }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: matrix.drivebench == 'candidate'
+        with:
+          run-id: 49035420581
+          github-token: ${{ github.token }}
+          name: windows-release
+          path: artifacts/portable
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:DRIVEBENCH_VARIANT -eq 'reference') {
+            $zip = Join-Path $env:RUNNER_TEMP 'reference.zip'
+            curl.exe -fsSL --retry 2 -o $zip $env:BASELINE_URL
+            if ($LASTEXITCODE -or (Get-FileHash $zip).Hash -ne $env:BASELINE_SHA) { throw 'Reference ZIP digest differs' }
+            $project = Join-Path $env:RUNNER_TEMP 'reference/tests/DriveBench.NetworkTests'
+            git worktree add --detach (Join-Path $env:RUNNER_TEMP 'reference') 4e3187b6c798f2289f3bd28235405afab5b9ff6d
+            if ($LASTEXITCODE) { throw 'Reference source staging failed' }
+            Copy-Item tests/DriveBench.NetworkTests/Phase4Workload.cs "$project/Phase4Workload.cs"
+            $program = Get-Content "$project/Program.cs" -Raw
+            $original = 'Environment.GetEnvironmentVariable("DRIVEBENCH_TEST_MOVEMENT_SPACING") == "1" ? 240 : 60;'
+            if (!$program.Contains($original)) { throw 'Dedicated test sender changed' }
+            $program.Replace($original, 'Environment.GetEnvironmentVariable("DRIVEBENCH_TEST_MOVEMENT_SPACING") == "1" ? 240 : 120;') |
+                Set-Content "$project/Program.cs"
+          } else {
+            $zip = (Get-Item artifacts/portable/*.zip).FullName
+            if ((Get-FileHash $zip).Hash -ne '763e6386e31c1811afdeafd8639939b5730ef96d0ec65d6cff83f943ebcf6a88') { throw 'Candidate ZIP digest differs' }
+            $project = 'tests/DriveBench.NetworkTests'
+          }
+          Expand-Archive $zip -DestinationPath artifacts/integrated
+          dotnet publish $project -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -p:TieredCompilation=false -o artifacts/soak-fixture
+          if ($LASTEXITCODE) { throw 'Soak workload build failed' }
+          foreach ($name in 'Core', 'Transport') {
+            Copy-Item "artifacts/integrated/app/DriveBench.$name.dll" artifacts/soak-fixture -Force
+          }
+          $env:DRIVEBENCH_PHASE11_SOAK = '1'
+          $env:DRIVEBENCH_SOAK_HANDLE_TYPES = '1'
+          ./artifacts/soak-fixture/DriveBench.NetworkTests.exe --integrated-trial (Resolve-Path artifacts/integrated/app/DriveBench.Host.exe).Path (Join-Path $PWD 'artifacts/target-rate') 900 -
+          if ($LASTEXITCODE) { throw 'Target-rate resource workload failed' }
+          foreach ($name in 'process-metrics.txt', 'workload.txt', 'resources.csv', 'handle-types.csv') {
+            $summary = (Get-Content (Join-Path 'artifacts/target-rate' $name)) -join ' | '
+            Write-Host "::notice title=Phase 11 target-rate $name::$summary"
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: phase11-target-rate-${{ matrix.drivebench }}
+          path: artifacts/target-rate

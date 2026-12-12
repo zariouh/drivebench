@@ -147,7 +147,6 @@ internal static class Phase4Workload
             buttonVersion: 2, automatic: true, dedicatedInput: true);
         if (phone != null)
         {
-            if (phase11) phone.SendPeriodUs = 8_333;
             phone.AutoActivate = activity == "active";
             await phone.Wait(() => receiver.View.Sync && phone.Ready && phone.NeutralFeedback &&
                 (activity != "active" || (receiver.View.Armed && phone.Armed)), "soak connection and controls");
@@ -164,7 +163,7 @@ internal static class Phase4Workload
         var feedback = new ConcurrentQueue<TestPhone.FeedbackObservation>();
         // The compact Receiver recorder supplies the long-run feedback distributions.
         // Retaining an hour of individual peer receipts would pollute the resource test.
-        if (seconds < 1800 && phone != null) phone.FeedbackObserved = feedback.Enqueue;
+        if (!phase11 && seconds < 1800 && phone != null) phone.FeedbackObserved = feedback.Enqueue;
         var inputSamples = new List<(ulong Sequence, long Due, long Encode, long Submit, long Returned)>();
         if (phone != null && Environment.GetEnvironmentVariable("DRIVEBENCH_SOAK_DETAIL") == "1")
         {
@@ -209,7 +208,7 @@ internal static class Phase4Workload
         WriteMarker("measured-stop", stopUs.ToString(CultureInfo.InvariantCulture));
         bool validTraffic = activity switch
         {
-            "active" => view.Armed && view.AppliedSequence > begin && end - begin >= (ulong)(seconds * 45),
+            "active" => view.Armed && view.AppliedSequence > begin && end - begin >= (ulong)(seconds * (phase11 ? 110 : 45)),
             "paused" => view.Connected && !view.Armed && bridge.Status.Report.IsNeutral && end - begin >= (ulong)(seconds * 45),
             _ => !view.Connected && bridge.Ready && bridge.Status.Report.IsNeutral
         };
