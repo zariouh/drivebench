@@ -56,6 +56,18 @@ jobs:
               # Hold one before asking WPF to close so ExitCode is captured even on a fast exit.
               $null = $receiver.Handle
               $closePosted = $receiver.CloseMainWindow()
+              if (!$closePosted) {
+                Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class ReadinessWindow {
+              [DllImport("user32.dll", SetLastError = true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              public static extern bool PostMessage(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam);
+          }
+          '@
+                $closePosted = [ReadinessWindow]::PostMessage($receiver.MainWindowHandle, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)
+              }
               $exited = $receiver.WaitForExit(12000)
               if (!$closePosted -or !$exited -or $receiver.ExitCode -ne 0) {
                 throw "Packaged Receiver closure result: posted=$closePosted exited=$exited code=$($receiver.ExitCode)"
