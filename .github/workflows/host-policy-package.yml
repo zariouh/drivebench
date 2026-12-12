@@ -1,4 +1,4 @@
-name: Verify packaged Host policy during recovery and persistent reconnect
+name: Verify packaged recovery and isolated saved-phone reconnect
 on:
   push:
     branches: [investigation/cross-phase-ipc]

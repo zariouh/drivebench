@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography;
 using DriveBench.Transport;
 
 internal static class HostPolicyReconnectChecks
@@ -7,15 +8,21 @@ internal static class HostPolicyReconnectChecks
     internal static async Task Run(string executable)
     {
         if (!OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException("This check uses packaged Windows IPC and user protection.");
+            throw new PlatformNotSupportedException("This check uses packaged Windows IPC.");
         var directory = Directory.CreateTempSubdirectory("DriveBench-policy-trust-");
         try
         {
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             await using var host = new HostConnection();
             var slot = new OutputSlot();
-            var trust = new TrustedDeviceStore(directory.FullName, bytes => UserProtection.Transform(bytes, protect: true),
-                bytes => UserProtection.Transform(bytes, protect: false));
+            // Use the same disposable protector as the Windows persistent trust tests.
+            using var protector = Aes.Create();
+            byte[] Transform(byte[] bytes, bool decrypt)
+            {
+                using var operation = decrypt ? protector.CreateDecryptor() : protector.CreateEncryptor();
+                return operation.TransformFinalBlock(bytes, 0, bytes.Length);
+            }
+            var trust = new TrustedDeviceStore(directory.FullName, bytes => Transform(bytes, false), bytes => Transform(bytes, true));
             await using var receiver = new RemoteReceiver(slot, trust);
             await host.StartAsync(Path.GetFullPath(executable), false, budget.Token);
             receiver.InstallOutput(host);
