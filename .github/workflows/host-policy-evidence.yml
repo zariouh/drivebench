@@ -1,0 +1,41 @@
+name: Inspect retained Host policy evidence
+on:
+  push:
+    branches: [investigation/cross-phase-ipc]
+    paths: ['.github/workflows/host-policy-evidence.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  startup-tiers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49025114110
+          pattern: packaged-host-policy-*
+          github-token: ${{ github.token }}
+          path: evidence
+      - run: python investigation/host-policy/inspect-packaged.py evidence
+  functional:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+      - shell: pwsh
+        run: |
+          dotnet build tests/DriveBench.NetworkTests -c Release -o "$env:RUNNER_TEMP/policy-tests"
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          foreach ($case in '--allocation-contracts','--startup-readiness','--game-button','--posture','--persistent-trust','--usb','--feedback-deadline','--reconnect-lifecycle') {
+            $result = & dotnet "$env:RUNNER_TEMP/policy-tests/DriveBench.NetworkTests.dll" $case
+            if ($LASTEXITCODE) { throw "Contract failed: $case" }
+            $result | Write-Output
+            Write-Host "::notice title=Functional $case::$($result -join '%0A')"
+          }
