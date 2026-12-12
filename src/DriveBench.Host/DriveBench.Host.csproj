@@ -6,5 +6,8 @@
   <PropertyGroup Condition="'$(DriveBenchExecutionLab)' == 'true' and '$(DriveBenchOptimizeHostLoop)' == 'false'">
     <DefineConstants>$(DefineConstants);DRIVEBENCH_HOST_LOOP_STANDARD</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(DriveBenchHostWarmupExperiment)' == 'true'">
+    <DefineConstants>$(DefineConstants);DRIVEBENCH_HOST_WARMUP_EXPERIMENT</DefineConstants>
+  </PropertyGroup>
   <ItemGroup><ProjectReference Include="../DriveBench.Core/DriveBench.Core.csproj"/><PackageReference Include="Nefarius.ViGEm.Client" Version="[1.21.256]"/></ItemGroup>
 </Project>

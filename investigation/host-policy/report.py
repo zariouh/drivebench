@@ -129,11 +129,19 @@ def measure(path):
         summary["at10000"] = [frame["net_seq"],to_us(frame["write_start"],frame["write_done"]),frame["pending_calls"]]
     if "overflow=0" not in all_metrics["ingress"]:
         summary["ingress"] = result["ingress"]
+    warm = path / "host-warmup-enabled.txt"
+    if warm.exists():
+        summary["extra_host_warmup"] = read(warm)
     events = {"settings":result["runtime_flags"],"reader":[event_excerpt(e) for e in reader_jits],
               "critical_active":[event_excerpt(e) for e in active_jit[:5]],"inventory":counts,
               "jit":result["jit_coverage"],"kernel":result["kernel"]}
     if reader_jits and reference:
         events["reader_to_frame10000_us"] = [[to_us(reference,e["start"]),to_us(reference,e["end"])] for e in reader_jits]
+    if warm.exists():
+        target = ("LatencyTrace.NoteHostRead", "LatencyTrace+Sample..ctor",
+                  "MovementAdmission.get_Sequence", "MovementAdmission..ctor")
+        events["warmup_targets"] = [event_excerpt(e) for e in host_events
+                                    if any(e["method"].endswith(t) for t in target)]
     return result, summary, events
 
 

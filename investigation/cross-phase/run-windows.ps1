@@ -4,16 +4,20 @@ param(
     [switch]$UsePublishedHost,
     [ValidatePattern('^[ABC]{0,4}$')][string]$HostOrder = '',
     [ValidateSet('compact','off','detailed')][string]$HostRecording = 'compact',
-    [ValidateRange(0,95)][int]$HostLoad = 0
+    [ValidateRange(0,95)][int]$HostLoad = 0,
+    [ValidateRange(0,4)][int]$HostWarmupLeg = 0
 )
 $ErrorActionPreference = 'Stop'
 $lab = $PSScriptRoot
 $hostLab = $HostOrder.Length -gt 0
-$warmupLab = $HostOrder -ceq 'BB'
+$warmupLab = $HostWarmupLeg -gt 0
+if ($warmupLab -and (!$hostLab -or $HostWarmupLeg -gt $HostOrder.Length -or $HostRecording -ne 'compact' -or $HostOrder -notmatch '^B+$')) {
+    throw 'Host warmup requires fresh B-only legs and compact recording'
+}
 if ($hostLab) {
     . "$lab/../host-policy/configure.ps1"
     Clear-ReplayRuntimeOverrides
-    $UsePublishedHost = $HostRecording -ne 'detailed'
+    $UsePublishedHost = !$warmupLab -and $HostRecording -ne 'detailed'
     $env:DRIVEBENCH_HOST_POLICY_CAPTURE = '1'
 }
 $work = Join-Path $env:RUNNER_TEMP 'cross-phase'
@@ -43,7 +47,8 @@ $collector = $null
 if ($boundaryLab) {
     if (!$UsePublishedHost) {
         $boundaryHost = Join-Path $work 'boundary-host'
-        dotnet publish src/DriveBench.Host/DriveBench.Host.csproj -c Release -r win-x64 --self-contained true -p:DriveBenchIpcBoundaries=true -p:RuntimeFrameworkVersion=10.0.14 -o "$boundaryHost"
+        $hostOptions = if ($warmupLab) { '-p:DriveBenchHostWarmupExperiment=true' } else { '-p:DriveBenchIpcBoundaries=true' }
+        dotnet publish src/DriveBench.Host/DriveBench.Host.csproj -c Release -r win-x64 --self-contained true $hostOptions -p:RuntimeFrameworkVersion=10.0.14 -o "$boundaryHost"
         if ($LASTEXITCODE) { throw 'Boundary Host build failed' }
         $publishedHost = Join-Path $boundaryHost 'DriveBench.Host.exe'
     }
@@ -107,6 +112,9 @@ foreach ($leg in $legs) {
         Copy-Item $runtime "$out/host.runtimeconfig.json"
         Get-FileHash "$hostExe","$hostDirectory/DriveBench.Host.dll","$hostDirectory/coreclr.dll","$hostDirectory/clrjit.dll" |
             ConvertTo-Json | Set-Content "$out/host-binaries.json"
+        $warm = $warmupLab -and [int]$leg.Split('-')[1] -eq $HostWarmupLeg
+        $env:DRIVEBENCH_TEST_HOST_WARMUP = if ($warm) { '1' } else { $null }
+        if ($warmupLab) { "$warm" | Set-Content "$out/host-warmup-enabled.txt" }
         $env:DRIVEBENCH_REPLAY_COMPACT = if ($HostRecording -eq 'off') { 'off' } else { $null }
     }
     $chosenTransport = if ($isFixed) { $fixedTransport } else { "$files/DriveBench.Transport.dll" }

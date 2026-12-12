@@ -22,7 +22,9 @@ for pid in pids:
     assert reader, f"Missing reader tier for Host {pid}"
     assert not any("QuickJitted" in tier or "OSR" in tier for tier in reader), (pid, reader)
     if policy == "B":
-        assert any("QuickJit" in f and "QuickJitForLoops" not in f for f in flags), (pid, flags)
+        # The runtime may emit its one-time settings event before the ETW provider sees it.
+        assert all("QuickJitForLoops" not in f for f in flags), (pid, flags)
+        assert any(row["event"] == "load" and row["tier"].startswith("QuickJitted") for row in host), pid
     else:
         assert all("QuickJit" not in f for f in flags), (pid, flags)
     effective[pid] = {"settings": flags, "reader_tier": reader}

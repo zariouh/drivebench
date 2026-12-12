@@ -1,4 +1,4 @@
-name: Verify experimental Host policies in the portable application
+name: Verify portable Host policy from config and emitted method tiers
 on:
   push:
     branches: [investigation/cross-phase-ipc]

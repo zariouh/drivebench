@@ -46,6 +46,10 @@ try
     {
         try
         {
+#if DRIVEBENCH_HOST_WARMUP_EXPERIMENT
+            if (latency.Compact && Environment.GetEnvironmentVariable("DRIVEBENCH_TEST_HOST_WARMUP") == "1")
+                HostStartupWarmup.PrepareCompactReader();
+#endif
             if (IpcExecution.DedicatedReader && OperatingSystem.IsWindows())
                 HostFrameReader.ReadDedicated(pipe, output, latency, pipeName, args.Length == 3, lifetime.Token, progress);
             else
