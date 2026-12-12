@@ -1,4 +1,5 @@
 using Microsoft.Win32.SafeHandles;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.IO.Pipes;
@@ -109,6 +110,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     // status and lifecycle ordering with the existing authoritative gate.
     private TaskCompletionSource? _startupReadinessChanged;
     private const int SequenceHistoryCapacity = 128;
+    private static readonly Lazy<bool> IpcWriterPrepared = new(PrepareIpcWriter);
     private readonly Dictionary<ulong, ulong> _mapping = new(SequenceHistoryCapacity);
     private readonly Queue<ulong> _mappedSequences = new(SequenceHistoryCapacity);
     public event Action<string>? Interrupted;
@@ -318,11 +320,50 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     }
     private bool NeutralAcknowledgedLocked => _deadlineUs == 0 && _ready && !_fault &&
         _status.Epoch == _epoch && _status.State == LeaseState.Idle && _status.Report.IsNeutral;
+    private static bool PrepareIpcWriter()
+    {
+        // Drive the concrete history through first insertion and eviction without
+        // touching an active controller, epoch, sequence, or deadline.
+        var mapping = new Dictionary<ulong, ulong>(SequenceHistoryCapacity);
+        var sequences = new Queue<ulong>(SequenceHistoryCapacity);
+        for (ulong frame = 1; frame <= SequenceHistoryCapacity; frame++)
+        {
+            sequences.Enqueue(frame);
+            mapping.Add(frame, frame);
+        }
+        mapping.Remove(sequences.Dequeue());
+        sequences.Enqueue(SequenceHistoryCapacity + 1);
+        mapping.Add(SequenceHistoryCapacity + 1, SequenceHistoryCapacity + 1);
+        PrepareDeadlineConversion(MonoClock.Ticks);
+        return true;
+    }
+
+    // The writer calls this Transport method out of line. Exercise its entry
+    // point even if the JIT could inline a direct call in the warmup helper.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void PrepareDeadlineConversion(Func<long, long> convert) =>
+        _ = convert(InputTiming.SourceHoldUs);
+
     private async Task Pump(bool dedicated)
     {
         if (dedicated) RemoteReceiver.Latency.RecordWorker("ipc-writer");
         try
         {
+            // This writer must progress before the installed Host can acknowledge
+            // the new neutral epoch. Warm up here, outside the UI and owner gates.
+            if (dedicated && !_stop.IsCancellationRequested)
+            {
+#if DRIVEBENCH_IPC_BOUNDARIES
+                var preparation = IpcBoundaryTrace.Open("prepare", "start,done,enabled,already_prepared", _pipeName ?? "", capacity: 1);
+                bool enabled = !SkipIpcWarmup;
+                bool alreadyPrepared = IpcWriterPrepared.IsValueCreated;
+                long start = preparation == null ? 0 : Stopwatch.GetTimestamp();
+                if (enabled) _ = IpcWriterPrepared.Value;
+                preparation?.Add([start, Stopwatch.GetTimestamp(), enabled ? 1 : 0, alreadyPrepared ? 1 : 0]);
+#else
+                _ = IpcWriterPrepared.Value;
+#endif
+            }
             byte[] bytes = new byte[InputFrame.Size];
             using var native = dedicated && OperatingSystem.IsWindows()
                 ? new NativePipeIo((PipeStream)_pipe!, _stop.Token) : null;
@@ -445,6 +486,9 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
         { await FailOutputPipe("Output connection ended"); }
     }
+#if DRIVEBENCH_IPC_BOUNDARIES
+    private static readonly bool SkipIpcWarmup = Environment.GetEnvironmentVariable("DRIVEBENCH_TRACE_SKIP_IPC_WARMUP") == "1";
+#endif
     private async Task ReadStatus()
     {
         byte[] bytes = new byte[HostStatus.Size];
