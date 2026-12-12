@@ -1,0 +1,63 @@
+name: Packaged Receiver readiness startup checks
+on:
+  push:
+    branches: [investigation/cross-phase-ipc]
+    paths: ['.github/workflows/ipc-readiness-startup.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  startup:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asset = 'DriveBench-Windows-Receiver-0.3.53-Host-0.3.34-Receiver-ReadyToRun-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP $asset
+          $package = Join-Path $env:RUNNER_TEMP 'portable readiness fixture'
+          $fixture = Join-Path $env:RUNNER_TEMP 'wpf startup'
+          curl.exe -fsSL --retry 2 -o "$zip" "https://github.com/zariouh/drivebench/releases/download/windows-phase9-receiver-v0.3.53/$asset"
+          if ($LASTEXITCODE -or (Get-FileHash $zip).Hash -ne 'acd2621dd637e1e550d35d7f092c754a52d2ae1a7ff5403d602e43138b7a8291') {
+            throw 'Published ZIP identity check failed'
+          }
+          Expand-Archive "$zip" "$package"
+          dotnet publish tests/DriveBench.ReceiverVisuals -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$fixture"
+          if ($LASTEXITCODE) { throw 'Native WPF fixture build failed' }
+          $app = Join-Path $package 'app'
+          Copy-Item "$fixture/DriveBench.Transport.dll" "$app/DriveBench.Transport.dll" -Force
+          foreach ($binary in 'DriveBench.Receiver.dll','DriveBench.Core.dll','QRCoder.dll') {
+            Copy-Item "$app/$binary" "$fixture/$binary" -Force
+          }
+          $launcher = Start-Process -PassThru "$package/DriveBench.exe"
+          if (!$launcher.WaitForExit(10000) -or $launcher.ExitCode -ne 0) { throw 'Packaged launcher failed' }
+          $receiver = $null
+          try {
+            $budget = [Diagnostics.Stopwatch]::StartNew()
+            do {
+              $receiver = Get-Process DriveBench.Receiver -ErrorAction SilentlyContinue |
+                Where-Object Path -eq "$app\DriveBench.Receiver.exe" | Select-Object -First 1
+              if ($receiver -and $receiver.MainWindowHandle) { break }
+              Start-Sleep -Milliseconds 100
+            } while ($budget.Elapsed.TotalSeconds -lt 20)
+            if (!$receiver -or !$receiver.MainWindowHandle) { throw 'Packaged Receiver did not open its native window' }
+            if (!$receiver.CloseMainWindow() -or !$receiver.WaitForExit(12000) -or $receiver.ExitCode -ne 0) {
+              throw 'Packaged Receiver did not close cleanly'
+            }
+            Write-Host '::notice title=Packaged launcher check::PASS untouched launcher started the isolated ReadyToRun package with only the candidate Transport substituted. The Receiver displayed a native window and closed cleanly.'
+          }
+          finally {
+            if ($receiver -and !$receiver.HasExited) { Stop-Process -Id $receiver.Id -Force }
+          }
+          foreach ($check in '--functional','--startup-faults') {
+            $result = & "$fixture/DriveBench.ReceiverVisuals.exe" $check "$app/DriveBench.Host.exe"
+            $result | Write-Output
+            if ($LASTEXITCODE) { throw "Native WPF check failed: $check" }
+            Write-Host "::notice title=Packaged WPF $check::$($result -join '%0A')"
+          }
