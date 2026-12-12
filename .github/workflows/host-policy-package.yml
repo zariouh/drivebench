@@ -1,4 +1,4 @@
-name: Verify portable policy across replacement and saved reconnect
+name: Verify packaged Host policy during recovery and persistent reconnect
 on:
   push:
     branches: [investigation/cross-phase-ipc]
@@ -108,6 +108,12 @@ jobs:
             if ($LASTEXITCODE) { throw "Native WPF check failed: $check" }
             Write-Host "::notice title=Packaged WPF $check::$($result -join '%0A')"
           }
+          $reconnect = Join-Path $env:RUNNER_TEMP 'policy-reconnect'
+          dotnet build tests/DriveBench.NetworkTests -c Release -o "$reconnect"
+          if ($LASTEXITCODE) { throw 'Persistent reconnect fixture build failed' }
+          $connected = & dotnet "$reconnect/DriveBench.NetworkTests.dll" --host-policy-reconnect "$app/DriveBench.Host.exe"
+          if ($LASTEXITCODE) { throw 'Persistent reconnect fixture failed' }
+          Write-Host "::notice title=Packaged saved reconnect::$($connected -join '%0A')"
           dotnet build investigation/ipc-boundaries/KernelEvents.cs -c Release -o "$env:RUNNER_TEMP/policy-collector"
           if ($LASTEXITCODE) { throw 'ETW collector build failed' }
           . ./investigation/ipc-readiness/etw.ps1
@@ -118,7 +124,8 @@ jobs:
           $capture = Start-Process -PassThru "$fixture/DriveBench.ReceiverVisuals.exe" -ArgumentList @('--drive',"`"$app/DriveBench.Host.exe`"","`"$evidence`"") -RedirectStandardOutput "$evidence/fixture.stdout" -RedirectStandardError "$evidence/fixture.stderr"
           try {
             if (!$capture.WaitForExit(120000) -or $capture.ExitCode -ne 0) {
-              Get-Content "$evidence/fixture.stderr" -Tail 8
+              $detail = (Get-Content "$evidence/fixture.stderr" -Tail 8) -join ' '
+              Write-Host "::error title=Packaged Host lifecycle fixture::$detail"
               throw 'Packaged Host lifecycle fixture failed'
             }
             $ui = Get-Content "$evidence/ui-workload.txt"
