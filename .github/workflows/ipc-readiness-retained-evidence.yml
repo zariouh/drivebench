@@ -23,3 +23,10 @@ jobs:
           pattern: readiness-cold-*
           path: evidence
       - run: python investigation/ipc-readiness/other-jit.py evidence/readiness-cold-1 evidence/readiness-cold-2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49020381145
+          github-token: ${{ github.token }}
+          pattern: wpf-readiness-*
+          path: evidence
+      - run: python investigation/ipc-readiness/wpf-host.py evidence/wpf-readiness-published evidence/wpf-readiness-warmup

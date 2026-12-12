@@ -25,14 +25,15 @@ for root in map(Path, sys.argv[1:]):
     for name in ("A1", "B", "A2"):
         directory = root / name
         groups, _, roles = stages(directory)
-        start = groups["write"][0][0][0]["selected"]
+        writes = groups["write"][0][0]
+        start, stop = writes[0]["selected"], writes[-1]["write_done"]
         with (directory / "worker-jit.csv").open(encoding="utf-8-sig", newline="") as f:
             events = list(csv.DictReader(f))
         by_thread = collections.defaultdict(list)
         caller = collections.defaultdict(set)
         for event in events:
             tick, tid, method = int(event["tick"]), int(event["tid"]), event["method"]
-            if event["event"] == "start" and tick >= start and not TARGET.search(method):
+            if event["event"] == "start" and start <= tick <= stop and not TARGET.search(method):
                 by_thread[tid].append((tick, method))
                 if tid in roles:
                     caller[roles[tid]].add(method)
