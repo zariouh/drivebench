@@ -111,11 +111,13 @@ def sched(out, frequency, start, stop, spans):
     return result
 
 
-def analyze(out):
+def analyze(out, start_after=None):
     result = {"compact": compact_leg(out)}
     g, coverage, roles = stages(out)
     result["coverage"] = coverage
     frequency, start, stop = map(int, (out/"window.txt").read_text().split(","))
+    if start_after is not None:
+        start = max(start, start_after)
     seconds = (stop-start) / frequency
     result["steady_seconds"] = seconds
     if not g:

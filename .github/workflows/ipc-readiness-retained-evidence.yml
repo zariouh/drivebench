@@ -30,3 +30,10 @@ jobs:
           pattern: wpf-readiness-*
           path: evidence
       - run: python investigation/ipc-readiness/wpf-host.py evidence/wpf-readiness-published evidence/wpf-readiness-warmup
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49020477179
+          github-token: ${{ github.token }}
+          name: readiness-sustained
+          path: evidence/readiness-sustained
+      - run: python investigation/ipc-readiness/steady-evidence.py evidence/readiness-sustained
