@@ -49,13 +49,12 @@ for profile in sorted(Path(sys.argv[1]).glob("wpf-*")):
     for name, index in (("startup-shutdown", 0), ("steady-state", 1)):
         data = {key: value for key, value in report.items() if (key.startswith(("startup-", "shutdown-")) == (index == 0))}
         print(f"::notice title={profile.name} {name}::" + json.dumps(data, separators=(",", ":")))
-    print(f"::notice title={profile.name} CLR contention and GC::" + json.dumps(runtime_events, separators=(",", ":")))
     with (profile / "allocation-stacks.csv").open(encoding="utf-8-sig") as handle:
         stacks = list(csv.DictReader(handle))
     resolved = [row for row in stacks if int(row["known_frames"]) > 0]
     calls = ((r["phase"], r["type"], r["stack"].split(" ← ")[0]) for r in resolved)
     print(f"::notice title={profile.name} WPF stack evidence::" + json.dumps({
         "coverage": (profile / "coverage.txt").read_text().strip(),
-        "sampled_stacks": len(stacks), "resolved_stacks": len(resolved),
+        "sampled_stacks": len(stacks), "resolved_stacks": len(resolved), "clr_events": runtime_events,
         "examples": list(itertools.islice(dict.fromkeys(calls), 12))
     }, separators=(",", ":")))
