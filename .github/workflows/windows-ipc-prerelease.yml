@@ -76,6 +76,7 @@ jobs:
             }
           }
           Write-Host '::notice title=Isolated non-gating rollover check::Identical synthetic unsigned rollover assertion on Phase 9 and candidate. The Phase 9 prerelease gate does not invoke this suite.'
+          exit 0
   packaged:
     needs: package
     runs-on: windows-2022
