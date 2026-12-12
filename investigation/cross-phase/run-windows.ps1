@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('android','outputslot','boundaries')][string]$Scenario = 'android',
+    [ValidateSet('android','outputslot','boundaries','first-eviction')][string]$Scenario = 'android',
     [ValidateRange(10,320)][int]$Seconds = 305
 )
 $ErrorActionPreference = 'Stop'
@@ -23,7 +23,7 @@ $harness = Join-Path $work 'harness'
 dotnet publish "$lab/ReceiverHarness.csproj" -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$harness"
 if ($LASTEXITCODE) { throw 'Harness build failed' }
 $publishedHost = $hostExe
-$boundaryLab = $Scenario -eq 'boundaries'
+$boundaryLab = $Scenario -in 'boundaries','first-eviction'
 $collector = $null
 if ($boundaryLab) {
     $boundaryHost = Join-Path $work 'boundary-host'
@@ -65,7 +65,7 @@ Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors |
 powercfg /getactivescheme | Set-Content "$evidence/power.txt"
 
 $errors = @()
-$legs = if ($boundaryLab) { 'off-1','trace','off-2','legacy','fallback','etw' } else { 'A1','B','A2' }
+$legs = if ($Scenario -eq 'first-eviction') { 'first-eviction' } elseif ($boundaryLab) { 'off-1','trace','off-2','legacy','fallback','etw' } else { 'A1','B','A2' }
 foreach ($leg in $legs) {
     $variant = if ($Scenario -eq 'android') { $leg.Substring(0,1) } else { 'B' }
     $out = Join-Path $evidence $leg
@@ -84,7 +84,8 @@ foreach ($leg in $legs) {
     $env:DRIVEBENCH_IPC_BOUNDARIES_DIR = if ($boundaryLab -and $leg -notlike 'off-*') { $out } else { $null }
     $env:DRIVEBENCH_TRACE_ORIGINAL_SLOT = if ($leg -eq 'legacy') { '1' } else { $null }
     $env:DRIVEBENCH_TRACE_FEEDBACK_FALLBACK = if ($leg -eq 'fallback') { '1' } else { $null }
-    if ($leg -eq 'etw') {
+    $env:DRIVEBENCH_TRACE_JIT = if ($leg -eq 'first-eviction') { '1' } else { $null }
+    if ($leg -in 'etw','first-eviction') {
         $traceProcess = Start-Process -PassThru dotnet.exe -ArgumentList @("`"$collector`"",'capture',"`"$out`"") -RedirectStandardOutput "$out/etw.stdout" -RedirectStandardError "$out/etw.stderr"
         $timer = [Diagnostics.Stopwatch]::StartNew()
         while (!(Test-Path "$out/etw-ready") -and !$traceProcess.HasExited -and $timer.Elapsed.TotalSeconds -lt 12) {

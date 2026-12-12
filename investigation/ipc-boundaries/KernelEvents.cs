@@ -20,8 +20,11 @@ if (mode == "capture")
     session.EnableKernelProvider(KernelTraceEventParser.Keywords.Process | KernelTraceEventParser.Keywords.Thread |
         KernelTraceEventParser.Keywords.ContextSwitch | KernelTraceEventParser.Keywords.Dispatcher |
         KernelTraceEventParser.Keywords.DeferedProcedureCalls | KernelTraceEventParser.Keywords.Interrupt);
-    session.EnableProvider(ClrTraceEventParser.ProviderGuid, TraceEventLevel.Informational,
-        (ulong)ClrTraceEventParser.Keywords.GC);
+    bool jit = Environment.GetEnvironmentVariable("DRIVEBENCH_TRACE_JIT") == "1";
+    session.EnableProvider(ClrTraceEventParser.ProviderGuid,
+        jit ? TraceEventLevel.Verbose : TraceEventLevel.Informational,
+        (ulong)(ClrTraceEventParser.Keywords.GC | (jit ? ClrTraceEventParser.Keywords.Jit |
+            ClrTraceEventParser.Keywords.Loader | ClrTraceEventParser.Keywords.Compilation : 0)));
     File.WriteAllText(Path.Combine(directory, "etw-ready"), "");
     using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(95));
     while (!File.Exists(Path.Combine(directory, "etw-stop")))
@@ -67,7 +70,22 @@ source.Kernel.PerfInfoISR += e => { if (e.ElapsedTimeMSec >= 0.1) Record(e, "isr
 source.Clr.GCSuspendEEStart += e => { if (pids.Contains(e.ProcessID)) Record(e, "gc-suspend-start", e.ThreadID, e.ProcessID); };
 source.Clr.GCRestartEEStop += e => { if (pids.Contains(e.ProcessID)) Record(e, "gc-restart-stop", e.ThreadID, e.ProcessID); };
 source.Clr.GCStart += e => { if (pids.Contains(e.ProcessID)) Record(e, "gc-start", e.ThreadID, e.ProcessID, e.Depth); };
-source.Process();
+if (Environment.GetEnvironmentVariable("DRIVEBENCH_TRACE_JIT") == "1")
+{
+    using var jit = new StreamWriter(Path.Combine(directory, "worker-jit.csv"));
+    jit.WriteLine("tick,tid,pid,event,method");
+    void Jit(TraceEvent e, string kind, string name)
+    {
+        if (!threads.Contains(e.ThreadID) || !pids.Contains(e.ProcessID)) return;
+#pragma warning disable CS0618
+        jit.WriteLine(FormattableString.Invariant($"{e.TimeStampQPC},{e.ThreadID},{e.ProcessID},{kind},{name.Replace(',', '|')}"));
+#pragma warning restore CS0618
+    }
+    source.Clr.MethodJittingStarted += e => Jit(e, "start", $"{e.MethodNamespace}.{e.MethodName}");
+    source.Clr.MethodLoadVerbose += e => Jit(e, "load", $"{e.MethodNamespace}.{e.MethodName}");
+    source.Process();
+}
+else source.Process();
 File.WriteAllText(Path.Combine(directory, "scheduler-coverage.txt"),
     FormattableString.Invariant($"qpc_frequency={Stopwatch.Frequency} events_lost={source.EventsLost} emitted={Math.Min(limit, seen)} omitted={Math.Max(0, seen - limit)}"));
 return 0;
