@@ -93,7 +93,6 @@ jobs:
         run: |
           $zip = (Get-Item artifacts/portable/*.zip).FullName
           ./scripts/check-portable-windows.ps1 -Zip $zip -FunctionalOnly -Evidence artifacts/startup-evidence
-          ./scripts/check-receiver-redesign-ui.ps1 -Candidate $zip -FunctionalOnly -StartupChecks -Evidence artifacts/receiver-wpf
           $dir = Join-Path $env:RUNNER_TEMP 'release fixture'
           Expand-Archive -LiteralPath $zip -DestinationPath $dir
           $hostPath = Join-Path $dir 'app/DriveBench.Host.exe'
@@ -102,6 +101,11 @@ jobs:
             if ($LASTEXITCODE) { throw "$mode failed" }
           }
           dotnet run --project tests/DriveBench.NetworkTests -c Release -- --host-policy-reconnect "$hostPath"
+      - name: Check native WPF startup, recording restart and shutdown
+        shell: powershell
+        run: |
+          $zip = (Get-Item artifacts/portable/*.zip).FullName
+          ./scripts/check-receiver-redesign-ui.ps1 -Candidate $zip -FunctionalOnly -StartupChecks -Evidence artifacts/receiver-wpf
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -116,6 +120,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:

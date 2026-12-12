@@ -3,12 +3,17 @@ $root = $PWD.Path
 $lab = Join-Path $root 'replay-source/investigation'
 $work = Join-Path $env:RUNNER_TEMP 'integrated-replay'
 $null = New-Item -Type Directory -Force $work
-$fixture = Join-Path $root 'verification/replay-harness'
-$null = New-Item -Type Directory -Force $fixture
-Copy-Item "$lab/cross-phase/Program.cs","$lab/cross-phase/ReceiverHarness.csproj" $fixture
-$harness = Join-Path $work 'harness'
-dotnet publish "$fixture/ReceiverHarness.csproj" -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$harness"
-if ($LASTEXITCODE) { throw 'Replay harness build failed' }
+$baselineSource = Join-Path $work 'phase9-source'
+git worktree add --detach "$baselineSource" 9bfdd248fa0cf941979ea9a9a76506450184defa
+if ($LASTEXITCODE) { throw 'Could not stage the baseline replay harness' }
+$sources = @{ baseline=$baselineSource; candidate=$root }
+foreach ($variant in $sources.Keys) {
+    $fixture = Join-Path $sources[$variant] 'verification/replay-harness'
+    $null = New-Item -ItemType Directory -Force $fixture
+    Copy-Item "$lab/cross-phase/Program.cs","$lab/cross-phase/ReceiverHarness.csproj" $fixture
+    dotnet publish "$fixture/ReceiverHarness.csproj" -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$work/harness-$variant"
+    if ($LASTEXITCODE) { throw "Replay harness build failed for $variant" }
+}
 dotnet build "$lab/ipc-boundaries/KernelEvents.cs" -c Release -o "$work/collector"
 if ($LASTEXITCODE) { throw 'Replay collector build failed' }
 $collector = "$work/collector/KernelEvents.dll"
@@ -23,6 +28,7 @@ $archives = [ordered]@{ baseline=$base; candidate=(Get-Item artifacts/portable/*
 $env:DRIVEBENCH_TRACE_CAPTURE_SECONDS = '160'
 $env:DRIVEBENCH_HOST_POLICY_CAPTURE = '1'
 foreach ($variant in $archives.Keys) {
+    $harness = Join-Path $work "harness-$variant"
     $package = Join-Path $work $variant
     $out = Join-Path $root "artifacts/ipc-evidence/$variant"
     $markers = Join-Path $work "$variant-markers"
