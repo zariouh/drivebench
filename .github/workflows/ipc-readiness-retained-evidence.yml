@@ -1,0 +1,25 @@
+name: Inspect retained cold IPC readiness evidence
+on:
+  push:
+    branches: [investigation/cross-phase-ipc]
+    paths: ['.github/workflows/ipc-readiness-retained-evidence.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49020477179
+          github-token: ${{ github.token }}
+          pattern: readiness-cold-*
+          path: evidence
+      - run: python investigation/ipc-readiness/other-jit.py evidence/readiness-cold-1 evidence/readiness-cold-2
