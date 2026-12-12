@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('android','outputslot','recording','readiness')][string]$Scenario = 'android',
+    [ValidateSet('android','outputslot','boundaries')][string]$Scenario = 'android',
     [ValidateRange(10,320)][int]$Seconds = 305
 )
 $ErrorActionPreference = 'Stop'
@@ -23,24 +23,50 @@ $harness = Join-Path $work 'harness'
 dotnet publish "$lab/ReceiverHarness.csproj" -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$harness"
 if ($LASTEXITCODE) { throw 'Harness build failed' }
 $publishedHost = $hostExe
+$boundaryLab = $Scenario -eq 'boundaries'
+$collector = $null
+if ($boundaryLab) {
+    $boundaryHost = Join-Path $work 'boundary-host'
+    dotnet publish src/DriveBench.Host/DriveBench.Host.csproj -c Release -r win-x64 --self-contained true -p:DriveBenchIpcBoundaries=true -p:RuntimeFrameworkVersion=10.0.14 -o "$boundaryHost"
+    if ($LASTEXITCODE) { throw 'Boundary Host build failed' }
+    $publishedHost = Join-Path $boundaryHost 'DriveBench.Host.exe'
+    dotnet publish "$lab/ReceiverHarness.csproj" -c Release -r win-x64 --self-contained true -p:DriveBenchIpcBoundaries=true -p:RuntimeFrameworkVersion=10.0.14 -o "$harness"
+    if ($LASTEXITCODE) { throw 'Boundary Receiver build failed' }
+    dotnet build investigation/ipc-boundaries/KernelEvents.cs -c Release -o "$work/collector"
+    if ($LASTEXITCODE) { throw 'Scheduler collector build failed' }
+    $collector = "$work/collector/KernelEvents.dll"
+}
 $fixedTransport = Join-Path $work 'corrected-transport.dll'
 if ($Scenario -eq 'outputslot') {
-    git diff --exit-code 6e25e4c479e3e5b89959d402c1d98cbfff3c36fc -- src
-    if ($LASTEXITCODE) { throw 'Expected the standalone OutputSlot source correction' }
-    Copy-Item "$harness/DriveBench.Transport.dll" $fixedTransport
+    $fixRevision = '6e25e4c479e3e5b89959d402c1d98cbfff3c36fc'
+    $changed = git diff --name-only 9bfdd248fa0cf941979ea9a9a76506450184defa $fixRevision -- src
+    if ($LASTEXITCODE -or "$changed" -ne 'src/DriveBench.Transport/OutputSlot.cs') { throw 'Expected the isolated OutputSlot source correction' }
+    $fixTree = Join-Path $work 'fix-source'
+    git worktree add --detach "$fixTree" $fixRevision
+    if ($LASTEXITCODE) { throw 'Could not check out the isolated correction' }
+    $revision = $env:GITHUB_SHA
+    try {
+        $env:GITHUB_SHA = $fixRevision
+        dotnet build "$fixTree/src/DriveBench.Transport/DriveBench.Transport.csproj" -c Release -p:RuntimeFrameworkVersion=10.0.14 -o "$work/fix-build"
+        if ($LASTEXITCODE) { throw 'OutputSlot correction build failed' }
+    }
+    finally { $env:GITHUB_SHA = $revision }
+    Copy-Item "$work/fix-build/DriveBench.Transport.dll" $fixedTransport
 }
-foreach ($binary in 'DriveBench.Core.dll','DriveBench.Transport.dll') {
+foreach ($binary in $(if (!$boundaryLab) { 'DriveBench.Core.dll','DriveBench.Transport.dll' })) {
     Copy-Item (Join-Path $files $binary) "$harness/$binary" -Force
     if ((Get-FileHash "$harness/$binary").Hash -ne (Get-FileHash "$files/$binary").Hash) { throw "Binary copy failed: $binary" }
 }
-Get-FileHash $zip,"$files/DriveBench.Host.exe","$files/DriveBench.Host.dll","$harness/DriveBench.Core.dll","$harness/DriveBench.Transport.dll" |
+$hostDll = [IO.Path]::ChangeExtension($publishedHost, '.dll')
+Get-FileHash $zip,$publishedHost,$hostDll,"$harness/DriveBench.Core.dll","$harness/DriveBench.Transport.dll" |
     Format-Table -HideTableHeaders -AutoSize | Out-String -Width 240 | Set-Content "$evidence/binaries.txt"
 Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | ConvertTo-Json | Set-Content "$evidence/runner-os.json"
 Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors | ConvertTo-Json | Set-Content "$evidence/runner-cpu.json"
 powercfg /getactivescheme | Set-Content "$evidence/power.txt"
 
 $errors = @()
-foreach ($leg in 'A1','B','A2') {
+$legs = if ($boundaryLab) { 'off-1','trace','off-2','legacy','fallback','etw' } else { 'A1','B','A2' }
+foreach ($leg in $legs) {
     $variant = if ($Scenario -eq 'android') { $leg.Substring(0,1) } else { 'B' }
     $out = Join-Path $evidence $leg
     $markers = Join-Path $work "$leg-markers"
@@ -48,12 +74,24 @@ foreach ($leg in 'A1','B','A2') {
     $isFixed = $Scenario -eq 'outputslot' -and $leg -eq 'B'
     $hostExe = $publishedHost
     $chosenTransport = if ($isFixed) { $fixedTransport } else { "$files/DriveBench.Transport.dll" }
-    Copy-Item $chosenTransport "$harness/DriveBench.Transport.dll" -Force
+    if (!$boundaryLab) { Copy-Item $chosenTransport "$harness/DriveBench.Transport.dll" -Force }
     Get-FileHash "$harness/DriveBench.Transport.dll" | ConvertTo-Json | Set-Content "$out/transport.json"
     & "$harness/DriveBench.NetworkTests.exe" --slot-probe | Set-Content "$out/slot-probe.txt"
     if ($LASTEXITCODE) { throw "Slot probe failed in $leg" }
     Write-Host "Starting $Scenario $leg (peer $variant, fixed $isFixed, 10s warmup, ${Seconds}s measured)"
     $peer = $null
+    $traceProcess = $null
+    $env:DRIVEBENCH_IPC_BOUNDARIES_DIR = if ($boundaryLab -and $leg -notlike 'off-*') { $out } else { $null }
+    $env:DRIVEBENCH_TRACE_ORIGINAL_SLOT = if ($leg -eq 'legacy') { '1' } else { $null }
+    $env:DRIVEBENCH_TRACE_FEEDBACK_FALLBACK = if ($leg -eq 'fallback') { '1' } else { $null }
+    if ($leg -eq 'etw') {
+        $traceProcess = Start-Process -PassThru dotnet.exe -ArgumentList @("`"$collector`"",'capture',"`"$out`"") -RedirectStandardOutput "$out/etw.stdout" -RedirectStandardError "$out/etw.stderr"
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (!(Test-Path "$out/etw-ready") -and !$traceProcess.HasExited -and $timer.Elapsed.TotalSeconds -lt 12) {
+            Start-Sleep -Milliseconds 100
+        }
+        if (!(Test-Path "$out/etw-ready")) { 'Kernel trace was unavailable at capture start.' | Set-Content "$out/etw-status.txt" }
+    }
     $receiver = Start-Process -PassThru "$harness/DriveBench.NetworkTests.exe" -ArgumentList @("`"$hostExe`"","`"$out`"","`"$markers`"") -RedirectStandardOutput "$out/receiver.stdout" -RedirectStandardError "$out/receiver.stderr"
     try {
         $wait = [Diagnostics.Stopwatch]::StartNew()
@@ -76,6 +114,17 @@ foreach ($leg in 'A1','B','A2') {
         if (!$receiver.HasExited) {
             Get-CimInstance Win32_Process -Filter "ParentProcessId = $($receiver.Id)" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
             Stop-Process -Id $receiver.Id -Force
+        }
+        if ($traceProcess) {
+            if (!$traceProcess.HasExited) {
+                New-Item -Type File -Force "$out/etw-stop" | Out-Null
+                if (!$traceProcess.WaitForExit(10000)) { Stop-Process -Id $traceProcess.Id -Force }
+            }
+            if ($traceProcess.ExitCode -eq 0 -and (Test-Path "$out/scheduler.etl")) {
+                & dotnet.exe "$collector" extract "$out" > "$out/etl-extract.stdout" 2> "$out/etl-extract.stderr"
+                if ($LASTEXITCODE) { 'Kernel trace extraction failed.' | Set-Content "$out/etw-status.txt" }
+            }
+            else { 'Kernel trace session failed or could not retire.' | Set-Content "$out/etw-status.txt" }
         }
         Remove-Item -Recurse -Force $markers
     }
