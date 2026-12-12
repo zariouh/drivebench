@@ -1,0 +1,95 @@
+name: Phase 11 isolated Windows GC comparison
+on:
+  push:
+    branches: [investigation/phase11-gc]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  peer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 549b2e8c57d44b87a1acd027c1c63779d60b17a3
+          path: replay-source
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 48994841215
+          github-token: ${{ github.token }}
+          name: compiled-peers
+          path: compiled-peers
+      - run: |
+          mkdir peer
+          bash investigation/phase11-gc/prepare-peer.sh compiled-peers replay-source/investigation/cross-phase/Peer.kt peer
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gc-replay-peer
+          path: peer
+  windows:
+    needs: peer
+    runs-on: windows-2022
+    timeout-minutes: 26
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: A1
+            tag: windows-ipc-readiness-v0.3.54
+            receiver: '0.3.54'
+            source: 4e3187b6c798f2289f3bd28235405afab5b9ff6d
+            digest: 0ac36ca9b88a40af6211fd75e42d75670837a79f5a155945f86ee1706c51b9a0
+          - leg: B
+            tag: windows-phase11-receiver-v0.3.55
+            receiver: '0.3.55'
+            source: 4684d11004c6be7f678ca481c8c27404421fae17
+            digest: 763e6386e31c1811afdeafd8639939b5730ef96d0ec65d6cff83f943ebcf6a88
+          - leg: A2
+            tag: windows-ipc-readiness-v0.3.54
+            receiver: '0.3.54'
+            source: 4e3187b6c798f2289f3bd28235405afab5b9ff6d
+            digest: 0ac36ca9b88a40af6211fd75e42d75670837a79f5a155945f86ee1706c51b9a0
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 549b2e8c57d44b87a1acd027c1c63779d60b17a3
+          path: replay-source
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: gc-replay-peer
+          path: peer
+      - shell: pwsh
+        env:
+          PACKAGE_TAG: ${{ matrix.tag }}
+          RECEIVER: ${{ matrix.receiver }}
+          SOURCE: ${{ matrix.source }}
+          DIGEST: ${{ matrix.digest }}
+        run: |
+          $name = "DriveBench-Windows-Receiver-$env:RECEIVER-Host-0.3.35-Receiver-ReadyToRun-x64.zip"
+          curl.exe -fsSL --retry 2 -o package.zip "https://github.com/zariouh/drivebench/releases/download/$env:PACKAGE_TAG/$name"
+          if ($LASTEXITCODE) { throw 'The published package could not be downloaded' }
+          ./investigation/phase11-gc/Run-Windows.ps1 -Zip package.zip -Source $env:SOURCE -Digest $env:DIGEST
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: phase11-gc-${{ matrix.leg }}
+          path: |
+            gc-evidence
+            !gc-evidence/*.etl
+            !gc-evidence/*.etlx
