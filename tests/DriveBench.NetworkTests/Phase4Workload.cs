@@ -129,7 +129,14 @@ internal static class Phase4Workload
         await attach;
         while (!bridge.CanArm) await Task.Delay(5, deadline.Token);
         long hostReady = MonoClock.Us;
-        await using var receiver = new RemoteReceiver(bridge);
+        bool phase11 = Environment.GetEnvironmentVariable("DRIVEBENCH_PHASE11_SOAK") == "1";
+        var slot = phase11 ? new OutputSlot() : null;
+        await using var receiver = new RemoteReceiver((IOutputOwner?)slot ?? bridge);
+        if (slot != null)
+        {
+            receiver.InstallOutput(bridge);
+            await bridge.WaitForStartupNeutralAsync(() => receiver.View.Armed, deadline.Token);
+        }
         receiver.Start(IPAddress.Loopback, 0, 0);
         long started = MonoClock.Us;
         WriteMarker("idle-start", "");
@@ -140,6 +147,7 @@ internal static class Phase4Workload
             buttonVersion: 2, automatic: true, dedicatedInput: true);
         if (phone != null)
         {
+            if (phase11) phone.SendPeriodUs = 8_333;
             phone.AutoActivate = activity == "active";
             await phone.Wait(() => receiver.View.Sync && phone.Ready && phone.NeutralFeedback &&
                 (activity != "active" || (receiver.View.Armed && phone.Armed)), "soak connection and controls");
