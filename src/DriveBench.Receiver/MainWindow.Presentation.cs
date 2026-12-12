@@ -275,6 +275,7 @@ public partial class MainWindow
         _selectingNavigation = false;
         UpdateComposition();
         Refresh();
+        if (page == HelpPanel) RenderHealth();
         UpdatePreviewSchedule();
     }
 
@@ -486,15 +487,18 @@ public partial class MainWindow
 
     private void PresentHealth(ReceiverView view, ReceiverPresentation state)
     {
+        var previous = (PhoneSummary, InputSummary, _controllerSummary);
         _healthView = view;
         _controllerSummary = state.Controller;
-        RenderHealth();
+        if (HelpPanel.IsVisible && previous != (PhoneSummary, InputSummary, _controllerSummary))
+            RenderHealth();
     }
 
     private void SetControllerSummary(string text)
     {
         _controllerSummary = text;
-        if (HelpControllerStatus != null) SetText(HelpControllerStatus, text);
+        if (HelpPanel.IsVisible && HelpControllerStatus != null)
+            SetText(HelpControllerStatus, text);
     }
 
     private void RenderHealth()
