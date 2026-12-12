@@ -1,10 +1,21 @@
 param(
     [ValidateSet('android','outputslot','boundaries','first-eviction','ready-cold','ready-steady','ready-overhead','ready-reader')][string]$Scenario = 'android',
     [ValidateRange(10,320)][int]$Seconds = 305,
-    [switch]$UsePublishedHost
+    [switch]$UsePublishedHost,
+    [ValidatePattern('^[ABC]{0,4}$')][string]$HostOrder = '',
+    [ValidateSet('compact','off','detailed')][string]$HostRecording = 'compact',
+    [ValidateRange(0,95)][int]$HostLoad = 0
 )
 $ErrorActionPreference = 'Stop'
 $lab = $PSScriptRoot
+$hostLab = $HostOrder.Length -gt 0
+$warmupLab = $HostOrder -ceq 'BB'
+if ($hostLab) {
+    . "$lab/../host-policy/configure.ps1"
+    Clear-ReplayRuntimeOverrides
+    $UsePublishedHost = $HostRecording -ne 'detailed'
+    $env:DRIVEBENCH_HOST_POLICY_CAPTURE = '1'
+}
 $work = Join-Path $env:RUNNER_TEMP 'cross-phase'
 $evidence = Join-Path $env:GITHUB_WORKSPACE 'cross-phase-evidence'
 $peers = Join-Path $env:GITHUB_WORKSPACE 'compiled-peers'
@@ -21,11 +32,13 @@ Expand-Archive $zip $package
 $files = (Get-ChildItem $package -Recurse -Filter DriveBench.Host.exe | Select-Object -First 1).DirectoryName
 $hostExe = Join-Path $files 'DriveBench.Host.exe'
 $harness = Join-Path $work 'harness'
-dotnet publish "$lab/ReceiverHarness.csproj" -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$harness"
-if ($LASTEXITCODE) { throw 'Harness build failed' }
+if (!$hostLab) {
+    dotnet publish "$lab/ReceiverHarness.csproj" -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$harness"
+    if ($LASTEXITCODE) { throw 'Harness build failed' }
+}
 $publishedHost = $hostExe
 $readinessLab = $Scenario.StartsWith('ready-')
-$boundaryLab = $readinessLab -or $Scenario -in 'boundaries','first-eviction'
+$boundaryLab = $hostLab -or $readinessLab -or $Scenario -in 'boundaries','first-eviction'
 $collector = $null
 if ($boundaryLab) {
     if (!$UsePublishedHost) {
@@ -39,6 +52,10 @@ if ($boundaryLab) {
     dotnet build investigation/ipc-boundaries/KernelEvents.cs -c Release -o "$work/collector"
     if ($LASTEXITCODE) { throw 'Scheduler collector build failed' }
     $collector = "$work/collector/KernelEvents.dll"
+    if ($hostLab) {
+        dotnet build "$lab/../host-policy/Contention.cs" -c Release -o "$work/contention"
+        if ($LASTEXITCODE) { throw 'Contention driver build failed' }
+    }
 }
 $fixedTransport = Join-Path $work 'corrected-transport.dll'
 if ($Scenario -eq 'outputslot') {
@@ -69,14 +86,29 @@ Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors |
 powercfg /getactivescheme | Set-Content "$evidence/power.txt"
 
 $errors = @()
-$legs = if ($Scenario -eq 'ready-reader') { 'B' } elseif ($Scenario -eq 'first-eviction') { 'first-eviction' } elseif ($Scenario -eq 'boundaries') { 'off-1','trace','off-2','legacy','fallback','etw' } else { 'A1','B','A2' }
+$legs = if ($hostLab) {
+    for ($i = 0; $i -lt $HostOrder.Length; $i++) { "leg-$($i+1)-$($HostOrder[$i])" }
+} elseif ($Scenario -eq 'ready-reader') { 'B' } elseif ($Scenario -eq 'first-eviction') { 'first-eviction' } elseif ($Scenario -eq 'boundaries') { 'off-1','trace','off-2','legacy','fallback','etw' } else { 'A1','B','A2' }
 foreach ($leg in $legs) {
-    $variant = if ($Scenario -eq 'android') { $leg.Substring(0,1) } else { 'B' }
+    $variant = if (!$hostLab -and $Scenario -eq 'android') { $leg.Substring(0,1) } else { 'B' }
     $out = Join-Path $evidence $leg
     $markers = Join-Path $work "$leg-markers"
     $null = New-Item -Type Directory -Force $out,$markers
     $isFixed = $Scenario -eq 'outputslot' -and $leg -eq 'B'
     $hostExe = $publishedHost
+    if ($hostLab) {
+        $policy = $leg.Substring($leg.Length - 1)
+        $hostDirectory = Join-Path $work $leg
+        $null = New-Item -Type Directory -Force $hostDirectory
+        Copy-Item (Join-Path (Split-Path $publishedHost) '*') "$hostDirectory" -Recurse
+        $hostExe = Join-Path $hostDirectory 'DriveBench.Host.exe'
+        $runtime = Join-Path $hostDirectory 'DriveBench.Host.runtimeconfig.json'
+        Set-ReplayHostPolicy $runtime $policy
+        Copy-Item $runtime "$out/host.runtimeconfig.json"
+        Get-FileHash "$hostExe","$hostDirectory/DriveBench.Host.dll","$hostDirectory/coreclr.dll","$hostDirectory/clrjit.dll" |
+            ConvertTo-Json | Set-Content "$out/host-binaries.json"
+        $env:DRIVEBENCH_REPLAY_COMPACT = if ($HostRecording -eq 'off') { 'off' } else { $null }
+    }
     $chosenTransport = if ($isFixed) { $fixedTransport } else { "$files/DriveBench.Transport.dll" }
     if (!$boundaryLab) { Copy-Item $chosenTransport "$harness/DriveBench.Transport.dll" -Force }
     Get-FileHash "$harness/DriveBench.Transport.dll" | ConvertTo-Json | Set-Content "$out/transport.json"
@@ -93,15 +125,25 @@ foreach ($leg in $legs) {
     $env:DRIVEBENCH_TRACE_SKIP_IPC_WARMUP = if ($readinessLab -and $Scenario -ne 'ready-overhead' -and $leg -ne 'B') { '1' } else { $null }
     $env:DRIVEBENCH_TRACE_ORIGINAL_SLOT = if ($leg -eq 'legacy') { '1' } else { $null }
     $env:DRIVEBENCH_TRACE_FEEDBACK_FALLBACK = if ($leg -eq 'fallback') { '1' } else { $null }
-    $env:DRIVEBENCH_TRACE_JIT = if ($leg -eq 'first-eviction' -or $Scenario -in 'ready-cold','ready-reader') { '1' } else { $null }
-    $env:DRIVEBENCH_TRACE_CAPTURE_SECONDS = if ($Scenario -eq 'ready-reader') { '125' } else { $null }
-    if ($leg -in 'etw','first-eviction' -or $Scenario -in 'ready-cold','ready-reader') {
+    $env:DRIVEBENCH_TRACE_JIT = if ($hostLab -or $leg -eq 'first-eviction' -or $Scenario -in 'ready-cold','ready-reader') { '1' } else { $null }
+    $env:DRIVEBENCH_TRACE_CAPTURE_SECONDS = if ($hostLab) { [string]($Seconds+45) } elseif ($Scenario -eq 'ready-reader') { '125' } else { $null }
+    $env:DRIVEBENCH_TRACE_LONG = if ($hostLab -and $Seconds -gt 250) { '1' } else { $null }
+    if ($hostLab -or $leg -in 'etw','first-eviction' -or $Scenario -in 'ready-cold','ready-reader') {
         $traceProcess = Start-Process -PassThru dotnet.exe -ArgumentList @("`"$collector`"",'capture',"`"$out`"") -RedirectStandardOutput "$out/etw.stdout" -RedirectStandardError "$out/etw.stderr"
         $timer = [Diagnostics.Stopwatch]::StartNew()
         while (!(Test-Path "$out/etw-ready") -and !$traceProcess.HasExited -and $timer.Elapsed.TotalSeconds -lt 12) {
             Start-Sleep -Milliseconds 100
         }
         if (!(Test-Path "$out/etw-ready")) { 'Kernel trace was unavailable at capture start.' | Set-Content "$out/etw-status.txt" }
+    }
+    $load = $null
+    if ($hostLab) {
+        $load = Start-Process -PassThru dotnet.exe -ArgumentList @("`"$work/contention/Contention.dll`"","`"$markers`"","`"$out`"","$HostLoad") -RedirectStandardError "$out/load.stderr"
+        $loadBudget = [Diagnostics.Stopwatch]::StartNew()
+        while (!(Test-Path "$markers/load-ready")) {
+            if ($load.HasExited -or $loadBudget.Elapsed.TotalSeconds -gt 10) { throw 'Replay contention driver did not initialize' }
+            Start-Sleep -Milliseconds 50
+        }
     }
     [Diagnostics.Stopwatch]::GetTimestamp() | Set-Content "$out/launch-tick.txt"
     $receiver = Start-Process -PassThru "$harness/DriveBench.NetworkTests.exe" -ArgumentList @("`"$hostExe`"","`"$out`"","`"$markers`"") -RedirectStandardOutput "$out/receiver.stdout" -RedirectStandardError "$out/receiver.stderr"
@@ -113,6 +155,7 @@ foreach ($leg in $legs) {
         }
         $peer = Start-Process -PassThru java.exe -ArgumentList @('-XX:ActiveProcessorCount=2','-Xms96m','-Xmx96m','-classpath',"`"$peers/peer-$variant.jar;$peers/kotlin-stdlib.jar;$jna`"",'com.drivebench.controller.PeerKt',"`"$markers`"","`"$out`"","$Seconds",'10') -RedirectStandardOutput "$out/jvm.stdout" -RedirectStandardError "$out/jvm.stderr"
         if (!$peer.WaitForExit(($Seconds+26)*1000) -or $peer.ExitCode -ne 0) { throw "Peer failed in $leg" }
+        if ($load -and (!$load.WaitForExit(5000) -or $load.ExitCode -ne 0)) { throw "Contention driver failed in $leg" }
         if (!$receiver.WaitForExit(12000) -or $receiver.ExitCode -ne 0) { throw "Receiver failed in $leg" }
         Write-Host (Get-Content "$out/server.txt")
         Write-Host (Get-Content "$out/peer.txt")
@@ -122,6 +165,7 @@ foreach ($leg in $legs) {
         $_.Exception.Message | Set-Content "$out/status.txt"
     }
     finally {
+        if ($load -and !$load.HasExited) { Stop-Process -Id $load.Id -Force }
         if ($peer -and !$peer.HasExited) { Stop-Process -Id $peer.Id -Force }
         if (!$receiver.HasExited) {
             Get-CimInstance Win32_Process -Filter "ParentProcessId = $($receiver.Id)" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }

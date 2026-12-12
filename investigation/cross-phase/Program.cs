@@ -48,6 +48,9 @@ File.Move(Path.Combine(markers, "invite.tmp"), Path.Combine(markers, "invite"));
 
 using var receiverProcess = Process.GetCurrentProcess();
 using var hostProcess = Process.GetProcessById(bridge.ProcessId ?? throw new IOException("No Host process."));
+if (Environment.GetEnvironmentVariable("DRIVEBENCH_HOST_POLICY_CAPTURE") == "1")
+    File.WriteAllLines(Path.Combine(output, "processes.csv"),
+        ["role,pid", $"receiver,{receiverProcess.Id}", $"host,{hostProcess.Id}"]);
 static Dictionary<int, double> CpuByThread(Process process)
 {
     var result = new Dictionary<int, double>();
@@ -91,7 +94,7 @@ foreach (var (process, name, start) in new[] { (receiverProcess, "receiver", rec
             threads.Add(FormattableString.Invariant($"{name},{tid},{cpu - previous:F3}"));
 File.WriteAllLines(Path.Combine(output, "thread-cpu.csv"), threads);
 File.WriteAllText(Path.Combine(output, "server.txt"), string.Create(CultureInfo.InvariantCulture,
-    $"measurement_us={MonoClock.Us-t0} receiver_cpu_ms={(receiverProcess.TotalProcessorTime-receiverStart).TotalMilliseconds:F2} host_cpu_ms={(hostProcess.TotalProcessorTime-hostStart).TotalMilliseconds:F2} receiver_allocated_B={GC.GetTotalAllocatedBytes(false)-alloc} receiver_gc={string.Join('/',Enumerable.Range(0,3).Select(i=>GC.CollectionCount(i)-gcs[i]))} connected={view.Connected} armed={view.Armed} accepted_seq={view.AcceptedSequence} applied_seq={view.AppliedSequence}"));
+    $"measurement_us={MonoClock.Us-t0} receiver_cpu_ms={(receiverProcess.TotalProcessorTime-receiverStart).TotalMilliseconds:F2} host_cpu_ms={(hostProcess.TotalProcessorTime-hostStart).TotalMilliseconds:F2} receiver_allocated_B={GC.GetTotalAllocatedBytes(false)-alloc} receiver_gc={string.Join('/',Enumerable.Range(0,3).Select(i=>GC.CollectionCount(i)-gcs[i]))} host_working_set_B={hostProcess.WorkingSet64} host_peak_working_set_B={hostProcess.PeakWorkingSet64} connected={view.Connected} armed={view.Armed} accepted_seq={view.AcceptedSequence} applied_seq={view.AppliedSequence}"));
 File.WriteAllText(Path.Combine(output, "ingress.txt"), receiver.ReceiveTimingReport);
 if (!view.Connected || view.AcceptedSequence == 0 || view.AppliedSequence == 0)
     throw new IOException("Replay did not reach end-to-end authenticated output.");
