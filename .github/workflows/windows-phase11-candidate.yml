@@ -5,6 +5,9 @@ on:
 permissions:
   contents: read
   actions: read
+env:
+  BASELINE_URL: https://github.com/zariouh/drivebench/releases/download/windows-ipc-readiness-v0.3.54/DriveBench-Windows-Receiver-0.3.54-Host-0.3.35-Receiver-ReadyToRun-x64.zip
+  BASELINE_SHA: 0ac36ca9b88a40af6211fd75e42d75670837a79f5a155945f86ee1706c51b9a0
 jobs:
   package:
     if: contains(github.event.head_commit.message, '[phase11-candidate]')
@@ -163,3 +166,53 @@ jobs:
           path: |
             artifacts/ipc-evidence
             !artifacts/ipc-evidence/**/scheduler.etl
+  packaged-profile:
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - shell: pwsh
+        run: |
+          dotnet build investigation/phase11/ResourceTrace.cs -c Release -o artifacts/collector
+          if ($LASTEXITCODE) { throw 'Resource collector build failed' }
+          curl.exe -fsSL --retry 2 -o artifacts/baseline.zip $env:BASELINE_URL
+          if ($LASTEXITCODE -or (Get-FileHash artifacts/baseline.zip).Hash -ne $env:BASELINE_SHA) { throw 'Baseline ZIP digest differs' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          path: artifacts/portable
+      - name: Prepare signed ViGEmBus on the disposable runner
+        shell: pwsh
+        run: ./investigation/phase11/Install-CiVigem.ps1
+      - shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidate = (Get-Item artifacts/portable/*.zip).FullName
+          foreach ($leg in 'A1','B','A2') {
+            $zip = if ($leg -eq 'B') { $candidate } else { 'artifacts/baseline.zip' }
+            ./investigation/phase11/Profile-Wpf.ps1 -Zip $zip -Collector artifacts/collector/ResourceTrace.dll -Evidence "artifacts/wpf-$leg" -Seconds 16
+            if ($LASTEXITCODE) { throw "WPF resource profiling failed on $leg" }
+          }
+      - shell: pwsh
+        if: always()
+        run: |
+          foreach ($folder in (Get-ChildItem artifacts/wpf-* -Directory)) {
+            if (Test-Path "$folder/coverage.txt") {
+              python investigation/phase11/annotate-resources.py $folder
+            } elseif (Test-Path "$folder/windows.csv") {
+              Write-Host "::notice title=Partial WPF capture::$( (Get-Content "$folder/windows.csv") -join ' | ')"
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: phase11-wpf-comparison
+          path: |
+            artifacts/wpf-*
+            !artifacts/wpf-*/resources.etl

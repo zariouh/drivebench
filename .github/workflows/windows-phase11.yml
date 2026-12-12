@@ -26,6 +26,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Resource collector build failed' }
           curl.exe -fsSL --retry 2 -o artifacts/baseline.zip $env:BASELINE_URL
           if ($LASTEXITCODE -or (Get-FileHash artifacts/baseline.zip).Hash -ne $env:BASELINE_SHA) { throw 'Baseline ZIP digest differs' }
+      - name: Prepare signed ViGEmBus on the disposable runner
+        if: contains(github.event.head_commit.message, '[phase11-vigem]')
+        shell: pwsh
+        run: ./investigation/phase11/Install-CiVigem.ps1
       - shell: powershell
         run: ./investigation/phase11/Profile-Wpf.ps1 -Zip artifacts/baseline.zip -Collector artifacts/collector/ResourceTrace.dll -Evidence artifacts/wpf-baseline
       - shell: pwsh
