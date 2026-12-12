@@ -71,8 +71,10 @@ internal static class ReceiverUiWorkload
             await using var phone = await TestPhone.Connect(receiver, token, false, buttonVersion: 2, automatic: true,
                 dedicatedInput: true, dedicatedFeedbackReader: true);
             phone.SendPeriodUs = 16_667;
+            report.Add($"activation_requested_qpc={Stopwatch.GetTimestamp()}");
             phone.AutoActivate = true;
             await WaitFor(() => receiver.View.Armed && phone.Armed, "automatic neutral activation");
+            report.Add($"activation_observed_qpc={Stopwatch.GetTimestamp()}");
             await Measure("active", TimeSpan.FromSeconds(12), phone, null);
             window.WindowState = WindowState.Minimized;
             await Measure("minimized", TimeSpan.FromSeconds(12), phone, null);

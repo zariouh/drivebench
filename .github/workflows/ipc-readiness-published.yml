@@ -1,4 +1,4 @@
-name: Cold JIT in the published ReadyToRun Receiver
+name: Native WPF execution readiness
 on:
   push:
     branches: [investigation/cross-phase-ipc]
@@ -9,6 +9,10 @@ permissions:
 
 jobs:
   verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [published, warmup]
     runs-on: windows-2022
     timeout-minutes: 7
     steps:
@@ -17,6 +21,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
       - shell: pwsh
+        env:
+          READINESS_VARIANT: ${{ matrix.variant }}
         run: |
           $ErrorActionPreference = 'Stop'
           $asset = 'DriveBench-Windows-Receiver-0.3.53-Host-0.3.34-Receiver-ReadyToRun-x64.zip'
@@ -33,12 +39,27 @@ jobs:
           Expand-Archive $zip $published
           dotnet publish tests/DriveBench.ReceiverVisuals -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$fixture"
           if ($LASTEXITCODE) { throw 'WPF functional fixture build failed' }
+          $fixtureTransport = Join-Path $env:RUNNER_TEMP 'candidate-transport.dll'
+          Copy-Item "$fixture/DriveBench.Transport.dll" $fixtureTransport
           foreach ($binary in 'DriveBench.Receiver.dll','DriveBench.Transport.dll','DriveBench.Core.dll','QRCoder.dll') {
             Copy-Item "$app/$binary" "$fixture/$binary" -Force
             $actual = Get-FileHash "$fixture/$binary"
             if ($actual.Hash -ne (Get-FileHash "$app/$binary").Hash) { throw "Published $binary was not copied exactly" }
             "$binary $($actual.Hash)" | Add-Content "$evidence/binaries.txt"
           }
+          if ($env:READINESS_VARIANT -eq 'warmup') {
+            Copy-Item $fixtureTransport "$fixture/DriveBench.Transport.dll" -Force
+            "candidate DriveBench.Transport.dll $((Get-FileHash $fixtureTransport).Hash)" | Add-Content "$evidence/binaries.txt"
+          }
+          foreach ($binary in 'coreclr.dll','hostfxr.dll','hostpolicy.dll','System.Private.CoreLib.dll') {
+            if ((Get-FileHash "$fixture/$binary").Hash -ne (Get-FileHash "$app/$binary").Hash) {
+              throw "Fixture runtime binary differs from published $binary"
+            }
+          }
+          $runtime = (Get-Content "$fixture/DriveBench.ReceiverVisuals.runtimeconfig.json" | ConvertFrom-Json).runtimeOptions
+          if ($runtime.configProperties.'System.Runtime.TieredCompilation' -ne $false) { throw 'Receiver tiering policy differs' }
+          $runtime | ConvertTo-Json -Depth 6 | Set-Content "$evidence/runtime.json"
+          Write-Host "::notice title=Native WPF binary identity::$((Get-Content "$evidence/binaries.txt") -join '%0A')"
           $driver = Test-Path (Join-Path $env:SystemRoot 'System32/drivers/ViGEmBus.sys')
           Write-Host "::notice title=Runner ViGEm driver file::$driver"
           dotnet build investigation/ipc-boundaries/KernelEvents.cs -c Release -o "$env:RUNNER_TEMP/readiness-collector"
@@ -54,7 +75,7 @@ jobs:
               throw 'Native WPF functional workload failed'
             }
             $result = (Get-Content "$evidence/ui-workload.txt") -join '%0A'
-            Write-Host "::notice title=Published WPF orchestration::$result"
+            Write-Host "::notice title=Native WPF orchestration::$result"
           }
           finally {
             if (!$test.HasExited) {
@@ -63,11 +84,11 @@ jobs:
             }
             Stop-ReadinessTrace $trace $collector $evidence
           }
-      - run: python investigation/ipc-readiness/published-wpf.py wpf-evidence
+      - run: python investigation/ipc-readiness/published-wpf.py wpf-evidence ${{ matrix.variant }}
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: published-readiness-etw
+          name: wpf-readiness-${{ matrix.variant }}
           path: |
             wpf-evidence
             !wpf-evidence/scheduler.etl
