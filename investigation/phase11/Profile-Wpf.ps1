@@ -17,6 +17,7 @@ $collector = (Resolve-Path $Collector).Path
 $preferences = Join-Path $env:LOCALAPPDATA 'DriveBench/receiver-preferences.json'
 $old = if (Test-Path $preferences) { [IO.File]::ReadAllBytes($preferences) } else { $null }
 $trace = Start-Process dotnet.exe -ArgumentList @("`"$collector`"",'capture',"`"$Evidence`"") -PassThru -RedirectStandardError (Join-Path $Evidence 'trace.stderr')
+$null = $trace.Handle
 $rows = Join-Path $Evidence 'windows.csv'
 $resources = Join-Path $Evidence 'resources.csv'
 'phase,start_qpc,end_qpc,receiver,host' | Set-Content -Encoding ascii $rows
@@ -144,6 +145,17 @@ try {
     $null = New-Item -ItemType File -Force "$Evidence/trace-stop"
     if (!$trace.WaitForExit(15000)) { $trace.Kill(); throw 'ETW failed to retire.' }
 }
-if ($trace.ExitCode -ne 0) { throw 'ETW capture failed.' }
-dotnet $collector summarize $Evidence
-if ($LASTEXITCODE) { throw 'ETW found event loss or the profile could not be summarized.' }
+if ($null -ne $trace.ExitCode -and $trace.ExitCode -ne 0) {
+    $errorLines = (Get-Content "$Evidence/trace.stderr" -Tail 4) -join ' | '
+    Write-Host "::error title=ETW capture exit::$($trace.ExitCode) $errorLines"
+    throw 'ETW capture failed.'
+}
+$dotnet = (Get-Command dotnet.exe).Source
+$extractor = Start-Process $dotnet -ArgumentList @("`"$collector`"",'summarize',"`"$Evidence`"") -PassThru -RedirectStandardError "$Evidence/extractor.stderr"
+$null = $extractor.Handle
+if (!$extractor.WaitForExit(45000)) { $extractor.Kill(); throw 'ETW reduction timed out.' }
+if ($extractor.ExitCode -ne 0 -or !(Test-Path "$Evidence/coverage.txt")) {
+    $errorLines = (Get-Content "$Evidence/extractor.stderr" -Tail 4) -join ' | '
+    Write-Host "::error title=ETW reduction exit::$($extractor.ExitCode) $errorLines"
+    throw 'ETW found event loss or the profile could not be summarized.'
+}

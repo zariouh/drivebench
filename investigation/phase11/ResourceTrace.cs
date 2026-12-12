@@ -4,6 +4,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using Microsoft.Diagnostics.Tracing;
+using Microsoft.Diagnostics.Tracing.Etlx;
+using Microsoft.Diagnostics.Tracing.Parsers.Clr;
 using Microsoft.Diagnostics.Tracing.Parsers;
 using Microsoft.Diagnostics.Tracing.Session;
 
@@ -11,6 +13,7 @@ if (!OperatingSystem.IsWindows() || args is not [var mode, var folder]) return 2
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 Directory.CreateDirectory(folder);
 string trace = Path.Combine(folder, "resources.etl");
+bool includeStacks = Environment.GetEnvironmentVariable("DRIVEBENCH_PHASE11_STACKS") == "1";
 if (mode == "capture")
 {
     using var session = new TraceEventSession($"DriveBench-Resources-{Environment.ProcessId}", trace)
@@ -20,8 +23,10 @@ if (mode == "capture")
     };
     session.EnableKernelProvider(KernelTraceEventParser.Keywords.Process | KernelTraceEventParser.Keywords.Thread |
         KernelTraceEventParser.Keywords.ContextSwitch | KernelTraceEventParser.Keywords.Dispatcher);
-    session.EnableProvider(ClrTraceEventParser.ProviderGuid, TraceEventLevel.Verbose,
-        (ulong)(ClrTraceEventParser.Keywords.GC | ClrTraceEventParser.Keywords.Contention));
+    var keywords = ClrTraceEventParser.Keywords.GC | ClrTraceEventParser.Keywords.Contention;
+    if (includeStacks) keywords |= ClrTraceEventParser.Keywords.Loader | ClrTraceEventParser.Keywords.Jit | ClrTraceEventParser.Keywords.NGen;
+    session.EnableProvider(ClrTraceEventParser.ProviderGuid, TraceEventLevel.Verbose, (ulong)keywords,
+        new TraceEventProviderOptions { StacksEnabled = includeStacks });
     File.WriteAllText(Path.Combine(folder, "trace-ready"), "");
     using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(12));
     while (!File.Exists(Path.Combine(folder, "trace-stop")))
@@ -120,6 +125,26 @@ using (var output = File.CreateText(Path.Combine(folder, "scheduler-summary.csv"
         output.WriteLine($"{key.Phase},{key.Role},{key.Tid},{summary.Running * 1_000_000 / Stopwatch.Frequency},{summary.Switches},{summary.Ready}");
 }
 File.WriteAllText(Path.Combine(folder, "coverage.txt"), $"trace_first_qpc={firstTick} trace_end_qpc={lastTick} emitted_event_loss={source.EventsLost} frequency={Stopwatch.Frequency}");
+if (includeStacks)
+{
+    using var indexed = TraceLog.OpenOrConvert(trace);
+    using var output = File.CreateText(Path.Combine(folder, "allocation-stacks.csv"));
+    output.WriteLine("phase,role,type,sampled_interval_bytes,known_frames,stack");
+    foreach (var allocation in indexed.Events.OfType<GCAllocationTickTraceData>())
+    {
+#pragma warning disable CS0618
+        var windows = At(allocation.TimeStampQPC, allocation.ProcessID).ToArray();
+#pragma warning restore CS0618
+        if (windows.Length == 0) continue;
+        var frames = new List<string>();
+        for (var frame = allocation.CallStack(); frame != null && frames.Count < 32; frame = frame.Caller)
+            if (!string.IsNullOrEmpty(frame.CodeAddress.FullMethodName))
+                frames.Add(frame.CodeAddress.FullMethodName);
+        static string Quote(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
+        foreach (var (phase, role) in windows)
+            output.WriteLine($"{phase.Name},{role},{Quote(allocation.TypeName)},{allocation.AllocationAmount64},{frames.Count},{Quote(string.Join(" ← ", frames))}");
+    }
+}
 return source.EventsLost == 0 && phases.All(phase => firstTick <= phase.Start && phase.End <= lastTick) ? 0 : 1;
 
 record Phase(string Name, long Start, long End, int Receiver, int Host);

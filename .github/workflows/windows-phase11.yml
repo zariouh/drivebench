@@ -27,6 +27,8 @@ jobs:
           curl.exe -fsSL --retry 2 -o artifacts/baseline.zip $env:BASELINE_URL
           if ($LASTEXITCODE -or (Get-FileHash artifacts/baseline.zip).Hash -ne $env:BASELINE_SHA) { throw 'Baseline ZIP digest differs' }
       - shell: powershell
+        env:
+          DRIVEBENCH_PHASE11_STACKS: ${{ contains(github.event.head_commit.message, '[phase11-stacks]') && '1' || '0' }}
         run: ./investigation/phase11/Profile-Wpf.ps1 -Zip artifacts/baseline.zip -Collector artifacts/collector/ResourceTrace.dll -Evidence artifacts/wpf-baseline
       - shell: pwsh
         if: always()
@@ -43,6 +45,7 @@ jobs:
           path: |
             artifacts/wpf-baseline
             !artifacts/wpf-baseline/resources.etl
+            !artifacts/wpf-baseline/resources.etlx
   native-active-reference:
     if: "!contains(github.event.head_commit.message, '[phase11-wpf-only]') && !contains(github.event.head_commit.message, '[phase11-candidate]')"
     runs-on: windows-2022
