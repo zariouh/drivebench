@@ -28,7 +28,13 @@ jobs:
       - shell: powershell
         run: ./investigation/phase11/Profile-Wpf.ps1 -Zip artifacts/baseline.zip -Collector artifacts/collector/ResourceTrace.dll -Evidence artifacts/wpf-baseline
       - shell: pwsh
-        run: python investigation/phase11/annotate-resources.py artifacts/wpf-baseline
+        if: always()
+        run: |
+          if (Test-Path artifacts/wpf-baseline/coverage.txt) {
+            python investigation/phase11/annotate-resources.py artifacts/wpf-baseline
+          } elseif (Test-Path artifacts/wpf-baseline/windows.csv) {
+            Write-Host "::notice title=Partial WPF capture::$( (Get-Content artifacts/wpf-baseline/windows.csv) -join ' | ')"
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -37,6 +43,7 @@ jobs:
             artifacts/wpf-baseline
             !artifacts/wpf-baseline/resources.etl
   native-active-reference:
+    if: "!contains(github.event.head_commit.message, '[phase11-wpf-only]')"
     runs-on: windows-2022
     timeout-minutes: 10
     steps:

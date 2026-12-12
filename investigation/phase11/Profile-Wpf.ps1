@@ -116,8 +116,10 @@ try {
     Measure-Phase 'listening-unpaired'
     Use-Control 'NewQrButton'
     Use-Control 'CopyButton'
-    $invite = [System.Windows.Clipboard]::GetText()
-    if (!$invite.StartsWith('drivebench://pair?')) { throw 'Pairing text unavailable.' }
+    $invite = Wait-For {
+        $value = [System.Windows.Clipboard]::GetText()
+        if ($value.StartsWith('drivebench://pair?')) { $value }
+    } 'pairing clipboard text'
     $inviteFile = Join-Path $private 'invite'
     [IO.File]::WriteAllText($inviteFile, $invite)
     [System.Windows.Clipboard]::Clear()
@@ -137,6 +139,10 @@ try {
     Measure-Phase 'after-disconnect'
     Stop-Receiver 'shutdown-remembered'
     $receiver = $null
+} catch {
+    Write-Host "::error title=WPF profile failed::$($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"
+    if (Test-Path "$Evidence/peer.stderr") { Get-Content "$Evidence/peer.stderr" | Select-Object -Last 4 | ForEach-Object { Write-Host "::notice::$_" } }
+    throw
 } finally {
     if ($peer -and !$peer.HasExited) { $peer.Kill() }
     if ($receiver -and !$receiver.HasExited) {

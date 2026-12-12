@@ -22,6 +22,12 @@ if (args is [var artPeer, var invitationFile, var finishFile] &&
     return;
 }
 
+if (args is ["--resource-efficiency"])
+{
+    await ResourceEfficiencyChecks.Run();
+    return;
+}
+
 if (args is ["--udp-retirement"])
 {
     await ReceiveRetirementChecks.Run();
