@@ -63,12 +63,15 @@ internal static class ResourceEfficiencyChecks
         await using var receiver = new RemoteReceiver(slot);
         receiver.Start(fixture, 0, 0);
         Report("read-control-frame", () => _ = Read());
-        Report("write-control-frame", Write);
-        Report("uninstalled-slot-availability", () => _ = slot.Availability);
+        Report("write-control-frame", Write, requireZero: true);
+        Report("uninstalled-slot-availability", () => _ = slot.Availability, requireZero: true);
         slot.Replace(host);
-        Report("installed-slot-availability", () => _ = slot.Availability);
-        Report("installed-slot-boolean-readiness", () => { _ = slot.Ready; _ = slot.CanArm; });
-        Report("disconnected-view", () => _ = receiver.View);
+        Report("installed-slot-availability", () => _ = slot.Availability, requireZero: true);
+        Report("installed-slot-boolean-readiness", () => { _ = slot.Ready; _ = slot.CanArm; }, requireZero: true);
+        Report("disconnected-view", () => _ = receiver.View, requireZero: true);
+        var view = receiver.ReadView(out var availability);
+        if (view.Connected || view.Message != availability.Reason || availability.Ready || availability.CanArm)
+            throw new InvalidOperationException("The view and availability must agree while the installed Host is starting.");
         Report("listening-endpoint", () => _ = receiver.ListeningEndpoint);
     }
 
@@ -89,7 +92,7 @@ internal static class ResourceEfficiencyChecks
         throw new InvalidOperationException($"Expected {typeof(T).Name} from control read.");
     }
 
-    private static void Report(string operation, Action run)
+    private static void Report(string operation, Action run, bool requireZero = false)
     {
         for (int i = 0; i < 16; ++i) run();
         long before = GC.GetAllocatedBytesForCurrentThread();
@@ -97,6 +100,7 @@ internal static class ResourceEfficiencyChecks
         for (int i = 0; i < calls; ++i) run();
         long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
         Console.WriteLine($"{operation} calls={calls} B={bytes} B_per_call={bytes / (double)calls:F1}");
+        if (requireZero && bytes != 0) throw new InvalidOperationException($"{operation} allocated on the calling thread.");
     }
 
     private sealed class FragmentedStream(byte[] data) : MemoryStream(data, writable: false)

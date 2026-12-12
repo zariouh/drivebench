@@ -12,7 +12,7 @@ using DriveBench.Core;
 
 namespace DriveBench.Transport;
 
-public sealed record ReceiverView(string Message, bool Connected, bool Armed, bool Sync, uint Epoch,
+public readonly record struct ReceiverView(string Message, bool Connected, bool Armed, bool Sync, uint Epoch,
     double UncertaintyMs, ulong ReceivedSequence, ulong AppliedSequence, bool Recovering = false)
 {
     public long PairingExpiresUs { get; init; }
@@ -462,36 +462,35 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 ClearWaitingOutputProof(waiting);
         }
     }
-    public ReceiverView View
+    public ReceiverView View => ReadView(out _);
+
+    public ReceiverView ReadView(out OutputAvailability availability)
     {
-        get
+        lock (_gate)
         {
-            lock (_gate)
+            availability = _output.Availability;
+            if (_active is not { } s)
             {
-                if (_active is not { } s)
+                string message = _message ?? (availability.CanArm ? "Waiting for phone" : availability.Reason);
+                return new(message,
+                    false, false, false, 0, 0, 0, 0)
                 {
-                    var output = _output.Availability;
-                    string message = _message ?? (output.CanArm ? "Waiting for phone" : output.Reason);
-                    return new(message,
-                        false, false, false, 0, 0, 0, 0)
-                    {
-                        PairingExpiresUs = _pairUntil,
-                        PairingAttemptFailed = _pairUntil != 0 && _pairUntil == _failedPairingInvitation,
-                        PreviousPhoneEnded = _previousPhoneEnded,
-                        DisconnectedOnPc = _disconnectedOnPc
-                    };
-                }
-                bool sync = s.Samples >= 8 && s.Input.Clock.Valid(MonoClock.Us);
-                var availability = _output.Availability;
-                return new(ConnectionReason(s, sync, availability), true, s.Input.Armed, sync, s.Input.Epoch,
-                    sync ? s.Input.Clock.Uncertainty(MonoClock.Us) / 1000 : 0, s.Input.Sequence, _output.AppliedNetworkSequence, s.Input.Recovering)
-                {
-                    AcceptedSequence = s.AcceptedSequence, PhoneName = s.WelcomeSent ? s.PhoneName : null, Authenticating = !s.WelcomeSent,
-                    Resuming = s.Resuming, ControlsInterrupted = s.Input.Faulted || s.DisconnectRequested,
-                    WaitingForNeutralProof = s.AutomaticControls && sync && availability.CanArm && !s.Input.Armed && !s.Input.Recovering &&
-                        !s.Input.Faulted && !s.Input.PostureSuspended && s.Input.LastNeutralUs == 0
+                    PairingExpiresUs = _pairUntil,
+                    PairingAttemptFailed = _pairUntil != 0 && _pairUntil == _failedPairingInvitation,
+                    PreviousPhoneEnded = _previousPhoneEnded,
+                    DisconnectedOnPc = _disconnectedOnPc
                 };
             }
+            long now = MonoClock.Us;
+            bool sync = s.Samples >= 8 && s.Input.Clock.Valid(now);
+            return new(ConnectionReason(s, sync, availability), true, s.Input.Armed, sync, s.Input.Epoch,
+                sync ? s.Input.Clock.Uncertainty(now) / 1000 : 0, s.Input.Sequence, _output.AppliedNetworkSequence, s.Input.Recovering)
+            {
+                AcceptedSequence = s.AcceptedSequence, PhoneName = s.WelcomeSent ? s.PhoneName : null, Authenticating = !s.WelcomeSent,
+                Resuming = s.Resuming, ControlsInterrupted = s.Input.Faulted || s.DisconnectRequested,
+                WaitingForNeutralProof = s.AutomaticControls && sync && availability.CanArm && !s.Input.Armed && !s.Input.Recovering &&
+                    !s.Input.Faulted && !s.Input.PostureSuspended && s.Input.LastNeutralUs == 0
+            };
         }
     }
     private static string ConnectionReason(Session session, bool sync, OutputAvailability output)

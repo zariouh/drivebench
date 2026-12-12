@@ -416,7 +416,7 @@ public partial class MainWindow : Window
         if (WindowState != WindowState.Minimized) Refresh(view);
     }
 
-    private ReceiverView? RunReceiverOperations()
+    private (ReceiverView View, OutputAvailability Availability)? RunReceiverOperations()
     {
         if (_receiver == null || _closing || _stopping) return null;
         if (!_reportedAdmissionIncident && _admissionTrace?.HasIncident == true)
@@ -429,8 +429,7 @@ public partial class MainWindow : Window
             _savedReceiveFault = _receiver.ReceiveFaultNumber;
             _timingWrite = SaveReceiveTiming(_receiver.ReceiveTimingReport + "\n" + (_wifiLatency?.Report ?? ""));
         }
-        var view = _receiver.View;
-        var availability = _output.Availability;
+        var view = _receiver.ReadView(out var availability);
         _wifiLatency?.SetConnected(view.Connected);
         if (view.Connected && !availability.Ready && _recovery.Exhausted && !_recovery.InFlight)
         {
@@ -442,14 +441,16 @@ public partial class MainWindow : Window
             _ = RecoverAutomatically();
             return null;
         }
-        return view;
+        return (view, availability);
     }
 
-    private void Refresh(ReceiverView? sampledView = null)
+    private void Refresh((ReceiverView View, OutputAvailability Availability)? sample = null)
     {
         if (_receiver == null || _closing || _connectionNeedsCleanup || WindowState == WindowState.Minimized) return;
-        var view = sampledView ?? _receiver.View;
-        var availability = _output.Availability;
+        ReceiverView view;
+        OutputAvailability availability;
+        if (sample is { } current) (view, availability) = current;
+        else view = _receiver.ReadView(out availability);
         var identityHealth = _receiver.IdentityHealth;
         var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
         var presentation = ReceiverPresentation.From(view, availability, readback, _startingOutput,

@@ -7,7 +7,7 @@ using DriveBench.Core;
 
 namespace DriveBench.Transport;
 
-public sealed record OutputAvailability(bool Ready, bool CanArm, string Reason);
+public readonly record struct OutputAvailability(bool Ready, bool CanArm, string Reason);
 public enum OutputReadback { Unavailable, DryRun, Verifying, VerificationUnavailable, Matches, PersistentMismatch }
 
 public enum HostStartupPoint { ProcessCreated, IpcConnected, ControllerReported }
@@ -47,6 +47,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     internal Action<InputFrame>? AfterIpcWriteForTest { get; set; }
     private bool _ready, _fault, _failureClaimed, _closing, _disposed;
     private string _failureReason = "";
+    private string _failureAvailabilityReason = " · Click Restart controller on PC";
     private uint _epoch = 1;
     private ulong _sequence, _netSequence, _applied, _diagnosticSession;
     private long _diagnosticAcceptedUs;
@@ -119,7 +120,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     {
         get { lock (_gate) return new(_ready && !_fault,
             _ready && !_fault && _status.Epoch == _epoch && _status.State == LeaseState.Idle && _status.Report.IsNeutral,
-            _fault ? _failureReason + " · Click Restart controller on PC" :
+            _fault ? _failureAvailabilityReason :
             !_ready ? "Starting the PC controller…" : "Waiting for the PC controller to confirm neutral"); }
     }
     public bool Ready { get { lock (_gate) return _ready && !_fault; } }
@@ -655,6 +656,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private void MarkFailedLocked(string reason)
     {
         _fault = _failureClaimed = true; _failureReason = reason; _ready = false; _report = default;
+        _failureAvailabilityReason = reason + " · Click Restart controller on PC";
         SignalStartupReadinessLocked();
     }
     private void Fail(string reason)
