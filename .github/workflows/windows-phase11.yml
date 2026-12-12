@@ -10,7 +10,7 @@ env:
   BASELINE_SHA: 0ac36ca9b88a40af6211fd75e42d75670837a79f5a155945f86ee1706c51b9a0
 jobs:
   packaged-profile:
-    if: "!contains(github.event.head_commit.message, '[phase11-candidate]') && !contains(github.event.head_commit.message, '[phase11-120-stability]')"
+    if: "!contains(github.event.head_commit.message, '[phase11-candidate]') && !contains(github.event.head_commit.message, '[phase11-120-stability]') && !contains(github.event.head_commit.message, '[phase11-active-readback]')"
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -202,3 +202,42 @@ jobs:
         with:
           name: phase11-target-rate-${{ matrix.drivebench }}
           path: artifacts/target-rate
+  active-fixture-readback:
+    if: contains(github.event.head_commit.message, '[phase11-active-readback]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49035420581
+          github-token: ${{ github.token }}
+          name: phase11-wpf-active-fixture
+          path: evidence
+      - shell: bash
+        run: |
+          set -eu
+          for leg in A1 B A2; do
+            test -f "evidence/$leg/fixture-resources.csv"
+            counters=$(tr '\n' '|' < "evidence/$leg/fixture-resources.csv")
+            coverage=$(cat "evidence/$leg/coverage.txt")
+            echo "::notice title=$leg active WPF resource counters::$counters $coverage"
+            python - "$leg" <<'PY'
+          import csv
+          import collections
+          import json
+          from pathlib import Path
+          import sys
+          leg = sys.argv[1]
+          root = Path('evidence') / leg
+          result = collections.defaultdict(lambda: [0, 0, 0, 0])
+          for row in csv.DictReader((root / 'scheduler-summary.csv').open(encoding='utf-8-sig')):
+              stats = result[f"{row['phase']}/{row['role']}"]
+              for index, field in enumerate(('running_us', 'dispatches', 'ready_events')):
+                  stats[index] += int(row[field])
+          for row in csv.DictReader((root / 'clr.csv').open(encoding='utf-8-sig')):
+              if row['metric'] == 'gc-suspension-us':
+                  result[f"{row['phase']}/{row['role']}"][3] += int(row['total'])
+          print(f"::notice title={leg} WPF fixture scheduled us dispatches ready and GC suspension us::" +
+                json.dumps(result, separators=(',', ':')))
+          PY
+          done
