@@ -196,7 +196,7 @@ jobs:
           $candidate = (Get-Item artifacts/portable/*.zip).FullName
           foreach ($leg in 'A1','B','A2') {
             $zip = if ($leg -eq 'B') { $candidate } else { 'artifacts/baseline.zip' }
-            ./investigation/phase11/Profile-Wpf.ps1 -Zip $zip -Collector artifacts/collector/ResourceTrace.dll -Evidence "artifacts/wpf-$leg" -Seconds 16
+            ./investigation/phase11/Profile-Wpf.ps1 -Zip $zip -Collector artifacts/collector/ResourceTrace.dll -Evidence "artifacts/wpf-$leg" -Seconds 16 -Active
             if ($LASTEXITCODE) { throw "WPF resource profiling failed on $leg" }
           }
       - shell: pwsh

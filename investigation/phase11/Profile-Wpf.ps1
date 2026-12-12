@@ -2,9 +2,13 @@ param(
     [Parameter(Mandatory)][string] $Zip,
     [Parameter(Mandatory)][string] $Collector,
     [Parameter(Mandatory)][string] $Evidence,
-    [ValidateRange(10, 60)][int] $Seconds = 20
+    [ValidateRange(10, 60)][int] $Seconds = 20,
+    [switch] $Active
 )
 $ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'Packaged workloads use the isolated hosted test guest.'
+}
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, PresentationCore, PresentationFramework, System.IO.Compression.FileSystem
 $null = New-Item -ItemType Directory -Force $Evidence
 $Evidence = (Resolve-Path $Evidence).Path
@@ -138,8 +142,26 @@ try {
     $window.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Minimized)
     Measure-Phase 'paired-minimized'
     $window.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
+    if ($Active) {
+        Use-Control 'ConnectionButton'
+        $null = New-Item -ItemType File -Force "$private/drive"
+        $from = [Diagnostics.Stopwatch]::GetTimestamp()
+        $null = Wait-For { if ($peer.HasExited) { throw 'Active peer exited early.' }; Test-Path "$private/applied" } 'authenticated applied controller sequence'
+        $hostId = (Get-Process -Name DriveBench.Host | Where-Object { !$_.HasExited -and $_.Path -eq "$root\app\DriveBench.Host.exe" } | Select-Object -First 1).Id
+        "activation-through-applied,$from,$([Diagnostics.Stopwatch]::GetTimestamp()),$($receiver.Id),$hostId" | Add-Content -Encoding ascii $rows
+        Measure-Phase 'active-connection-visible'
+        Use-Control 'HelpButton'
+        Measure-Phase 'active-diagnostics-visible'
+        $window.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Minimized)
+        Measure-Phase 'active-minimized'
+        $window.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
+    }
     $null = New-Item -ItemType File -Force "$private/stop"
     if (!$peer.WaitForExit(7000) -or $peer.ExitCode -ne 0) { throw 'Inactive peer failed to complete.' }
+    if (Test-Path "$private/peer-summary.json") {
+        Copy-Item "$private/peer-summary.json" "$Evidence/peer-summary.json"
+        Write-Host "::notice title=Packaged WPF active sends::$(Get-Content "$Evidence/peer-summary.json" -Raw)"
+    }
     # A short measurement starts after disconnect processing and keeps the authenticated session data separate.
     Measure-Phase 'after-disconnect'
     Stop-Receiver 'shutdown-remembered'
