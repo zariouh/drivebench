@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Reflection;
@@ -10,8 +11,15 @@ using DriveBench.Transport;
 
 internal static class ReceiverUiCorrections
 {
-    internal static void Run(string host)
+    internal static void Run(string host, string? profile = null)
     {
+        if (profile != null)
+        {
+            Directory.CreateDirectory(profile);
+            File.WriteAllText(Path.Combine(profile, "windows.csv"), "phase,start_qpc,end_qpc,receiver,host\n");
+            File.WriteAllText(Path.Combine(profile, "fixture-resources.csv"),
+                "phase,measurement_s,receiver_and_phone_allocated_B,receiver_and_phone_gc0,receiver_cpu_ms,host_cpu_ms,offered,receiver_private_end_B,host_private_end_B\n");
+        }
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources.MergedDictionaries.Add(new ResourceDictionary
         {
@@ -72,14 +80,32 @@ internal static class ReceiverUiCorrections
             Invoke("OnPairFromSaved", window, new RoutedEventArgs());
             string token = Field<string>("_pairText").Split("token=")[1];
             await using var phone = await TestPhone.Connect(receiver, token, false, buttonVersion: 2, automatic: true);
+            if (profile != null)
+            {
+                phone.SendPeriodUs = 8_333;
+                await phone.Wait(() => receiver.View.Sync && !receiver.View.Armed, "authenticated inactive session");
+                await Sample("paired-inactive", false, phone, receiver);
+            }
             phone.AutoActivate = true;
             using var time = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             while (!receiver.View.Armed) await Task.Delay(25, time.Token);
             Invoke("Refresh", new object?[] { null });
             var timer = Field<DispatcherTimer>("_previewTimer");
             Assert(timer.IsEnabled && timer.Interval == TimeSpan.FromSeconds(1d / 60), "visible preview uses the independent 60 Hz target");
+            if (profile != null)
+            {
+                phone.Throttle = 16384;
+                await phone.Wait(() => Field<HostConnection>("_host").Status.Report.Throttle > 0, "applied movement");
+                await Sample("active-connection", true, phone, receiver);
+                Invoke("OnHelp", window, new RoutedEventArgs());
+                Assert(!timer.IsEnabled && Element<TextBlock>("HealthInputValue").Text == "Controls active",
+                    "opening diagnostics paints the current active state");
+                await Sample("active-diagnostics", true, phone, receiver);
+                Invoke("OnShowConnection", window, new RoutedEventArgs());
+            }
             window.WindowState = WindowState.Minimized;
             Assert(!timer.IsEnabled && receiver.View.Armed, "minimize suspends drawing while the session remains armed");
+            if (profile != null) await Sample("active-minimized", true, phone, receiver);
             window.WindowState = WindowState.Normal;
             Invoke("OnSettings", window, new RoutedEventArgs());
             Assert(!timer.IsEnabled && receiver.View.Armed, "other views suspend drawing without stopping controls");
@@ -92,6 +118,33 @@ internal static class ReceiverUiCorrections
                 "startup milestones are exported in the ordinary Windows summary");
             Console.WriteLine("PASS startup milestones reflect real window events, listener binding, IPC and dry-run neutral readiness");
             Console.WriteLine("PASS live WPF pairing, renewal and cancellation, preview scheduling, and sanitized recording-off diagnostics");
+        }
+
+        async Task Sample(string phase, bool armed, TestPhone phone, RemoteReceiver receiver)
+        {
+            await Task.Delay(1200); // Settle this presentation transition before sampling.
+            using var current = Process.GetCurrentProcess();
+            var hostId = typeof(HostConnection).GetProperty("ProcessId", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(Field<HostConnection>("_host")) as int?;
+            using var output = Process.GetProcessById(hostId ?? throw new IOException("Missing Host."));
+            var receiverCpu = current.TotalProcessorTime;
+            var hostCpu = output.TotalProcessorTime;
+            int gen0 = GC.CollectionCount(0);
+            long bytes = GC.GetTotalAllocatedBytes(precise: true);
+            ulong sent = phone.SentInputSequence;
+            long from = Stopwatch.GetTimestamp();
+            await Task.Delay(TimeSpan.FromSeconds(15));
+            long to = Stopwatch.GetTimestamp();
+            bytes = GC.GetTotalAllocatedBytes(precise: true) - bytes;
+            gen0 = GC.CollectionCount(0) - gen0;
+            current.Refresh();
+            output.Refresh();
+            var view = receiver.View;
+            Assert(view.Connected && view.Armed == armed && phone.Armed == armed, $"stable control state through {phase}");
+            File.AppendAllText(Path.Combine(profile!, "windows.csv"), FormattableString.Invariant(
+                $"{phase},{from},{to},{current.Id},{output.Id}\n"));
+            File.AppendAllText(Path.Combine(profile!, "fixture-resources.csv"), FormattableString.Invariant(
+                $"{phase},{Stopwatch.GetElapsedTime(from, to).TotalSeconds:F3},{bytes},{gen0},{(current.TotalProcessorTime - receiverCpu).TotalMilliseconds:F2},{(output.TotalProcessorTime - hostCpu).TotalMilliseconds:F2},{phone.SentInputSequence - sent},{current.PrivateMemorySize64},{output.PrivateMemorySize64}\n"));
         }
 
         T Field<T>(string name) => (T)typeof(MainWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;

@@ -70,7 +70,7 @@ jobs:
           }
           $net = Resolve-Path tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll
           $baseline = Join-Path $env:RUNNER_TEMP 'phase9-source'
-          git worktree add --detach "$baseline" 9bfdd248fa0cf941979ea9a9a76506450184defa
+          git worktree add --detach "$baseline" 4e3187b6c798f2289f3bd28235405afab5b9ff6d
           if ($LASTEXITCODE) { throw 'Could not stage Phase 9 source' }
           dotnet build "$baseline/tests/DriveBench.NetworkTests" -c Release -o "$baseline/out"
           if ($LASTEXITCODE) { throw 'Baseline suite build failed' }
@@ -83,7 +83,7 @@ jobs:
               throw 'Isolated rollover test did not give its established failure in both builds'
             }
           }
-          Write-Host '::notice title=Isolated non-gating rollover check::Identical synthetic unsigned rollover assertion on Phase 9 and candidate. The Phase 9 prerelease gate does not invoke this suite.'
+          Write-Host '::notice title=Isolated non-gating rollover check::Identical synthetic unsigned rollover assertion on the published integrated reference and candidate. The reference prerelease gate does not invoke this suite.'
           exit 0
   packaged:
     needs: package
@@ -213,3 +213,91 @@ jobs:
           path: |
             artifacts/wpf-*
             !artifacts/wpf-*/resources.etl
+  wpf-active-fixture:
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          path: artifacts/portable
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path $env:RUNNER_TEMP 'phase11-reference.zip'
+          curl.exe -fsSL --retry 2 -o $base $env:BASELINE_URL
+          if ($LASTEXITCODE -or (Get-FileHash $base).Hash -ne $env:BASELINE_SHA) { throw 'Baseline ZIP digest differs' }
+          $baseSource = Join-Path $env:RUNNER_TEMP 'phase11-reference-source'
+          git worktree add --detach $baseSource 4e3187b6c798f2289f3bd28235405afab5b9ff6d
+          if ($LASTEXITCODE) { throw 'Could not stage matching baseline sources' }
+          # Copy only the two WPF fixture sources. Production assemblies stay from the published ZIP.
+          foreach ($file in 'Program.cs','ReceiverUiCorrections.cs') {
+            Copy-Item "tests/DriveBench.ReceiverVisuals/$file" "$baseSource/tests/DriveBench.ReceiverVisuals/$file"
+          }
+          # The adapter-check addition belongs only to the candidate fixture.
+          $project = "$baseSource/tests/DriveBench.ReceiverVisuals"
+          $text = Get-Content "$project/Program.cs" -Raw
+          $start = $text.IndexOf('            if (!ReceiverAdapter.IsCurrent(adapter)')
+          $end = $text.IndexOf('            File.WriteAllText(path', $start)
+          $text.Remove($start, $end - $start) | Set-Content "$project/Program.cs"
+          dotnet build investigation/phase11/ResourceTrace.cs -c Release -o artifacts/collector
+          if ($LASTEXITCODE) { throw 'Resource collector build failed' }
+          foreach ($leg in 'A1','B','A2') {
+            $zip = if ($leg -eq 'B') { (Get-Item artifacts/portable/*.zip).FullName } else { $base }
+            $testProject = if ($leg -eq 'B') { 'tests/DriveBench.ReceiverVisuals' } else { $project }
+            ./investigation/phase11/Profile-Fixture.ps1 -Zip $zip -Project $testProject -Collector artifacts/collector/ResourceTrace.dll -Evidence "artifacts/wpf-fixture/$leg"
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: phase11-wpf-active-fixture
+          path: |
+            artifacts/wpf-fixture
+            !artifacts/wpf-fixture/**/resources.etl
+  long-candidate:
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release
+          path: artifacts/portable
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = (Get-Item artifacts/portable/*.zip).FullName
+          Expand-Archive -LiteralPath $zip -DestinationPath artifacts/integrated
+          if ((Get-Content artifacts/integrated/docs/SOURCE_COMMIT.txt -Raw).Trim() -ne $env:GITHUB_SHA) { throw 'Soak package source differs' }
+          dotnet publish tests/DriveBench.NetworkTests -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -p:TieredCompilation=false -o artifacts/soak-fixture
+          if ($LASTEXITCODE) { throw 'Soak workload build failed' }
+          foreach ($name in 'Core', 'Transport') {
+            Copy-Item "artifacts/integrated/app/DriveBench.$name.dll" artifacts/soak-fixture -Force
+          }
+          $env:DRIVEBENCH_PHASE11_SOAK = '1'
+          $env:DRIVEBENCH_SOAK_HANDLE_TYPES = '1'
+          ./artifacts/soak-fixture/DriveBench.NetworkTests.exe --integrated-trial (Resolve-Path artifacts/integrated/app/DriveBench.Host.exe).Path (Join-Path $PWD 'artifacts/long-candidate') 900 -
+          if ($LASTEXITCODE) { throw 'Long resource workload failed' }
+          foreach ($name in 'process-metrics.txt', 'workload.txt', 'resources.csv', 'handle-types.csv') {
+            $summary = (Get-Content (Join-Path 'artifacts/long-candidate' $name)) -join ' | '
+            Write-Host "::notice title=Phase 11 soak $name::$summary"
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: phase11-long-candidate
+          path: artifacts/long-candidate
