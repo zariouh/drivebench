@@ -1,4 +1,4 @@
-name: Inspect retained cold IPC readiness evidence
+name: Inspect retained IPC readiness evidence
 on:
   push:
     branches: [investigation/cross-phase-ipc]
