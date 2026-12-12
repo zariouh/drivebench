@@ -183,6 +183,7 @@ if (args is ["--portable-host", var packagedHost])
                     if (line.Contains(" Started dry-run ", StringComparison.Ordinal) &&
                         line.Contains($" output-pid={pid} ", StringComparison.Ordinal) &&
                         line.Contains("movement-wait=precise; high-resolution timer created;", StringComparison.Ordinal) &&
+                        line.Contains("quickjit-loops-env=default,quickjit-loops-config=False", StringComparison.Ordinal) &&
                         line.Contains($"recording={(recording ? "on" : "off")},", StringComparison.Ordinal))
                         return true;
                 }

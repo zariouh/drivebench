@@ -1,0 +1,62 @@
+name: Publish the verified Windows IPC prerelease
+on:
+  push:
+    tags: [windows-ipc-readiness-v0.3.54]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Bind publication to successful verification of the tagged commit
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/windows-ipc-prerelease.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success" |
+            jq -er --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "release/windows-ipc-v0.3.54")][0].id')
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" |
+            jq -e '([.jobs[] | select(.conclusion == "success") | .name] | sort) == ["functional","package","packaged","replay"]'
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.verified.outputs.run }}
+          name: windows-release
+          path: assets
+      - name: Verify, publish and download the prerelease
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFICATION: ${{ steps.verified.outputs.run }}
+        run: |
+          set -eu
+          zip=DriveBench-Windows-Receiver-0.3.54-Host-0.3.35-Receiver-ReadyToRun-x64.zip
+          sha256sum --check SHA256SUMS.txt
+          test "$(unzip -p "$zip" docs/SOURCE_COMMIT.txt | tr -d '\r\n')" = "$GITHUB_SHA"
+          test "$(tr -d '\r\n' < WINDOWS_SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+          unzip -tq "$zip"
+          cat > notes.md <<NOTES
+          Windows x64 prerelease with Receiver 0.3.54-preview, Host 0.3.35, Transport 0.3.25 and Core 0.3.16. Keep Android 0.3.68 and your existing pairing and settings.
+
+          Extract the complete ZIP to its own folder and open DriveBench.exe.
+
+          Ordinary OutputSlot readiness checks avoid the previous allocations. The dedicated Receiver writer prepares the four previously observed first-use compilation targets before the first neutral handshake. The Host keeps tiered compilation enabled and disables Quick JIT for loops. The published and integrated Windows replay evidence confirms the Host reader starts optimized and avoids the frame-10,000 OSR observed in Phase 9. Receiver-only ReadyToRun and bundled .NET 10.0.14 are retained.
+
+          Automated verification covered native Windows startup, automatic activation, Host failure and retirement, saved reconnect and authenticated replay. The known synthetic unsigned 64-bit rollover assertion reproduces on both Phase 9 and this candidate and is separate from the Phase 9 prerelease gate.
+
+          The previously observed physical IPC maximum of 17.875 ms and movement-selection maximum of 25.601 ms remain unresolved. The Windows replay does not establish an improvement in physical USB, Android ART, ViGEm, XInput or end-to-end gameplay latency. The distributed app retains compact diagnostics. Detailed IPC stage tracing remains available in the investigation build.
+
+          Source commit $GITHUB_SHA
+          Verification https://github.com/$GITHUB_REPOSITORY/actions/runs/$VERIFICATION
+
+          To roll back, close the candidate and launch DriveBench.exe from a separate extraction of the [published Phase 9 ZIP](https://github.com/zariouh/drivebench/releases/download/windows-phase9-receiver-v0.3.53/DriveBench-Windows-Receiver-0.3.53-Host-0.3.34-Receiver-ReadyToRun-x64.zip). Pairing and settings stay in place.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" "$zip" SHA256SUMS.txt WINDOWS_SOURCE_COMMIT.txt             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title 'DriveBench Windows 0.3.54 · IPC readiness' --notes-file notes.md
+          verified=$(mktemp -d)
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$zip" --pattern SHA256SUMS.txt --dir "$verified"
+          (cd "$verified" && sha256sum --check SHA256SUMS.txt)
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json url,isDraft,isPrerelease,assets
