@@ -20,9 +20,17 @@ public sealed class OutputSlot : IOutputOwner
     internal bool Owns(IOutputOwner owner) { lock (_gate) return ReferenceEquals(_current, owner); }
 #if DRIVEBENCH_IPC_BOUNDARIES
     [ThreadStatic] private static IpcBoundaryTrace.Lane? _trace;
+    [ThreadStatic] private static bool _traceRequested;
 
-    private static IpcBoundaryTrace.Lane? TraceLane() => !IpcBoundaryTrace.Enabled ? null :
-        _trace ??= IpcBoundaryTrace.Open("slot", "operation,attempt,entered,owner_return,allocated,installed,net_seq");
+    private static IpcBoundaryTrace.Lane? TraceLane()
+    {
+        if (!_traceRequested && IpcBoundaryTrace.Enabled)
+        {
+            _traceRequested = true;
+            _trace = IpcBoundaryTrace.Open("slot", "operation,attempt,entered,owner_return,allocated,installed,net_seq");
+        }
+        return _trace;
+    }
 
     public OutputAvailability Availability
     {

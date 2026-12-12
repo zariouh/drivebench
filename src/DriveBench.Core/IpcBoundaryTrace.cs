@@ -9,8 +9,10 @@ namespace DriveBench.Core;
 public static class IpcBoundaryTrace
 {
     public const string DirectoryVariable = "DRIVEBENCH_IPC_BOUNDARIES_DIR";
+    private const int LaneLimit = 32, ByteLimit = 64 * 1024 * 1024;
     private static readonly string? DirectoryPath = Environment.GetEnvironmentVariable(DirectoryVariable);
     private static readonly List<Lane> Lanes = new(12);
+    private static int _reservedBytes, _deniedLanes;
     public static readonly bool OriginalReadiness = Environment.GetEnvironmentVariable("DRIVEBENCH_TRACE_ORIGINAL_SLOT") == "1";
     public static bool Enabled => !string.IsNullOrWhiteSpace(DirectoryPath);
 
@@ -24,9 +26,16 @@ public static class IpcBoundaryTrace
         if (!Enabled) return null;
         lock (Lanes)
         {
-            if (Lanes.Count >= 32) return null;
-            var lane = new Lane(name, columns, identity, capacity);
+            int width = columns.Count(c => c == ',') + 1;
+            long bytes = (long)width * capacity * sizeof(long);
+            if (Lanes.Count >= LaneLimit || bytes > ByteLimit - _reservedBytes)
+            {
+                _deniedLanes++;
+                return null;
+            }
+            var lane = new Lane(name, columns, identity, capacity, width);
             Lanes.Add(lane);
+            _reservedBytes += (int)bytes;
             return lane;
         }
     }
@@ -40,10 +49,10 @@ public static class IpcBoundaryTrace
         private readonly long[] _data;
         private int _attempts;
 
-        internal Lane(string name, string columns, string identity, int capacity)
+        internal Lane(string name, string columns, string identity, int capacity, int width)
         {
             _name = name; _columns = columns; _identity = identity; _capacity = capacity;
-            _width = columns.Count(c => c == ',') + 1;
+            _width = width;
             _data = new long[_width * capacity];
         }
 
@@ -92,7 +101,11 @@ public static class IpcBoundaryTrace
         {
             Directory.CreateDirectory(DirectoryPath!);
             lock (Lanes)
+            {
+                File.WriteAllText(Path.Combine(DirectoryPath!, $"ipc-coverage-{Environment.ProcessId}.txt"),
+                    FormattableString.Invariant($"lanes={Lanes.Count} denied_lanes={_deniedLanes} payload_bytes={_reservedBytes} payload_limit_bytes={ByteLimit}"));
                 for (int i = 0; i < Lanes.Count; i++) Lanes[i].Save(DirectoryPath!, i);
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
