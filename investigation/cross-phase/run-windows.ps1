@@ -39,7 +39,7 @@ foreach ($leg in 'A1','B','A2') {
             if ($receiver.HasExited -or $wait.Elapsed.TotalSeconds -gt 25) { throw 'Windows replay receiver not ready' }
             Start-Sleep -Milliseconds 100
         }
-        $peer = Start-Process -PassThru java.exe -ArgumentList @('-XX:ActiveProcessorCount=2','-Xms64m','-Xmx64m','-classpath',"`"$peers/peer-$variant.jar;$peers/kotlin-stdlib.jar`"",'com.drivebench.controller.PeerKt',"`"$markers`"","`"$out`"",'75','8') -RedirectStandardOutput "$out/jvm.stdout" -RedirectStandardError "$out/jvm.stderr"
+        $peer = Start-Process -PassThru java.exe -ArgumentList @('-XX:+ForceTimeHighResolution','-XX:ActiveProcessorCount=2','-Xms64m','-Xmx64m','-classpath',"`"$peers/peer-$variant.jar;$peers/kotlin-stdlib.jar`"",'com.drivebench.controller.PeerKt',"`"$markers`"","`"$out`"",'75','8') -RedirectStandardOutput "$out/jvm.stdout" -RedirectStandardError "$out/jvm.stderr"
         if (!$peer.WaitForExit(110000) -or $peer.ExitCode -ne 0) { throw "Peer failed in $leg" }
         if (!$receiver.WaitForExit(12000) -or $receiver.ExitCode -ne 0) { throw "Windows replay receiver failed in $leg" }
         Write-Host (Get-Content "$out/server.txt")

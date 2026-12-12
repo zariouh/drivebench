@@ -59,19 +59,16 @@ jobs:
         run: |
           if [ -d cross-phase-evidence ]; then
             python investigation/cross-phase/summarize.py cross-phase-evidence > cross-phase-evidence/summary.json
-            python - <<'PY'
-          import json
-          from pathlib import Path
-          for leg, rows in json.loads(Path('cross-phase-evidence/summary.json').read_text()).items():
-              for group in ('windows', 'jvm', 'coverage', 'headers'):
-                  print(f'::notice title={leg} {group}::' + json.dumps(rows[group], separators=(',', ':')))
-              for group in ('peer_summary', 'receiver_summary', 'ingress'):
-                  print(f'::notice title={leg} {group}::' + rows[group].replace('\n', '%0A').replace('\r', '%0D'))
-          PY
             for file in cross-phase-evidence/*/*.stderr; do
               if [ -s "$file" ]; then printf '::notice title=%s::%s\n' "$file" "$(tail -8 "$file" | tr '\n' ' ')"; fi
             done
           fi
+      - if: always()
+        run: python investigation/cross-phase/annotate.py A1
+      - if: always()
+        run: python investigation/cross-phase/annotate.py B
+      - if: always()
+        run: python investigation/cross-phase/annotate.py A2
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
