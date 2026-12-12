@@ -71,7 +71,7 @@ jobs:
             $result = @(dotnet "$dll" --bridge-sequence-map 2>&1 | ForEach-Object ToString)
             $code = $LASTEXITCODE
             $result | Write-Output
-            if ($code -eq 0 -or ($result -join ' ') -notmatch 'numeric minimum preserved across ulong rollover') {
+            if ($code -eq 0 -or ($result -join ' ') -notmatch 'Map differs from original numeric-Min reference' -or ($result -join ' ') -notmatch 'BridgeSequenceMapChecks\.Run\(\).*:line 201') {
               throw 'Isolated rollover test did not give its established failure in both builds'
             }
           }
