@@ -52,8 +52,13 @@ jobs:
                 $found = Get-Process DriveBench.Receiver -ErrorAction SilentlyContinue
                 throw "Native window unavailable. Receiver path match=$([bool]$receiver) existing Receiver count=$(@($found).Count)"
               }
-              if (!$receiver.CloseMainWindow() -or !$receiver.WaitForExit(12000) -or $receiver.ExitCode -ne 0) {
-                throw "Packaged Receiver closure failed, exit=$($receiver.ExitCode)"
+              # The process obtained by Get-Process has no retained synchronization handle.
+              # Hold one before asking WPF to close so ExitCode is captured even on a fast exit.
+              $null = $receiver.Handle
+              $closePosted = $receiver.CloseMainWindow()
+              $exited = $receiver.WaitForExit(12000)
+              if (!$closePosted -or !$exited -or $receiver.ExitCode -ne 0) {
+                throw "Packaged Receiver closure result: posted=$closePosted exited=$exited code=$($receiver.ExitCode)"
               }
               Write-Host '::notice title=Packaged launcher check::PASS the normal launcher started the isolated ReadyToRun package with candidate Transport. The native window closed cleanly.'
             }

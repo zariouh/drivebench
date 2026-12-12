@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [published-first]
+        variant: [published, warmup, published-first]
     runs-on: windows-2022
     timeout-minutes: 7
     steps:
