@@ -241,3 +241,23 @@ jobs:
                 json.dumps(result, separators=(',', ':')))
           PY
           done
+  compact-readback:
+    if: contains(github.event.head_commit.message, '[phase11-compact-readback]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 549b2e8c57d44b87a1acd027c1c63779d60b17a3
+          path: replay-source
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49035420581
+          github-token: ${{ github.token }}
+          name: phase11-ipc-replay-on
+          path: evidence
+      - run: python investigation/phase11/replay-readback.py replay-source/investigation/cross-phase evidence
