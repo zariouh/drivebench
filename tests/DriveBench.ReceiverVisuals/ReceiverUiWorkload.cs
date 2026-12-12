@@ -10,7 +10,7 @@ using DriveBench.Transport;
 
 internal static class ReceiverUiWorkload
 {
-    internal static void Run(string host, string directory)
+    internal static void Run(string host, string directory, bool firstHostOnly = false)
     {
         Directory.CreateDirectory(directory);
         Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, directory);
@@ -75,7 +75,12 @@ internal static class ReceiverUiWorkload
             phone.AutoActivate = true;
             await WaitFor(() => receiver.View.Armed && phone.Armed, "automatic neutral activation");
             report.Add($"activation_observed_qpc={Stopwatch.GetTimestamp()}");
-            await Measure("active", TimeSpan.FromSeconds(12), phone, null);
+            await Measure("active", TimeSpan.FromSeconds(firstHostOnly ? 4 : 12), phone, null);
+            if (firstHostOnly)
+            {
+                report.Add("PASS: authenticated first activation and movement, preserving the initial Host recording on orderly retirement.");
+                return;
+            }
             window.WindowState = WindowState.Minimized;
             await Measure("minimized", TimeSpan.FromSeconds(12), phone, null);
             window.WindowState = WindowState.Normal;

@@ -20,7 +20,7 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args is ["--drive", var host, var results]) { ReceiverUiWorkload.Run(host, results); return; }
+        if (args is [var drive, var host, var results] && drive is "--drive" or "--drive-first") { ReceiverUiWorkload.Run(host, results, drive == "--drive-first"); return; }
         if (args is ["--preferences"]) { ReceiverPreferenceChecks.Run(); return; }
         if (args is ["--startup-faults", var faultHost]) { ReceiverStartupChecks.Run(faultHost); return; }
         if (args is ["--functional", var packagedHost]) { ReceiverUiCorrections.Run(packagedHost); return; }

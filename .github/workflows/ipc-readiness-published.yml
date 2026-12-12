@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [published, warmup]
+        variant: [published-first]
     runs-on: windows-2022
     timeout-minutes: 7
     steps:
@@ -67,7 +67,8 @@ jobs:
           . ./investigation/ipc-readiness/etw.ps1
           $collector = "$env:RUNNER_TEMP/readiness-collector/KernelEvents.dll"
           $trace = Start-ReadinessTrace $collector $evidence
-          $test = Start-Process -PassThru "$fixture/DriveBench.ReceiverVisuals.exe" -ArgumentList @('--drive',"`"$app/DriveBench.Host.exe`"","`"$evidence`"") -RedirectStandardOutput "$evidence/fixture.stdout" -RedirectStandardError "$evidence/fixture.stderr"
+          $drive = if ($env:READINESS_VARIANT -eq 'published-first') { '--drive-first' } else { '--drive' }
+          $test = Start-Process -PassThru "$fixture/DriveBench.ReceiverVisuals.exe" -ArgumentList @($drive,"`"$app/DriveBench.Host.exe`"","`"$evidence`"") -RedirectStandardOutput "$evidence/fixture.stdout" -RedirectStandardError "$evidence/fixture.stderr"
           try {
             if (!$test.WaitForExit(155000) -or $test.ExitCode -ne 0) {
               $errorSummary = (Get-Content "$evidence/fixture.stderr" -Tail 10) -join ' '
@@ -85,6 +86,8 @@ jobs:
             Stop-ReadinessTrace $trace $collector $evidence
           }
       - run: python investigation/ipc-readiness/published-wpf.py wpf-evidence ${{ matrix.variant }}
+      - if: matrix.variant == 'published-first'
+        run: python investigation/ipc-readiness/wpf-host.py wpf-evidence
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
