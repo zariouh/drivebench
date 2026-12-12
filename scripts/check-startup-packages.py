@@ -80,6 +80,7 @@ def main():
     parser.add_argument("--receiver-version", default="0.3.52-preview")
     parser.add_argument("--transport-version", default="0.3.23")
     parser.add_argument("--core-version", default="0.3.15")
+    parser.add_argument("--host-policy-b", action="store_true")
     args = parser.parse_args()
 
     normal = inspect(args.conventional)
@@ -87,7 +88,13 @@ def main():
     print(f"Existing ReadyToRun images: {len(normal['r2r'])} (including the bundled WPF and framework assemblies)")
     assert RECEIVER not in normal["r2r"]
     assert normal["runtime"]["Receiver"]["configProperties"]["System.Runtime.TieredCompilation"] is False
-    assert "System.Runtime.TieredCompilation" not in normal["runtime"]["Host"]["configProperties"]
+    host_policy = {
+        "System.Runtime.TieredCompilation": True,
+        "System.Runtime.TieredCompilation.QuickJitForLoops": False,
+    } if args.host_policy_b else {}
+    host_config = normal["runtime"]["Host"]["configProperties"]
+    for knob in ("System.Runtime.TieredCompilation", "System.Runtime.TieredCompilation.QuickJitForLoops"):
+        assert host_config.get(knob) is host_policy.get(knob), knob
     if args.source:
         assert normal["source"] == args.source
         for component, version in (
@@ -98,6 +105,7 @@ def main():
         baseline = inspect(args.baseline)
         expect = baseline["r2r"] - {RECEIVER}
         assert normal["r2r"] == expect
+        baseline["runtime"]["Host"]["configProperties"].update(host_policy)
         assert normal["runtime"] == baseline["runtime"]
         for name in baseline["inventory"].keys() & normal["inventory"].keys():
             if name.startswith("app/") and not name.rsplit("/", 1)[-1].startswith("DriveBench."):

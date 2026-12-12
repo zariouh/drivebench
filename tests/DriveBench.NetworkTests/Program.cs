@@ -125,7 +125,8 @@ if (args is ["--portable-host", var packagedHost])
         string[] rows = File.ReadAllLines(timing);
         string hostVersion = FileVersionInfo.GetVersionInfo(Path.ChangeExtension(packagedHost, ".dll")).ProductVersion!;
         if (!rows.Any(row => row.StartsWith("host_runtime,.NET ", StringComparison.Ordinal) &&
-            row.Contains(",optimized-loop,", StringComparison.Ordinal)) ||
+            row.Contains(",optimized-loop,", StringComparison.Ordinal) &&
+            row.Contains("quickjit-loops-env=default,quickjit-loops-config=False", StringComparison.Ordinal)) ||
             !rows.Any(row => row.StartsWith("host_worker_start,", StringComparison.Ordinal)))
             throw new Exception("Package did not identify its Host runtime profile and worker start");
         if (rows[0] != "drivebench-latency-minimal-v1,host" ||
@@ -134,7 +135,7 @@ if (args is ["--portable-host", var packagedHost])
             !rows.Contains("host_movement_wait,precise; high-resolution timer created") ||
             !rows.Any(row => row.StartsWith("worker,ipc-reader,", StringComparison.Ordinal)) ||
             !rows.Any(row => row.StartsWith("execution_profile,", StringComparison.Ordinal) &&
-                row.Contains("tiering-config=default,tiering-env=default,tiering-env-legacy=default,host-tiering=default,", StringComparison.Ordinal)) ||
+                row.Contains("tiering-config=True,tiering-env=default,tiering-env-legacy=default,host-tiering=default,", StringComparison.Ordinal)) ||
             !rows.Any(row => row.StartsWith("coverage,HostCompleted,", StringComparison.Ordinal)))
             throw new Exception("Packaged Host did not export completed reports in the expected minimal configuration");
         Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, null);
@@ -202,6 +203,7 @@ if (args is ["--game-button"]) { await AutomaticDrivingChecks.Run(); await GameB
 if (args is ["--pairing"]) { await AutomaticPairingChecks.Run(); return; }
 if (args is ["--discovery"]) { await DiscoveryChecks.Run(); return; }
 if (args is ["--usb"]) { await PersistentTrustChecks.RunUsb(); return; }
+if (args is ["--host-policy-reconnect", var policyHost]) { await HostPolicyReconnectChecks.Run(policyHost); return; }
 if (args is ["--startup-readiness"]) { await HostStartupReadinessChecks.Run(); return; }
 if (args is ["--posture"]) { await PostureChecks.Run(); return; }
 if (args is ["--persistent-trust"]) { await PersistentTrustChecks.Run(); return; }

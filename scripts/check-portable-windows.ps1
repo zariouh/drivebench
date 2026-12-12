@@ -45,7 +45,8 @@ try {
     $receiverConfig = (Get-Content -Raw "$app/DriveBench.Receiver.runtimeconfig.json" | ConvertFrom-Json).runtimeOptions
     $hostConfig = (Get-Content -Raw "$app/DriveBench.Host.runtimeconfig.json" | ConvertFrom-Json).runtimeOptions
     if ($receiverConfig.configProperties.'System.Runtime.TieredCompilation' -ne $false -or
-        $null -ne $hostConfig.configProperties.'System.Runtime.TieredCompilation') {
+        $hostConfig.configProperties.'System.Runtime.TieredCompilation' -ne $true -or
+        $hostConfig.configProperties.'System.Runtime.TieredCompilation.QuickJitForLoops' -ne $false) {
         throw 'Receiver and Host runtimeconfig policies differ from the integrated specification.'
     }
     # Native FileVersion uses the build number. Compare the runtime binary from the published Phase 5 ZIP.
@@ -156,6 +157,8 @@ try {
     foreach ($entry in $stale.GetEnumerator()) { [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value) }
     $env:DOTNET_TieredCompilation = '0'
     $env:COMPlus_TieredCompilation = '0'
+    $env:DOTNET_TC_QuickJitForLoops = '1'
+    $env:COMPlus_TC_QuickJitForLoops = '1'
     $env:DRIVEBENCH_REQUIRE_COMPACT_PACKAGE = '1'
     $outputLog = Join-Path $Evidence 'host-check.log'
     dotnet run --project tests/DriveBench.NetworkTests -c Release -- --portable-host (Join-Path $app 'DriveBench.Host.exe') 2>&1 | Tee-Object -FilePath $outputLog

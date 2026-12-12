@@ -38,7 +38,7 @@ try
         $"tiering-env={Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "default"}," +
         $"pgo-env={Environment.GetEnvironmentVariable("DOTNET_TieredPGO") ?? "default"}," +
         $"quickjit-loops-env={Environment.GetEnvironmentVariable("DOTNET_TC_QuickJitForLoops") ?? "default"}";
-    latency.SetHostRuntime(runtime);
+    latency.SetHostRuntime(runtime + $",quickjit-loops-config={AppContext.GetData("System.Runtime.TieredCompilation.QuickJitForLoops") ?? "default"}");
     using var progress = HostProgressTrace.TryOpen(pipeName, supervisor: false);
     using var completedStatus = HostStatusMailbox.TryOpen(pipeName, supervisor: false);
     using var workerCheckpoint = HostWorkerCheckpoint.TryOpen(pipeName, supervisor: false);

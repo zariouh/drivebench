@@ -179,6 +179,10 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
         EnableHostFlight(start);
         WindowsExecutionProfile.ConfigureHost(start);
+#if !DRIVEBENCH_EXECUTION_LAB
+        start.Environment.Remove("DOTNET_TC_QuickJitForLoops");
+        start.Environment.Remove("COMPlus_TC_QuickJitForLoops");
+#endif
         if (managedAssembly != null) start.ArgumentList.Add(managedAssembly);
         start.ArgumentList.Add(name); start.ArgumentList.Add(real ? "vigem" : "dry-run");
         start.ArgumentList.Add("game-start-v2"); // Older Hosts reject the new launch contract before opening output.
@@ -353,16 +357,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             // the new neutral epoch. Warm up here, outside the UI and owner gates.
             if (dedicated && !_stop.IsCancellationRequested)
             {
-#if DRIVEBENCH_IPC_BOUNDARIES
-                var preparation = IpcBoundaryTrace.Open("prepare", "start,done,enabled,already_prepared", _pipeName ?? "", capacity: 1);
-                bool enabled = !SkipIpcWarmup;
-                bool alreadyPrepared = IpcWriterPrepared.IsValueCreated;
-                long start = preparation == null ? 0 : Stopwatch.GetTimestamp();
-                if (enabled) _ = IpcWriterPrepared.Value;
-                preparation?.Add([start, Stopwatch.GetTimestamp(), enabled ? 1 : 0, alreadyPrepared ? 1 : 0]);
-#else
                 _ = IpcWriterPrepared.Value;
-#endif
             }
             byte[] bytes = new byte[InputFrame.Size];
             using var native = dedicated && OperatingSystem.IsWindows()
@@ -454,9 +449,6 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
         { await FailOutputPipe("Output connection ended"); }
     }
-#if DRIVEBENCH_IPC_BOUNDARIES
-    private static readonly bool SkipIpcWarmup = Environment.GetEnvironmentVariable("DRIVEBENCH_TRACE_SKIP_IPC_WARMUP") == "1";
-#endif
     private async Task ReadStatus()
     {
         byte[] bytes = new byte[HostStatus.Size];
