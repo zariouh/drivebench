@@ -1,0 +1,74 @@
+name: Cross-phase IPC evidence correlation
+on:
+  push:
+    branches: [investigation/cross-phase-ipc]
+    paths: [.github/workflows/cross-phase-evidence.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  correlate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 48984228154
+          github-token: ${{ github.token }}
+          name: cross-phase-evidence
+          path: evidence
+      - name: Join retained intervals by session and sequence
+        run: |
+          python - <<'PY'
+          import csv, json
+          from pathlib import Path
+
+          def rows(path):
+              with path.open(newline="", encoding="utf-8-sig") as f:
+                  return list(csv.DictReader(f))
+
+          root = Path("evidence")
+          evidence = json.loads((root / "summary.json").read_text())
+          for leg, details in evidence.items():
+              upper = {}
+              parsed = [
+                  (r[1], int(r[3]), list(map(int, r[5:])))
+                  for tail in details["tails"].values() for r in tail
+              ]
+              bridge = {values[0]: values for name, seq, values in parsed if name == "Bridge"}
+              reader = {seq: v for name, seq, v in parsed if name == "HostRead"}
+              hints = []
+              for seq, v in sorted(reader.items(), key=lambda kv:kv[1][0]-kv[1][1], reverse=True)[:6]:
+                  prior = reader.get(seq-1)
+                  match = bridge.get(seq)
+                  hints.append(dict(frame=seq, ipc_us=v[0]-v[1], read_processing_us=v[2]-v[0],
+                      prewrite_us=None if match is None else match[1]-v[1],
+                      write_call_us=None if match is None else match[2]-match[1],
+                      prev_reader_us=None if prior is None else prior[2]-prior[0]))
+              upper["ipc"] = hints
+              sender = rows(root / leg / "sender.csv")
+              armed = [r for r in sender if r["armed"]=="1"]
+              seq_index = {int(r["seq"]): i for i, r in enumerate(sender)}
+              before, after = int(armed[0]["send_us"]), int(armed[-1]["send_us"])
+              upper["armed_send_hz"] = round((len(armed)-1)*1e6/(after-before), 3)
+              hints = []
+              for _, seq, v in sorted((r for r in parsed if r[0] == "Receiver"), key=lambda r:r[2][5], reverse=True)[:5]:
+                  i = seq_index.get(seq, 0)
+                  if i:
+                      r = sender[i]
+                      hints.append(dict(udp_seq=seq, receiver_gap_us=v[5],
+                          sender_gap_us=int(r["send_us"])-int(sender[i-1]["send_us"]),
+                          wake_late_us=int(r["awake_us"])-int(r["due_us"])))
+              upper["ingress"] = hints
+              hints = []
+              for _, seq, v in sorted((r for r in parsed if r[0] == "HostCompleted"), key=lambda r:r[2][6], reverse=True)[:6]:
+                  if v[6] > 0:
+                      hints.append(dict(frame=seq, fresh_gap_us=v[6], submit_us=v[1]-v[0], verify_us=v[2]-v[1]))
+              upper["completions"] = hints
+              print(f"::notice title={leg} joins::"+json.dumps(upper, separators=(",", ":")))
+          PY
