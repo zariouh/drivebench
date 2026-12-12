@@ -1,0 +1,49 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using DriveBench.Core;
+using DriveBench.Transport;
+
+if (args.Length != 3) throw new ArgumentException("Expected Host path, evidence path and private marker path.");
+string host = Path.GetFullPath(args[0]);
+string output = Path.GetFullPath(args[1]);
+string markers = Path.GetFullPath(args[2]);
+Directory.CreateDirectory(output);
+Directory.CreateDirectory(markers);
+Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, output);
+using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+await using var bridge = new HostConnection();
+if (host.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+    await bridge.StartAsync(Environment.ProcessPath!, false, deadline.Token, host);
+else
+    await bridge.StartAsync(host, false, deadline.Token);
+await bridge.WaitForStartupNeutralAsync(() => false, deadline.Token);
+await using var receiver = new RemoteReceiver(bridge);
+receiver.Start(IPAddress.Loopback, 0, 0);
+var invitation = receiver.OpenPairing(IPAddress.Parse("10.0.2.2")) ?? throw new IOException("No test invitation.");
+File.WriteAllText(Path.Combine(markers, "invite.tmp"), invitation.Text);
+File.Move(Path.Combine(markers, "invite.tmp"), Path.Combine(markers, "invite"));
+
+using var receiverProcess = Process.GetCurrentProcess();
+using var hostProcess = Process.GetProcessById(bridge.ProcessId ?? throw new IOException("No Host process."));
+async Task Marker(string name)
+{
+    string file = Path.Combine(markers, name);
+    while (!File.Exists(file)) await Task.Delay(30, deadline.Token);
+}
+await Marker("start");
+receiverProcess.Refresh(); hostProcess.Refresh();
+var receiverStart = receiverProcess.TotalProcessorTime;
+var hostStart = hostProcess.TotalProcessorTime;
+long alloc = GC.GetTotalAllocatedBytes(false), t0 = MonoClock.Us;
+var gcs = Enumerable.Range(0, 3).Select(GC.CollectionCount).ToArray();
+await Marker("stop");
+receiverProcess.Refresh(); hostProcess.Refresh();
+var view = receiver.View;
+File.WriteAllText(Path.Combine(output, "server.txt"), string.Create(CultureInfo.InvariantCulture,
+    $"measurement_us={MonoClock.Us-t0} receiver_cpu_ms={(receiverProcess.TotalProcessorTime-receiverStart).TotalMilliseconds:F2} host_cpu_ms={(hostProcess.TotalProcessorTime-hostStart).TotalMilliseconds:F2} receiver_allocated_B={GC.GetTotalAllocatedBytes(false)-alloc} receiver_gc={string.Join('/',Enumerable.Range(0,3).Select(i=>GC.CollectionCount(i)-gcs[i]))} connected={view.Connected} armed={view.Armed} accepted_seq={view.AcceptedSequence} applied_seq={view.AppliedSequence}"));
+File.WriteAllText(Path.Combine(output, "ingress.txt"), receiver.ReceiveTimingReport);
+if (!view.Connected || view.AcceptedSequence == 0 || view.AppliedSequence == 0)
+    throw new IOException("Replay did not reach end-to-end authenticated output.");
+await receiver.CloseFromPcAsync();
+receiver.SaveCompactTiming();
