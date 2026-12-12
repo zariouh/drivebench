@@ -1,12 +1,15 @@
+param([switch] $ReferenceOnly)
+
 $ErrorActionPreference = 'Stop'
 $root = $PWD.Path
 $lab = Join-Path $root 'replay-source/investigation'
 $work = Join-Path $env:RUNNER_TEMP 'integrated-replay'
 $null = New-Item -Type Directory -Force $work
 $baselineSource = Join-Path $work 'phase9-source'
-git worktree add --detach "$baselineSource" 9bfdd248fa0cf941979ea9a9a76506450184defa
+$baselineRevision = if ($ReferenceOnly) { "4e3187b6c798f2289f3bd28235405afab5b9ff6d" } else { "9bfdd248fa0cf941979ea9a9a76506450184defa" }
+git worktree add --detach "$baselineSource" $baselineRevision
 if ($LASTEXITCODE) { throw 'Could not stage the baseline replay harness' }
-$sources = @{ baseline=$baselineSource; candidate=$root }
+$sources = if ($ReferenceOnly) { @{ baseline=$baselineSource } } else { @{ baseline=$baselineSource; candidate=$root } }
 foreach ($variant in $sources.Keys) {
     $fixture = Join-Path $sources[$variant] 'verification/replay-harness'
     $null = New-Item -ItemType Directory -Force $fixture
@@ -19,12 +22,19 @@ if ($LASTEXITCODE) { throw 'Replay collector build failed' }
 $collector = "$work/collector/KernelEvents.dll"
 . "$lab/ipc-readiness/etw.ps1"
 $base = Join-Path $work 'phase9.zip'
-curl.exe -fsSL --retry 2 -o "$base" 'https://github.com/zariouh/drivebench/releases/download/windows-phase9-receiver-v0.3.53/DriveBench-Windows-Receiver-0.3.53-Host-0.3.34-Receiver-ReadyToRun-x64.zip'
-if ($LASTEXITCODE -or (Get-FileHash $base).Hash -ne 'acd2621dd637e1e550d35d7f092c754a52d2ae1a7ff5403d602e43138b7a8291') { throw 'Rollback ZIP identity failed' }
+$url = 'https://github.com/zariouh/drivebench/releases/download/windows-phase9-receiver-v0.3.53/DriveBench-Windows-Receiver-0.3.53-Host-0.3.34-Receiver-ReadyToRun-x64.zip'
+$digest = 'acd2621dd637e1e550d35d7f092c754a52d2ae1a7ff5403d602e43138b7a8291'
+if ($ReferenceOnly) {
+    $url = 'https://github.com/zariouh/drivebench/releases/download/windows-ipc-readiness-v0.3.54/DriveBench-Windows-Receiver-0.3.54-Host-0.3.35-Receiver-ReadyToRun-x64.zip'
+    $digest = '0ac36ca9b88a40af6211fd75e42d75670837a79f5a155945f86ee1706c51b9a0'
+}
+curl.exe -fsSL --retry 2 -o "$base" $url
+if ($LASTEXITCODE -or (Get-FileHash $base).Hash -ne $digest) { throw 'Reference ZIP identity failed' }
 $peerPath = Join-Path $root 'compiled-peers'
 $jna = Join-Path $peerPath 'jna-5.17.0.jar'
 if ((Get-FileHash $jna).Hash -ne 'b3a9408e7c51e08ef0e3bfcc08f443f6ec0f6191ba8cd7c18d53d2b22e5bdbc0') { throw 'JVM timer dependency verification failed' }
-$archives = [ordered]@{ baseline=$base; candidate=(Get-Item artifacts/portable/*.zip).FullName }
+$archives = [ordered]@{ baseline=$base }
+if (!$ReferenceOnly) { $archives.candidate = (Get-Item artifacts/portable/*.zip).FullName }
 $env:DRIVEBENCH_TRACE_CAPTURE_SECONDS = '160'
 $env:DRIVEBENCH_HOST_POLICY_CAPTURE = '1'
 foreach ($variant in $archives.Keys) {
@@ -62,5 +72,7 @@ foreach ($variant in $archives.Keys) {
         Stop-ReadinessTrace $trace $collector $out
     }
 }
-python "$root/scripts/verify-ipc-replay.py" "$lab/cross-phase" "$root/artifacts/ipc-evidence"
+$options = @()
+if ($ReferenceOnly) { $options += '--integrated-reference' }
+python "$root/scripts/verify-ipc-replay.py" "$lab/cross-phase" "$root/artifacts/ipc-evidence" @options
 if ($LASTEXITCODE) { throw 'Integrated replay evidence did not satisfy the required checks' }
