@@ -1,4 +1,4 @@
-name: Verify portable Host policy from config and emitted method tiers
+name: Verify portable policy across replacement and saved reconnect
 on:
   push:
     branches: [investigation/cross-phase-ipc]
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        policy: [B, C]
+        policy: [A, B, C]
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd

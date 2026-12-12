@@ -20,12 +20,15 @@ for pid in pids:
     reader = [r["tier"] for r in host if r["event"] == "load" and
               r["method"] == "DriveBench.Host.HostFrameReader.ReadDedicated"]
     assert reader, f"Missing reader tier for Host {pid}"
-    assert not any("QuickJitted" in tier or "OSR" in tier for tier in reader), (pid, reader)
+    if policy == "A":
+        assert reader[0].startswith("QuickJitted"), (pid, reader)
+    else:
+        assert not any("QuickJitted" in tier or "OSR" in tier for tier in reader), (pid, reader)
     if policy == "B":
         # The runtime may emit its one-time settings event before the ETW provider sees it.
         assert all("QuickJitForLoops" not in f for f in flags), (pid, flags)
         assert any(row["event"] == "load" and row["tier"].startswith("QuickJitted") for row in host), pid
-    else:
+    elif policy == "C":
         assert all("QuickJit" not in f for f in flags), (pid, flags)
     effective[pid] = {"settings": flags, "reader_tier": reader}
 assert "events_lost=0" in (root / "scheduler-coverage.txt").read_text()

@@ -73,7 +73,7 @@ internal static class ReceiverUiWorkload
                 throw new InvalidOperationException("Navigation replaced the current pairing invitation.");
             string token = invitation.Split("token=")[1];
             await using var phone = await TestPhone.Connect(receiver, token, false, buttonVersion: 2, automatic: true,
-                dedicatedInput: true, dedicatedFeedbackReader: true);
+                dedicatedInput: true, dedicatedFeedbackReader: true, persistent: observePolicy);
             phone.SendPeriodUs = 16_667;
             report.Add($"activation_requested_qpc={Stopwatch.GetTimestamp()}");
             phone.AutoActivate = true;
@@ -160,6 +160,29 @@ internal static class ReceiverUiWorkload
             };
             confirmation.ShowDialog();
             if (recoveryError != null) throw new InvalidOperationException("Modal recovery failed.", recoveryError);
+            if (observePolicy)
+            {
+                var currentHost = Field<HostConnection>("_host")!;
+                long disconnected = Stopwatch.GetTimestamp();
+                receiver.DisconnectPhone();
+                await WaitFor(() => !receiver.View.Connected && currentHost.CanArm, "authenticated disconnect and neutral output");
+                report.Add(FormattableString.Invariant($"disconnect_to_neutral_ms={Stopwatch.GetElapsedTime(disconnected).TotalMilliseconds:F2}"));
+
+                long reconnect = Stopwatch.GetTimestamp();
+                await using var resumed = await TestPhone.Connect(receiver, phone.Credential, true, persistent: true,
+                    deviceId: phone.DeviceId, buttonVersion: 2, automatic: true);
+                if (resumed.Session == phone.Session || resumed.Armed)
+                    throw new InvalidOperationException("Saved identity reconnected without a fresh disarmed session.");
+                resumed.AutoActivate = true;
+                await WaitFor(() => receiver.View.Armed && resumed.Armed, "fresh neutral proof and automatic activation after saved reconnect");
+                report.Add(FormattableString.Invariant($"saved_reconnect_to_armed_ms={Stopwatch.GetElapsedTime(reconnect).TotalMilliseconds:F2}"));
+                resumed.Throttle = 16_000;
+                await WaitFor(() => currentHost.Status.Report.Throttle != 0, "movement after saved reconnect");
+                if (!ReferenceEquals(currentHost, Field<HostConnection>("_host")))
+                    throw new InvalidOperationException("Phone reconnect replaced the healthy Host.");
+                report.Add("PASS: saved reconnect used a fresh authenticated session and retained the current Host policy.");
+            }
+
             using var liveHost = Process.GetProcessById(ProcessId(Field<HostConnection>("_host")!));
             var shutdown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             window.Closed += (_, _) => shutdown.TrySetResult();
