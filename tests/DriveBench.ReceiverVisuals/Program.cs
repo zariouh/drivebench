@@ -355,6 +355,10 @@ internal static class Program
             var saved = new RememberedConnection(false, adapter.Id, network, false);
             if (ReceiverAdapter.SelectRemembered(candidates, saved) != adapter)
                 throw new InvalidOperationException("The model could not revalidate the current Windows network identity.");
+            if (!ReceiverAdapter.IsCurrent(adapter) ||
+                ReceiverAdapter.IsCurrent(adapter with { Address = System.Net.IPAddress.Loopback }) ||
+                ReceiverAdapter.IsCurrent(adapter with { Id = Guid.NewGuid().ToString("B") }))
+                throw new InvalidOperationException("The selected binding check disagreed with the adapter snapshot.");
             File.WriteAllText(path, JsonSerializer.Serialize(new { AdapterId = adapter.Id, Address = adapter.Address.ToString(), NetworkId = network }));
             Console.WriteLine("PASS: queried and revalidated the same Windows network identifier via typed NLM interop.");
             return;

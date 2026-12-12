@@ -79,7 +79,7 @@ public partial class MainWindow
                     try
                     {
                         var remembered = _preferences.Connection;
-                        bool current = await Task.Run(() => ReceiverAdapter.Enumerate(binding.Usb != null).Candidates.Contains(binding) &&
+                        bool current = await Task.Run(() => ReceiverAdapter.IsCurrent(binding) &&
                             (binding.Usb != null || remembered?.NetworkId == null || ReceiverAdapter.ReadNetworkId(binding.Id) == remembered.NetworkId));
                         if (!_closing && ReferenceEquals(_boundAdapter, binding)) { _bindingChanged = !current; Refresh(); }
                     }

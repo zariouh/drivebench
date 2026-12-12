@@ -22,6 +22,22 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
         return (candidates, usbOnly && eligible.Length > 0);
     }
 
+    internal static bool IsCurrent(ReceiverAdapter binding)
+    {
+        // This is revalidation of a selected binding, not a fresh adapter picker.
+        // Keep the candidate rules and read current properties for the matching ID.
+        bool usb = binding.Usb != null;
+        foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (adapter.Id != binding.Id || adapter.OperationalStatus != OperationalStatus.Up ||
+                adapter.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel ||
+                IsUsb(adapter.Id) != usb)
+                continue;
+            if (Addresses(adapter, usb).Contains(binding)) return true;
+        }
+        return false;
+    }
+
     internal static ReceiverAdapter? SelectRemembered(ReceiverAdapter[] candidates, RememberedConnection saved)
     {
         var matches = candidates.Where(a => SameId(a.Id, saved.AdapterId)

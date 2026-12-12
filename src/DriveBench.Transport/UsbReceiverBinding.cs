@@ -39,11 +39,17 @@ public sealed record UsbReceiverBinding(string AdapterId, string AdapterName, in
 
     internal bool IsAvailable()
     {
-        var adapter = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(item => item.Id == AdapterId);
-        if (adapter?.OperationalStatus != OperationalStatus.Up) return false;
-        var properties = adapter.GetIPProperties();
-        int? index = Address.IsIPv6LinkLocal ? properties.GetIPv6Properties()?.Index : properties.GetIPv4Properties()?.Index;
-        return index == Index && properties.UnicastAddresses.Any(entry =>
-            entry.Address.Equals(Address) && entry.PrefixLength == PrefixLength);
+        foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (adapter.Id != AdapterId) continue;
+            if (adapter.OperationalStatus != OperationalStatus.Up) return false;
+            var properties = adapter.GetIPProperties();
+            int? index = Address.IsIPv6LinkLocal ? properties.GetIPv6Properties()?.Index : properties.GetIPv4Properties()?.Index;
+            if (index != Index) return false;
+            foreach (var entry in properties.UnicastAddresses)
+                if (entry.Address.Equals(Address) && entry.PrefixLength == PrefixLength) return true;
+            return false;
+        }
+        return false;
     }
 }
