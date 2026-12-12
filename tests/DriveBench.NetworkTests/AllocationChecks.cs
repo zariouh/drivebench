@@ -15,11 +15,32 @@ internal static class AllocationChecks
     internal static async Task Run()
     {
         WireContracts();
+        await SlotReadiness();
         CheckScopedSource();
         await CheckRing(IPAddress.Loopback);
         await CheckRing(IPAddress.IPv6Loopback);
         await CheckPinnedPort(IPAddress.Loopback);
         await CheckPinnedPort(IPAddress.IPv6Loopback);
+    }
+
+    private static async Task SlotReadiness()
+    {
+        await using var host = new HostConnection();
+        var slot = new OutputSlot();
+        slot.Replace(host);
+        for (int i = 0; i < 32; i++) { _ = slot.Ready; _ = slot.CanArm; }
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        bool readyOrArmed = false;
+        for (int i = 0; i < 32; i++) readyOrArmed |= slot.Ready | slot.CanArm;
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(!readyOrArmed && bytes == 0, $"64 installed Host readiness queries allocated {bytes} managed bytes");
+        var owner = new FakeOutput { PermitArm = false };
+        slot.Replace(owner);
+        Check(slot.Ready && !slot.CanArm && !slot.Availability.CanArm, "readiness and neutral eligibility remain distinct");
+        owner.PermitArm = true;
+        Check(slot.CanArm && slot.Availability.CanArm, "eligibility follows the current owner");
+        slot.Replace(null, "test retirement");
+        Check(!slot.Ready && !slot.CanArm && slot.Availability.Reason == "test retirement", "detachment preserves reason and denies control");
     }
 
     private static void WireContracts()

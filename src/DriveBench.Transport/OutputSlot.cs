@@ -19,8 +19,8 @@ public sealed class OutputSlot : IOutputOwner
     }
     internal bool Owns(IOutputOwner owner) { lock (_gate) return ReferenceEquals(_current, owner); }
     public OutputAvailability Availability { get { lock (_gate) return _current?.Availability ?? new(false,false,_reason); } }
-    public bool Ready => Availability.Ready;
-    public bool CanArm => Availability.CanArm;
+    public bool Ready { get { lock (_gate) return _current?.Ready == true; } }
+    public bool CanArm { get { lock (_gate) return _current?.CanArm == true; } }
     public HostStatus Status { get { lock (_gate) return _current?.Status ?? default; } }
     public ulong AppliedNetworkSequence { get { lock (_gate) return _current?.AppliedNetworkSequence ?? 0; } }
     public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence)
