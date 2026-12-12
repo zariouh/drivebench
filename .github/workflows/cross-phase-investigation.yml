@@ -21,7 +21,14 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
-      - run: bash investigation/cross-phase/build-peers.sh "$RUNNER_TEMP/compiled-peers" "$RUNNER_TEMP"
+      - name: Compile and validate both replay peers
+        run: |
+          if ! bash investigation/cross-phase/build-peers.sh "$RUNNER_TEMP/compiled-peers" "$RUNNER_TEMP" > "$RUNNER_TEMP/replay-build.log" 2>&1; then
+            tail -45 "$RUNNER_TEMP/replay-build.log"
+            python3 -c 'from pathlib import Path; import sys; s="\n".join(Path(sys.argv[1]).read_text().splitlines()[-35:]); print("::error::"+s.replace("%","%25").replace("\n","%0A"))' "$RUNNER_TEMP/replay-build.log"
+            exit 1
+          fi
+          tail -15 "$RUNNER_TEMP/replay-build.log"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: compiled-peers
@@ -47,6 +54,24 @@ jobs:
           path: compiled-peers
       - shell: pwsh
         run: ./investigation/cross-phase/run-windows.ps1
+      - shell: bash
+        if: always()
+        run: |
+          if [ -d cross-phase-evidence ]; then
+            python investigation/cross-phase/summarize.py cross-phase-evidence > cross-phase-evidence/summary.json
+            python - <<'PY'
+          import json
+          from pathlib import Path
+          for leg, rows in json.loads(Path('cross-phase-evidence/summary.json').read_text()).items():
+              for group in ('windows', 'jvm', 'coverage', 'headers'):
+                  print(f'::notice title={leg} {group}::' + json.dumps(rows[group], separators=(',', ':')))
+              for group in ('peer_summary', 'receiver_summary', 'ingress'):
+                  print(f'::notice title={leg} {group}::' + rows[group].replace('\n', '%0A').replace('\r', '%0D'))
+          PY
+            for file in cross-phase-evidence/*/*.stderr; do
+              if [ -s "$file" ]; then printf '::notice title=%s::%s\n' "$file" "$(tail -8 "$file" | tr '\n' ' ')"; fi
+            done
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
