@@ -21,7 +21,7 @@ internal object ReplayWait {
             current = NativeTimer()
             timer.set(current)
         }
-        current.wait(nanoseconds)
+        current.awaitDeadline(nanoseconds)
     }
 
     fun backend() = if (windows) "windows-high-resolution-one-shot" else "jvm-park"
@@ -43,7 +43,7 @@ internal object ReplayWait {
         private val armArgs = arrayOf(handle, due, 0, null, null, 0)
         private val waitArgs = arrayOf(handle, -1)
 
-        fun wait(nanoseconds: Long) {
+        fun awaitDeadline(nanoseconds: Long) {
             due.setLong(0, -(nanoseconds + 99) / 100)
             check(arm.invokeInt(armArgs) != 0) { "SetWaitableTimer failed: ${Native.getLastError()}" }
             check(wait.invokeInt(waitArgs) == 0) { "WaitForSingleObject failed: ${Native.getLastError()}" }
