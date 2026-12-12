@@ -31,8 +31,11 @@ private fun frame(output: DataOutputStream, text: String) {
     output.write(bytes)
     output.flush()
 }
-private fun string(frame: String, field: String) = Regex("\"$field\"\\s*:\\s*\"([^\"\\\\]*)\"")
-    .find(frame)?.groupValues?.get(1) ?: error("Missing string field $field")
+private fun string(frame: String, field: String): String {
+    val escaped = Regex("\"$field\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+        .find(frame)?.groupValues?.get(1) ?: error("Missing string field $field")
+    return Regex("\\\\u([0-9a-fA-F]{4})").replace(escaped) { it.groupValues[1].toInt(16).toChar().toString() }
+}
 private fun number(frame: String, field: String) = Regex("\"$field\"\\s*:\\s*([0-9]+)")
     .find(frame)?.groupValues?.get(1)?.toLong() ?: error("Missing integer field $field")
 private fun flag(frame: String, field: String) = Regex("\"$field\"\\s*:\\s*(true|false)")
@@ -208,12 +211,12 @@ fun main(args: Array<String>) {
     Files.writeString(markers.resolve("start"), now.toString())
     while (us() < link.end && fault.get() == null) Thread.sleep(30)
     val end = us()
-    Files.writeString(markers.resolve("stop"), end.toString())
     val armed = state.view.armed
     val recoveries = state.acceptedRecoveries
     val cpu = os.processCpuTime - cpuStart
-    Thread.sleep(250) // Let the receiver capture its still-live state and retire the connection.
     link.open = false
+    Files.writeString(markers.resolve("stop"), end.toString())
+    Thread.sleep(250) // Leave the control connection up for the final Receiver snapshot.
     udp.close()
     tls.close()
     for (worker in listOf(controls,feedback,inputOwner,sends)) { worker.join(4000); check(!worker.isAlive) }
