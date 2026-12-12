@@ -36,6 +36,8 @@ for out in sorted(x for x in root.iterdir() if x.is_dir()):
         {"udp_seq":b["seq"], "gap_us":b["send_us"]-a["send_us"],
          "wake_us_after_deadline":b["awake_us"]-b["due_us"],
          "prior_socket_us":a["returned_us"]-a["send_us"],
+         "prior_socket_return_to_deadline_us":b["due_us"]-a["returned_us"],
+         "wake_to_snapshot_us":b["plan_us"]-b["awake_us"],
          "before_socket_us":b["send_us"]-b["plan_us"]}
         for a,b in sorted(zip(armed,armed[1:]),key=lambda x:x[1]["send_us"]-x[0]["send_us"],reverse=True)[:3]]
     result["transport_hash"] = json.loads((out/"transport.json").read_text(encoding="utf-8-sig"))["Hash"]

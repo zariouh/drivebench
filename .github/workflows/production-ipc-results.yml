@@ -2,7 +2,7 @@ name: Read five-minute IPC evidence
 on:
   push:
     branches: [investigation/cross-phase-ipc]
-    paths: ['.github/workflows/production-ipc-results.yml']
+    paths: ['.github/workflows/production-ipc-results.yml', 'investigation/ipc-boundaries/long-evidence.py']
 
 permissions:
   contents: read
