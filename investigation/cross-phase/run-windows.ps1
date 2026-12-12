@@ -5,7 +5,8 @@ param(
     [ValidatePattern('^[ABC]{0,4}$')][string]$HostOrder = '',
     [ValidateSet('compact','off','detailed')][string]$HostRecording = 'compact',
     [ValidateRange(0,95)][int]$HostLoad = 0,
-    [ValidateRange(0,4)][int]$HostWarmupLeg = 0
+    [ValidateRange(0,4)][int]$HostWarmupLeg = 0,
+    [ValidateSet('compact','timer')][string]$HostWarmupKind = 'compact'
 )
 $ErrorActionPreference = 'Stop'
 $lab = $PSScriptRoot
@@ -113,7 +114,7 @@ foreach ($leg in $legs) {
         Get-FileHash "$hostExe","$hostDirectory/DriveBench.Host.dll","$hostDirectory/coreclr.dll","$hostDirectory/clrjit.dll" |
             ConvertTo-Json | Set-Content "$out/host-binaries.json"
         $warm = $warmupLab -and [int]$leg.Split('-')[1] -eq $HostWarmupLeg
-        $env:DRIVEBENCH_TEST_HOST_WARMUP = if ($warm) { '1' } else { $null }
+        $env:DRIVEBENCH_TEST_HOST_WARMUP = if ($warm) { $HostWarmupKind } else { $null }
         if ($warmupLab) { "$warm" | Set-Content "$out/host-warmup-enabled.txt" }
         $env:DRIVEBENCH_REPLAY_COMPACT = if ($HostRecording -eq 'off') { 'off' } else { $null }
     }

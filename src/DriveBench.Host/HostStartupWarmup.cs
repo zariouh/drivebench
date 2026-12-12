@@ -1,13 +1,29 @@
 #if DRIVEBENCH_HOST_WARMUP_EXPERIMENT
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using DriveBench.Core;
 
 namespace DriveBench.Host;
 
-/// <summary>Prepares the four methods observed on the first compact-recorded armed read.</summary>
+/// <summary>Independent preparation probes for methods observed compiling on critical Host threads.</summary>
 internal static class HostStartupWarmup
 {
+    private delegate bool ArmTimer(long deadline, long now, out int error);
+
+    public static void PrepareMovementTimer()
+    {
+        using var timer = MovementWakeTimer.TryCreate();
+        if (timer != null) ArmOnce(timer.Arm);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ArmOnce(ArmTimer arm)
+    {
+        long now = Stopwatch.GetTimestamp();
+        _ = arm(now + Stopwatch.Frequency / 1000, now, out _);
+    }
+
     public static void PrepareCompactReader()
     {
         var movement = typeof(OutputLoop).GetNestedType("MovementAdmission", BindingFlags.NonPublic)!;

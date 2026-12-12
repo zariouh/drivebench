@@ -141,7 +141,8 @@ def measure(path):
         target = ("LatencyTrace.NoteHostRead", "LatencyTrace+Sample..ctor",
                   "MovementAdmission.get_Sequence", "MovementAdmission..ctor")
         events["warmup_targets"] = [event_excerpt(e) for e in host_events
-                                    if any(e["method"].endswith(t) for t in target)]
+                                    if any(e["method"].endswith(t) for t in target) or
+                                    e["method"].endswith("MovementWakeTimer.Arm")]
     return result, summary, events
 
 

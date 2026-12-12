@@ -9,6 +9,9 @@ if (args.Length is not (2 or 3) || (args.Length == 3 && args[2] != "game-start-v
     args[0].Length > 80 || args[1] is not ("dry-run" or "vigem")) return 2;
 string pipeName = args[0];
 var latency = new LatencyTrace("host");
+#if DRIVEBENCH_HOST_WARMUP_EXPERIMENT
+string? testWarmup = Environment.GetEnvironmentVariable("DRIVEBENCH_TEST_HOST_WARMUP");
+#endif
 string logPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench", "host.log");
 Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
 void Log(string text) { try { File.AppendAllText(logPath, $"{DateTimeOffset.Now:O} {text}{Environment.NewLine}"); } catch { } }
@@ -31,6 +34,9 @@ try
         { Log($"Neutral initialization output-instance={pipeName} pid={Environment.ProcessId} driver file version unavailable ({ex.GetType().Name})"); }
     }
     using IBackend backend = args[1] == "vigem" ? new VigemBackend(Log) : new DryRun();
+#if DRIVEBENCH_HOST_WARMUP_EXPERIMENT
+    if (testWarmup == "timer") HostStartupWarmup.PrepareMovementTimer();
+#endif
     using var output = new OutputLoop(captureGaps: latency.Compact);
     string movementWait = output.MovementWaitProfile;
     latency.SetHostMovementWait(movementWait);
@@ -47,7 +53,7 @@ try
         try
         {
 #if DRIVEBENCH_HOST_WARMUP_EXPERIMENT
-            if (latency.Compact && Environment.GetEnvironmentVariable("DRIVEBENCH_TEST_HOST_WARMUP") == "1")
+            if (latency.Compact && testWarmup == "compact")
                 HostStartupWarmup.PrepareCompactReader();
 #endif
             if (IpcExecution.DedicatedReader && OperatingSystem.IsWindows())
