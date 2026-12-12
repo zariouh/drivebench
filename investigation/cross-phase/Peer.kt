@@ -41,6 +41,21 @@ private fun number(frame: String, field: String) = Regex("\"$field\"\\s*:\\s*([0
 private fun flag(frame: String, field: String) = Regex("\"$field\"\\s*:\\s*(true|false)")
     .find(frame)?.groupValues?.get(1)?.toBooleanStrict() ?: error("Missing flag $field")
 
+private fun configureWindowsReplayTimer() {
+    if (!System.getProperty("os.name").startsWith("Windows")) return
+    // Windows HotSpot parks in millisecond units. Request finer process-local timing
+    // for the stand-in, preserving the actual Android algorithm in UdpPacing.kt.
+    val api = Class.forName("com.sun.jna.NativeLibrary")
+    val library = api.getMethod("getInstance", String::class.java).invoke(null, "winmm")
+    fun period(name: String): Int {
+        val function = api.getMethod("getFunction", String::class.java).invoke(library, name)
+        return function.javaClass.getMethod("invokeInt", Array<Any>::class.java)
+            .invoke(function, arrayOf<Any>(1)) as Int
+    }
+    check(period("timeBeginPeriod") == 0) { "Could not request Windows replay timer resolution" }
+    Runtime.getRuntime().addShutdownHook(Thread { period("timeEndPeriod") })
+}
+
 private class Exchange {
     @Volatile var snapshot = PhoneSnapshot()
     @Volatile var open = true
@@ -77,6 +92,7 @@ private class Rows(private val columns: Int) {
 }
 
 fun main(args: Array<String>) {
+    configureWindowsReplayTimer()
     val markers = Path.of(args[0])
     val evidence = Path.of(args[1])
     val durationUs = args[2].toLong() * 1_000_000

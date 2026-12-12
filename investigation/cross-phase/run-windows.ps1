@@ -9,6 +9,9 @@ $zip = Join-Path $work $asset
 curl.exe -fsSL --retry 2 -o "$zip" "https://github.com/zariouh/drivebench/releases/download/windows-phase9-receiver-v0.3.53/$asset"
 if ($LASTEXITCODE) { throw 'Published package could not be downloaded' }
 if ((Get-FileHash $zip).Hash -ne 'acd2621dd637e1e550d35d7f092c754a52d2ae1a7ff5403d602e43138b7a8291') { throw 'Published ZIP hash mismatch' }
+$jna = Join-Path $work 'jna-5.17.0.jar'
+curl.exe -fsSL --retry 2 -o "$jna" 'https://repo.maven.apache.org/maven2/net/java/dev/jna/jna/5.17.0/jna-5.17.0.jar'
+if ($LASTEXITCODE -or (Get-FileHash $jna).Hash -ne 'b3a9408e7c51e08ef0e3bfcc08f443f6ec0f6191ba8cd7c18d53d2b22e5bdbc0') { throw 'Standalone JVM timer dependency verification failed' }
 $package = Join-Path $work 'package'
 Expand-Archive $zip $package
 $files = (Get-ChildItem $package -Recurse -Filter DriveBench.Host.exe | Select-Object -First 1).DirectoryName
@@ -39,7 +42,7 @@ foreach ($leg in 'A1','B','A2') {
             if ($receiver.HasExited -or $wait.Elapsed.TotalSeconds -gt 25) { throw 'Windows replay receiver not ready' }
             Start-Sleep -Milliseconds 100
         }
-        $peer = Start-Process -PassThru java.exe -ArgumentList @('-XX:+ForceTimeHighResolution','-XX:ActiveProcessorCount=2','-Xms64m','-Xmx64m','-classpath',"`"$peers/peer-$variant.jar;$peers/kotlin-stdlib.jar`"",'com.drivebench.controller.PeerKt',"`"$markers`"","`"$out`"",'75','8') -RedirectStandardOutput "$out/jvm.stdout" -RedirectStandardError "$out/jvm.stderr"
+        $peer = Start-Process -PassThru java.exe -ArgumentList @('-XX:ActiveProcessorCount=2','-Xms64m','-Xmx64m','-classpath',"`"$peers/peer-$variant.jar;$peers/kotlin-stdlib.jar;$jna`"",'com.drivebench.controller.PeerKt',"`"$markers`"","`"$out`"",'75','8') -RedirectStandardOutput "$out/jvm.stdout" -RedirectStandardError "$out/jvm.stderr"
         if (!$peer.WaitForExit(110000) -or $peer.ExitCode -ne 0) { throw "Peer failed in $leg" }
         if (!$receiver.WaitForExit(12000) -or $receiver.ExitCode -ne 0) { throw "Windows replay receiver failed in $leg" }
         Write-Host (Get-Content "$out/server.txt")
