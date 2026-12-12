@@ -23,6 +23,8 @@ internal static class ReceiverUiWorkload
         Exception? failed = null;
         bool windowClosed = false;
         window.Closed += (_, _) => windowClosed = true;
+        bool observePolicy = Environment.GetEnvironmentVariable("DRIVEBENCH_HOST_POLICY_CAPTURE") == "1";
+        var processes = new List<string> { "role,pid", $"receiver,{Environment.ProcessId}" };
         var report = new List<string> { "Native WPF, authenticated loopback UDP, native named pipes, packaged Host, dry-run controller. CPU includes the local synthetic phone." };
         int layouts = 0;
         window.LayoutUpdated += (_, _) => layouts++;
@@ -40,6 +42,7 @@ internal static class ReceiverUiWorkload
                     try { await closed.Task.WaitAsync(TimeSpan.FromSeconds(12)); }
                     catch (TimeoutException ex) { failed ??= ex; }
                 }
+                if (observePolicy) File.WriteAllLines(Path.Combine(directory, "processes.csv"), processes);
                 File.WriteAllLines(Path.Combine(directory, "ui-workload.txt"), report);
                 app.Shutdown(failed == null ? 0 : 1);
             }
@@ -56,6 +59,7 @@ internal static class ReceiverUiWorkload
             var receiver = Field<RemoteReceiver>("_receiver") ?? throw new InvalidOperationException("Receiver did not bind.");
             var firstHost = Field<HostConnection>("_host") ?? throw new InvalidOperationException("Host did not start.");
             await WaitFor(() => firstHost.CanArm, "neutral controller readiness");
+            if (observePolicy) processes.Add($"host,{ProcessId(firstHost)}");
 
             using var metrics = Process.GetCurrentProcess();
             await Measure("listening", TimeSpan.FromSeconds(5), null, null);
@@ -118,11 +122,17 @@ internal static class ReceiverUiWorkload
             await WaitFor(() => firstHost.Status.Report.IsNeutral, "neutral after synthetic movement");
             window.WindowState = WindowState.Minimized;
             using var failedHost = Process.GetProcessById(ProcessId(firstHost));
+            long recoveryStart = Stopwatch.GetTimestamp();
             failedHost.Kill();
             await failedHost.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
             await WaitFor(() => Field<HostConnection>("_host") is { } replacement && replacement != firstHost && replacement.CanArm,
                 "minimized automatic recovery after previous Host exit");
             var replacement = Field<HostConnection>("_host")!;
+            if (observePolicy)
+            {
+                processes.Add($"host,{ProcessId(replacement)}");
+                report.Add(FormattableString.Invariant($"first_replacement_to_neutral_ms={Stopwatch.GetElapsedTime(recoveryStart).TotalMilliseconds:F2}"));
+            }
             window.WindowState = WindowState.Normal;
             using var dialogHost = Process.GetProcessById(ProcessId(replacement));
             Exception? recoveryError = null;
@@ -132,10 +142,16 @@ internal static class ReceiverUiWorkload
             {
                 try
                 {
+                    long modalRecoveryStart = Stopwatch.GetTimestamp();
                     dialogHost.Kill();
                     await dialogHost.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
                     await WaitFor(() => Field<HostConnection>("_host") is { } next && next != replacement && next.CanArm,
                         "automatic Host recovery while Settings and confirmation remain open");
+                    if (observePolicy)
+                    {
+                        processes.Add($"host,{ProcessId(Field<HostConnection>("_host")!)}");
+                        report.Add(FormattableString.Invariant($"modal_replacement_to_neutral_ms={Stopwatch.GetElapsedTime(modalRecoveryStart).TotalMilliseconds:F2}"));
+                    }
                     if (!confirmation.IsVisible || !Element<FrameworkElement>("SettingsPanel").IsVisible)
                         throw new InvalidOperationException("Recovery dismissed the confirmation or changed Settings.");
                 }
