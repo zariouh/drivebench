@@ -77,6 +77,9 @@ foreach ($leg in $legs) {
     $chosenTransport = if ($isFixed) { $fixedTransport } else { "$files/DriveBench.Transport.dll" }
     if (!$boundaryLab) { Copy-Item $chosenTransport "$harness/DriveBench.Transport.dll" -Force }
     Get-FileHash "$harness/DriveBench.Transport.dll" | ConvertTo-Json | Set-Content "$out/transport.json"
+    # The probe runs in its own process outside the measured capture.
+    $env:DRIVEBENCH_IPC_BOUNDARIES_DIR = $null
+    $env:DRIVEBENCH_TRACE_ORIGINAL_SLOT = $null
     & "$harness/DriveBench.NetworkTests.exe" --slot-probe | Set-Content "$out/slot-probe.txt"
     if ($LASTEXITCODE) { throw "Slot probe failed in $leg" }
     Write-Host "Starting $Scenario $leg (peer $variant, fixed $isFixed, 10s warmup, ${Seconds}s measured)"
