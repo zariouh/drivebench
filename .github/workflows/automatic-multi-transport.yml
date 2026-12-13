@@ -271,9 +271,9 @@ jobs:
             try {
               ./investigation/phase11/Profile-Wpf.ps1 -Zip $zip -Evidence "artifacts/idle-$leg" -Seconds 12 -UnpairedOnly -ProcessCountersOnly
               $resources = Get-Content "artifacts/idle-$leg/resources.csv" | ConvertFrom-Csv
-              Write-Host "::notice title=Packaged WPF idle $leg::$($resources | ConvertTo-Json -Compress)"
+              Write-Host "::notice title=Packaged WPF idle ${leg}::$($resources | ConvertTo-Json -Compress)"
             } catch {
-              Write-Host "::error title=Packaged WPF idle $leg::$($_.Exception.Message)"
+              Write-Host "::error title=Packaged WPF idle ${leg}::$($_.Exception.Message)"
               throw
             }
           }
