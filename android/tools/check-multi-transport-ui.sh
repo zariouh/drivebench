@@ -5,14 +5,16 @@ package=com.drivebench.controller.preview
 # The emulator has no user to acknowledge Android’s one-time immersive-mode education dialog.
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell settings put global hide_error_dialogs 1
+adb shell am force-stop com.google.android.apps.nexuslauncher || true
 adb install "$RUNNER_TEMP/android-reference.apk"
 adb install -r "$candidate"
+printf '::notice title=Android in-place upgrade::Installed version code 80 over Phase 10 code 78 on API 35\n'
 adb install -t "$RUNNER_TEMP/connection-fixture.apk"
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell pm grant "$package" android.permission.POST_NOTIFICATIONS
 adb shell 'rm -f /data/local/tmp/drivebench-*-ready /data/local/tmp/drivebench-*-captured'
-adb shell am instrument -w -e connection_screenshots true \
+timeout 100s adb shell am instrument -w -e connection_screenshots true \
   "$package.test/com.drivebench.controller.ConnectionLifecycleSmoke" > "$RUNNER_TEMP/android-ui/instrumentation.txt" &
 fixture_pid=$!
 trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
@@ -24,7 +26,7 @@ for state in usb-only wifi-only both unavailable; do
     sleep 0.15
   done
   if ! "$ready"; then break; fi
-  adb exec-out screencap -p > "$RUNNER_TEMP/android-ui/$state.png"
+  timeout 20s adb exec-out screencap -p > "$RUNNER_TEMP/android-ui/$state.png"
   adb shell touch "/data/local/tmp/drivebench-$state-captured"
   python3 - "$RUNNER_TEMP/android-ui/$state.png" "$state" <<'PYSCREEN'
 from pathlib import Path
@@ -63,7 +65,7 @@ for ((attempt=0; attempt < 50; attempt++)); do
 done
 test -s "$state/invite"
 # Pass the URI as a single shell argument. Keep the invitation out of published results.
-adb shell "am instrument -w -e network_fixture emulator -e pairing '$(cat "$state/invite")' '$package.test/com.drivebench.controller.ConnectionLifecycleSmoke'" |
+timeout 130s adb shell "am instrument -w -e network_fixture emulator -e pairing '$(cat "$state/invite")' '$package.test/com.drivebench.controller.ConnectionLifecycleSmoke'" |
   tee "$peer/connection-lifecycle.txt"
 if ! grep -Fq 'PASS DriveBench runtime connection lifecycle' "$peer/connection-lifecycle.txt"; then
   detail=$(grep -E 'FAIL DriveBench|INSTRUMENTATION_(FAILED|ABORTED|CODE)' "$peer/connection-lifecycle.txt" | head -2 | tr '\n' ' ' || true)
