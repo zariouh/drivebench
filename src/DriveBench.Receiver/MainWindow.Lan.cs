@@ -250,7 +250,7 @@ public partial class MainWindow
                 !ReferenceEquals(retirement, _lanDiscoveryRetirement) || _discovery != null ||
                 _receiver?.ListeningEndpoint == null || _boundAdapter?.Lan is not { } lan) return;
             _discovery = new ReceiverDiscovery(_boundAdapter.Address, _receiver.ControlPort, _receiver.Fingerprint,
-                Environment.MachineName, lan.Index);
+                Environment.MachineName, lan.Index, _boundAdapter.Id);
             RecordConnection("lan-discovery-registration-started", _boundAdapter);
             Refresh();
         }

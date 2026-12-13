@@ -496,8 +496,11 @@ public partial class MainWindow
                     _wifiLatency = adapter.Lan is { } lan && Guid.TryParse(adapter.Id, out var id)
                         ? new WifiLatencyController(id, lan.Index) : new WifiLatencyController(adapter.Address);
                 if (!LanDiscoveryDeferred && _discovery == null)
+                {
                     _discovery = new ReceiverDiscovery(adapter.Address, _receiver.ControlPort, _receiver.Fingerprint,
-                        Environment.MachineName, adapter.Lan?.Index);
+                        Environment.MachineName, adapter.Lan?.Index, adapter.Id);
+                    RecordConnection("lan-discovery-registration-started", adapter);
+                }
                 if (LanDiscoveryDeferred)
                     SetText(DiagnosticStatus, "The previous discovery announcement could not yet be withdrawn. A new QR or saved address can be used.");
             }

@@ -29,6 +29,7 @@ public sealed class ReceiverDiscovery
     }
     private readonly IPAddress _address;
     private readonly int? _interfaceIndex;
+    private readonly string? _adapterId;
     private bool _removalFailed;
     private readonly TaskCompletionSource _stop = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _shutdown = new();
@@ -42,11 +43,13 @@ public sealed class ReceiverDiscovery
     private readonly Task _lifetime;
     private static readonly Complete Callback = Completed;
 
-    public ReceiverDiscovery(IPAddress address, int port, string pin, string friendlyName, int? interfaceIndex = null)
+    public ReceiverDiscovery(IPAddress address, int port, string pin, string friendlyName, int? interfaceIndex = null,
+        string? adapterId = null)
     {
         _address = address;
         _interfaceIndex = interfaceIndex;
-        _lifetime = Run(pin, friendlyName, port);
+        _adapterId = adapterId;
+        _lifetime = OperatingSystem.IsWindows() ? Task.Run(() => Run(pin, friendlyName, port)) : Run(pin, friendlyName, port);
     }
     public async Task StopAsync() => await StopAndConfirmAsync().ConfigureAwait(false);
 
@@ -85,8 +88,24 @@ public sealed class ReceiverDiscovery
         catch (SemaphoreFullException) { }
         catch (ObjectDisposedException) { /* A queued notification can outlive subscription removal. */ }
     }
-    private bool AddressPresent() => NetworkInterface.GetAllNetworkInterfaces().Any(n =>
-        n.OperationalStatus == OperationalStatus.Up && OwnsAddress(n));
+    private bool? AddressPresent()
+    {
+        bool uncertain = false;
+        try
+        {
+            foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (_adapterId != null && !string.Equals(adapter.Id, _adapterId, StringComparison.OrdinalIgnoreCase)) continue;
+                var status = adapter.OperationalStatus;
+                if (status == OperationalStatus.Unknown) uncertain = true;
+                if (status != OperationalStatus.Up) continue;
+                try { if (OwnsAddress(adapter)) return true; }
+                catch (NetworkInformationException) { uncertain = true; }
+            }
+        }
+        catch (NetworkInformationException) { uncertain = true; }
+        return uncertain ? null : false;
+    }
 
     private bool OwnsAddress(NetworkInterface adapter)
     {
@@ -96,9 +115,8 @@ public sealed class ReceiverDiscovery
     }
     private async Task AddressLost(CancellationToken token)
     {
-        try { while (AddressPresent()) await _networkChanged.WaitAsync(token); }
+        try { while (AddressPresent() != false) await _networkChanged.WaitAsync(token); }
         catch (OperationCanceledException) { }
-        catch (NetworkInformationException) { /* Withdraw safely; the outer interface check reports failure. */ }
     }
     private async Task Run(string pin, string friendlyName, int port)
     {
@@ -129,9 +147,9 @@ public sealed class ReceiverDiscovery
             NetworkChange.NetworkAddressChanged += AddressChanged;
             while (!_stop.Task.IsCompleted)
             {
-                while (!AddressPresent())
+                while (AddressPresent() != true)
                 {
-                    Volatile.Write(ref _status, "Selected local address is unavailable");
+                    Volatile.Write(ref _status, "Waiting for the selected local address");
                     await _networkChanged.WaitAsync(_shutdown.Token);
                 }
                 if (_stop.Task.IsCompleted) break;

@@ -388,7 +388,7 @@ public partial class MainWindow : Window
         catch (Exception ex) { DiagnosticStatus.Text = "Could not stop the old discovery announcement. " + ex.Message; }
         if (_closing || !ReferenceEquals(_receiver, receiver)) return;
         if (_boundAdapter?.Usb == null && !LanDiscoveryDeferred)
-            _discovery = new ReceiverDiscovery(address, receiver.ControlPort, receiver.Fingerprint, Environment.MachineName, _boundAdapter?.Lan?.Index);
+            _discovery = new ReceiverDiscovery(address, receiver.ControlPort, receiver.Fingerprint, Environment.MachineName, _boundAdapter?.Lan?.Index, _boundAdapter?.Id);
         Refresh();
     }
     private void OnCopy(object sender, RoutedEventArgs e)
