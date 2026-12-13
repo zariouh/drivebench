@@ -7,7 +7,7 @@ vault="/data/user/0/$package/no_backup/trusted-pc-v2.bin"
 evidence="$RUNNER_TEMP/android-evidence"
 fixture="$(mktemp -d "$RUNNER_TEMP/transport.XXXXXXXX")"
 mkdir -p "$evidence"
-dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll \
+DRIVEBENCH_FEEDBACK_MODE=dedicated dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll \
   --android-art-lifecycle-peer "$fixture/invitation" "$fixture/finish" > "$evidence/transport.log" 2>&1 &
 peer=$!
 trap 'kill "$peer" 2>/dev/null || true; adb logcat -d -t 1800 > "$evidence/logcat.txt" 2>/dev/null || true' EXIT
@@ -35,8 +35,12 @@ if ! grep -Fq 'PASS DriveBench runtime connection lifecycle' "$evidence/lifecycl
   exit 1
 fi
 touch "$fixture/finish"
-wait "$peer"
+if ! wait "$peer"; then
+  printf '::error title=Linux transport fixture::%s\n' "$(grep -F 'Unhandled exception.' "$evidence/transport.log" | head -1)"
+  exit 1
+fi
 grep -Fq 'verified authenticated input' "$evidence/transport.log"
+printf '::notice title=Android lifecycle::%s\n' "$(grep -F 'verified authenticated input' "$evidence/transport.log")"
 
 # Verify the real encrypted pairing file survives the update alongside Android's app identity.
 identity() {
@@ -58,3 +62,4 @@ grep -Fq 'Status: ok' "$evidence/restoration-launch.txt"
 test -n "$(adb shell pidof "$package")"
 printf '%s\n' 'Code 83 upgraded the exact signed code 82 in place. App identity and the encrypted pairing file were preserved. Phase 10 launched successfully.' |
   tee "$RUNNER_TEMP/restoration/VERIFICATION.txt"
+printf '::notice title=Android restoration::%s\n' "$(cat "$RUNNER_TEMP/restoration/VERIFICATION.txt")"

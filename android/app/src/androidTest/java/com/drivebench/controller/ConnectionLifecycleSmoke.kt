@@ -105,7 +105,8 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
                 var pressed = false
                 runOnMainSync {
                     val label = targetContext.getString(R.string.cockpit_game_button)
-                    pressed = findAction(cockpit.window.decorView, label)?.let { it.isEnabled && it.performClick() } == true
+                    pressed = freshDriving(link, session) && link.canSendGameButton() &&
+                        findAction(cockpit.window.decorView, label)?.let { it.isEnabled && it.performClick() } == true
                 }
                 pressed
             }

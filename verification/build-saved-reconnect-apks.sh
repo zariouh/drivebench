@@ -70,6 +70,7 @@ record() {
     done
     printf '%s\n' "$revision" > SOURCE_COMMIT.txt
     sha256sum "$apk" | tee SHA256SUMS.txt
+    printf '::notice title=Signed %s::%s\n' "$dir" "$(cat SHA256SUMS.txt)"
   )
 }
 record candidate "$CANDIDATE_APK" 82 0.3.70-saved-reconnect "$GITHUB_SHA"

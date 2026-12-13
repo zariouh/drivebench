@@ -99,7 +99,7 @@ try {
                 $null = Wait-For { Element 'Pairing QR code' $true } 'a fresh pairing QR'
             }
         }
-        Write-Host 'Normal packaged Windows LAN QR generation, cancellation and regeneration passed.'
+        Write-Host '::notice::Normal packaged Windows LAN QR generation, cancellation and regeneration passed.'
     }
 
     if (!$receiver.CloseMainWindow() -or !$receiver.WaitForExit(20000)) { throw 'Receiver did not shut down cleanly' }
