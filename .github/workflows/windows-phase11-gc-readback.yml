@@ -1,0 +1,33 @@
+name: Read recorded Phase 11 GC correlations
+on:
+  push:
+    branches: [investigation/phase11-gc]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  readback:
+    if: contains(github.event.head_commit.message, '[gc-readback]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49093940268
+          github-token: ${{ github.token }}
+          name: phase11-gc-A1
+          path: evidence/A1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49093940268
+          github-token: ${{ github.token }}
+          name: phase11-gc-B
+          path: evidence/B
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49093940268
+          github-token: ${{ github.token }}
+          name: phase11-gc-A2
+          path: evidence/A2
+      - run: python investigation/phase11-gc/correlate.py evidence
