@@ -7,6 +7,7 @@ internal static class ReconnectResources
 {
     internal static async Task Run(string executable)
     {
+        bool inducedProbe = Environment.GetEnvironmentVariable("DRIVEBENCH_GC_POST_RETIRE_PROBE") == "1";
         var directory = Directory.CreateTempSubdirectory("DriveBench-resource-reconnect-");
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         try
@@ -54,14 +55,15 @@ internal static class ReconnectResources
                 var objectTypes = string.Join(',', WindowsSoakHandles.Count(current).OrderBy(pair => pair.Key)
                     .Select(pair => $"{pair.Key}:{pair.Value}"));
                 var last = GC.GetGCMemoryInfo();
-                Console.WriteLine($"::notice title=Retired reconnect cycle {cycle + 1}::managed_estimate={GC.GetTotalMemory(false)} heap_at_last_gc={last.HeapSizeBytes} committed_at_last_gc={last.TotalCommittedBytes} private={current.PrivateMemorySize64} handles={current.HandleCount} threads={current.Threads.Count} object_types={objectTypes} gc={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}");
+                string annotation = inducedProbe ? "" : $"::notice title=Retired reconnect cycle {cycle + 1}::";
+                Console.WriteLine($"{annotation}managed_estimate={GC.GetTotalMemory(false)} heap_at_last_gc={last.HeapSizeBytes} committed_at_last_gc={last.TotalCommittedBytes} private={current.PrivateMemorySize64} handles={current.HandleCount} threads={current.Threads.Count} object_types={objectTypes} gc={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}");
             }
         }
         finally { directory.Delete(recursive: true); }
 
         // Separate diagnostic probe after the listener, all phones and all Hosts
         // have retired. This intentionally does not simulate ordinary driving.
-        if (Environment.GetEnvironmentVariable("DRIVEBENCH_GC_POST_RETIRE_PROBE") == "1")
+        if (inducedProbe)
         {
             using var local = Process.GetCurrentProcess();
             Snapshot("before induced post-retirement GC");
