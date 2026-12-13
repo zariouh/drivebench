@@ -179,9 +179,18 @@ internal sealed class WindowsWifiApi : IWifiApi
         _callback=(ref Notification data,IntPtr context)=>
         {
             if(data.Id!=id || data.Source!=8) return;
-            // No configuration calls, input locks, payload/SSID reads or file writes here.
-            string name=data.Code switch { 7=>"scan completed",8=>"scan failed",_=>$"ACM event {data.Code}" };
-            _events.Enqueue($"{DateTimeOffset.UtcNow:O} pc-us={MonoClock.Us} WLAN {name}");while(_events.Count>32) _events.TryDequeue(out _);
+            // For connection events read only the reason DWORD from
+            // WLAN_CONNECTION_NOTIFICATION_DATA. Omit SSIDs and profile data.
+            string name=data.Code switch
+            {
+                7 => "scan completed", 8 => "scan failed", 9 => "association started",
+                10 => "association complete", 11 => "association attempt failed",
+                20 => "disassociating", 21 => "disassociated", _ => $"ACM event {data.Code}"
+            };
+            const int reasonOffset = 560; // WinSDK wlanapi.h, after DOT11_SSID, BSS type and BOOL
+            string reason = data.Code is 10 or 11 or 21 && data.Data != IntPtr.Zero && data.Size >= reasonOffset + 4
+                ? $" reason=0x{Marshal.ReadInt32(data.Data, reasonOffset):X8}" : "";
+            _events.Enqueue($"{DateTimeOffset.UtcNow:O} pc-us={MonoClock.Us} WLAN {name}{reason}");while(_events.Count>32) _events.TryDequeue(out _);
         };
         uint error=WlanRegisterNotification(_handle,8,true,_callback,IntPtr.Zero,IntPtr.Zero,out _);
         return $"passive ACM observation error={error}; completion events do not measure scan start/radio airtime";

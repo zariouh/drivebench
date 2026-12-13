@@ -44,7 +44,7 @@ public static class ReceiverNetworkIdentity
         return networks;
     }
 
-    internal static IDisposable? Observe(Action changed)
+    internal static IDisposable? Observe(Action changed, Action<bool>? internetChanged = null)
     {
         object? manager = null;
         IConnectionPoint? point = null;
@@ -53,7 +53,7 @@ public static class ReceiverNetworkIdentity
             manager = OpenManager();
             var iid = typeof(INetworkEvents).GUID;
             ((IConnectionPointContainer)manager).FindConnectionPoint(ref iid, out point);
-            point!.Advise(new NetworkEvents(changed), out int cookie);
+            point!.Advise(new NetworkEvents(changed, internetChanged), out int cookie);
             return new Subscription(manager, point, cookie);
         }
         catch (Exception ex) when (Unavailable(ex))
@@ -87,13 +87,35 @@ public static class ReceiverNetworkIdentity
     }
 
     [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
-    private sealed class NetworkEvents(Action changed) : INetworkEvents
+    private sealed class NetworkEvents(Action changed, Action<bool>? internetChanged) : INetworkEvents
     {
+        private const int Internet = 0x40 | 0x400; // NLM_CONNECTIVITY_IPV4/6_INTERNET
+        private readonly Dictionary<Guid, int> _last = new();
         public void NetworkAdded(Guid networkId) => changed();
-        public void NetworkDeleted(Guid networkId) => changed();
-        public void NetworkConnectivityChanged(Guid networkId, int connectivity) => changed();
+        public void NetworkDeleted(Guid networkId)
+        {
+            lock (_last) _last.Remove(networkId);
+            changed();
+        }
+        public void NetworkConnectivityChanged(Guid networkId, int connectivity)
+        {
+            int previous;
+            bool known;
+            lock (_last)
+            {
+                known = _last.TryGetValue(networkId, out previous);
+                if (!known && _last.Count == 32) _last.Clear();
+                _last[networkId] = connectivity;
+            }
+            if (!known || (previous & Internet) != (connectivity & Internet))
+                internetChanged?.Invoke((connectivity & Internet) != 0);
+            if (!known || !InternetOnly(previous, connectivity)) changed();
+        }
         public void NetworkPropertyChanged(Guid networkId, int property) => changed();
     }
+
+    internal static bool InternetOnly(int previous, int current) =>
+        ((previous ^ current) & ~(0x40 | 0x400)) == 0;
 
     private static void Release(object? instance)
     {

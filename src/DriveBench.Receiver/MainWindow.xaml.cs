@@ -484,9 +484,9 @@ public partial class MainWindow : Window
             SetText(DiscoveryStatus, _discovery?.Status ?? "");
         }
         if (RestartButton != null) RestartButton.IsEnabled = !availability.Ready && !_recovery.InFlight && !_connectionBusy;
-        NewQrButton.IsEnabled = !_receiver.UsbLost && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
+        NewQrButton.IsEnabled = !_receiver.UsbLost && !_receiver.LanAdmissionSuspended && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
         if (_pairingPage && _pairText == null)
-            RegenerateButton.IsEnabled = !_connectionBusy && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
+            RegenerateButton.IsEnabled = !_connectionBusy && !_receiver.LanAdmissionSuspended && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
         if (_pairText != null)
         {
             long remaining = _qrUntil - MonoClock.Us;

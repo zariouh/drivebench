@@ -138,6 +138,8 @@ public partial class MainWindow
 
     internal string WindowsSummary()
     {
+        string internetEvents;
+        lock (_lanInternetEvents) internetEvents = string.Join('\n', _lanInternetEvents);
         var receiver = _receiver;
         var listener = receiver?.ListeningEndpoint;
         var view = receiver?.View;
@@ -147,6 +149,7 @@ public partial class MainWindow
             $"Exported UTC: {DateTimeOffset.UtcNow:O}; monotonic-us={MonoClock.Us}\n" +
             $"Listener: {(listener == null ? "not listening" : listener.ToString())}\n" +
             $"LAN selection: {(LanSettings.ManualAdapterId == null ? "automatic" : "manual override")}; {_lanSharingReport}\n" +
+            $"LAN discovery: {_discovery?.Status ?? "inactive"}\nWLAN: {_wifiLatency?.Report ?? _lastLanWlanReport}\n{internetEvents}\n" +
             $"LAN discovery retirement pending: {LanDiscoveryDeferred}; Wi-Fi request deferred: {WifiRequestDeferred}\n" +
             $"Phone connected: {view?.Connected == true}\nControls active: {view?.Armed == true}\n" +
             $"Windows output ready: {availability.Ready}\nWindows readback: {readback}\n" +

@@ -192,6 +192,10 @@ internal static class ReceiverLifecycleChecks
             int tcp = old.ControlPort, udp = old.InputPort;
             string pin = old.Fingerprint;
             var invite = old.OpenPairing(IPAddress.Loopback)!.Value;
+            Require(old.SetLanAdmissionSuspended(true) && old.OpenPairing(IPAddress.Loopback) == null &&
+                old.View.PairingExpiresUs == 0, "uncertainty revokes outstanding and new invitations");
+            Require(old.SetLanAdmissionSuspended(false), "verified listener resumes pairing");
+            invite = old.OpenPairing(IPAddress.Loopback)!.Value;
             string token = invite.Text.Split("token=")[1];
             Require(!old.TryRetireLanBinding(onlyIdle: true, out _), "an elective move preserves a current pairing invitation");
             await using var phone = await TestPhone.Connect(old, token, false, persistent: true, automatic: true);
@@ -199,6 +203,11 @@ internal static class ReceiverLifecycleChecks
             await phone.Wait(() => phone.Armed, "active phone before LAN loss");
             phone.Throttle = ushort.MaxValue;
             await phone.Wait(() => owner.Report.Throttle > 0, "driving before LAN loss");
+            Require(old.SetLanAdmissionSuspended(true) && old.LanAdmissionSuspended &&
+                old.View.Armed && owner.Report.Throttle > 0, "uncertain metadata preserves authenticated active controls");
+            phone.Throttle = 250;
+            await phone.Wait(() => owner.Report.Throttle == 250, "fresh authenticated input still admitted through the fence");
+            Require(old.SetLanAdmissionSuspended(false) && old.View.Armed, "verified local metadata reopens admissions without rearming");
             Require(!old.TryRetireLanBinding(onlyIdle: true, out _), "an elective move preserves the active phone");
             Require(old.TryRetireLanBinding(onlyIdle: false, out var retired), "confirmed LAN loss takes the listener offline");
             Require(owner.Report.IsNeutral && slot.Owns(owner), "retirement releases controls while retaining the output owner");

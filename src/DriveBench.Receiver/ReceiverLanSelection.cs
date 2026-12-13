@@ -21,6 +21,27 @@ internal static class ReceiverLanSelection
         SameEndpoint(a, b) && a.Lan?.Network == b.Lan?.Network &&
         (a.Lan?.Kind == LanAdapterKind.Hotspot) == (b.Lan?.Kind == LanAdapterKind.Hotspot);
 
+    // Internet/default-route state is intentionally absent. A failed profile read
+    // fences new admissions without declaring the bound local interface lost.
+    internal static string? BindingLoss(ReceiverAdapter bound, ReceiverAdapter? current, bool localSnapshotUnavailable,
+        bool categoryAuthorized)
+    {
+        if (current == null) return localSnapshotUnavailable ? null : "local-address-or-interface-lost";
+        if (!SameEndpoint(bound, current)) return "local-address-or-interface-changed";
+        if (bound.Lan?.Network is { } previous && current.Lan?.Network is { } next)
+        {
+            if (previous.Id != next.Id) return "local-network-identity-changed";
+            if (previous.Category != next.Category && !categoryAuthorized) return "local-network-authorization-changed";
+        }
+        return null;
+    }
+
+    internal static bool AdmissionUncertain(ReceiverAdapter bound, ReceiverAdapter? current, bool localSnapshotUnavailable) =>
+        localSnapshotUnavailable || current == null ||
+        bound.Lan?.Network == null && current.Lan?.Network != null ||
+        bound.Lan?.Network != null && current.Lan?.Network == null ||
+        bound.Lan?.Kind == LanAdapterKind.Hotspot && current.Lan?.Kind != LanAdapterKind.Hotspot;
+
     internal static bool Authorized(ReceiverAdapter adapter, RememberedConnection? saved, LanPreferences preferences)
     {
         if (adapter.Lan is not { } binding) return false;

@@ -79,7 +79,7 @@ internal sealed record ReceiverSharingRole(Guid? Downstream, IReadOnlySet<Guid> 
     }
 }
 
-internal readonly record struct NativeLanInterface(int Index, bool Hardware, bool NativeWifi, bool Tunnel)
+internal readonly record struct NativeLanInterface(int Index, bool Hardware, bool NativeWifi, bool Tunnel, bool MediaDisconnected = false)
 {
     internal static NativeLanInterface Read(int index, Guid expected)
     {
@@ -87,7 +87,7 @@ internal readonly record struct NativeLanInterface(int Index, bool Hardware, boo
         var row = new InterfaceRow { Index = (uint)index };
         if (GetIfEntry2(ref row) != 0 || row.Guid != expected) return default;
         return new(index, (row.Flags & 1) != 0, row.Type == 71 || row.PhysicalMedium is 1 or 9,
-            row.TunnelType != 0 || row.Type == 131);
+            row.TunnelType != 0 || row.Type == 131, row.MediaConnectState == 2);
     }
 
     internal static (int Upper, int Lower)[] ReadStack()

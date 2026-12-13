@@ -38,7 +38,7 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
                 // Several Up interfaces (for example, IPv6-only interfaces) have no
                 // IPv4 properties, and .NET can throw instead of returning null.
                 var native = NativeLanInterface.Read(properties.GetIPv4Properties()?.Index ?? 0, id);
-                if (native.Index > 0 && !native.Tunnel) links.Add((nic, id, native, properties));
+                if (native.Index > 0 && !native.Tunnel && !native.MediaDisconnected) links.Add((nic, id, native, properties));
             }
             catch (NetworkInformationException) { unavailable.Add(nic.Id); }
         }

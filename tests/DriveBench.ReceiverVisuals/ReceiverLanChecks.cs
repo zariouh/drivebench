@@ -30,6 +30,20 @@ internal static class ReceiverLanChecks
         Check(ReceiverLanSelection.Choose([wifi with { Lan = wifi.Lan! with { Network = null } }], remembered, permitted, true) == null,
             "missing network identity cannot qualify a new ordinary listener");
 
+        var noIdentity = wifi with { Lan = wifi.Lan! with { Network = null } };
+        Check(ReceiverLanSelection.BindingLoss(wifi, noIdentity, false, false) == null &&
+            ReceiverLanSelection.AdmissionUncertain(wifi, noIdentity, false), "profile uncertainty fences admission but preserves the session");
+        Check(ReceiverLanSelection.BindingLoss(wifi, null, true, false) == null &&
+            ReceiverLanSelection.AdmissionUncertain(wifi, null, true), "failed local query is not proof of removal");
+        Check(ReceiverLanSelection.BindingLoss(wifi, null, false, false) != null, "confirmed local endpoint loss retires the binding");
+        Check(ReceiverLanSelection.BindingLoss(wifi, moved, false, true) == "local-network-identity-changed", "same-IP network transition retires the binding");
+        Check(ReceiverLanSelection.BindingLoss(wifi, dhcp, false, true) != null, "DHCP address change retires the binding");
+        Check(ReceiverLanSelection.BindingLoss(hotspot, hotspot with { Lan = hotspot.Lan! with { Kind = LanAdapterKind.Manual } },
+            false, false) == null, "sharing metadata change alone does not retire a hotspot binding");
+        Check(ReceiverNetworkIdentity.InternetOnly(0x20, 0x60) &&
+            ReceiverNetworkIdentity.InternetOnly(0x600, 0x200) &&
+            !ReceiverNetworkIdentity.InternetOnly(0x20, 0), "Internet flags are separate from local connectivity");
+
         var privateId = Guid.NewGuid();
         var publicId = Guid.NewGuid();
         var physicalWifi = new HashSet<int> { 7 };

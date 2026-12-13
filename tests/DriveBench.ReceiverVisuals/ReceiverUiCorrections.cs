@@ -137,6 +137,37 @@ internal static class ReceiverUiCorrections
                 await (Task)Invoke("LoadLanAdaptersAsync", true, true)!;
                 Assert(Field<RemoteReceiver>("_receiver") == null && Field<HostConnection>("_host") == null,
                     "network refresh does not undo explicit Stop");
+                Invoke("CompleteAdapterScan", new object?[] { null });
+                Invoke("SetAdapterChoices", Array.Empty<ReceiverAdapter>(), null);
+                var adapterLabel = Element<TextBlock>("AdapterName");
+                var adapterIcon = Element<ContentControl>("SetupAdapterIcon");
+                var refreshButton = Element<Button>("RefreshAdapters");
+                int mutations = 0;
+                var descriptor = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
+                EventHandler changed = (_, _) => mutations++;
+                descriptor.AddValueChanged(adapterLabel, changed);
+                try
+                {
+                    var originalIcon = adapterIcon.Content;
+                    for (int i = 0; i < 3; i++)
+                    {
+                        Invoke("BeginAdapterScan", false);
+                        Invoke("UpdateSetup", false, null, OutputReadback.Unavailable);
+                        Invoke("CompleteAdapterScan", new object?[] { null });
+                        Invoke("SetAdapterChoices", Array.Empty<ReceiverAdapter>(), null);
+                        Assert(adapterLabel.Text == "Waiting for a local network" && ReferenceEquals(originalIcon, adapterIcon.Content) &&
+                            refreshButton.IsEnabled, "background scan preserves waiting text, icon and controls");
+                    }
+                    Assert(mutations == 0, "routine revalidation produces no label change");
+                    Invoke("BeginAdapterScan", true);
+                    Assert(adapterLabel.Text == "Checking available connections…" && !refreshButton.IsEnabled,
+                        "explicit refresh still presents progress");
+                    Invoke("CompleteAdapterScan", "Windows could not verify the local network.");
+                    Invoke("UpdateSetup", false, null, OutputReadback.Unavailable);
+                    Assert(Element<TextBlock>("SetupHint").Text.StartsWith("Windows could not verify"), "scan error is displayed");
+                }
+                finally { descriptor.RemoveValueChanged(adapterLabel, changed); }
+                Console.WriteLine("PASS background scans preserve WPF layout inputs and explicit refresh/error transitions");
                 Console.WriteLine("PASS WPF LAN rebind retains the packaged dry-run Host, updates the QR address, and honors Stop");
             }
         }

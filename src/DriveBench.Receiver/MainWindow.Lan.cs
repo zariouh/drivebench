@@ -9,7 +9,8 @@ public partial class MainWindow
     private IDisposable? _lanNetworkEvents;
     private bool _networkRecheck, _preferLanAfterDisconnect, _lanRetryQueued;
     private int _lanRetries;
-    private string _lanSharingReport = "";
+    private string _lanSharingReport = "", _lastLanWlanReport = "";
+    private readonly Queue<string> _lanInternetEvents = new();
     private Task<bool>? _lanDiscoveryRetirement;
     private Task? _wifiRequestRetirement;
     private bool LanDiscoveryDeferred => _lanDiscoveryRetirement is { IsCompletedSuccessfully: false } ||
@@ -19,7 +20,15 @@ public partial class MainWindow
 
     private async Task ObserveLanNetworksAsync()
     {
-        var observer = await Task.Run(() => ReceiverNetworkIdentity.Observe(() => OnNetworkAddressChanged(null, EventArgs.Empty)));
+        var observer = await Task.Run(() => ReceiverNetworkIdentity.Observe(
+            () => OnNetworkAddressChanged(null, EventArgs.Empty), internet =>
+            {
+                lock (_lanInternetEvents)
+                {
+                    if (_lanInternetEvents.Count == 12) _lanInternetEvents.Dequeue();
+                    _lanInternetEvents.Enqueue($"{DateTimeOffset.UtcNow:O} NLM profile internet={internet}");
+                }
+            }));
         if (_closing || _closed)
         {
             if (observer != null) await Task.Run(observer.Dispose);
@@ -76,16 +85,20 @@ public partial class MainWindow
             var selection = ReceiverLanSelection.Choose(adapters, saved, settings, requireAuthorization: false);
             var automatic = ReceiverLanSelection.Choose(adapters, saved, settings, requireAuthorization: true);
             var current = bound?.Lan == null ? null : adapters.FirstOrDefault(a => ReceiverLanSelection.SameEndpoint(a, bound));
-            bool hotspotLost = result.SharingComplete && bound?.Lan?.Kind == LanAdapterKind.Hotspot &&
-                !result.Unavailable.Contains(bound.Id) && current?.Lan?.Kind != LanAdapterKind.Hotspot;
-            bool identityChanged = current?.Lan?.Network is { } identity && bound?.Lan?.Network is { } previous &&
-                (identity.Id != previous.Id || identity.Category != previous.Category && !ReceiverLanSelection.Authorized(current, saved, settings));
-            // A missing NLM result on an otherwise valid address is retried. A change
-            // confirmed by Windows always retires the old listener, even at the same IP.
-            bool snapshotPending = bound?.Lan != null && (result.Unavailable.Contains(bound.Id) ||
-                current != null && current.Lan?.Network == null && bound.Lan.Network != null && !hotspotLost);
-            bool invalid = bound?.Lan != null && (hotspotLost || identityChanged ||
-                (current == null || snapshotPending) && (!snapshotPending || _lanRetries >= 3));
+            string? loss = null;
+            bool snapshotPending = false;
+            if (bound?.Lan != null)
+            {
+                bool localUnavailable = result.Unavailable.Contains(bound.Id);
+                loss = ReceiverLanSelection.BindingLoss(bound, current, localUnavailable,
+                    current != null && ReceiverLanSelection.Authorized(current, saved, settings));
+                snapshotPending = loss == null && ReceiverLanSelection.AdmissionUncertain(bound, current, localUnavailable);
+                UpdateLanAdmission(snapshotPending || loss != null, bound, snapshotPending ?
+                    localUnavailable ? "local-snapshot-unavailable" :
+                    bound.Lan.Kind == LanAdapterKind.Hotspot && current?.Lan?.Kind != LanAdapterKind.Hotspot
+                        ? "hotspot-role-unconfirmed" : "network-identity-unconfirmed" : loss);
+            }
+            bool invalid = loss != null;
             bool preferHotspot = !invalid && !snapshotPending && automatic?.Lan?.Kind == LanAdapterKind.Hotspot &&
                 bound?.Lan is { Kind: not LanAdapterKind.Hotspot } && !ReceiverLanSelection.SameEndpoint(automatic, bound);
             bool mayFollow = !_editingConnection && !_explicitlyStopped;
@@ -104,7 +117,7 @@ public partial class MainWindow
             if (snapshotPending && !invalid && mayFollow) _ = RecheckSettlingLanAsync();
             if ((invalid || preferHotspot && mayFollow) && _receiver != null)
             {
-                var retiring = RetireLanForChangeAsync(onlyIdle: !invalid);
+                var retiring = RetireLanForReasonAsync(onlyIdle: !invalid, cause: loss ?? "hotspot-preferred");
                 _connectionWork = retiring;
                 if (await retiring)
                 {
@@ -143,6 +156,8 @@ public partial class MainWindow
             {
                 CompleteAdapterScan("Windows could not verify the local network. Check the connection and try again.");
                 RecordConnection("lan-scan-failed", _boundAdapter, error: ex);
+                if (_boundAdapter is { Lan: not null } currentBinding)
+                    UpdateLanAdmission(true, currentBinding, "local-snapshot-unavailable");
                 if (_receiver != null && !_editingConnection) Refresh();
                 else UpdateSetup();
                 if (_autoPreparePending || networkEvent) _ = RecheckSettlingLanAsync();
@@ -150,7 +165,19 @@ public partial class MainWindow
         }
     }
 
-    private async Task<bool> RetireLanForChangeAsync(bool onlyIdle)
+    private void UpdateLanAdmission(bool suspended, ReceiverAdapter bound, string? cause)
+    {
+        if (_receiver?.SetLanAdmissionSuspended(suspended) != true) return;
+        RecordConnection(suspended ? $"lan-admission-suspended/{cause}" : "lan-admission-restored", bound);
+        if (!suspended || _pairText == null) return;
+        ClearPairingVisual();
+        if (PairPanel.IsVisible) InvalidatePairingPresentation(expired: false, canRenew: false);
+    }
+
+    private async Task<bool> RetireLanForChangeAsync(bool onlyIdle) =>
+        await RetireLanForReasonAsync(onlyIdle, "adapter-change");
+
+    private async Task<bool> RetireLanForReasonAsync(bool onlyIdle, string cause)
     {
         if (_receiver is not { } receiver || !receiver.TryRetireLanBinding(onlyIdle, out var retirement))
             return false;
@@ -162,12 +189,13 @@ public partial class MainWindow
         SetSetupActions(false);
         ClearPairingVisual();
         if (PairPanel.IsVisible) InvalidatePairingPresentation(expired: false, canRenew: false);
-        RecordConnection("lan-retiring", _boundAdapter);
+        RecordConnection($"lan-retiring/{cause}", _boundAdapter);
         try
         {
             var discovery = _discovery;
             if (discovery != null)
             {
+                RecordConnection("lan-discovery-withdrawal-started", _boundAdapter);
                 _lanDiscoveryRetirement = discovery.Retirement;
                 _ = ResumeLanAdvertisementAfterRetirementAsync(_lanDiscoveryRetirement);
             }
@@ -182,6 +210,7 @@ public partial class MainWindow
             if (wifi != null)
             {
                 await releaseWifi!;
+                _lastLanWlanReport = wifi.Report;
                 _wifiLatency = null;
                 _wifiRequestRetirement = wifi.Completion;
             }
@@ -222,6 +251,7 @@ public partial class MainWindow
                 _receiver?.ListeningEndpoint == null || _boundAdapter?.Lan is not { } lan) return;
             _discovery = new ReceiverDiscovery(_boundAdapter.Address, _receiver.ControlPort, _receiver.Fingerprint,
                 Environment.MachineName, lan.Index);
+            RecordConnection("lan-discovery-registration-started", _boundAdapter);
             Refresh();
         }
         catch (Exception ex)

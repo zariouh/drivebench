@@ -336,11 +336,30 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 ? _trust?.SignUsbEndpoint(device, nonce, Fingerprint, endpoint) : null;
     }
 
+    private bool _lanAdmissionSuspended;
+    public bool LanAdmissionSuspended { get { lock (_gate) return _lanAdmissionSuspended; } }
+
+    /// <summary>Fence new TLS sessions during a local metadata uncertainty without touching the active lease.</summary>
+    public bool SetLanAdmissionSuspended(bool suspended)
+    {
+        lock (_gate)
+        {
+            if (_usb != null || _shutdown != null || _lanAdmissionSuspended == suspended) return false;
+            _lanAdmissionSuspended = suspended;
+            if (suspended)
+            {
+                _bootstrap = null;
+                _pairUntil = 0;
+            }
+            return true;
+        }
+    }
+
     public (string Text, long ExpiresUs)? OpenPairing(IPAddress address)
     {
         lock (_gate)
         {
-            if (_listener == null || _shutdown != null || _stop.IsCancellationRequested || _active != null ||
+            if (_listener == null || _shutdown != null || _lanAdmissionSuspended || _stop.IsCancellationRequested || _active != null ||
                 IdentityHealth == ReceiverIdentityHealth.Expired) return null;
             _output.Disarm();
             _credential = null;
@@ -578,7 +597,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 return;
             lock (_gate)
             {
-                if (_stop.IsCancellationRequested || IdentityHealth == ReceiverIdentityHealth.Expired) return;
+                if (_stop.IsCancellationRequested || _lanAdmissionSuspended || IdentityHealth == ReceiverIdentityHealth.Expired) return;
                 // Schannel uses the Receiver's OS-backed key. Retain the original key until
                 // each TLS worker exits, including a pending exchange during renewal.
                 serverCertificate = _certificate;
@@ -635,7 +654,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             lock (_gate)
             {
                 auth.Token.ThrowIfCancellationRequested();
-                if (_shutdown != null) return;
+                if (_shutdown != null || _lanAdmissionSuspended) return;
                 if (!ReferenceEquals(serverCertificate, _certificate) || IdentityHealth == ReceiverIdentityHealth.Expired)
                     throw new InvalidDataException("Receiver pairing identity changed or expired");
                 if (_active != null)
@@ -760,7 +779,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 }
             }
             bool intentional = _stop.IsCancellationRequested || session?.Stop.IsCancellationRequested == true;
-            if (!intentional && controlStage < 4) RecordConnectionEvent($"control-{controlStage}", ex);
+            if (!intentional) RecordConnectionEvent(controlStage < 4 ? $"control-{controlStage}" : "authenticated-control-failure", ex);
             FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, session?.Id ?? 0, a: controlStage,
                 reason: ex switch
                 {
