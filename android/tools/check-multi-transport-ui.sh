@@ -11,16 +11,21 @@ adb install -t "$RUNNER_TEMP/connection-fixture.apk"
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell pm grant "$package" android.permission.POST_NOTIFICATIONS
+adb shell 'rm -f /data/local/tmp/drivebench-*-ready /data/local/tmp/drivebench-*-captured'
 adb shell am instrument -w -e connection_screenshots true \
-  "$package.test/com.drivebench.controller.ConnectionLifecycleSmoke" | tee "$RUNNER_TEMP/android-ui/instrumentation.txt"
-if ! grep -Fq 'PASS DriveBench runtime connection lifecycle' "$RUNNER_TEMP/android-ui/instrumentation.txt"; then
-  detail=$(grep -E 'FAIL DriveBench|INSTRUMENTATION_(FAILED|ABORTED|CODE)' "$RUNNER_TEMP/android-ui/instrumentation.txt" | head -2 | tr '\n' ' ' || true)
-  printf '::error title=Android landscape fixture::%s\n' "$detail"
-  exit 1
-fi
+  "$package.test/com.drivebench.controller.ConnectionLifecycleSmoke" > "$RUNNER_TEMP/android-ui/instrumentation.txt" &
+fixture_pid=$!
+trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
 for state in usb-only wifi-only both unavailable; do
-  adb pull "/data/local/tmp/drivebench-$state.png" "$RUNNER_TEMP/android-ui/$state.png"
-  test -s "$RUNNER_TEMP/android-ui/$state.png"
+  ready=false
+  for ((attempt=0; attempt < 100; attempt++)); do
+    if adb shell test -f "/data/local/tmp/drivebench-$state-ready"; then ready=true; break; fi
+    if ! kill -0 "$fixture_pid" 2>/dev/null; then break; fi
+    sleep 0.15
+  done
+  if ! "$ready"; then break; fi
+  adb exec-out screencap -p > "$RUNNER_TEMP/android-ui/$state.png"
+  adb shell touch "/data/local/tmp/drivebench-$state-captured"
   python3 - "$RUNNER_TEMP/android-ui/$state.png" "$state" <<'PYSCREEN'
 from pathlib import Path
 from struct import unpack
@@ -32,6 +37,14 @@ assert width > height and height >= 360
 print(f"::notice title=Landscape screenshot::{sys.argv[2]} {width}×{height}, {len(png)} bytes")
 PYSCREEN
 done
+wait "$fixture_pid" || true
+cat "$RUNNER_TEMP/android-ui/instrumentation.txt"
+if ! grep -Fq 'PASS DriveBench runtime connection lifecycle' "$RUNNER_TEMP/android-ui/instrumentation.txt"; then
+  detail=$(grep -E 'FAIL DriveBench|INSTRUMENTATION_(FAILED|ABORTED|CODE)' "$RUNNER_TEMP/android-ui/instrumentation.txt" | head -2 | tr '\n' ' ' || true)
+  printf '::error title=Android landscape fixture::%s\n' "$detail"
+  exit 1
+fi
+for state in usb-only wifi-only both unavailable; do test -s "$RUNNER_TEMP/android-ui/$state.png"; done
 
 # Isolate the visual fixtures from the real authenticated Wi-Fi lifecycle test.
 adb shell pm clear "$package"

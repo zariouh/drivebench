@@ -32,8 +32,9 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             else exercise(checkNotNull(args.getString("pairing")) { "Supply a fresh pairing URI for the test Receiver" })
             finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\nPASS DriveBench runtime connection lifecycle\n") })
         } catch (failure: Exception) {
+            val location = failure.stackTrace.firstOrNull { it.className.startsWith("com.drivebench.controller.") }
             finish(Activity.RESULT_CANCELED, Bundle().apply {
-                putString("stream", "\nFAIL DriveBench runtime connection lifecycle: ${failure.javaClass.simpleName}: ${failure.message}\n")
+                putString("stream", "\nFAIL DriveBench runtime connection lifecycle: ${failure.javaClass.simpleName}: ${failure.message} ($location)\n")
             })
         }
     }
@@ -220,17 +221,12 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
                 }
                 ready
             }
-            // Let the compositor present the measured landscape hierarchy before taking its screenshot.
-            val drawn = java.util.concurrent.CountDownLatch(1)
-            runOnMainSync { hub.postOnAnimation { hub.postOnAnimation { drawn.countDown() } } }
-            check(drawn.await(3, java.util.concurrent.TimeUnit.SECONDS))
-            val picture = checkNotNull(uiAutomation.takeScreenshot())
-            val streams = uiAutomation.executeShellCommandRw("cat > /data/local/tmp/drivebench-$name.png")
-            ParcelFileDescriptor.AutoCloseOutputStream(streams[1]).use {
-                check(picture.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            waitForIdleSync()
+            // Keep this exact rendered state on screen while the runner captures the compositor output.
+            shell("touch /data/local/tmp/drivebench-$name-ready")
+            await("Native landscape capture of $name") {
+                shellOutput("if [ -f /data/local/tmp/drivebench-$name-captured ]; then echo yes; fi").trim() == "yes"
             }
-            ParcelFileDescriptor.AutoCloseInputStream(streams[0]).use { it.readBytes() }
-            picture.recycle()
         }
     }
 
