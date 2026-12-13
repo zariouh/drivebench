@@ -9,6 +9,12 @@ using System.Reflection;
 using DriveBench.Core;
 using DriveBench.Transport;
 
+if (args is ["--android-enrollment", var evidence])
+{
+    await AndroidEnrollmentChecks.Run(evidence);
+    return;
+}
+
 if (args is ["--android-neutral-arm"])
 {
     AndroidArtPeer.VerifyPendingNeutral();

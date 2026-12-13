@@ -1,0 +1,71 @@
+name: Verify saved phone counts with the accepted Android APK
+on:
+  push:
+    branches: [verification/receiver-trust-enrollment]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  enrollment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      DRIVEBENCH_FEEDBACK_MODE: dedicated
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49161258205
+          name: android-local-wifi-candidate-84
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/accepted-android
+      - name: Check APK digest and build the native protocol peer
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' ba9ec6aea0fe628579216a87519dcd9428a278d3fe41f193b4bc9646ecb7a70a "$RUNNER_TEMP/accepted-android/DriveBench-Android-0.3.71-local-wifi.apk" | sha256sum -c
+          git diff --exit-code 00b8982c41fcd6dca5b773c03bafadfce7bc1f19 HEAD -- android
+          dotnet build tests/DriveBench.NetworkTests -c Release
+      - name: Assemble test-only signed instrumentation from the accepted revision
+        env:
+          DRIVEBENCH_PREVIEW_KEYSTORE_B64: ${{ secrets.DRIVEBENCH_PREVIEW_KEYSTORE_B64 }}
+          DRIVEBENCH_PREVIEW_STORE_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_STORE_PASSWORD }}
+          DRIVEBENCH_PREVIEW_KEY_ALIAS: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_ALIAS }}
+          DRIVEBENCH_PREVIEW_KEY_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          if ! bash verification/build-enrollment-instrumentation.sh 2>&1 | tee "$RUNNER_TEMP/enrollment-build.log"; then
+            grep -E '^e:|^> Task .*FAILED' "$RUNNER_TEMP/enrollment-build.log" | head -6 | while read -r line; do
+              printf '::error title=Instrumentation::%s\n' "$line"
+            done
+            exit 1
+          fi
+      - name: Enable KVM for the disposable Android emulator
+        run: |
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-boot-timeout: 180
+          script: bash verification/check-existing-android-enrollment.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: receiver-trust-enrollment-evidence
+          path: ${{ runner.temp }}/enrollment-evidence/
+          if-no-files-found: ignore
