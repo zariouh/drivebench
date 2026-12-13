@@ -329,7 +329,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     {
         lock (_gate)
         {
-            if (_listener == null || _stop.IsCancellationRequested || _active != null ||
+            if (_listener == null || _shutdown != null || _stop.IsCancellationRequested || _active != null ||
                 IdentityHealth == ReceiverIdentityHealth.Expired) return null;
             _output.Disarm();
             _credential = null;
@@ -1151,24 +1151,42 @@ public sealed class RemoteReceiver : IAsyncDisposable
     public ValueTask CloseFromPcAsync() => StopAsync(intentional: true);
     public ValueTask DisposeAsync() => StopAsync(intentional: false);
 
-    private async ValueTask StopAsync(bool intentional)
+    /// <summary>Revokes this listener generation without relinquishing controller ownership.</summary>
+    public bool TryRetireLanBinding(bool onlyIdle, out Task retirement)
     {
-        Task shutdown;
-        lock (_gate) shutdown = _shutdown ??= ShutdownAsync(intentional);
-        try { await shutdown.WaitAsync(TimeSpan.FromSeconds(2)); }
+        lock (_gate)
+        {
+            retirement = Task.CompletedTask;
+            if (_usb != null || onlyIdle && (_active != null || _bootstrap != null && MonoClock.Us < _pairUntil))
+                return false;
+            _bootstrap = null;
+            _pairUntil = 0;
+            retirement = WaitForShutdown(_shutdown ??= ShutdownAsync(intentional: true, bindingChanged: true));
+            return true;
+        }
+    }
+
+    private ValueTask StopAsync(bool intentional)
+    {
+        lock (_gate) return new(WaitForShutdown(_shutdown ??= ShutdownAsync(intentional)));
+    }
+
+    private static async Task WaitForShutdown(Task shutdown)
+    {
+        try { await shutdown.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
         catch (TimeoutException ex)
         { throw new IOException("Receiver workers are still stopping. Their resources remain owned until they exit.", ex); }
     }
 
-    private async Task ShutdownAsync(bool intentional)
+    private async Task ShutdownAsync(bool intentional, bool bindingChanged = false)
     {
-        // Called under the session gate. Reject new inputs immediately. The
-        // existing TLS writer owns framing, including the final terminal ACK.
+        // Called under the session gate. The existing TLS writer owns the terminal ACK.
         if (intentional && _active is { DisconnectRequested: false } s && !s.Input.Faulted)
         {
-            s.ClosingOnPc = true;
+            s.ClosingOnPc = !bindingChanged;
             s.DisconnectRequested = true;
-            StopInput("Receiver closed on PC. Open it and tap Connect.", terminal: true);
+            StopInput(bindingChanged ? "PC network changed. Reconnect on the phone." :
+                "Receiver closed on PC. Open it and tap Connect.", terminal: true);
             try { await s.ControlEnded.Task.WaitAsync(TimeSpan.FromMilliseconds(350)).ConfigureAwait(false); }
             catch (TimeoutException) { /* Peer unreachable. Retire local resources anyway. */ }
         }

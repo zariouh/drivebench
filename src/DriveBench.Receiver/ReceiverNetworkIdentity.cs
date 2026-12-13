@@ -1,39 +1,98 @@
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 
 namespace DriveBench.Receiver;
 
 internal static class ReceiverNetworkIdentity
 {
-    internal static string? Read(string adapterId)
+    private static readonly Guid ManagerClass = new("DCB00C01-570F-4A9B-8D69-199FDBA5723B");
+    private static object OpenManager() => Activator.CreateInstance(Type.GetTypeFromCLSID(ManagerClass)!)!;
+
+    internal static string? Read(string adapterId) =>
+        Guid.TryParse(adapterId, out var id) ? ReadConnected().GetValueOrDefault(id)?.Id : null;
+
+    internal static Dictionary<Guid, LanNetwork?> ReadConnected()
     {
-        if (!Guid.TryParse(adapterId, out var adapter)) return null;
         INetworkListManager? manager = null;
         IEnumNetworkConnections? connections = null;
+        var networks = new Dictionary<Guid, LanNetwork?>();
         try
         {
-            var type = Type.GetTypeFromCLSID(new Guid("DCB00C01-570F-4A9B-8D69-199FDBA5723B"));
-            manager = (INetworkListManager?)Activator.CreateInstance(type!);
-            connections = manager!.GetNetworkConnections();
-            Guid? identity = null;
+            manager = (INetworkListManager)OpenManager();
+            connections = manager.GetNetworkConnections();
             int result;
             while ((result = connections.Next(1, out var connection, out var fetched)) == 0 && fetched == 1)
             {
                 INetwork? network = null;
                 try
                 {
-                    if (connection.GetAdapterId() != adapter) continue;
+                    if (!connection.IsConnected()) continue;
+                    Guid adapter = connection.GetAdapterId();
                     network = connection.GetNetwork();
-                    Guid current = network.GetNetworkId();
-                    if (current == Guid.Empty || identity is { } known && known != current) return null;
-                    identity = current;
+                    Guid id = network.GetNetworkId();
+                    var category = network.GetCategory();
+                    LanNetwork? current = id == Guid.Empty || !Enum.IsDefined(category)
+                        ? null : new(id.ToString("D"), category);
+                    networks[adapter] = networks.TryGetValue(adapter, out var prior) && prior != current ? null : current;
                 }
                 finally { Release(network); Release(connection); }
             }
-            return result < 0 ? null : identity?.ToString("D");
+            if (result < 0) networks.Clear();
         }
-        catch (Exception ex) when (ex is COMException or InvalidCastException or ArgumentException or UnauthorizedAccessException)
-        { return null; }
+        catch (Exception ex) when (Unavailable(ex)) { networks.Clear(); }
         finally { Release(connections); Release(manager); }
+        return networks;
+    }
+
+    internal static IDisposable? Observe(Action changed)
+    {
+        object? manager = null;
+        IConnectionPoint? point = null;
+        try
+        {
+            manager = OpenManager();
+            var iid = typeof(INetworkEvents).GUID;
+            ((IConnectionPointContainer)manager).FindConnectionPoint(ref iid, out point);
+            point!.Advise(new NetworkEvents(changed), out int cookie);
+            return new Subscription(manager, point, cookie);
+        }
+        catch (Exception ex) when (Unavailable(ex))
+        {
+            Release(point);
+            Release(manager);
+            return null;
+        }
+    }
+
+    private static bool Unavailable(Exception ex) =>
+        ex is COMException or InvalidCastException or ArgumentException or UnauthorizedAccessException;
+
+    private sealed class Subscription(object manager, IConnectionPoint point, int cookie) : IDisposable
+    {
+        public void Dispose()
+        {
+            try { point.Unadvise(cookie); }
+            catch (COMException) { /* The source may already be shutting down. */ }
+            finally { Release(point); Release(manager); }
+        }
+    }
+
+    [ComVisible(true), Guid("DCB00004-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface INetworkEvents
+    {
+        void NetworkAdded(Guid networkId);
+        void NetworkDeleted(Guid networkId);
+        void NetworkConnectivityChanged(Guid networkId, int connectivity);
+        void NetworkPropertyChanged(Guid networkId, int property);
+    }
+
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    private sealed class NetworkEvents(Action changed) : INetworkEvents
+    {
+        public void NetworkAdded(Guid networkId) => changed();
+        public void NetworkDeleted(Guid networkId) => changed();
+        public void NetworkConnectivityChanged(Guid networkId, int connectivity) => changed();
+        public void NetworkPropertyChanged(Guid networkId, int property) => changed();
     }
 
     private static void Release(object? instance)
@@ -77,5 +136,12 @@ internal static class ReceiverNetworkIdentity
         [return: MarshalAs(UnmanagedType.BStr)] string GetDescription();
         void SetDescription([MarshalAs(UnmanagedType.BStr)] string description);
         Guid GetNetworkId();
+        int GetDomainType();
+        IEnumNetworkConnections GetNetworkConnections();
+        void GetTimeCreatedAndConnected(out uint createdLow, out uint createdHigh, out uint connectedLow, out uint connectedHigh);
+        [return: MarshalAs(UnmanagedType.VariantBool)] bool IsConnectedToInternet();
+        [return: MarshalAs(UnmanagedType.VariantBool)] bool IsConnected();
+        int GetConnectivity();
+        LanNetworkCategory GetCategory();
     }
 }

@@ -28,6 +28,8 @@ public sealed class ReceiverDiscovery
             ["id", "pv", "auth", "name"], [pin, "1", "2", friendly]);
     }
     private readonly IPAddress _address;
+    private readonly int? _interfaceIndex;
+    private bool _removalFailed;
     private readonly TaskCompletionSource _stop = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _shutdown = new();
     private readonly object _shutdownGate = new();
@@ -40,17 +42,28 @@ public sealed class ReceiverDiscovery
     private readonly Task _lifetime;
     private static readonly Complete Callback = Completed;
 
-    public ReceiverDiscovery(IPAddress address, int port, string pin, string friendlyName)
+    public ReceiverDiscovery(IPAddress address, int port, string pin, string friendlyName, int? interfaceIndex = null)
     {
         _address = address;
+        _interfaceIndex = interfaceIndex;
         _lifetime = Run(pin, friendlyName, port);
     }
-    public async Task StopAsync()
+    public async Task StopAsync() => await StopAndConfirmAsync().ConfigureAwait(false);
+
+    public async Task<bool> StopAndConfirmAsync()
     {
         Task drain;
         lock (_shutdownGate) drain = _drain ??= DrainAsync();
-        try { await drain.WaitAsync(TimeSpan.FromSeconds(3)); }
-        catch (TimeoutException) { /* OS still owns pending request memory; retain its root until callback or process exit. */ }
+        try
+        {
+            await drain.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+            return !_removalFailed;
+        }
+        catch (TimeoutException)
+        {
+            // The OS still owns pending request memory. The rooted instance survives until its callback.
+            return false;
+        }
     }
     private async Task DrainAsync()
     {
@@ -66,7 +79,14 @@ public sealed class ReceiverDiscovery
         catch (ObjectDisposedException) { /* A queued notification can outlive subscription removal. */ }
     }
     private bool AddressPresent() => NetworkInterface.GetAllNetworkInterfaces().Any(n =>
-        n.OperationalStatus == OperationalStatus.Up && n.GetIPProperties().UnicastAddresses.Any(a => a.Address.Equals(_address)));
+        n.OperationalStatus == OperationalStatus.Up && OwnsAddress(n));
+
+    private bool OwnsAddress(NetworkInterface adapter)
+    {
+        var properties = adapter.GetIPProperties();
+        return (_interfaceIndex == null || properties.GetIPv4Properties()?.Index == _interfaceIndex) &&
+            properties.UnicastAddresses.Any(a => a.Address.Equals(_address));
+    }
     private async Task AddressLost(CancellationToken token)
     {
         try { while (AddressPresent()) await _networkChanged.WaitAsync(token); }
@@ -81,8 +101,7 @@ public sealed class ReceiverDiscovery
         try
         {
             var advertisement = Describe(pin, friendlyName, port, Dns.GetHostName());
-            uint index = (uint)(NetworkInterface.GetAllNetworkInterfaces().First(n =>
-                n.GetIPProperties().UnicastAddresses.Any(a => a.Address.Equals(_address)))
+            uint index = (uint)(_interfaceIndex ?? NetworkInterface.GetAllNetworkInterfaces().First(OwnsAddress)
                 .GetIPProperties().GetIPv4Properties()?.Index ?? throw new IOException("Network interface unavailable"));
             uint ip = BitConverter.ToUInt32(_address.GetAddressBytes());
             instance = DnsServiceConstructInstance(advertisement.Instance, advertisement.Host, ref ip, IntPtr.Zero,
@@ -105,7 +124,7 @@ public sealed class ReceiverDiscovery
             {
                 while (!AddressPresent())
                 {
-                    Volatile.Write(ref _status, "Selected PC address unavailable · restart Receiver if its address changed");
+                    Volatile.Write(ref _status, "Selected local address is unavailable");
                     await _networkChanged.WaitAsync(_shutdown.Token);
                 }
                 if (_stop.Task.IsCompleted) break;
@@ -123,6 +142,7 @@ public sealed class ReceiverDiscovery
                 finally { watch.Cancel(); }
                 if (status != 0)
                 {
+                    _removalFailed = registered;
                     _status = registered ? $"Discovery removal failed ({status}); records may remain cached until expiry"
                         : $"Local discovery unavailable ({status}); QR/manual connection remains available";
                     return;

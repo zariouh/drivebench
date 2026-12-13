@@ -277,6 +277,8 @@ public partial class MainWindow : Window
     {
         if (_connectionBusy || _scanning || _closing) return;
         if (_receiver?.UsbLost == true) await RecoverUsbAsync(pair: true);
+        else if (_receiver == null && _autoPreparePending)
+            await LoadAdaptersAsync(prepareRemembered: true);
         else if (_receiver == null && PairPanel.IsVisible)
         {
             var adapter = _selectedAdapter;
@@ -359,13 +361,13 @@ public partial class MainWindow : Window
     }
     private async void OnRenewIdentity(object sender, RoutedEventArgs e)
     {
-        if (_closing || _receiver is not { } receiver || _address is not { } address ||
+        if (_closing || _connectionBusy || _receiver is not { } receiver || _address is not { } address ||
             receiver.View.Connected || !_identityDiscoveryCleanup.IsCompleted) return;
         if (!Confirm("Renew pairing identity?", "This replaces the Receiver’s pairing identity and removes all saved phones. Every phone will need to pair again.",
             "Renew identity", destructive: true)) return;
         try
         {
-            if (!receiver.RenewIdentity())
+            if (_connectionBusy || !ReferenceEquals(_receiver, receiver) || !receiver.RenewIdentity())
             {
                 TrustStatus.Text = "Disconnect the active phone before renewing the pairing identity.";
                 return;
@@ -385,7 +387,8 @@ public partial class MainWindow : Window
         try { await _identityDiscoveryCleanup; }
         catch (Exception ex) { DiagnosticStatus.Text = "Could not stop the old discovery announcement. " + ex.Message; }
         if (_closing || !ReferenceEquals(_receiver, receiver)) return;
-        if (_boundAdapter?.Usb == null) _discovery = new ReceiverDiscovery(address, receiver.ControlPort, receiver.Fingerprint, Environment.MachineName);
+        if (_boundAdapter?.Usb == null && !_deferLanDiscovery)
+            _discovery = new ReceiverDiscovery(address, receiver.ControlPort, receiver.Fingerprint, Environment.MachineName, _boundAdapter?.Lan?.Index);
         Refresh();
     }
     private void OnCopy(object sender, RoutedEventArgs e)
@@ -430,6 +433,11 @@ public partial class MainWindow : Window
             _timingWrite = SaveReceiveTiming(_receiver.ReceiveTimingReport + "\n" + (_wifiLatency?.Report ?? ""));
         }
         var view = _receiver.ReadView(out var availability);
+        if (_preferLanAfterDisconnect && !view.Connected && view.PairingExpiresUs <= MonoClock.Us)
+        {
+            _preferLanAfterDisconnect = false;
+            OnNetworkAddressChanged(null, EventArgs.Empty);
+        }
         _wifiLatency?.SetConnected(view.Connected);
         if (view.Connected && !availability.Ready && _recovery.Exhausted && !_recovery.InFlight)
         {
@@ -545,6 +553,11 @@ public partial class MainWindow : Window
         // before the second Close, while keeping subsequent close requests guarded.
         await Task.Yield();
         await _connectionWork;
+        if (_lanNetworkEvents is { } observer)
+        {
+            _lanNetworkEvents = null;
+            await Task.Run(observer.Dispose);
+        }
         await _startupCleanup;
         var receiver = _receiver;
         var wifi = _wifiLatency;

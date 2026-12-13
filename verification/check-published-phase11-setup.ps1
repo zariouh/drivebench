@@ -1,3 +1,5 @@
+param([string] $Candidate)
+
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type @'
@@ -11,11 +13,14 @@ public static class SetupWindow {
 
 $zip = Join-Path $env:RUNNER_TEMP 'published-phase11.zip'
 $folder = Join-Path $env:RUNNER_TEMP 'Published Phase 11 Receiver'
-$url = 'https://github.com/zariouh/drivebench/releases/download/windows-phase11-receiver-v0.3.55/DriveBench-Windows-Receiver-0.3.55-Host-0.3.35-Receiver-ReadyToRun-x64.zip'
-& curl.exe --fail --silent --show-error --location --retry 2 -o $zip $url
-if ($LASTEXITCODE -ne 0) { throw 'Published Windows asset download failed' }
-$checksum = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($checksum -ne '763e6386e31c1811afdeafd8639939b5730ef96d0ec65d6cff83f943ebcf6a88') { throw 'Phase 11 ZIP SHA-256 mismatch' }
+if ($Candidate) { $zip = (Resolve-Path -LiteralPath $Candidate).Path }
+else {
+    $url = 'https://github.com/zariouh/drivebench/releases/download/windows-phase11-receiver-v0.3.55/DriveBench-Windows-Receiver-0.3.55-Host-0.3.35-Receiver-ReadyToRun-x64.zip'
+    & curl.exe --fail --silent --show-error --location --retry 2 -o $zip $url
+    if ($LASTEXITCODE -ne 0) { throw 'Published Windows asset download failed' }
+    $checksum = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($checksum -ne '763e6386e31c1811afdeafd8639939b5730ef96d0ec65d6cff83f943ebcf6a88') { throw 'Phase 11 ZIP SHA-256 mismatch' }
+}
 Expand-Archive -Path $zip -DestinationPath $folder
 & (Join-Path $folder 'DriveBench.exe') | Out-Null
 
@@ -61,7 +66,7 @@ try {
     $null = Wait-For { Element 'USB CONNECTION' $true } 'the selected USB setup'
     Select-Element (Wait-For { Element 'LocalChoice' } 'the LAN selector')
     $null = Wait-For { Element 'LOCAL CONNECTION' $true } 'the selected LAN setup'
-    Write-Host '::notice::Normal Phase 11 launcher and visible Windows transport selection passed.'
+    Write-Host '::notice::Normal packaged launcher and visible Windows transport selection passed.'
 
     $pair = Wait-For {
         $pairButton = Element 'ExplicitPairButton' $false $true
@@ -103,7 +108,7 @@ try {
     }
 
     if (!$receiver.CloseMainWindow() -or !$receiver.WaitForExit(20000)) { throw 'Receiver did not shut down cleanly' }
-    Write-Host "Published Windows Phase 11 ZIP verified at SHA-256 $checksum."
+    Write-Host "Packaged Receiver shut down cleanly."
 } finally {
     if ($receiver -and !$receiver.HasExited) { Stop-Process -Id $receiver.Id -ErrorAction SilentlyContinue }
 }

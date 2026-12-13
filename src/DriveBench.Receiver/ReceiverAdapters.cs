@@ -6,7 +6,7 @@ using DriveBench.Transport;
 
 namespace DriveBench.Receiver;
 
-internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name, UsbReceiverBinding? Usb)
+internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name, UsbReceiverBinding? Usb, LanBinding? Lan = null)
 {
     public override string ToString() => Usb == null ? $"{Name} — {Address}" :
         $"{Name} — {(Address.IsIPv6LinkLocal ? "IPv6 link-local" : "IPv4")} ({Address})";
@@ -20,6 +20,46 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
             .OrderByDescending(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211)
             .SelectMany(n => Addresses(n, usbOnly)).OrderByDescending(n => n.Address.IsIPv6LinkLocal).ToArray();
         return (candidates, usbOnly && eligible.Length > 0);
+    }
+
+    internal static (ReceiverAdapter[] Candidates, string SharingReport) ScanLan()
+    {
+        var nics = NetworkInterface.GetAllNetworkInterfaces();
+        var links = new List<(NetworkInterface Nic, Guid Id, NativeLanInterface Native, IPInterfaceProperties Properties)>();
+        foreach (var nic in nics)
+        {
+            if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType is
+                NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel or NetworkInterfaceType.Ppp ||
+                !Guid.TryParse(nic.Id, out var id) || IsUsb(nic.Id)) continue;
+            var properties = nic.GetIPProperties();
+            var native = NativeLanInterface.Read(properties.GetIPv4Properties()?.Index ?? 0, id);
+            if (native.Index > 0 && !native.Tunnel) links.Add((nic, id, native, properties));
+        }
+        var networks = ReceiverNetworkIdentity.ReadConnected();
+        var sharing = ReceiverSharingRole.Read();
+        var radios = links.Where(link => link.Native.Hardware && link.Native.NativeWifi)
+            .Select(link => link.Native.Index).ToHashSet();
+        var stack = sharing.Downstream != null ? NativeLanInterface.ReadStack() : [];
+        var candidates = new List<ReceiverAdapter>();
+        foreach (var link in links)
+        {
+            var kind = ReceiverSharingRole.IsHotspot(sharing.Downstream, sharing.Upstream, link.Id, link.Native, radios, stack)
+                ? LanAdapterKind.Hotspot : link.Native.Hardware && link.Native.NativeWifi
+                ? LanAdapterKind.Wifi : link.Native.Hardware && link.Nic.NetworkInterfaceType is
+                    NetworkInterfaceType.Ethernet or NetworkInterfaceType.GigabitEthernet or NetworkInterfaceType.FastEthernetFx or
+                    NetworkInterfaceType.FastEthernetT ? LanAdapterKind.Ethernet : LanAdapterKind.Manual;
+            foreach (var entry in link.Properties.UnicastAddresses)
+            {
+                if (entry.Address.AddressFamily != AddressFamily.InterNetwork || !Private(entry.Address) ||
+                    entry.PrefixLength is < 1 or > 32 || entry.DuplicateAddressDetectionState != DuplicateAddressDetectionState.Preferred)
+                    continue;
+                candidates.Add(new(link.Nic.Id, entry.Address, link.Nic.Name, null,
+                    new(link.Native.Index, entry.PrefixLength, kind, networks.GetValueOrDefault(link.Id))));
+            }
+        }
+        // Socket/address and DNS discovery must both have a single interface owner.
+        var unique = candidates.GroupBy(a => a.Address).Where(g => g.Count() == 1).Select(g => g.Single()).ToArray();
+        return (unique, $"{sharing.Report}; {unique.Count(a => a.Lan?.Kind == LanAdapterKind.Hotspot)} qualifying hotspot addresses");
     }
 
     internal static bool IsCurrent(ReceiverAdapter binding)

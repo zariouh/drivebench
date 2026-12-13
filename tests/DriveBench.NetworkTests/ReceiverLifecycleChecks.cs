@@ -117,6 +117,7 @@ internal static class ReceiverLifecycleChecks
             finally { releasePeer.TrySetResult(); }
         }
 
+        await VerifyLanRetirement();
         VerifyControllerInitialization();
         await using var host = new HostConnection();
         long first = Stopwatch.GetTimestamp();
@@ -170,6 +171,55 @@ internal static class ReceiverLifecycleChecks
             entry.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "SourceRevision")?.Value,
             "diagnostic revision comes from packaged metadata");
         Console.WriteLine("PASS busy-port retry, delayed Receiver shutdown, and XInput readback status");
+    }
+
+    private static async Task VerifyLanRetirement()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "DriveBench-lan-test-" + Guid.NewGuid());
+        var owner = new FakeOutput();
+        var slot = new OutputSlot();
+        slot.Replace(owner);
+        try
+        {
+            await using var old = new RemoteReceiver(slot, new TrustedDeviceStore(directory, b => b.ToArray(), b => b.ToArray()));
+            old.Start(IPAddress.Loopback, 0, 0);
+            int tcp = old.ControlPort, udp = old.InputPort;
+            string pin = old.Fingerprint;
+            var invite = old.OpenPairing(IPAddress.Loopback)!.Value;
+            string token = invite.Text.Split("token=")[1];
+            Require(!old.TryRetireLanBinding(onlyIdle: true, out _), "an elective move preserves a current pairing invitation");
+            await using var phone = await TestPhone.Connect(old, token, false, persistent: true, automatic: true);
+            phone.AutoActivate = true;
+            await phone.Wait(() => phone.Armed, "active phone before LAN loss");
+            phone.Throttle = ushort.MaxValue;
+            await phone.Wait(() => owner.Report.Throttle > 0, "driving before LAN loss");
+            Require(!old.TryRetireLanBinding(onlyIdle: true, out _), "an elective move preserves the active phone");
+            Require(old.TryRetireLanBinding(onlyIdle: false, out var retired), "confirmed LAN loss takes the listener offline");
+            Require(owner.Report.IsNeutral && slot.Owns(owner), "retirement releases controls while retaining the output owner");
+            Require(old.ListeningEndpoint == null && old.OpenPairing(IPAddress.Loopback) == null, "retired generation cannot advertise a listener or invite");
+            await retired;
+            Require(slot.Owns(owner), "drained listener does not detach output");
+            owner.PermitArm = false;
+            await using var next = new RemoteReceiver(slot, new TrustedDeviceStore(directory, b => b.ToArray(), b => b.ToArray()));
+            next.Start(IPAddress.Loopback, tcp, udp);
+            Require(next.Fingerprint == pin, "replacement at the same address retains Receiver identity");
+            try
+            {
+                await using var stale = await TestPhone.Connect(next, token, false, automatic: true);
+                throw new InvalidOperationException("replacement accepted the obsolete QR token");
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException) { }
+            await using var reconnected = await TestPhone.Connect(next, phone.Credential, true,
+                persistent: true, deviceId: phone.DeviceId, automatic: true, pinnedIdentity: pin);
+            reconnected.AutoActivate = true;
+            await reconnected.Wait(() => next.View.Sync, "fresh synchronization after LAN rebind");
+            Require(!reconnected.Armed && owner.Report.IsNeutral, "new session cannot bypass the Host neutral barrier");
+            owner.PermitArm = true;
+            await reconnected.Wait(() => reconnected.Armed, "fresh neutral activation after saved reconnect");
+            Require(slot.Owns(owner), "same output owner receives the fresh session");
+            Console.WriteLine("PASS LAN retirement, same-address listener reuse, saved trust, and retained output neutral barrier");
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }
 
     private static void VerifyControllerInitialization()

@@ -80,8 +80,10 @@ public sealed class WifiLatencyController : IAsyncDisposable
     private bool _connected,_stopping;
     private string _state="PC Wi-Fi latency: waiting for a phone session",_lastEvents="";
     private IWifiApi? _observing;
+    public Task Completion => _worker;
     public string Report=>Volatile.Read(ref _state)+"\n"+(Volatile.Read(ref _observing)?.Events ?? _lastEvents);
     public WifiLatencyController(IPAddress address):this(()=>new WindowsWifiApi(),()=>Resolve(address),OperatingSystem.IsWindows()) { }
+    public WifiLatencyController(Guid adapterId, int index):this(()=>new WindowsWifiApi(),()=>(adapterId,index),OperatingSystem.IsWindows()) { }
     internal WifiLatencyController(Func<IWifiApi> open,Func<(Guid,int)> selected,bool supported=true)
     { _open=open;_selected=selected;_supported=supported;_worker=Task.Factory.StartNew(Run,CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default); }
     private static (Guid,int) Resolve(IPAddress address)
