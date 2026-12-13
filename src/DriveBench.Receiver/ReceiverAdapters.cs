@@ -22,11 +22,11 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
         return (candidates, usbOnly && eligible.Length > 0);
     }
 
-    internal static (ReceiverAdapter[] Candidates, string SharingReport, bool SharingComplete) ScanLan()
+    internal static (ReceiverAdapter[] Candidates, string SharingReport, bool SharingComplete, HashSet<string> Unavailable) ScanLan()
     {
         var nics = NetworkInterface.GetAllNetworkInterfaces();
         var links = new List<(NetworkInterface Nic, Guid Id, NativeLanInterface Native, IPInterfaceProperties Properties)>();
-        int omitted = 0;
+        var unavailable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var nic in nics)
         {
             if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType is
@@ -40,7 +40,7 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
                 var native = NativeLanInterface.Read(properties.GetIPv4Properties()?.Index ?? 0, id);
                 if (native.Index > 0 && !native.Tunnel) links.Add((nic, id, native, properties));
             }
-            catch (NetworkInformationException) { omitted++; }
+            catch (NetworkInformationException) { unavailable.Add(nic.Id); }
         }
         var networks = ReceiverNetworkIdentity.ReadConnected();
         var sharing = ReceiverSharingRole.Read();
@@ -69,12 +69,12 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
             catch (NetworkInformationException)
             {
                 candidates.RemoveAll(a => a.Id == link.Nic.Id);
-                omitted++;
+                unavailable.Add(link.Nic.Id);
             }
         }
         // Socket/address and DNS discovery must both have a single interface owner.
         var unique = candidates.GroupBy(a => a.Address).Where(g => g.Count() == 1).Select(g => g.Single()).ToArray();
-        return (unique, $"{sharing.Report}; {unique.Count(a => a.Lan?.Kind == LanAdapterKind.Hotspot)} qualifying hotspot addresses; {omitted} unavailable interface snapshots", sharing.Complete);
+        return (unique, $"{sharing.Report}; {unique.Count(a => a.Lan?.Kind == LanAdapterKind.Hotspot)} qualifying hotspot addresses; {unavailable.Count} unavailable interface snapshots", sharing.Complete, unavailable);
     }
 
     internal static bool IsCurrent(ReceiverAdapter binding)

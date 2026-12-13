@@ -83,15 +83,16 @@ public partial class MainWindow
             var automatic = ReceiverLanSelection.Choose(adapters, saved, settings, requireAuthorization: true);
             var current = bound?.Lan == null ? null : adapters.FirstOrDefault(a => ReceiverLanSelection.SameEndpoint(a, bound));
             bool hotspotLost = result.SharingComplete && bound?.Lan?.Kind == LanAdapterKind.Hotspot &&
-                current?.Lan?.Kind != LanAdapterKind.Hotspot;
+                !result.Unavailable.Contains(bound.Id) && current?.Lan?.Kind != LanAdapterKind.Hotspot;
             bool identityChanged = current?.Lan?.Network is { } identity && bound?.Lan?.Network is { } previous &&
                 (identity.Id != previous.Id || identity.Category != previous.Category && !ReceiverLanSelection.Authorized(current, saved, settings));
             // A missing NLM result on an otherwise valid address is retried. A change
             // confirmed by Windows always retires the old listener, even at the same IP.
-            bool identityPending = current?.Lan?.Network == null && bound?.Lan?.Network != null && !hotspotLost;
-            bool invalid = bound?.Lan != null && (current == null || hotspotLost || identityChanged ||
-                identityPending && _lanRetries >= 3);
-            bool preferHotspot = !invalid && !identityPending && automatic?.Lan?.Kind == LanAdapterKind.Hotspot &&
+            bool snapshotPending = bound?.Lan != null && (result.Unavailable.Contains(bound.Id) ||
+                current != null && current.Lan?.Network == null && bound.Lan.Network != null && !hotspotLost);
+            bool invalid = bound?.Lan != null && (hotspotLost || identityChanged ||
+                (current == null || snapshotPending) && (!snapshotPending || _lanRetries >= 3));
+            bool preferHotspot = !invalid && !snapshotPending && automatic?.Lan?.Kind == LanAdapterKind.Hotspot &&
                 bound?.Lan is { Kind: not LanAdapterKind.Hotspot } && !ReceiverLanSelection.SameEndpoint(automatic, bound);
             bool mayFollow = !_editingConnection && !_explicitlyStopped;
             // A different ordinary physical adapter needs established intent. In particular,
@@ -101,9 +102,9 @@ public partial class MainWindow
                 string? affinity = settings.Ordinary?.AdapterId ?? (saved is { Usb: false } ? saved.AdapterId : null);
                 if (affinity != null && !ReceiverLanSelection.SameId(automatic.Id, affinity)) automatic = null;
             }
-            SetAdapterChoices(adapters, current != null && !invalid && !_editingConnection ? current : selection);
+            SetAdapterChoices(adapters, !invalid && !_editingConnection ? current ?? bound ?? selection : selection);
 
-            if (identityPending && !invalid && mayFollow) _ = RecheckSettlingLanAsync();
+            if (snapshotPending && !invalid && mayFollow) _ = RecheckSettlingLanAsync();
             if ((invalid || preferHotspot && mayFollow) && _receiver != null)
             {
                 var retiring = RetireLanForChangeAsync(onlyIdle: !invalid);
@@ -163,6 +164,7 @@ public partial class MainWindow
         bool wasBusy = _connectionBusy;
         _connectionBusy = _stopping = true;
         _timer.Stop();
+        _previewTimer.Stop();
         SetSetupActions(false);
         ClearPairingVisual();
         if (PairPanel.IsVisible) InvalidatePairingPresentation(expired: false, canRenew: false);

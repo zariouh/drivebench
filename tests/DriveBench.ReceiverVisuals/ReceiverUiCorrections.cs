@@ -121,14 +121,14 @@ internal static class ReceiverUiCorrections
             if (lanRebind)
             {
                 var retainedHost = Field<HostConnection>("_host");
-                var replacement = (await Task.Run(ReceiverAdapter.ScanLan)).Candidates.FirstOrDefault();
-                Assert(replacement != null, "the runner exposes a real, eligible address to the production LAN scan");
+                var replacement = (await Task.Run(ReceiverAdapter.ScanLan)).Candidates.FirstOrDefault() ??
+                    throw new InvalidOperationException("The runner did not expose a real, eligible address to the production LAN scan.");
                 Assert(await (Task<bool>)Invoke("RetireLanForChangeAsync", false)!, "the actual WPF retirement completes");
                 Assert(retainedHost.Ready && ReferenceEquals(Field<HostConnection>("_host"), retainedHost) &&
                     receiver.ListeningEndpoint == null, "retirement preserves the same initialized Host");
                 await ((Task)Invoke("QueueConnection", replacement, false, true)!).WaitAsync(TimeSpan.FromSeconds(15));
                 var rebound = Field<RemoteReceiver>("_receiver");
-                Assert(rebound.ListeningEndpoint?.Address.Equals(replacement!.Address) == true &&
+                Assert(rebound.ListeningEndpoint?.Address.Equals(replacement.Address) == true &&
                     ReferenceEquals(Field<HostConnection>("_host"), retainedHost), "WPF rebind starts the replacement listener without restarting Host");
                 Invoke("OnPairFromSaved", window, new RoutedEventArgs());
                 Assert(rebound.View.PairingExpiresUs > 0 && Field<string>("_pairText").Contains($"host={replacement.Address}"),
