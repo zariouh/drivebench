@@ -253,7 +253,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Resource collector build failed' }
           foreach ($leg in 'A1','B','A2') {
             $zip = if ($leg -eq 'B') { $sample } else { $base }
-            ./investigation/phase11/Profile-Wpf.ps1 -Zip $zip -Collector artifacts/collector/ResourceTrace.dll -Evidence "artifacts/idle-$leg" -Seconds 12
+            ./investigation/phase11/Profile-Wpf.ps1 -Zip $zip -Collector artifacts/collector/ResourceTrace.dll -Evidence "artifacts/idle-$leg" -Seconds 12 -UnpairedOnly
             if ($LASTEXITCODE) { throw "Idle profile failed on $leg" }
             python investigation/phase11/annotate-resources.py "artifacts/idle-$leg"
             if ($LASTEXITCODE) { throw "Idle profile parsing failed on $leg" }

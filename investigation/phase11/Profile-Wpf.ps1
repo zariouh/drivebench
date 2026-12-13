@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string] $Zip,
     [Parameter(Mandatory)][string] $Collector,
     [Parameter(Mandatory)][string] $Evidence,
-    [ValidateRange(10, 60)][int] $Seconds = 20
+    [ValidateRange(10, 60)][int] $Seconds = 20,
+    [switch] $UnpairedOnly
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, PresentationCore, PresentationFramework, System.IO.Compression.FileSystem
@@ -83,6 +84,16 @@ function Measure-Phase([string] $Phase) {
     if ($hostProcess) { Snapshot $Phase end $hostProcess; $hostProcess.Dispose() }
     "$Phase,$from,$to,$($receiver.Id),$hostId" | Add-Content -Encoding ascii $rows
 }
+function Measure-Presentation([string] $Prefix) {
+    Use-Control 'HelpButton'
+    Measure-Phase "$Prefix-diagnostics-visible"
+    Use-Control 'ConnectionButton'
+    Measure-Phase "$Prefix-diagnostics-hidden"
+    $window = (Get-Window).GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+    $window.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Minimized)
+    Measure-Phase "$Prefix-minimized"
+    $window.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
+}
 function Stop-Receiver([string] $Phase) {
     $from = [Diagnostics.Stopwatch]::GetTimestamp()
     $null = $receiver.Handle
@@ -101,36 +112,32 @@ try {
     $receiver = Start-Receiver
     "startup-fresh,$launch,$([Diagnostics.Stopwatch]::GetTimestamp()),$($receiver.Id),0" | Add-Content -Encoding ascii $rows
     Measure-Phase 'idle-before-pairing'
+    if ($UnpairedOnly) { Measure-Presentation 'idle' }
     Stop-Receiver 'shutdown-fresh'
     $receiver = $null
 
-    $probe = Join-Path $private 'network.json'
-    dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- --find-network $probe
-    if ($LASTEXITCODE -ne 0) { throw 'No unambiguous Windows adapter for this test.' }
-    $network = Get-Content -Raw $probe | ConvertFrom-Json
-    $null = New-Item -ItemType Directory -Force (Split-Path $preferences)
-    $sample = @{ Theme = 0; Connection = @{ Usb = $false; AdapterId = $network.AdapterId; NetworkId = $network.NetworkId; IPv6 = $false } }
-    [IO.File]::WriteAllText($preferences, ($sample | ConvertTo-Json -Compress))
-    $receiver = Start-Receiver
-    $null = Wait-For {
-        Get-NetTCPConnection -OwningProcess $receiver.Id -State Listen -LocalPort 49174 -ErrorAction SilentlyContinue |
-            Where-Object LocalAddress -eq $network.Address
-    } 'remembered LAN listener'
-    "startup-remembered,$launch,$([Diagnostics.Stopwatch]::GetTimestamp()),$($receiver.Id),0" | Add-Content -Encoding ascii $rows
-    Measure-Phase 'listening-unpaired'
-    Use-Control 'HelpButton'
-    Measure-Phase 'listening-diagnostics-visible'
-    Use-Control 'ConnectionButton'
-    Measure-Phase 'listening-diagnostics-hidden'
-    $window = (Get-Window).GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
-    $window.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Minimized)
-    Measure-Phase 'listening-minimized'
-    $window.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
-    $null = Wait-For {
-        Get-NetTCPConnection -OwningProcess $receiver.Id -State Listen -LocalPort 49174 -ErrorAction SilentlyContinue
-    } 'listener retained while minimized'
-    Stop-Receiver 'shutdown-remembered'
-    $receiver = $null
+    if (!$UnpairedOnly) {
+        $probe = Join-Path $private 'network.json'
+        dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- --find-network $probe
+        if ($LASTEXITCODE -ne 0) { throw 'No unambiguous Windows adapter for this test.' }
+        $network = Get-Content -Raw $probe | ConvertFrom-Json
+        $null = New-Item -ItemType Directory -Force (Split-Path $preferences)
+        $sample = @{ Theme = 0; Connection = @{ Usb = $false; AdapterId = $network.AdapterId; NetworkId = $network.NetworkId; IPv6 = $false } }
+        [IO.File]::WriteAllText($preferences, ($sample | ConvertTo-Json -Compress))
+        $receiver = Start-Receiver
+        $null = Wait-For {
+            Get-NetTCPConnection -OwningProcess $receiver.Id -State Listen -LocalPort 49174 -ErrorAction SilentlyContinue |
+                Where-Object LocalAddress -eq $network.Address
+        } 'remembered LAN listener'
+        "startup-remembered,$launch,$([Diagnostics.Stopwatch]::GetTimestamp()),$($receiver.Id),0" | Add-Content -Encoding ascii $rows
+        Measure-Phase 'listening-unpaired'
+        Measure-Presentation 'listening'
+        $null = Wait-For {
+            Get-NetTCPConnection -OwningProcess $receiver.Id -State Listen -LocalPort 49174 -ErrorAction SilentlyContinue
+        } 'listener retained while minimized'
+        Stop-Receiver 'shutdown-remembered'
+        $receiver = $null
+    }
 } catch {
     Write-Host "::error title=WPF profile failed::$($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"
     throw
