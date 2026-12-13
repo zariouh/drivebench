@@ -1,0 +1,62 @@
+name: Recheck the Receiver candidate and native screenshots
+on:
+  push:
+    branches: [verification/receiver-notification-artifacts]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49172842260
+          name: native-receiver-toast-screenshots
+          github-token: ${{ github.token }}
+          path: native
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49172842260
+          name: windows-notification-adapter-trust-candidate
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify the downloaded Windows ZIP and run the read-only hotspot probe
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Get-Item candidate/*.zip
+          $digest = (Get-FileHash $zip).Hash.ToLowerInvariant()
+          if ($digest -ne 'd14f9f301945633cc36441e1086e601b50e3478e1bb6471593fe97c4a04860f3') { throw 'Candidate SHA-256 mismatch' }
+          Write-Host "::notice title=Rechecked candidate SHA-256::$digest"
+          ./verification/Inspect-DriveBenchHotspot.ps1 | Set-Content native/hotspot-probe-runner.json
+          $report = Get-Content native/hotspot-probe-runner.json -Raw | ConvertFrom-Json
+          Write-Host "::notice title=Windows hotspot probe::ICS $($report.SharingRead); tethering $($report.TetheringRead); active profiles $($report.ActiveTetheringProfiles); addresses $($report.IPv4Addresses.Count)"
+      - name: Capture small native frames for inspection
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          foreach ($file in 'Dark-Error','Light-Success') {
+            $original = [Drawing.Bitmap]::FromFile((Resolve-Path "native/$file.png"))
+            try {
+              $preview = [Drawing.Bitmap]::new($original, 520, [int]($original.Height * 520 / $original.Width))
+              $stream = [IO.MemoryStream]::new()
+              try {
+                $preview.Save($stream, [Drawing.Imaging.ImageFormat]::Jpeg)
+                $bytes = [Convert]::ToBase64String($stream.ToArray())
+                for ($offset = 0; $offset -lt $bytes.Length; $offset += 8000) {
+                  $length = [Math]::Min(8000, $bytes.Length - $offset)
+                  Write-Host "::notice title=$file frame $offset::$($bytes.Substring($offset, $length))"
+                }
+              } finally { $preview.Dispose(); $stream.Dispose() }
+            } finally { $original.Dispose() }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-hotspot-probe-evidence
+          path: native/hotspot-probe-runner.json
+          if-no-files-found: error
