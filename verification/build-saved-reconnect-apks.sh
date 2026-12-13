@@ -56,20 +56,26 @@ sdk="$ANDROID_HOME/build-tools/35.0.0"
 verify() {
   local apk="$1" code="$2" version="$3" badging manifest
   mapfile -t signers < <("$sdk/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p')
-  [[ ${#signers[@]} == 1 && ${signers[0]} == dc53ee70c0f322e8417a77c34e0dae4dcaf72806c34fa607e7742d30120f2c6c ]]
-  badging="$("$sdk/aapt" dump badging "$apk")"
-  grep -Fq "package: name='com.drivebench.controller.preview' versionCode='$code' versionName='$version'" <<< "$badging"
-  ! grep -q application-debuggable <<< "$badging"
-  manifest="$("$sdk/aapt" dump xmltree "$apk" AndroidManifest.xml)"
+  [[ ${#signers[@]} == 1 && ${signers[0]} == dc53ee70c0f322e8417a77c34e0dae4dcaf72806c34fa607e7742d30120f2c6c ]] || return 1
+  badging="$("$sdk/aapt" dump badging "$apk")" || return 1
+  grep -Fq "package: name='com.drivebench.controller.preview' versionCode='$code' versionName='$version'" <<< "$badging" || return 1
+  ! grep -q application-debuggable <<< "$badging" || return 1
+  manifest="$("$sdk/aapt" dump xmltree "$apk" AndroidManifest.xml)" || return 1
   ! grep -Eq 'ArtLabActivity|android:testOnly|E: instrumentation' <<< "$manifest"
 }
 record() {
   local dir="$1" apk="$2" code="$3" version="$4" revision="$5"
   (
     cd "$RUNNER_TEMP/$dir"
-    verify "$apk" "$code" "$version"
+    if ! verify "$apk" "$code" "$version"; then
+      printf 'DriveBench APK verification failed for %s version %s (%s).\n' "$dir" "$version" "$code" >&2
+      exit 1
+    fi
     for setting in 'MINIMAL_DIAGNOSTICS = true' 'FLIGHT_RECORDER = false' 'ART_ENGINEERING = false' 'WIFI_LOW_LATENCY = true' "SOURCE_REVISION = \"$revision\""; do
-      grep -Fq "$setting;" "$RUNNER_TEMP/$dir-flags.java"
+      if ! grep -Fq "$setting;" "$RUNNER_TEMP/$dir-flags.java"; then
+        printf 'DriveBench APK verification failed for %s build flag %s.\n' "$dir" "$setting" >&2
+        exit 1
+      fi
     done
     printf '%s\n' "$revision" > SOURCE_COMMIT.txt
     sha256sum "$apk" | tee SHA256SUMS.txt

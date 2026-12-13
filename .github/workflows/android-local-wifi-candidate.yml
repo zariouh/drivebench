@@ -45,7 +45,15 @@ jobs:
           DRIVEBENCH_PREVIEW_STORE_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_STORE_PASSWORD }}
           DRIVEBENCH_PREVIEW_KEY_ALIAS: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_ALIAS }}
           DRIVEBENCH_PREVIEW_KEY_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_PASSWORD }}
-        run: bash verification/build-saved-reconnect-apks.sh
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/android-build.log"
+          if ! bash verification/build-saved-reconnect-apks.sh 2>&1 | tee "$log"; then
+            while IFS= read -r line; do
+              printf '::error title=Signed Android build::%s\n' "$line"
+            done < <(grep -E '^e:|^FAILURE:|^> Task .*FAILED|^Execution failed|^DriveBench APK verification failed' "$log" | tail -12)
+            exit 1
+          fi
       - name: Enable KVM for the disposable Android emulator
         run: |
           test -c /dev/kvm
