@@ -43,13 +43,16 @@ jobs:
           foreach ($file in 'Dark-Error','Light-Success') {
             $original = [Drawing.Bitmap]::FromFile((Resolve-Path "native/$file.png"))
             try {
-              $preview = [Drawing.Bitmap]::new($original, 520, [int]($original.Height * 520 / $original.Width))
+              $preview = [Drawing.Bitmap]::new($original, 430, [int]($original.Height * 430 / $original.Width))
               $stream = [IO.MemoryStream]::new()
               try {
-                $preview.Save($stream, [Drawing.Imaging.ImageFormat]::Jpeg)
+                $codec = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
+                $encoder = [Drawing.Imaging.EncoderParameters]::new(1)
+                $encoder.Param[0] = [Drawing.Imaging.EncoderParameter]::new([Drawing.Imaging.Encoder]::Quality, [long]48)
+                try { $preview.Save($stream, $codec, $encoder) } finally { $encoder.Dispose() }
                 $bytes = [Convert]::ToBase64String($stream.ToArray())
-                for ($offset = 0; $offset -lt $bytes.Length; $offset += 8000) {
-                  $length = [Math]::Min(8000, $bytes.Length - $offset)
+                for ($offset = 0; $offset -lt $bytes.Length; $offset += 3900) {
+                  $length = [Math]::Min(3900, $bytes.Length - $offset)
                   Write-Host "::notice title=$file frame $offset::$($bytes.Substring($offset, $length))"
                 }
               } finally { $preview.Dispose(); $stream.Dispose() }
