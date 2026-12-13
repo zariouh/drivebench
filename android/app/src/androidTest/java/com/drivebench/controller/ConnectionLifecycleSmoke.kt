@@ -184,7 +184,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
     }
 
     private fun verifyLocalWifi(
-        cockpit: MainActivity, invitation: PairInfo, saved: SavedPairing, link: PhoneLink, session: Long
+        cockpit: MainActivity, invitation: PairInfo, saved: TrustedPc, link: PhoneLink, session: Long
     ) {
         val acquired = "Active local Wi-Fi request acquired"
         val released = "Active local Wi-Fi request released"
