@@ -49,9 +49,12 @@ internal static class ReconnectResources
                         throw new IOException("Current output could not be detached safely");
                     await host.Retire();
                 }
+                if (cycle == 7) await Task.Delay(TimeSpan.FromSeconds(2), budget.Token);
                 current.Refresh();
+                var objectTypes = string.Join(',', WindowsSoakHandles.Count(current).OrderBy(pair => pair.Key)
+                    .Select(pair => $"{pair.Key}:{pair.Value}"));
                 var last = GC.GetGCMemoryInfo();
-                Console.WriteLine($"::notice title=Retired reconnect cycle {cycle + 1}::managed_estimate={GC.GetTotalMemory(false)} heap_at_last_gc={last.HeapSizeBytes} committed_at_last_gc={last.TotalCommittedBytes} private={current.PrivateMemorySize64} handles={current.HandleCount} threads={current.Threads.Count} gc={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}");
+                Console.WriteLine($"::notice title=Retired reconnect cycle {cycle + 1}::managed_estimate={GC.GetTotalMemory(false)} heap_at_last_gc={last.HeapSizeBytes} committed_at_last_gc={last.TotalCommittedBytes} private={current.PrivateMemorySize64} handles={current.HandleCount} threads={current.Threads.Count} object_types={objectTypes} gc={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}");
             }
         }
         finally { directory.Delete(recursive: true); }
