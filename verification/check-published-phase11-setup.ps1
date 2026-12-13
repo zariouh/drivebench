@@ -1,5 +1,13 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class SetupWindow {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindow(string className, string title);
+}
+'@
 
 $zip = Join-Path $env:RUNNER_TEMP 'published-phase11.zip'
 $folder = Join-Path $env:RUNNER_TEMP 'Published Phase 11 Receiver'
@@ -69,11 +77,11 @@ try {
         if ($pair.Choose) {
             Invoke-Element $pair.Choose
             $dialog = Wait-For {
-                $root = [Windows.Automation.AutomationElement]::RootElement
-                $type = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Window)
-                $root.FindAll([Windows.Automation.TreeScope]::Children, $type) |
-                    Where-Object { $_.Current.ProcessId -eq $receiver.Id -and $_.Current.NativeWindowHandle -ne $receiver.MainWindowHandle } |
-                    Select-Object -First 1
+                $handle = [SetupWindow]::FindWindow($null, 'Choose a connection')
+                if ($handle -ne [IntPtr]::Zero) {
+                    $element = [Windows.Automation.AutomationElement]::FromHandle($handle)
+                    if ($element.Current.ProcessId -eq $receiver.Id) { return $element }
+                }
             } 'the native adapter picker'
             $button = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
             $adapter = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, $button) |
