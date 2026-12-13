@@ -7,7 +7,7 @@ permissions:
   actions: read
 jobs:
   peer:
-    if: "!contains(github.event.head_commit.message, '[gc-original-fixture]') && !contains(github.event.head_commit.message, '[gc-readback]')"
+    if: "!contains(github.event.head_commit.message, '[gc-original-fixture]') && !contains(github.event.head_commit.message, '[gc-readback]') && !contains(github.event.head_commit.message, '[gc-reconnect]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
@@ -119,3 +119,52 @@ jobs:
             original-evidence
             !original-evidence/*.etl
             !original-evidence/*.etlx
+  reconnect-resource-check:
+    if: contains(github.event.head_commit.message, '[gc-reconnect]')
+    runs-on: windows-2022
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: windows-ipc-readiness-v0.3.54
+            receiver: '0.3.54'
+            revision: 4e3187b6c798f2289f3bd28235405afab5b9ff6d
+            digest: 0ac36ca9b88a40af6211fd75e42d75670837a79f5a155945f86ee1706c51b9a0
+          - tag: windows-phase11-receiver-v0.3.55
+            receiver: '0.3.55'
+            revision: 4684d11004c6be7f678ca481c8c27404421fae17
+            digest: 763e6386e31c1811afdeafd8639939b5730ef96d0ec65d6cff83f943ebcf6a88
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - shell: pwsh
+        env:
+          TAG: ${{ matrix.tag }}
+          RECEIVER: ${{ matrix.receiver }}
+          REVISION: ${{ matrix.revision }}
+          DIGEST: ${{ matrix.digest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "DriveBench-Windows-Receiver-$env:RECEIVER-Host-0.3.35-Receiver-ReadyToRun-x64.zip"
+          curl.exe -fsSL --retry 2 -o package.zip "https://github.com/zariouh/drivebench/releases/download/$env:TAG/$name"
+          if ($LASTEXITCODE -or (Get-FileHash package.zip).Hash -ne $env:DIGEST) { throw 'Wrong package' }
+          Expand-Archive package.zip package
+          git worktree add --detach "$env:RUNNER_TEMP/reconnect-source" "$env:REVISION"
+          if ($LASTEXITCODE) { throw 'Could not stage matching sources' }
+          $project = "$env:RUNNER_TEMP/reconnect-source/tests/DriveBench.NetworkTests"
+          Copy-Item 'investigation/phase11-gc/ReconnectResources.cs' $project
+          $program = Get-Content "$project/Program.cs" -Raw
+          $namespace = 'using DriveBench.Transport;'
+          if (!$program.Contains($namespace)) { throw 'NetworkTests program changed' }
+          $invoke = 'if (args is ["--gc-reconnect", var executable]) { await ReconnectResources.Run(executable); return; }'
+          $program.Replace($namespace, "$namespace`n`n$invoke") | Set-Content -Encoding utf8 "$project/Program.cs"
+          dotnet publish $project -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -p:TieredCompilation=false -o fixture
+          if ($LASTEXITCODE) { throw 'Fixture compile failed' }
+          foreach ($name in 'Core','Transport') { Copy-Item "package/app/DriveBench.$name.dll" fixture -Force }
+          ./fixture/DriveBench.NetworkTests.exe --gc-reconnect (Resolve-Path package/app/DriveBench.Host.exe).Path
+          if ($LASTEXITCODE) { throw 'Reconnect fixture failed' }
