@@ -35,7 +35,7 @@ internal static class AndroidArtPeer
         await using var receiver = new RemoteReceiver(output, trust);
         receiver.Start(IPAddress.Loopback, 0, 0);
         // The emulator reaches the runner's loopback interfaces via this host alias.
-        var invitation = receiver.OpenPairing(IPAddress.Parse("10.0.2.2"))
+        var invitation = receiver.OpenPairing(IPAddress.Loopback, IPAddress.Parse("10.0.2.2"))
             ?? throw new InvalidOperationException("Unable to open Android ART test pairing");
         File.WriteAllText(invitationFile + ".pending", invitation.Text);
         File.Move(invitationFile + ".pending", invitationFile);

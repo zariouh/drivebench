@@ -13,23 +13,22 @@ public sealed unsafe class NativeFeedbackSend : IDisposable
     private readonly ManualResetEvent _completed = new(false);
     private readonly ManualResetEvent _cancelled = new(false);
     private readonly WaitHandle[] _wait;
-    private readonly SafeSocketHandle _socket;
 
-    public NativeFeedbackSend(Socket socket)
+    public NativeFeedbackSend()
     {
-        _socket = socket.SafeHandle;
         _wait = [_cancelled, _completed];
     }
 
-    public void Send(byte[] payload, SocketAddress destination, CancellationToken token)
+    public void Send(Socket socket, byte[] payload, SocketAddress destination, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
 
+        var handleOwner = socket.SafeHandle;
         bool retained = false;
         try
         {
-            _socket.DangerousAddRef(ref retained);
-            nint handle = _socket.DangerousGetHandle();
+            handleOwner.DangerousAddRef(ref retained);
+            nint handle = handleOwner.DangerousGetHandle();
             fixed (byte* bytes = payload, address = destination.Buffer.Span)
             {
                 _completed.Reset();
@@ -61,7 +60,7 @@ public sealed unsafe class NativeFeedbackSend : IDisposable
                 if (sent != payload.Length) throw new SocketException((int)SocketError.MessageSize);
             }
         }
-        finally { if (retained) _socket.DangerousRelease(); }
+        finally { if (retained) handleOwner.DangerousRelease(); }
     }
 
     public void Dispose()

@@ -4,9 +4,20 @@ using System.Text.Json.Serialization;
 
 namespace DriveBench.Receiver;
 
-internal sealed record RememberedConnection(bool Usb, string AdapterId, string? NetworkId, bool IPv6);
-internal sealed record ReceiverPreferences(ReceiverTheme Theme, RememberedConnection? Connection)
+internal sealed record RememberedConnection(bool Usb, string AdapterId, string? NetworkId, bool IPv6, bool Automatic = false);
+internal sealed record ReceiverPreferences(ReceiverTheme Theme, RememberedConnection? Connection,
+    RememberedConnection? LanConnection = null, RememberedConnection? UsbConnection = null)
 {
+    internal RememberedConnection? ForTransport(bool usb) => (usb ? UsbConnection : LanConnection) ??
+        (Connection?.Usb == usb ? Connection : null);
+
+    internal ReceiverPreferences Remember(RememberedConnection binding) => this with
+    {
+        Connection = binding,
+        LanConnection = binding.Usb ? ForTransport(false) : binding,
+        UsbConnection = binding.Usb ? binding : ForTransport(true)
+    };
+
     private static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "DriveBench", "receiver-preferences.json");
 

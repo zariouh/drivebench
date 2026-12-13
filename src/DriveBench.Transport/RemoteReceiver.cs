@@ -19,6 +19,7 @@ public readonly record struct ReceiverView(string Message, bool Connected, bool 
     public ulong AcceptedSequence { get; init; }
     public string? PhoneName { get; init; }
     public bool Authenticating { get; init; }
+    public bool UsesUsb { get; init; }
     public bool Resuming { get; init; }
     public bool WaitingForNeutralProof { get; init; }
     public bool ControlsInterrupted { get; init; }
@@ -44,15 +45,16 @@ public sealed class RemoteReceiver : IAsyncDisposable
         "BeforeOutputReplacement" => 16, _ => 255
     };
     internal static readonly LatencyTrace Latency = new("receiver");
-    private sealed class Session(CancellationToken token, IPAddress address)
+    private sealed class Session(ConnectionPath path, IPAddress address)
     {
-        public readonly CancellationTokenSource Stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        public readonly CancellationTokenSource Stop = CancellationTokenSource.CreateLinkedTokenSource(path.Stop.Token);
         public readonly Admission Input = new();
         public readonly InputDiagnostics Diagnostics = new();
         public readonly SemaphoreSlim Changed = new(0,1);
         public bool Retired;
         public ulong Id = BinaryPrimitives.ReadUInt64LittleEndian(RandomNumberGenerator.GetBytes(8)) & 0x7fff_ffff_ffff_ffff;
         public readonly byte[] InKey = RandomNumberGenerator.GetBytes(32), OutKey = RandomNumberGenerator.GetBytes(32);
+        public readonly ConnectionPath Path = path;
         public readonly IPAddress Address = address;
         public readonly DatagramSource PeerAddress = DatagramSource.ForAddress(address);
         public string? PhoneName;
@@ -101,20 +103,53 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private readonly Dictionary<X509Certificate2, int> _certificateUsers = new(ReferenceEqualityComparer.Instance);
     private readonly TrustedDeviceStore? _trust;
     private readonly AdmissionTrace? _admissionTrace;
+    private bool _firstTraceAssigned;
+    private volatile AdmissionTrace? _lanTrace, _usbTrace;
+    public bool HasAdditionalAdmissionIncident => _lanTrace?.HasIncident == true || _usbTrace?.HasIncident == true;
+    public void WriteAdditionalAdmissionTraces(System.IO.Compression.ZipArchive zip)
+    {
+        _lanTrace?.WriteZipEntries(zip, "admission-lan");
+        _usbTrace?.WriteZipEntries(zip, "admission-usb");
+    }
     private readonly Func<CancellationToken, Task>? _beforeFeedbackSend;
-    private readonly List<Task> _clients = [];
-    private TcpListener? _listener;
-    private UsbReceiverBinding? _usb;
-    private volatile bool _usbLost;
-    public bool UsbLost => _usbLost;
-    public string TransportReport => _usb is { } usb
-        ? $"Transport: USB tethering; adapter={usb.AdapterName}; index={usb.Index}; local={usb.Address}/{usb.PrefixLength}; " +
-          $"binding={(usb.Address.IsIPv6LinkLocal ? "IPv6 link-local scope" : "Winsock interface list")}; link={(_usbLost ? "lost" : "selected")}"
-        : "Transport: Wi-Fi / LAN";
-    private Socket? _udp;
-    private Task[] _tasks = [];
+    private sealed class ConnectionPath(TcpListener listener, Socket udp, UsbReceiverBinding? usb, int interfaceIndex, CancellationToken shutdown)
+    {
+        public readonly TcpListener Listener = listener;
+        public readonly Socket Udp = udp;
+        public readonly UsbReceiverBinding? Usb = usb;
+        public readonly int InterfaceIndex = interfaceIndex;
+        public readonly IPEndPoint Control = (IPEndPoint)listener.LocalEndpoint;
+        public readonly int InputPort = ((IPEndPoint)udp.LocalEndPoint!).Port;
+        public readonly CancellationTokenSource Stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
+        public ReceiveWorker Ingress = null!;
+        public AdmissionTrace? Trace;
+        public Task[] Tasks = [];
+        public readonly List<Task> Clients = [];
+        public bool Retired;
+        public Task? Drained;
+    }
+    private ConnectionPath? _lan, _wired;
+    private bool _usbLost, _workersStarted;
+    private Task _feedback = Task.CompletedTask, _watch = Task.CompletedTask;
     private Task? _shutdown;
-    private ReceiveWorker? _ingress;
+    private ConnectionPath? PreferredPath => _lan is { Retired: false } lan ? lan : _wired is { Retired: false } wired ? wired : null;
+    public bool UsbLost { get { lock (_gate) return _usbLost && PreferredPath == null; } }
+    public string TransportReport
+    {
+        get { lock (_gate) return (_lan is { Retired: false } ? "Transport: Wi-Fi / LAN" : "Transport: no LAN listener") +
+            (_wired is { Retired: false, Usb: { } usb } ? $"; USB tethering: {usb.AdapterName}; index={usb.Index}; local={usb.Address}/{usb.PrefixLength}" : ""); }
+    }
+    private long _retiredReceived, _retiredOverflow, _retiredInvalid;
+    private long Received => _retiredReceived + (_lan?.Ingress.Received ?? 0) + (_wired?.Ingress.Received ?? 0);
+    private long Overflow => _retiredOverflow + (_lan?.Ingress.Overflow ?? 0) + (_wired?.Ingress.Overflow ?? 0);
+    private long Invalid => _retiredInvalid + (_lan?.Ingress.Invalid ?? 0) + (_wired?.Ingress.Invalid ?? 0);
+    private string IngressReport() => (_lan?.Ingress.Report(), _wired?.Ingress.Report()) switch
+    {
+        ({ } lan, { } usb) => $"LAN: {lan}\nUSB: {usb}",
+        ({ } lan, _) => lan,
+        (_, { } usb) => usb,
+        _ => "not started"
+    };
     private readonly Queue<string> _receiveFaults = new();
     private long _faultNumber, _retiredSuspensions, _retiredRecoveries;
     internal string? LastHandshakeFailure { get; private set; }
@@ -123,8 +158,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
     public void SaveCompactTiming()
     {
         if (!Latency.Compact) return;
-        if (_ingress is { } ingress)
-            Latency.Add(new(LatencyTrace.Stage.IngressTotals, 0, 0, null, ingress.Received, ingress.Overflow, ingress.Invalid,
+        lock (_gate)
+            Latency.Add(new(LatencyTrace.Stage.IngressTotals, 0, 0, null, Received, Overflow, Invalid,
                 _retiredSuspensions, _retiredRecoveries));
         Latency.SaveCompact(TransportReport);
     }
@@ -134,7 +169,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     internal (long Read, long Overflow, long Invalid, long Suspended, long Recovered) SoakCounters()
     {
         lock (_gate)
-            return (_ingress?.Received ?? 0, _ingress?.Overflow ?? 0, _ingress?.Invalid ?? 0,
+            return (Received, Overflow, Invalid,
                 _retiredSuspensions + (_active?.Input.SuspensionCount ?? 0),
                 _retiredRecoveries + (_active?.Input.RecoveryCount ?? 0));
     }
@@ -143,7 +178,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     public string ReceiveTimingReport
     {
         get { lock (_gate) return $"DriveBench Receiver{Version} receive timing — worker checkpoint, 150 ms watchdog\nLocal processing measurements, not radio-only. Times in microseconds. Maxima cover this receiver lifetime.\n" +
-            TransportReport + "\n" + (_ingress?.Report() ?? "not started") +
+            TransportReport + "\n" + IngressReport() +
             $"\nCurrent session input sequence: accepted={_active?.AcceptedSequence ?? 0}, last submitted movement={_output.AppliedNetworkSequence}. Zero means no sequence recorded.\n" +
             $"Recovery lifetime: suspensions={_retiredSuspensions+(_active?.Input.SuspensionCount ?? 0)}, completed={_retiredRecoveries+(_active?.Input.RecoveryCount ?? 0)}; active-recovering={_active?.Input.Recovering ?? false}; window-us={Admission.RecoveryWindowUs}, policy={Admission.RecoveryPolicy}, source-hold-us={InputTiming.SourceHoldUs}\nGC collection counts: {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} (counts do not identify a pause cause)\n" + string.Join("\n",_receiveFaults); }
     }
@@ -152,7 +187,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         if(_receiveFaults.Count>=64) _receiveFaults.Dequeue();
         long now=MonoClock.Us;
         string state=_active is { } s ? $"session={s.Id} net-epoch={s.Input.Epoch} armed={s.Input.Armed} recovering={s.Input.Recovering} recovery-left-us={Math.Max(0,s.Input.RecoveryUntilUs-now)} completed={s.Input.RecoveryCount} drop={s.Input.LastRejection}; " : "no active session; ";
-        _receiveFaults.Enqueue($"{DateTimeOffset.UtcNow:O} pc-us={now} reason={reason}; " + state + (_ingress?.Report() ?? "not started"));
+        _receiveFaults.Enqueue($"{DateTimeOffset.UtcNow:O} pc-us={now} reason={reason}; " + state + IngressReport());
         Interlocked.Increment(ref _faultNumber);
     }
     private void Retire(Session s)
@@ -167,25 +202,24 @@ public sealed class RemoteReceiver : IAsyncDisposable
         // A coalesced state-change notification, never a periodic input/lease renewal.
         try { s.Changed.Release(); } catch(SemaphoreFullException) { }
     }
-    private Session? _active;
+    private volatile Session? _active;
     private string? _bootstrap, _credential;
     private long _pairUntil;
     private long _failedPairingInvitation;
     private bool _previousPhoneEnded, _disconnectedOnPc;
     private string? _message;
     public const int DefaultControlPort = 49174, DefaultInputPort = 49173;
-    private bool _controlListenerFailed;
-    public IPEndPoint? ListeningEndpoint
+    private ConnectionPath? _pairPath;
+    public IPEndPoint? ListeningEndpoint => EndpointFor(false) ?? EndpointFor(true);
+    public IPEndPoint? EndpointFor(bool usb)
     {
-        get
-        {
-            lock (_gate)
-                return _shutdown == null && !_stop.IsCancellationRequested && !_usbLost && !_controlListenerFailed
-                    ? _listener?.LocalEndpoint as IPEndPoint : null;
-        }
+        lock (_gate)
+            return _shutdown == null && (usb ? _wired : _lan) is { Retired: false } path ? path.Control : null;
     }
-    public int ControlPort => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
-    public int InputPort => (_udp?.LocalEndPoint as IPEndPoint)?.Port ?? 0;
+    public int ControlPort => ListeningEndpoint?.Port ?? 0;
+    public int InputPort { get { lock (_gate) return PreferredPath?.InputPort ?? 0; } }
+    public event Action? ConnectionPathLost;
+    public bool? ActiveUsesUsb { get { lock (_gate) return _active is { } session ? session.Path.Usb != null : null; } }
     public string Fingerprint { get { lock (_gate) return Convert.ToHexString(_certificate.GetCertHash(HashAlgorithmName.SHA256)).ToLowerInvariant(); } }
     public DateTimeOffset IdentityExpires { get { lock (_gate) return _certificate.NotAfter.ToUniversalTime(); } }
     public ReceiverIdentityHealth IdentityHealth => IdentityHealthAt(DateTimeOffset.UtcNow);
@@ -255,12 +289,22 @@ public sealed class RemoteReceiver : IAsyncDisposable
     }
     public void Start(IPAddress address, int controlPort = DefaultControlPort, int inputPort = DefaultInputPort, UsbReceiverBinding? usb = null)
     {
+        AddPath(address, usb, controlPort, inputPort);
+    }
+
+    public void AddPath(IPAddress address, UsbReceiverBinding? usb = null,
+        int controlPort = DefaultControlPort, int inputPort = DefaultInputPort, int interfaceIndex = 0)
+    {
         lock (_gate)
         {
             if (_shutdown != null) throw new ObjectDisposedException(nameof(RemoteReceiver));
-            if (_listener != null) throw new InvalidOperationException("Receiver already started");
+            if ((usb == null ? _lan : _wired) != null)
+                throw new InvalidOperationException("The previous listener for this transport still owns its resources");
+            if (PreferredPath?.Control.Address.Equals(address) == true)
+                throw new IOException("Both transports report the same local address. Choose a different LAN adapter.");
             var listener = new TcpListener(address, controlPort);
             var udp = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+            ConnectionPath? path = null;
             try
             {
                 if (usb != null)
@@ -270,38 +314,63 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     usb.Configure(listener.Server);
                     usb.Configure(udp);
                 }
+                else if (interfaceIndex > 0)
+                {
+                    UsbReceiverBinding.ConfigureIpv4Interface(listener.Server, interfaceIndex);
+                    UsbReceiverBinding.ConfigureIpv4Interface(udp, interfaceIndex);
+                }
+                // Specific-address binding and exclusive Windows ownership prevent socket sharing.
+                if (OperatingSystem.IsWindows()) listener.ExclusiveAddressUse = udp.ExclusiveAddressUse = true;
                 listener.Start(2);
                 udp.ReceiveBufferSize = 16_384;
                 udp.Bind(new IPEndPoint(address, inputPort));
                 if (_dedicatedFeedback && !OperatingSystem.IsWindows()) udp.SendTimeout = 50;
-                _usb = usb;
-                _listener = listener;
-                _udp = udp;
-                _ingress = new ReceiveWorker(udp, ProcessDatagram,
-                    reason => StopInput(reason, includeTiming: true, terminal: true), _admissionTrace, Latency);
-                _ingress.Start();
-                Task feedback = _dedicatedFeedback
-                    ? Task.Factory.StartNew(FeedbackLoop, CancellationToken.None, TaskCreationOptions.LongRunning,
-                        TaskScheduler.Default).Unwrap()
-                    : Task.Run(FeedbackLoop);
-                int boundControlPort = ((IPEndPoint)listener.LocalEndpoint).Port;
-                _tasks = usb == null
-                    ? [Task.Run(AcceptLoop), feedback, Task.Run(WatchLoop)]
-                    : [Task.Run(AcceptLoop), feedback, Task.Run(WatchLoop), Task.Run(() => WatchUsb(usb)),
-                        _trust == null ? Task.CompletedTask : Task.Run(() => UsbEndpointDiscovery.Listen(usb, boundControlPort,
-                            SignUsbEndpoint, error => RecordConnectionEvent("usb-discovery", error), _stop.Token))];
+                path = new ConnectionPath(listener, udp, usb, interfaceIndex, _stop.Token);
+                var bound = path;
+                if (_admissionTrace != null)
+                {
+                    if (!_firstTraceAssigned) { bound.Trace = _admissionTrace; _firstTraceAssigned = true; }
+                    else if (usb == null) bound.Trace = _lanTrace = new AdmissionTrace();
+                    else bound.Trace = _usbTrace = new AdmissionTrace();
+                }
+                bound.Ingress = new ReceiveWorker(udp, (bytes, peer, received) => ProcessDatagram(bound, bytes, peer, received),
+                    reason => IngressFailed(bound, reason), bound.Trace, Latency);
+                if (usb == null) _lan = bound;
+                else { _wired = bound; _usbLost = false; }
+                bound.Ingress.Start();
+                bound.Tasks = usb == null
+                    ? [Task.Run(() => AcceptLoop(bound))]
+                    : [Task.Run(() => AcceptLoop(bound)), Task.Run(() => WatchUsb(bound, usb)),
+                        _trust == null ? Task.CompletedTask : Task.Run(() => UsbEndpointDiscovery.Listen(usb, bound.Control.Port,
+                            (device, nonce, endpoint) => SignUsbEndpoint(bound, device, nonce, endpoint),
+                            error => RecordConnectionEvent("usb-discovery", error), bound.Stop.Token))];
+                if (!_workersStarted)
+                {
+                    _feedback = _dedicatedFeedback
+                        ? Task.Factory.StartNew(FeedbackLoop, CancellationToken.None, TaskCreationOptions.LongRunning,
+                            TaskScheduler.Default).Unwrap()
+                        : Task.Run(FeedbackLoop);
+                    _watch = Task.Run(WatchLoop);
+                    _workersStarted = true;
+                }
             }
             catch
             {
-                listener.Stop();
-                _ingress?.Stop();
-                udp.Dispose();
-                // A partial worker start is drained by disposal before it can use another socket.
-                if (_ingress == null) { _listener = null; _udp = null; }
+                if (path?.Ingress != null) _ = RetirePath(path, "Listener did not start");
+                else { path?.Stop.Dispose(); listener.Stop(); udp.Dispose(); }
                 throw;
             }
         }
     }
+
+    public async Task RemovePathAsync(bool usb)
+    {
+        Task? drained;
+        lock (_gate)
+            drained = (usb ? _wired : _lan) is { } path ? RetirePath(path, "Selected network connection ended") : null;
+        if (drained != null) await drained.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+    }
+
     private readonly Queue<string> _connectionEvents = new();
     public string ConnectionEvents
     {
@@ -317,30 +386,42 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 (error is SocketException socket ? $" socket={socket.SocketErrorCode}" : ""));
         }
     }
-    private string? SignUsbEndpoint(string device, string nonce, string endpoint)
+    private string? SignUsbEndpoint(ConnectionPath path, string device, string nonce, string endpoint)
     {
         lock (_gate)
-            return _shutdown == null && !_usbLost && !_stop.IsCancellationRequested &&
+            return _shutdown == null && !path.Retired && !_stop.IsCancellationRequested &&
                 IdentityHealth != ReceiverIdentityHealth.Expired
                 ? _trust?.SignUsbEndpoint(device, nonce, Fingerprint, endpoint) : null;
     }
 
-    public (string Text, long ExpiresUs)? OpenPairing(IPAddress address)
+    public (string Text, long ExpiresUs)? OpenPairing(IPAddress address) => OpenPairing(address, null);
+
+    public (string Text, long ExpiresUs)? OpenPairing(IPAddress address, IPAddress? advertisedAddress)
     {
         lock (_gate)
         {
-            if (_listener == null || _stop.IsCancellationRequested || _active != null ||
+            var path = PathAt(address);
+            if (path == null || _stop.IsCancellationRequested || _active != null ||
                 IdentityHealth == ReceiverIdentityHealth.Expired) return null;
             _output.Disarm();
             _credential = null;
+            _pairPath = path;
             _bootstrap = Wire.Token(); _pairUntil = Math.Max(_pairUntil + 1, MonoClock.Us + 60_000_000);
             _failedPairingInvitation = 0;
             _message = "Scan this QR in DriveBench within 60 seconds";
-            string link = _usb == null ? "" : "&link=usb";
+            string link = path.Usb == null ? "" : "&link=usb";
+            address = advertisedAddress ?? address;
             string host = address.IsIPv6LinkLocal ? new IPAddress(address.GetAddressBytes()).ToString() : address.ToString();
-            return ($"drivebench://pair?v=1&host={host}&port={ControlPort}&pin={Fingerprint}&token={_bootstrap}{link}", _pairUntil);
+            return ($"drivebench://pair?v=1&host={host}&port={path.Control.Port}&pin={Fingerprint}&token={_bootstrap}{link}", _pairUntil);
         }
     }
+    private ConnectionPath? PathAt(IPAddress address)
+    {
+        if (_lan is { Retired: false } lan && (lan.Control.Address.Equals(address) ||
+            lan.Control.Address.Equals(IPAddress.Any) || lan.Control.Address.Equals(IPAddress.IPv6Any))) return lan;
+        return _wired is { Retired: false } usb && usb.Control.Address.Equals(address) ? usb : null;
+    }
+
     public bool CancelPairing(long expiresUs)
     {
         lock (_gate)
@@ -486,7 +567,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             return new(ConnectionReason(s, sync, availability), true, s.Input.Armed, sync, s.Input.Epoch,
                 sync ? s.Input.Clock.Uncertainty(now) / 1000 : 0, s.Input.Sequence, _output.AppliedNetworkSequence, s.Input.Recovering)
             {
-                AcceptedSequence = s.AcceptedSequence, PhoneName = s.WelcomeSent ? s.PhoneName : null, Authenticating = !s.WelcomeSent,
+                AcceptedSequence = s.AcceptedSequence, PhoneName = s.WelcomeSent ? s.PhoneName : null, Authenticating = !s.WelcomeSent, UsesUsb = s.Path.Usb != null,
                 Resuming = s.Resuming, ControlsInterrupted = s.Input.Faulted || s.DisconnectRequested,
                 WaitingForNeutralProof = s.AutomaticControls && sync && availability.CanArm && !s.Input.Armed && !s.Input.Recovering &&
                     !s.Input.Faulted && !s.Input.PostureSuspended && s.Input.LastNeutralUs == 0
@@ -501,13 +582,13 @@ public sealed class RemoteReceiver : IAsyncDisposable
         if (!sync) return "Synchronizing clocks with the phone";
         return session.Input.Reason;
     }
-    private async Task AcceptLoop()
+    private async Task AcceptLoop(ConnectionPath path)
     {
         try
         {
-            while (!_stop.IsCancellationRequested)
+            while (!path.Stop.IsCancellationRequested)
             {
-                var client = await _listener!.AcceptTcpClientAsync(_stop.Token);
+                var client = await path.Listener.AcceptTcpClientAsync(path.Stop.Token);
                 if (!_slots.Wait(0))
                 {
                     client.Dispose();
@@ -515,29 +596,27 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 }
                 Task task = Task.Run(async () =>
                 {
-                    try { await Serve(client); }
+                    try { await Serve(path, client); }
                     finally
                     {
                         try { client.Dispose(); }
                         finally { _slots.Release(); }
                     }
                 });
-                lock (_clients) { _clients.RemoveAll(t => t.IsCompleted); _clients.Add(task); }
-                await Task.Delay(100, _stop.Token); // cap unauthenticated TLS work, independently of UDP
+                lock (path.Clients) { path.Clients.RemoveAll(t => t.IsCompleted); path.Clients.Add(task); }
+                await Task.Delay(100, path.Stop.Token); // cap unauthenticated TLS work, independently of UDP
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException)
         {
-            if (!_stop.IsCancellationRequested)
+            if (!path.Stop.IsCancellationRequested)
             {
                 RecordConnectionEvent("listener-accept", ex);
-                lock (_gate) { _controlListenerFailed = true; }
-                if (_usb != null) UsbInterfaceLost();
-                else StopInput("Control listener stopped; reopen receiver", terminal: true);
+                PathFailed(path, "Control listener stopped; check the network connection");
             }
         }
     }
-    private async Task Serve(TcpClient client)
+    private async Task Serve(ConnectionPath path, TcpClient client)
     {
         Session? session = null;
         X509Certificate2? serverCertificate = null;
@@ -549,21 +628,22 @@ public sealed class RemoteReceiver : IAsyncDisposable
         {
             client.NoDelay = true;
             var address = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
-            if (_usb is { } usb)
+            if (path.Usb is { } usb)
             {
                 if (!usb.Allows(address)) return;
                 usb.Configure(client.Client);
             }
+            else if (path.InterfaceIndex > 0) UsbReceiverBinding.ConfigureIpv4Interface(client.Client, path.InterfaceIndex);
             lock (_gate)
             {
-                if (_stop.IsCancellationRequested || IdentityHealth == ReceiverIdentityHealth.Expired) return;
+                if (path.Stop.IsCancellationRequested || IdentityHealth == ReceiverIdentityHealth.Expired) return;
                 // Schannel uses the Receiver's OS-backed key. Retain the original key until
                 // each TLS worker exits, including a pending exchange during renewal.
                 serverCertificate = _certificate;
                 _certificateUsers[serverCertificate] = _certificateUsers.GetValueOrDefault(serverCertificate) + 1;
             }
             using var tls = new SslStream(client.GetStream(), false);
-            using var auth = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token); auth.CancelAfter(TimeSpan.FromSeconds(30));
+            using var auth = CancellationTokenSource.CreateLinkedTokenSource(path.Stop.Token); auth.CancelAfter(TimeSpan.FromSeconds(30));
             await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
             { ServerCertificate = serverCertificate, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13, ClientCertificateRequired = false }, auth.Token);
             controlStage = 2;
@@ -577,12 +657,13 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 await ControlFraming.WriteAsync(tls,new { type="error", code="incompatible", reason=incompatible },auth.Token);
                 return;
             }
-            bool requestsUsb = hello.TryGetProperty("link", out var link) &&
-                link.ValueKind == JsonValueKind.String && link.GetString() == "usb";
-            if (requestsUsb != (_usb != null))
+            var link = hello.TryGetProperty("link", out var transport) && transport.ValueKind != JsonValueKind.Null
+                ? transport.ValueKind == JsonValueKind.String ? transport.GetString() : "invalid" : null;
+            bool transportMatches = path.Usb != null ? link == "usb" : link is null or "" or "wifi";
+            if (!transportMatches)
             {
                 await ControlFraming.WriteAsync(tls, new { type = "error", code = "transport",
-                    reason = "Choose matching connection types on the phone and Receiver" }, auth.Token);
+                    reason = "The selected connection does not match this Receiver endpoint" }, auth.Token);
                 return;
             }
             bool buttons = hello.TryGetProperty("gameButton", out var buttonVersion) &&
@@ -604,7 +685,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 lock (_gate)
                     if (_active != null || !_trust!.Contains(deviceId)) throw new InvalidDataException("Reconnect rejected");
                 nonce = Wire.Token();
-                await ControlFraming.WriteAsync(tls, new { type = "challenge", auth = 2, nonce, link = _usb != null ? "usb" : "wifi" }, auth.Token);
+                await ControlFraming.WriteAsync(tls, new { type = "challenge", auth = 2, nonce, link = path.Usb != null ? "usb" : "wifi" }, auth.Token);
                 var response = await controlReader.ReadAsync(tls, auth.Token);
                 if (response.GetProperty("type").GetString() != "proof") throw new InvalidDataException("Invalid reconnect proof");
                 proof = response.GetProperty("proof").GetString() ?? "";
@@ -613,7 +694,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             lock (_gate)
             {
                 auth.Token.ThrowIfCancellationRequested();
-                if (_shutdown != null) return;
+                if (_shutdown != null || path.Retired) return;
                 if (!ReferenceEquals(serverCertificate, _certificate) || IdentityHealth == ReceiverIdentityHealth.Expired)
                     throw new InvalidDataException("Receiver pairing identity changed or expired");
                 if (_active != null)
@@ -624,7 +705,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 }
                 bool valid = resume
                     ? persistent ? _trust!.Verify(deviceId, nonce, Fingerprint, proof) : Wire.EqualToken(presented, _credential)
-                    : MonoClock.Us < _pairUntil && Wire.EqualToken(presented, _bootstrap);
+                    : ReferenceEquals(_pairPath, path) && MonoClock.Us < _pairUntil && Wire.EqualToken(presented, _bootstrap);
                 if (!valid) throw new InvalidDataException("Pairing expired; scan a new QR");
                 if (!resume) invitationAttempt = _pairUntil;
                 if (persistent && resume) _trust!.RememberName(deviceId, phoneName);
@@ -640,17 +721,17 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 // A valid invitation grants one session. Check and consume it before releasing the gate.
                 _bootstrap = null; _pairUntil = 0;
                 if (!persistent) _credential = credential;
-                session = new Session(_stop.Token, address) { PhoneName = string.IsNullOrWhiteSpace(phoneName) ? null : TrustedDeviceStore.FriendlyName(phoneName), ButtonProtocol = buttons, AutomaticControls = automatic, PostureProtocol = posture, Resuming = resume }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
+                session = new Session(path, address) { PhoneName = string.IsNullOrWhiteSpace(phoneName) ? null : TrustedDeviceStore.FriendlyName(phoneName), ButtonProtocol = buttons, AutomaticControls = automatic, PostureProtocol = posture, Resuming = resume }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
                 _active = session; _output.Disarm();
-                FreezeReceive((resume ? "Phone reconnected" : "Phone paired") + (_usb == null ? "" : " over USB"));
+                FreezeReceive((resume ? "Phone reconnected" : "Phone paired") + (path.Usb == null ? "" : " over USB"));
                 FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch,
                     flags: resume ? 1 : 0, reason: FlightReason.START);
             }
             controlStage = 3;
-            await ControlFraming.WriteAsync(tls, new { type = "welcome", v = 1, session = session.Id, inputPort = InputPort,
+            await ControlFraming.WriteAsync(tls, new { type = "welcome", v = 1, session = session.Id, inputPort = path.InputPort,
                 inputKey = Convert.ToBase64String(session.InKey), statusKey = Convert.ToBase64String(session.OutKey), credential,
                 auth = persistent ? 2 : 1, device = deviceId,
-                receiverVersion = Version, link = _usb != null ? "usb" : "wifi", recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, automaticControls = automatic ? 1 : 0, posture = posture ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
+                receiverVersion = Version, link = path.Usb != null ? "usb" : "wifi", recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, automaticControls = automatic ? 1 : 0, posture = posture ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
             lock (_gate) session.WelcomeSent = true;
             using var controlWriter = new ControlFraming.EstablishedWriter();
             while (!session.Stop.IsCancellationRequested)
@@ -726,7 +807,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or InvalidDataException or JsonException or KeyNotFoundException or InvalidOperationException or TimeoutException or FormatException or CryptographicException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
             endReason = ex.GetType().Name;
-            if (controlStage <= 3 && !_stop.IsCancellationRequested)
+            if (controlStage <= 3 && !path.Stop.IsCancellationRequested)
             {
                 string detail = ex is InvalidDataException ? $": {ex.Message}" : "";
                 lock (_gate)
@@ -737,7 +818,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     FreezeReceive(LastHandshakeFailure);
                 }
             }
-            bool intentional = _stop.IsCancellationRequested || session?.Stop.IsCancellationRequested == true;
+            bool intentional = path.Stop.IsCancellationRequested || session?.Stop.IsCancellationRequested == true;
             if (!intentional && controlStage < 4) RecordConnectionEvent($"control-{controlStage}", ex);
             FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, session?.Id ?? 0, a: controlStage,
                 reason: ex switch
@@ -777,23 +858,25 @@ public sealed class RemoteReceiver : IAsyncDisposable
             if (session != null) { session.ControlEnded.TrySetResult(); session.Stop.Cancel(); session.Stop.Dispose(); session.Changed.Dispose(); CryptographicOperations.ZeroMemory(session.InKey); CryptographicOperations.ZeroMemory(session.OutKey); }
         }
     }
-    private void ProcessDatagram(byte[] buffer, DatagramSource endpoint, long receivedUs)
+    private void ProcessDatagram(ConnectionPath path, byte[] buffer, DatagramSource endpoint, long receivedUs)
     {
+        // Keep inactive-listener traffic outside the active session's admission gate.
+        if (!ReferenceEquals(_active?.Path, path)) return;
         bool wakeFeedback = false;
         long waiting = MonoClock.Us, entered=waiting, decoded=waiting, admitted=waiting, published=waiting;
-        _admissionTrace?.ProcessEntered(waiting);
-        _ingress!.Stage("gate");
+        path.Trace?.ProcessEntered(waiting);
+        path.Ingress.Stage("gate");
         lock (_gate)
         {
             entered = MonoClock.Us; decoded=admitted=published=entered;
             var s = _active;
-            _ingress.Stage("auth");
-            if (s != null && !s.DisconnectRequested && !(s.AutomaticControls && s.Input.Faulted) &&
+            path.Ingress.Stage("auth");
+            if (s != null && ReferenceEquals(s.Path, path) && !path.Retired && !s.DisconnectRequested && !(s.AutomaticControls && s.Input.Faulted) &&
                 (endpoint with { Port = 0 }) == s.PeerAddress &&
                 (s.Endpoint == null || s.Endpoint.Value.Port == endpoint.Port) && InputPacket.TryDecode(buffer, s.InKey, out var packet) && packet.ButtonProtocol == s.ButtonProtocol && (!packet.PostureProof || s.PostureProtocol))
             {
                 decoded = MonoClock.Us;
-                _ingress.Stage("admission");
+                path.Ingress.Stage("admission");
                 // Original source timestamps govern freshness. Ingress time is diagnostic only.
                 long now = MonoClock.Us;
                 uint before = s.Input.Epoch; bool wasArmed = s.Input.Armed, wasRecovering = s.Input.Recovering;
@@ -829,7 +912,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     FreezeReceive("Automatically recovered from fresh input");Notify(s);
                 }
                 s.Diagnostics.Observe(now,accepted,s.Input.LastRejection);
-                _ingress.Stage("output");
+                path.Ingress.Stage("output");
                 bool tracePacket = packet.Session == s.Id && Latency.HasRoom;
                 if (accepted)
                 {
@@ -899,7 +982,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     b: entered - waiting, c: decoded - entered, reason: FlightReason.AUTHENTICATION);
             }
         }
-        _ingress.Stages(entered-waiting, decoded-entered, admitted-decoded, published-admitted);
+        path.Ingress.Stages(entered-waiting, decoded-entered, admitted-decoded, published-admitted);
         if (wakeFeedback) WakeFeedback();
     }
     private ushort FeedbackFlags(Session s, long now, bool accepted) => (ushort)((s.Input.Armed ? 1 : 0) |
@@ -918,7 +1001,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private async Task FeedbackLoop()
     {
         var stop = _stop.Token;
-        using var native = _dedicatedFeedback && OperatingSystem.IsWindows() ? new NativeFeedbackSend(_udp!) : null;
+        using var native = _dedicatedFeedback && OperatingSystem.IsWindows() ? new NativeFeedbackSend() : null;
         var key = new byte[32];
         var bytes = new byte[Wire.StatusSize]; // The feedback worker owns it until the send completes or drains.
         Latency.RecordFeedbackCadence(FeedbackCadence.StatusIntervalUs, FeedbackCadence.NeutralIntervalUs);
@@ -1054,11 +1137,11 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     FlightRecording.Record(FlightKind.FEEDBACK_SEND_START, attempted, session.Id, candidate.Epoch,
                         candidate.Sequence, sequence, a: due, c: attempted - due, d: attempted - candidate.AdmittedUs, flags: flags);
                     if (OperatingSystem.IsWindows() && native != null)
-                        native.Send(bytes, destination, token);
+                        native.Send(session.Path.Udp, bytes, destination, token);
                     else if (_dedicatedFeedback)
-                        _udp!.SendTo(bytes, SocketFlags.None, destination);
+                        session.Path.Udp.SendTo(bytes, SocketFlags.None, destination);
                     else
-                        await _udp!.SendToAsync(bytes, SocketFlags.None, destination, token).ConfigureAwait(false);
+                        await session.Path.Udp.SendToAsync(bytes, SocketFlags.None, destination, token).ConfigureAwait(false);
                     long sent = MonoClock.Us;
                     if (Latency.HasRoom)
                         Latency.Add(new(LatencyTrace.Stage.FeedbackSent, session.Id, sequence, null,
@@ -1077,7 +1160,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         if (_active == session && !stop.IsCancellationRequested)
                             FreezeReceive($"PC return feedback send failed ({ex.SocketErrorCode}); forward source deadline unchanged");
                 }
-                catch (ObjectDisposedException) when (stop.IsCancellationRequested) { }
+                catch (ObjectDisposedException) when (stop.IsCancellationRequested || token.IsCancellationRequested) { }
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
@@ -1106,35 +1189,93 @@ public sealed class RemoteReceiver : IAsyncDisposable
         s.Input.AnnotateInterruption(s.Diagnostics.Explain(s.Input.Reason,now));
         _output.Disarm();Notify(s);
     }
-    private async Task WatchUsb(UsbReceiverBinding usb)
+    private async Task WatchUsb(ConnectionPath path, UsbReceiverBinding usb)
     {
         try
         {
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
-            while (await timer.WaitForNextTickAsync(_stop.Token))
+            while (await timer.WaitForNextTickAsync(path.Stop.Token))
             {
                 if (usb.IsAvailable()) continue;
-                UsbInterfaceLost();
+                PathFailed(path, "USB connection ended. Connect the data cable and enable tethering again.");
                 return;
             }
         }
-        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
-        catch (NetworkInformationException) { UsbInterfaceLost(); }
+        catch (OperationCanceledException) when (path.Stop.IsCancellationRequested) { }
+        catch (NetworkInformationException) { PathFailed(path, "USB adapter is unavailable"); }
     }
 
     internal void UsbInterfaceLost()
     {
+        ConnectionPath? path;
+        lock (_gate) path = _wired;
+        if (path != null) PathFailed(path, "USB connection ended. Connect the data cable and enable tethering again.");
+    }
+
+    private void IngressFailed(ConnectionPath path, string reason)
+    {
+        lock (_gate)
+            if (!path.Retired && ReferenceEquals(_active?.Path, path))
+                StopInput(reason, includeTiming: true, terminal: true);
+    }
+
+    private void PathFailed(ConnectionPath path, string reason)
+    {
         lock (_gate)
         {
-            if (_shutdown != null || _usb == null || _usbLost) return;
-            _usbLost = true;
-            const string reason = "USB connection ended. Connect the data cable and enable tethering again.";
+            if (_shutdown != null || path.Retired) return;
+            _ = RetirePath(path, reason);
+        }
+        ConnectionPathLost?.Invoke();
+    }
+
+    // Under _gate: revoke this path's output authority before closing any of its sockets.
+    private Task RetirePath(ConnectionPath path, string reason)
+    {
+        if (path.Drained != null) return path.Drained;
+        path.Retired = true;
+        if (path.Usb != null) _usbLost = true;
+        if (ReferenceEquals(_pairPath, path)) { _pairPath = null; _bootstrap = null; _pairUntil = 0; }
+        if (ReferenceEquals(_active?.Path, path))
+        {
             StopInput(reason, includeTiming: true, terminal: true);
             _message = reason;
-            _stop.Cancel();
-            _listener?.Stop();
-            _ingress?.Stop();
-            _udp?.Dispose();
+        }
+        path.Stop.Cancel();
+        path.Listener.Stop();
+        path.Ingress.Stop();
+        path.Udp.Dispose();
+        return path.Drained = Task.Run(() => DrainPath(path));
+    }
+
+    private async Task DrainPath(ConnectionPath path)
+    {
+        try
+        {
+            try { await Task.WhenAll(path.Tasks.Append(path.Ingress.Completion)).ConfigureAwait(false); }
+            finally
+            {
+                Task[] clients;
+                lock (path.Clients) clients = path.Clients.ToArray();
+                await Task.WhenAll(clients).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (path.Stop.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            lock (_gate) FreezeReceive($"Receiver path worker exited ({ex.GetType().Name})");
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _retiredReceived += path.Ingress.Received;
+                _retiredOverflow += path.Ingress.Overflow;
+                _retiredInvalid += path.Ingress.Invalid;
+                if (ReferenceEquals(_lan, path)) _lan = null;
+                if (ReferenceEquals(_wired, path)) _wired = null;
+            }
+            path.Stop.Dispose();
         }
     }
 
@@ -1172,21 +1313,17 @@ public sealed class RemoteReceiver : IAsyncDisposable
             try { await s.ControlEnded.Task.WaitAsync(TimeSpan.FromMilliseconds(350)).ConfigureAwait(false); }
             catch (TimeoutException) { /* Peer unreachable. Retire local resources anyway. */ }
         }
-        _stop.Cancel();
-        _output.Disarm();
-        _listener?.Stop();
-        _ingress?.Stop();
-        _udp?.Dispose();
+        Task lan, wired;
+        lock (_gate)
+        {
+            _stop.Cancel();
+            _output.Disarm();
+            lan = _lan is { } local ? RetirePath(local, "Receiver stopped") : Task.CompletedTask;
+            wired = _wired is { } usb ? RetirePath(usb, "Receiver stopped") : Task.CompletedTask;
+        }
         try
         {
-            try { await Task.WhenAll(_tasks.Append(_ingress?.Completion ?? Task.CompletedTask)).ConfigureAwait(false); }
-            finally
-            {
-                // The accept loop has exited. No new TLS clients can be added.
-                Task[] clients;
-                lock (_clients) clients = _clients.ToArray();
-                await Task.WhenAll(clients).ConfigureAwait(false);
-            }
+            await Task.WhenAll(lan, wired, _feedback, _watch).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
         catch (Exception ex)

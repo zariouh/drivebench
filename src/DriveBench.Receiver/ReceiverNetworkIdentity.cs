@@ -4,7 +4,11 @@ namespace DriveBench.Receiver;
 
 internal static class ReceiverNetworkIdentity
 {
-    internal static string? Read(string adapterId)
+    internal static string? Read(string adapterId) => Read(adapterId, requirePrivate: false);
+
+    internal static bool AllowsAutomaticListener(string adapterId) => Read(adapterId, requirePrivate: true) != null;
+
+    private static string? Read(string adapterId, bool requirePrivate)
     {
         if (!Guid.TryParse(adapterId, out var adapter)) return null;
         INetworkListManager? manager = null;
@@ -23,6 +27,7 @@ internal static class ReceiverNetworkIdentity
                 {
                     if (connection.GetAdapterId() != adapter) continue;
                     network = connection.GetNetwork();
+                    if (requirePrivate && network.GetCategory() is not (1 or 2)) return null; // Private or domain-authenticated
                     Guid current = network.GetNetworkId();
                     if (current == Guid.Empty || identity is { } known && known != current) return null;
                     identity = current;
@@ -77,5 +82,13 @@ internal static class ReceiverNetworkIdentity
         [return: MarshalAs(UnmanagedType.BStr)] string GetDescription();
         void SetDescription([MarshalAs(UnmanagedType.BStr)] string description);
         Guid GetNetworkId();
+        int GetDomainType();
+        [return: MarshalAs(UnmanagedType.Interface)] object GetNetworkConnections();
+        void GetTimeCreatedAndConnected(out uint createdLow, out uint createdHigh,
+            out uint connectedLow, out uint connectedHigh);
+        [return: MarshalAs(UnmanagedType.VariantBool)] bool IsConnectedToInternet();
+        [return: MarshalAs(UnmanagedType.VariantBool)] bool IsConnected();
+        int GetConnectivity();
+        int GetCategory();
     }
 }

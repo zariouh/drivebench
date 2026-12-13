@@ -309,6 +309,9 @@ public partial class MainWindow
     {
         _autoPreparePending = false;
         _editingConnection = true;
+        _syncingTransport = true;
+        (_boundAdapter?.Usb != null ? UsbChoice : LocalChoice).IsChecked = true;
+        _syncingTransport = false;
         ShowPage(ConnectionPanel);
         SetVisible(SetupPanel, true);
         SetVisible(SessionPanel, false);
@@ -321,7 +324,8 @@ public partial class MainWindow
         var adapter = _boundAdapter ?? _selectedAdapter;
         var details = new (string Label, string Value)[]
         {
-            ("Connection", (adapter?.Usb != null || adapter == null && UsbSelected) ? "Direct USB" : "Wi-Fi / LAN"),
+            ("Wi-Fi / LAN", _lanAdapter?.Address.ToString() ?? "Unavailable"),
+            ("Direct USB", _usbAdapter?.Address.ToString() ?? "Unavailable"),
             ("Selected adapter", adapter?.Name ?? "No adapter selected"),
             ("Address", adapter?.Address.ToString() ?? "Unavailable"),
             ("Phone", PhoneSummary),
@@ -413,7 +417,7 @@ public partial class MainWindow
     private void ApplyPresentation(ReceiverPresentation state, ReceiverView view, OutputReadback readback)
     {
         if (_stopping) return;
-        var usb = state.UsbLost || _boundAdapter?.Usb != null;
+        var usb = state.UsbLost || view.UsesUsb;
         bool session = view.Connected || view.Authenticating;
         bool warning = readback is OutputReadback.VerificationUnavailable or OutputReadback.PersistentMismatch;
         PresentHealth(view, state);

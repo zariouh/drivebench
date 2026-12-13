@@ -1014,13 +1014,13 @@ sealed class TestPhone : IAsyncDisposable
     public void Arm(uint? expectedEpoch = null) { lock (_gate) { _command++; _commandName = "arm"; _requestedEpoch = expectedEpoch ?? _epoch; } }
     public void Stop() { lock (_gate) { _command++; _commandName = "stop"; } }
     public static async Task<TestPhone> Connect(RemoteReceiver receiver, string token, bool resume, bool supportsRecovery=true,
-        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false, IPAddress? target=null, bool dedicatedInput=false, bool dedicatedFeedbackReader=false, bool posture=false)
+        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false, IPAddress? target=null, bool dedicatedInput=false, bool dedicatedFeedbackReader=false, bool posture=false, int? controlPort=null)
     {
         target ??= IPAddress.Loopback;
         var p = new TestPhone();
         try
         {
-            await p._tcp.ConnectAsync(target, receiver.ControlPort); p._tcp.NoDelay = true;
+            await p._tcp.ConnectAsync(target, controlPort ?? receiver.EndpointFor(usb)?.Port ?? receiver.ControlPort); p._tcp.NoDelay = true;
             string pin = pinnedIdentity ?? receiver.Fingerprint;
             p._tls = new SslStream(p._tcp.GetStream(), false, (_, cert, _, _) => cert != null &&
                 Convert.ToHexString(SHA256.HashData(cert.GetRawCertData())).Equals(pin, StringComparison.OrdinalIgnoreCase));

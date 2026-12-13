@@ -112,6 +112,54 @@ internal static class PersistentTrustChecks
                 fresh.AutoActivate = true;
                 await fresh.Wait(() => wired.View.Armed && fresh.NeutralFeedback, "fresh secure USB enrollment");
             }
+            await using (var dual = new RemoteReceiver(output, Open()))
+            {
+                var local = IPAddress.IPv6Loopback;
+                dual.Start(local, 0, 0);
+                int lanPort = dual.ControlPort, inputPort = dual.InputPort;
+                dual.AddPath(address, usbBinding, lanPort, inputPort);
+                Check(dual.EndpointFor(true)?.Port == lanPort && dual.EndpointFor(false)?.Port == lanPort,
+                    "Both transports share the standard ports on separate addresses");
+                string invite = dual.OpenPairing(local)!.Value.Text.Split("token=")[1];
+                try
+                {
+                    await using var wrong = await TestPhone.Connect(dual, invite, false, persistent: true, usb: true);
+                    throw new Exception("LAN invitation accepted on the USB listener");
+                }
+                catch (EndOfStreamException) { }
+
+                await using var lanPhone = await TestPhone.Connect(dual, invite, false, persistent: true, automatic: true, target: local);
+                lanPhone.AutoActivate = true;
+                await lanPhone.Wait(() => dual.View.Armed && lanPhone.NeutralFeedback, "LAN activation with USB listener present");
+                lanPhone.Throttle = ushort.MaxValue;
+                await lanPhone.Wait(() => output.Report.Throttle == 255, "LAN movement before secondary retirement");
+                uint epoch = dual.View.Epoch;
+                try
+                {
+                    await using var competing = await TestPhone.Connect(dual, lanPhone.Credential, true, persistent: true,
+                        deviceId: lanPhone.DeviceId, usb: true);
+                    throw new Exception("A second transport admitted another session");
+                }
+                catch (EndOfStreamException) { }
+                dual.UsbInterfaceLost();
+                await dual.RemovePathAsync(true);
+                Check(dual.View.Armed && dual.View.Epoch == epoch && output.Report.Throttle == 255,
+                    "Secondary USB loss must leave LAN epoch, output and activation intact");
+                dual.AddPath(address, usbBinding, lanPort, inputPort);
+                await lanPhone.Close();
+                await lanPhone.Wait(() => !dual.View.Connected, "LAN session retired before USB reconnect");
+
+                await using var usbPhone = await TestPhone.Connect(dual, lanPhone.Credential, true, persistent: true,
+                    deviceId: lanPhone.DeviceId, automatic: true, usb: true);
+                usbPhone.AutoActivate = true;
+                await usbPhone.Wait(() => dual.View.Armed && dual.View.UsesUsb && usbPhone.NeutralFeedback,
+                    "Saved identity and feedback work on USB while LAN listens");
+                await dual.RemovePathAsync(false);
+                Check(dual.View.Armed && dual.View.UsesUsb, "Removing LAN must leave active USB running");
+                await dual.RemovePathAsync(true);
+                Check(!dual.View.Connected && output.Report.IsNeutral && dual.ListeningEndpoint == null,
+                    "Retiring the active listener drains the session and neutralizes output");
+            }
             Console.WriteLine("PASS actual Winsock binding, secure USB enrollment, cross-transport reconnect, bidirectional input and feedback, loss and neutralization");
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
@@ -120,7 +168,7 @@ internal static class PersistentTrustChecks
     private static async Task RejectTransport(RemoteReceiver server, string token, bool usb)
     {
         try { await using var rejected = await TestPhone.Connect(server, token, false, automatic: true, usb: usb); }
-        catch (InvalidDataException error) when (error.Message.Contains("Choose matching connection types"))
+        catch (InvalidDataException error) when (error.Message.Contains("The selected connection does not match"))
         {
             Check(!server.View.Connected, "transport mismatch cannot establish a session");
             return;

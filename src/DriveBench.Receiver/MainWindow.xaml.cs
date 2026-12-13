@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -35,7 +36,6 @@ public partial class MainWindow : Window
     private readonly string? _testHostExecutable;
     private readonly bool _tracksConnection;
     private string HostExecutable => _testHostExecutable ?? Path.Combine(AppContext.BaseDirectory, "DriveBench.Host.exe");
-    private IPAddress? _address;
     private string? _pairText;
     private bool _pairingPage;
     private long _qrUntil;
@@ -235,7 +235,26 @@ public partial class MainWindow : Window
     private void MakeQr()
     {
         if (_closing) return;
-        if (_receiver == null || _address == null || _receiver.OpenPairing(_address) is not { } invitation)
+        var receiver = _receiver;
+        var lan = receiver?.EndpointFor(false) != null ? _lanAdapter : null;
+        var usbAdapter = receiver?.EndpointFor(true) != null ? _usbAdapter : null;
+        ReceiverAdapter? adapter = lan ?? usbAdapter;
+        if (receiver?.View.Connected == false && lan != null && usbAdapter != null)
+        {
+            var options = new StackPanel();
+            options.Children.Add(new TextBlock { Text = "Choose which connection the pairing QR should use.",
+                Style = (Style)FindResource("Supporting"), Margin = new Thickness(0, 0, 0, 16) });
+            var dialog = new ReceiverConfirmation(this, "Pair over USB or Wi-Fi", options);
+            foreach (var choice in new[] { usbAdapter, lan })
+            {
+                var button = new Button { Content = choice.Usb != null ? "USB tethering" : "Wi-Fi / LAN",
+                    Margin = new Thickness(0, 0, 0, 8) };
+                button.Click += (_, _) => { adapter = choice; dialog.Choose(); };
+                options.Children.Add(button);
+            }
+            if (!ShowReceiverDialog(dialog) || _closing || !ReferenceEquals(_receiver, receiver)) return;
+        }
+        if (adapter == null || receiver?.OpenPairing(adapter.Address) is not { } invitation)
         {
             var message = _receiver?.IdentityHealth == ReceiverIdentityHealth.Expired
                 ? "Open Saved phones to renew this PC’s pairing identity."
@@ -255,14 +274,14 @@ public partial class MainWindow : Window
         var bitmap = new BitmapImage(); bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = stream; bitmap.EndInit(); bitmap.Freeze();
         PairQr.Source = bitmap;
         SetText(PairCopyStatus, "");
-        var usb = _boundAdapter?.Usb != null;
+        var usb = adapter.Usb != null;
         SetText(PairTitle, "Let’s connect your phone");
         SetText(PairMethod, usb ? "Direct USB" : "Wi-Fi / LAN");
         PairMethodIcon.Content = FindResource(usb ? "CableIcon" : "WifiIcon");
-        SetText(PairTransportStep, usb ? "Choose USB" : "Choose Wi-Fi / LAN");
+        SetText(PairTransportStep, usb ? "Connect the data cable" : "Join the same network");
         SetText(PairTransportHint, usb ? "Keep USB tethering switched on." : "Use the same network as this PC.");
         SetText(PairComputer, Environment.MachineName);
-        SetText(PairAdapter, _boundAdapter?.Name ?? "Selected connection");
+        SetText(PairAdapter, adapter.Name);
         SetVisible(QrFrame, true);
         SetVisible(QrCard, true);
         SetVisible(PairInstructions, true);
@@ -276,8 +295,7 @@ public partial class MainWindow : Window
     private async void OnNewQr(object sender, RoutedEventArgs e)
     {
         if (_connectionBusy || _scanning || _closing) return;
-        if (_receiver?.UsbLost == true) await RecoverUsbAsync(pair: true);
-        else if (_receiver == null && PairPanel.IsVisible)
+        if (_receiver?.ListeningEndpoint == null && PairPanel.IsVisible)
         {
             var adapter = _selectedAdapter;
             if (adapter != null) await QueueConnection(adapter, pair: true, navigate: false);
@@ -333,10 +351,9 @@ public partial class MainWindow : Window
     {
         if (_closing || _connectionBusy || _receiver?.View.Connected == true) return;
         ShowPage(ConnectionPanel);
-        if (_receiver is { UsbLost: false }) { MakeQr(); return; }
+        if (_receiver?.ListeningEndpoint != null) { MakeQr(); return; }
         _pairAfterSelection = true;
         if (_scanning) return; // The in-flight scan owns completion of this request.
-        if (_receiver?.UsbLost == true) { await RecoverUsbAsync(pair: true); return; }
         await LoadAdaptersAsync();
     }
 
@@ -359,7 +376,7 @@ public partial class MainWindow : Window
     }
     private async void OnRenewIdentity(object sender, RoutedEventArgs e)
     {
-        if (_closing || _receiver is not { } receiver || _address is not { } address ||
+        if (_closing || _receiver is not { } receiver ||
             receiver.View.Connected || !_identityDiscoveryCleanup.IsCompleted) return;
         if (!Confirm("Renew pairing identity?", "This replaces the Receiver’s pairing identity and removes all saved phones. Every phone will need to pair again.",
             "Renew identity", destructive: true)) return;
@@ -385,7 +402,8 @@ public partial class MainWindow : Window
         try { await _identityDiscoveryCleanup; }
         catch (Exception ex) { DiagnosticStatus.Text = "Could not stop the old discovery announcement. " + ex.Message; }
         if (_closing || !ReferenceEquals(_receiver, receiver)) return;
-        if (_boundAdapter?.Usb == null) _discovery = new ReceiverDiscovery(address, receiver.ControlPort, receiver.Fingerprint, Environment.MachineName);
+        if (_discovery == null && receiver.EndpointFor(false) is { } local)
+            _discovery = new ReceiverDiscovery(local.Address, local.Port, receiver.Fingerprint, Environment.MachineName);
         Refresh();
     }
     private void OnCopy(object sender, RoutedEventArgs e)
@@ -406,12 +424,6 @@ public partial class MainWindow : Window
 
     private void TickReceiver()
     {
-        if (_receiver is { UsbLost: true } lost && !_connectionBusy && !ReferenceEquals(lost, _lastUsbLoss))
-        {
-            _lastUsbLoss = lost;
-            RecordConnection("usb-lost", _boundAdapter);
-            if (!_editingConnection) _ = RecoverUsbAsync();
-        }
         var view = RunReceiverOperations();
         if (WindowState != WindowState.Minimized) Refresh(view);
     }
@@ -419,7 +431,7 @@ public partial class MainWindow : Window
     private (ReceiverView View, OutputAvailability Availability)? RunReceiverOperations()
     {
         if (_receiver == null || _closing || _stopping) return null;
-        if (!_reportedAdmissionIncident && _admissionTrace?.HasIncident == true)
+        if (!_reportedAdmissionIncident && (_admissionTrace?.HasIncident == true || _receiver.HasAdditionalAdmissionIncident))
         {
             _reportedAdmissionIncident = true;
             SetText(DiagnosticStatus, "Admission delay captured. Export diagnostics after driving.");
@@ -430,7 +442,7 @@ public partial class MainWindow : Window
             _timingWrite = SaveReceiveTiming(_receiver.ReceiveTimingReport + "\n" + (_wifiLatency?.Report ?? ""));
         }
         var view = _receiver.ReadView(out var availability);
-        _wifiLatency?.SetConnected(view.Connected);
+        _wifiLatency?.SetConnected(view.Connected && !view.UsesUsb);
         if (view.Connected && !availability.Ready && _recovery.Exhausted && !_recovery.InFlight)
         {
             _receiver.DisconnectPhone("PC controller recovery exhausted · Restart controller on PC");
@@ -472,11 +484,17 @@ public partial class MainWindow : Window
         {
             StopButton.IsEnabled = !_connectionBusy;
             StopButton.Content = "Stop Receiver";
-            SetText(ConnectionSettingsStatus, _boundAdapter?.Usb != null ? "Receiver listening on direct USB." : "Receiver listening on the local network.");
+            SetText(ConnectionSettingsStatus, (_lanAdapter != null, _usbAdapter != null) switch
+            {
+                (true, true) => "Receiver listening on USB and the local network.",
+                (true, false) => "Receiver listening on the local network.",
+                (false, true) => "Receiver listening on direct USB.",
+                _ => "No eligible connection is currently listening."
+            });
             SetText(DiscoveryStatus, _discovery?.Status ?? "");
         }
         if (RestartButton != null) RestartButton.IsEnabled = !availability.Ready && !_recovery.InFlight && !_connectionBusy;
-        NewQrButton.IsEnabled = !_receiver.UsbLost && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
+        NewQrButton.IsEnabled = _receiver.ListeningEndpoint != null && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
         if (_pairingPage && _pairText == null)
             RegenerateButton.IsEnabled = !_connectionBusy && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
         if (_pairText != null)
@@ -518,6 +536,7 @@ public partial class MainWindow : Window
     {
         if (_receiver is { } receiver)
         {
+            receiver.ConnectionPathLost -= RefreshLostPath;
             RecordConnection("listener-stop", _boundAdapter, receiver.ListeningEndpoint?.Port);
             await CleanupAsync(async () => { await (closingWindow ? receiver.CloseFromPcAsync() : receiver.DisposeAsync()); _receiver = null; }, "Receiver", errors);
             RecordConnection(_receiver == null ? "listener-stopped" : "listener-retirement-incomplete", _boundAdapter);
@@ -526,6 +545,7 @@ public partial class MainWindow : Window
             await CleanupAsync(async () => { await wifi.DisposeAsync(); _wifiLatency = null; }, "Wi-Fi request", errors);
         if (_discovery is { } discovery)
             await CleanupAsync(async () => { await discovery.StopAsync(); _discovery = null; }, "Discovery", errors);
+        if (_receiver == null) _boundAdapter = _lanAdapter = _usbAdapter = null;
     }
 
     private async void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)

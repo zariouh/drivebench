@@ -166,13 +166,19 @@ public partial class MainWindow
         DiagnosticsButton.IsEnabled = false;
         SetText(DiagnosticStatus, "Preparing Windows diagnostics…");
         var journal = _flightJournal;
+        var receiver = _receiver;
         string summary = WindowsSummary();
         try
         {
             _diagnosticsExport = Task.Run(() =>
             {
                 if (journal != null)
-                    journal.Export(picker.FileName, zip => { _admissionTrace?.WriteZipEntries(zip); AddSummary(zip); });
+                    journal.Export(picker.FileName, zip =>
+                    {
+                        _admissionTrace?.WriteZipEntries(zip);
+                        receiver?.WriteAdditionalAdmissionTraces(zip);
+                        AddSummary(zip);
+                    });
                 else
                 {
                     string partial = picker.FileName + $".{Guid.NewGuid():N}.partial";

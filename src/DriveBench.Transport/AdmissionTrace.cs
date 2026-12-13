@@ -112,7 +112,9 @@ public sealed class AdmissionTrace
     }
 
     /// <summary>Called by the existing export task. A live snapshot can have explicitly counted holes.</summary>
-    public void WriteZipEntries(ZipArchive zip)
+    public void WriteZipEntries(ZipArchive zip) => WriteZipEntries(zip, "admission");
+
+    internal void WriteZipEntries(ZipArchive zip, string directory)
     {
         long incident = Volatile.Read(ref _incidentUs);
         long exported = MonoClock.Us;
@@ -120,10 +122,10 @@ public sealed class AdmissionTrace
         long before = Stopwatch.GetTimestamp();
         if (markerEnabled) _clock.ClockCorrelation(before, Stopwatch.Frequency);
         long after = Stopwatch.GetTimestamp();
-        var reader = WriteLane(zip, "reader", _reader);
-        var consumer = WriteLane(zip, "consumer", _consumer);
+        var reader = WriteLane(zip, directory, "reader", _reader);
+        var consumer = WriteLane(zip, directory, "consumer", _consumer);
         var entry = Assembly.GetEntryAssembly();
-        using var manifest = zip.CreateEntry("admission/manifest.json", CompressionLevel.Fastest).Open();
+        using var manifest = zip.CreateEntry($"{directory}/manifest.json", CompressionLevel.Fastest).Open();
         JsonSerializer.Serialize(manifest, new
         {
             schema = 1, run = _run, pid = Environment.ProcessId,
@@ -145,12 +147,12 @@ public sealed class AdmissionTrace
         });
     }
 
-    private static object WriteLane(ZipArchive zip, string role, Lane lane)
+    private static object WriteLane(ZipArchive zip, string directory, string role, Lane lane)
     {
         int tid = Volatile.Read(ref lane.NativeTid), managedTid = Volatile.Read(ref lane.ManagedTid);
         bool closed = Volatile.Read(ref lane.Closed), exited = Volatile.Read(ref lane.Exited);
         var rows = lane.History.Snapshot(LaneCapacity, out int unavailable, out long order);
-        using var writer = new StreamWriter(zip.CreateEntry($"admission/{role}.jsonl", CompressionLevel.Fastest).Open());
+        using var writer = new StreamWriter(zip.CreateEntry($"{directory}/{role}.jsonl", CompressionLevel.Fastest).Open());
         foreach (var e in rows)
             writer.WriteLine(JsonSerializer.Serialize(new
             {

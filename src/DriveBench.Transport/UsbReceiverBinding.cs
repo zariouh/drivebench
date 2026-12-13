@@ -16,12 +16,17 @@ public sealed record UsbReceiverBinding(string AdapterId, string AdapterName, in
     {
         // IPv6 endpoints are link-local with an explicit scope on both sides.
         if (Address.AddressFamily == AddressFamily.InterNetworkV6) return;
+        ConfigureIpv4Interface(socket, Index);
+    }
+
+    internal static void ConfigureIpv4Interface(Socket socket, int index)
+    {
         // Winsock takes IP_UNICAST_IF in network byte order and IFLIST indices in host byte order.
-        socket.SetSocketOption(SocketOptionLevel.IP, UnicastInterface, IPAddress.HostToNetworkOrder(Index));
+        socket.SetSocketOption(SocketOptionLevel.IP, UnicastInterface, IPAddress.HostToNetworkOrder(index));
         if (socket.SocketType == SocketType.Dgram)
         {
             socket.SetSocketOption(SocketOptionLevel.IP, InterfaceList, 1);
-            socket.SetSocketOption(SocketOptionLevel.IP, AddInterface, Index);
+            socket.SetSocketOption(SocketOptionLevel.IP, AddInterface, index);
         }
     }
 
