@@ -1,0 +1,73 @@
+name: Compare the signed Phase 10 baseline on the Android lifecycle fixture
+on:
+  push:
+    branches: [verification/android-saved-reconnect-evidence]
+    paths: [.github/workflows/android-phase10-compatibility-evidence.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  phase10-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 11
+    env:
+      PHASE10_SOURCE: bf75070adcb3b4b75dcfb841c482cf5bf6d0d523
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49121302238
+          github-token: ${{ github.token }}
+          name: android-phase10-rollback-83
+          path: ${{ runner.temp }}/rollback
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - name: Build only the Phase 10 instrumentation companion and Linux fixture
+        env:
+          DRIVEBENCH_PREVIEW_KEYSTORE_B64: ${{ secrets.DRIVEBENCH_PREVIEW_KEYSTORE_B64 }}
+          DRIVEBENCH_PREVIEW_STORE_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_STORE_PASSWORD }}
+          DRIVEBENCH_PREVIEW_KEY_ALIAS: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_ALIAS }}
+          DRIVEBENCH_PREVIEW_KEY_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          dotnet build tests/DriveBench.NetworkTests -c Release
+          git worktree add --detach "$RUNNER_TEMP/phase10" "$PHASE10_SOURCE"
+          umask 077
+          export DRIVEBENCH_PREVIEW_KEYSTORE="$(mktemp "$RUNNER_TEMP/android-key.XXXXXXXX")"
+          trap 'rm -f "$DRIVEBENCH_PREVIEW_KEYSTORE"' EXIT
+          printf '%s' "$DRIVEBENCH_PREVIEW_KEYSTORE_B64" | base64 --decode > "$DRIVEBENCH_PREVIEW_KEYSTORE"
+          cat > "$RUNNER_TEMP/phase10-companion.gradle" <<'GRADLE'
+          gradle.beforeProject { project ->
+              project.pluginManager.withPlugin('com.android.application') {
+                  project.androidComponents.finalizeDsl { android ->
+                      android.testBuildType = "previewRelease"
+                  }
+              }
+          }
+          GRADLE
+          cd "$RUNNER_TEMP/phase10/android"
+          sh ./gradlew --no-daemon -I "$RUNNER_TEMP/phase10-companion.gradle" -PdrivebenchPhase6=true \
+            -PdrivebenchUsbCorrection=true -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true \
+            -PdrivebenchGravityFeedback=true -PdrivebenchFeedbackPrecision=true -PdrivebenchPostureReacquisition=true \
+            -PdrivebenchPhase10=true assemblePreviewReleaseAndroidTest
+          cp app/build/outputs/apk/androidTest/previewRelease/*.apk "$RUNNER_TEMP/phase10-test.apk"
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Check the published Phase 10 implementation with the same controller fixture
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-boot-timeout: 180
+          script: bash verification/check-phase10-fixture.sh
