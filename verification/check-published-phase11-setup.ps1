@@ -5,7 +5,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class SetupWindow {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr FindWindow(string className, string title);
+    public static extern IntPtr FindWindow(IntPtr className, string title);
 }
 '@
 
@@ -61,7 +61,7 @@ try {
     $null = Wait-For { Element 'USB CONNECTION' $true } 'the selected USB setup'
     Select-Element (Wait-For { Element 'LocalChoice' } 'the LAN selector')
     $null = Wait-For { Element 'LOCAL CONNECTION' $true } 'the selected LAN setup'
-    Write-Host 'Normal Phase 11 launcher and visible Windows transport selection passed.'
+    Write-Host '::notice::Normal Phase 11 launcher and visible Windows transport selection passed.'
 
     $pair = Wait-For {
         $pairButton = Element 'ExplicitPairButton' $false $true
@@ -77,7 +77,7 @@ try {
         if ($pair.Choose) {
             Invoke-Element $pair.Choose
             $dialog = Wait-For {
-                $handle = [SetupWindow]::FindWindow($null, 'Choose a connection')
+                $handle = [SetupWindow]::FindWindow([IntPtr]::Zero, 'Choose a connection')
                 if ($handle -ne [IntPtr]::Zero) {
                     $element = [Windows.Automation.AutomationElement]::FromHandle($handle)
                     if ($element.Current.ProcessId -eq $receiver.Id) { return $element }
