@@ -189,6 +189,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
     private fun reconnectThroughDirectory(cockpit: MainActivity, transport: ConnectionTransport, useSavedAddress: Boolean) {
         click(cockpit, targetContext.getString(R.string.cockpit_connect))
         val evidence = if (transport == ConnectionTransport.USB) "Verified" else "Discovered"
+        var manual = false
         await("Saved computer row for ${transport.label}") {
             var tapped = false
             runOnMainSync {
@@ -198,11 +199,14 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
                     description.endsWith(", ${transport.label}, $evidence") ||
                         useSavedAddress && description.endsWith(", Saved · not verified")
                 }
-                if (row?.isEnabled == true) tapped = row.performClick()
+                if (row?.isEnabled == true) {
+                    manual = row.contentDescription.toString().endsWith(", Saved · not verified")
+                    tapped = row.performClick()
+                }
             }
             tapped
         }
-        if (useSavedAddress && observedLink?.connectionActive != true) click(cockpit, "Try saved ${transport.label}")
+        if (manual) click(cockpit, "Try saved ${transport.label}")
         // As in normal use, close Connect so the input owner can provide fresh neutral.
         click(cockpit, "Close connection hub")
     }

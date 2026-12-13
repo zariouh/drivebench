@@ -85,4 +85,9 @@ jobs:
           persist-credentials: false
       - name: Launch the published Phase 11 Receiver and exercise visible setup
         shell: powershell
-        run: ./verification/check-published-phase11-setup.ps1
+        run: |
+          try { ./verification/check-published-phase11-setup.ps1 }
+          catch {
+            Write-Host "::error title=Published Phase 11 setup::$($_.Exception.Message) at $($_.InvocationInfo.PositionMessage -replace '[\r\n]+', ' ')"
+            throw
+          }

@@ -30,7 +30,10 @@ pairing="$(cat "$fixture/invitation")"
 echo "::add-mask::$pairing"
 timeout 150 adb shell am instrument -w -r -e pairing "'$pairing'" -e network_fixture emulator \
   "$test_package/com.drivebench.controller.ConnectionLifecycleSmoke" | tee "$evidence/lifecycle.txt"
-grep -Fq 'PASS DriveBench runtime connection lifecycle' "$evidence/lifecycle.txt"
+if ! grep -Fq 'PASS DriveBench runtime connection lifecycle' "$evidence/lifecycle.txt"; then
+  printf '::error title=Signed Android lifecycle::%s\n' "$(grep -F 'FAIL DriveBench' "$evidence/lifecycle.txt" | head -1)"
+  exit 1
+fi
 touch "$fixture/finish"
 wait "$peer"
 grep -Fq 'verified authenticated input' "$evidence/transport.log"

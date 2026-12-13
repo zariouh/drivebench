@@ -74,7 +74,6 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         LocalPcDiscovery(context, { link.trustedPins }) { pcs, message ->
             found = pcs
             wifiStatus = message
-            updateDiscoveryStatus()
             render()
             // Public labels only, bounded to saved identities. Disk work uses the shared platform executor.
             val labels = pcs.filter { it.identity in link.trustedPins }.associate { it.identity to it.name }
@@ -146,12 +145,14 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         }
     }
 
-    private fun updateDiscoveryStatus() {
+    private fun updateDiscoveryStatus(hasRoute: Boolean) {
         val status = when {
             view.connected -> "Connected via ${link.transport.label}"
             !view.offlinePractice -> "Connecting via ${link.transport.label}…"
-            found.any { it.identity in link.trustedPins } -> "Select a connection for your computer."
+            hasRoute -> "Select a connection for your computer."
             wifiStatus.startsWith("Looking") -> "Looking for your computers…"
+            wifiStatus.contains("restricted", true) || wifiStatus.contains("unavailable", true) ->
+                HubSheetPresentation.discovery(wifiStatus, 0)
             else -> "For USB, connect a data cable and enable tethering."
         }
         if (discoveryStatus.text != status) discoveryStatus.text = status
@@ -166,7 +167,6 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         failureActions.visibility=if(!pairing && actionPages.isEmpty() && next.stage==LinkStage.FAILED)VISIBLE else GONE
         failureActions.getChildAt(0).visibility=if(SheetContentPolicy.canRetry(next,selected,link.trustedPins))VISIBLE else GONE
         updateBrowsing()
-        updateDiscoveryStatus()
         render()
     }
 
@@ -177,6 +177,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         if (!open) return
         val saved = link.savedComputers
         val model = saved.map { pc -> pc.pin.lowercase().let { it to routeFor(it) } }
+        updateDiscoveryStatus(model.any { it.second != null })
         val authenticated = if (view.connected) link.connectedPcPin?.lowercase() else null
         val next = listOf(model, names, aliases, found, selected, authenticated, view.stage, view.connected, busy, link.transport)
         if (signature == next) return
@@ -222,7 +223,8 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
             }
             row.route = route
             val name = aliases[id] ?: names[id] ?: found.firstOrNull { it.identity == id }?.name ?: "My computer ${index + 1}"
-            val status = HubDirectory.status(view, selected == id, authenticated == id, route != null, false)
+            val incompatible = route == null && found.any { it.identity == id && !it.compatible }
+            val status = HubDirectory.status(view, selected == id, authenticated == id, route != null, false, !incompatible)
             val transport = when {
                 authenticated == id || selected == id && !view.offlinePractice -> link.transport
                 else -> route?.transport
