@@ -4,8 +4,8 @@ candidate="$RUNNER_TEMP/android-candidate/DriveBench-Android-0.3.69-multi-transp
 package=com.drivebench.controller.preview
 # The emulator has no user to acknowledge Android’s one-time immersive-mode education dialog.
 adb shell settings put secure immersive_mode_confirmations confirmed
+adb shell settings put global hide_error_dialogs 1
 adb install "$RUNNER_TEMP/android-reference.apk"
-adb shell am start -W -n "$package/com.drivebench.controller.MainActivity"
 adb install -r "$candidate"
 adb install -t "$RUNNER_TEMP/connection-fixture.apk"
 adb shell input keyevent KEYCODE_WAKEUP

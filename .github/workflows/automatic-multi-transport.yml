@@ -25,9 +25,17 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: contains(github.event.head_commit.message, '[android-emulator-only]')
+        with:
+          run-id: 49110536397
+          github-token: ${{ github.token }}
+          name: android-candidate
+          path: ${{ runner.temp }}/android-candidate
       - name: Test, lint and sign the latency-enabled candidate and its instrumentation fixture
         working-directory: android
         env:
+          REUSE_CANDIDATE: ${{ contains(github.event.head_commit.message, '[android-emulator-only]') }}
           DRIVEBENCH_PREVIEW_KEYSTORE_B64: ${{ secrets.DRIVEBENCH_PREVIEW_KEYSTORE_B64 }}
           DRIVEBENCH_PREVIEW_STORE_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_STORE_PASSWORD }}
           DRIVEBENCH_PREVIEW_KEY_ALIAS: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_ALIAS }}
@@ -39,11 +47,21 @@ jobs:
           trap 'rm -f "$DRIVEBENCH_PREVIEW_KEYSTORE"' EXIT
           printf '%s' "$DRIVEBENCH_PREVIEW_KEYSTORE_B64" | base64 --decode > "$DRIVEBENCH_PREVIEW_KEYSTORE"
           unset DRIVEBENCH_PREVIEW_KEYSTORE_B64
-          sh ./gradlew --no-daemon -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true \
-            -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true -PdrivebenchGravityFeedback=true \
-            -PdrivebenchFeedbackPrecision=true -PdrivebenchPostureReacquisition=true -PdrivebenchPhase10=true \
-            -PdrivebenchMultiTransport=true testPreviewReleaseUnitTest lintPreviewRelease assemblePreviewRelease assemblePreviewReleaseAndroidTest
-          python3 - <<'PYTEST'
+          flags=(-PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true -PdrivebenchInputDiagnostics=true
+            -PdrivebenchGyroInput=true -PdrivebenchGravityFeedback=true -PdrivebenchFeedbackPrecision=true
+            -PdrivebenchPostureReacquisition=true -PdrivebenchPhase10=true -PdrivebenchMultiTransport=true)
+          mkdir -p "$RUNNER_TEMP/android-candidate" "$RUNNER_TEMP/android-ui"
+          candidate="$RUNNER_TEMP/android-candidate/DriveBench-Android-0.3.69-multi-transport.apk"
+          if [[ "$REUSE_CANDIDATE" == true ]]; then
+            expected_source=47f166652def995744593abf3f6df80774eb1fbc
+            test "$(cat "$RUNNER_TEMP/android-candidate/SOURCE_COMMIT.txt")" = "$expected_source"
+            (cd "$RUNNER_TEMP/android-candidate"; sha256sum -c SHA256SUMS.txt)
+            GITHUB_SHA="$expected_source" sh ./gradlew --no-daemon "${flags[@]}" assemblePreviewReleaseAndroidTest
+          else
+            expected_source="$GITHUB_SHA"
+            sh ./gradlew --no-daemon "${flags[@]}" testPreviewReleaseUnitTest lintPreviewRelease assemblePreviewRelease assemblePreviewReleaseAndroidTest
+            cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$candidate"
+            python3 - <<'PYTEST'
           from pathlib import Path
           from xml.etree import ElementTree
           suites = [ElementTree.parse(p).getroot() for p in Path('app/build/test-results/testPreviewReleaseUnitTest').glob('TEST-*.xml')]
@@ -51,9 +69,7 @@ jobs:
           assert counts['tests'] > 0 and counts['failures'] == counts['errors'] == 0
           print(f'::notice title=Android unit tests and lint::{len(suites)} suites; {counts}')
           PYTEST
-          mkdir -p "$RUNNER_TEMP/android-candidate" "$RUNNER_TEMP/android-ui"
-          candidate="$RUNNER_TEMP/android-candidate/DriveBench-Android-0.3.69-multi-transport.apk"
-          cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$candidate"
+          fi
           cp app/build/outputs/apk/androidTest/previewRelease/app-previewRelease-androidTest.apk "$RUNNER_TEMP/connection-fixture.apk"
           sdk="$ANDROID_HOME/build-tools/35.0.0"
           certs="$("$sdk/apksigner" verify --print-certs "$candidate")"
@@ -67,10 +83,11 @@ jobs:
           grep -Fq 'FLIGHT_RECORDER = false;' "$flags"
           grep -Fq 'ART_ENGINEERING = false;' "$flags"
           grep -Fq 'WIFI_LOW_LATENCY = true;' "$flags"
-          grep -Fq "SOURCE_REVISION = \"$GITHUB_SHA\";" "$flags"
-          (cd "$RUNNER_TEMP/android-candidate"; printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt; sha256sum -- *.apk > SHA256SUMS.txt)
+          grep -Fq "SOURCE_REVISION = \"$expected_source\";" "$flags"
+          (cd "$RUNNER_TEMP/android-candidate"; printf '%s\n' "$expected_source" > SOURCE_COMMIT.txt; sha256sum -- *.apk > SHA256SUMS.txt)
           printf '::notice title=Signed Android candidate::%s\n' "$(cat "$RUNNER_TEMP/android-candidate/SHA256SUMS.txt")"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !contains(github.event.head_commit.message, '[android-emulator-only]') }}
         with:
           name: android-candidate
           path: ${{ runner.temp }}/android-candidate
@@ -91,7 +108,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 35
-          target: google_apis
+          target: default
           arch: x86_64
           profile: Nexus 6
           script: bash android/tools/check-multi-transport-ui.sh
