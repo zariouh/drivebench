@@ -22,7 +22,7 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
         return (candidates, usbOnly && eligible.Length > 0);
     }
 
-    internal static (ReceiverAdapter[] Candidates, string SharingReport) ScanLan()
+    internal static (ReceiverAdapter[] Candidates, string SharingReport, bool SharingComplete) ScanLan()
     {
         var nics = NetworkInterface.GetAllNetworkInterfaces();
         var links = new List<(NetworkInterface Nic, Guid Id, NativeLanInterface Native, IPInterfaceProperties Properties)>();
@@ -59,7 +59,7 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
         }
         // Socket/address and DNS discovery must both have a single interface owner.
         var unique = candidates.GroupBy(a => a.Address).Where(g => g.Count() == 1).Select(g => g.Single()).ToArray();
-        return (unique, $"{sharing.Report}; {unique.Count(a => a.Lan?.Kind == LanAdapterKind.Hotspot)} qualifying hotspot addresses");
+        return (unique, $"{sharing.Report}; {unique.Count(a => a.Lan?.Kind == LanAdapterKind.Hotspot)} qualifying hotspot addresses", sharing.Complete);
     }
 
     internal static bool IsCurrent(ReceiverAdapter binding)

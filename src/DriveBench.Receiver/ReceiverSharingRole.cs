@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 namespace DriveBench.Receiver;
 
 /// <summary>Read-only ICS connection roles and native interface topology.</summary>
-internal sealed record ReceiverSharingRole(Guid? Downstream, IReadOnlySet<Guid> Upstream, string Report)
+internal sealed record ReceiverSharingRole(Guid? Downstream, IReadOnlySet<Guid> Upstream, string Report, bool Complete = false)
 {
     internal static ReceiverSharingRole Read()
     {
@@ -43,7 +43,7 @@ internal sealed record ReceiverSharingRole(Guid? Downstream, IReadOnlySet<Guid> 
                 finally { Release(properties); Release(configuration); Release(connection); }
             }
             Guid? selected = downstream.Count == 1 && !upstream.Contains(downstream.First()) ? downstream.First() : null;
-            return new(selected, upstream, $"ICS reports {downstream.Count} private and {upstream.Count} public sharing interfaces");
+            return new(selected, upstream, $"ICS reports {downstream.Count} private and {upstream.Count} public sharing interfaces", true);
         }
         catch (Exception error) when (Unavailable(error)) { return new(null, upstream, $"ICS unavailable ({Code(error):X8})"); }
         finally { Release(connections); Release(manager); }

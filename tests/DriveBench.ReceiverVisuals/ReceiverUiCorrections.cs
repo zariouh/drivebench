@@ -11,7 +11,7 @@ using DriveBench.Transport;
 
 internal static class ReceiverUiCorrections
 {
-    internal static void Run(string host, string? profile = null)
+    internal static void Run(string host, string? profile = null, bool lanRebind = false)
     {
         if (profile != null)
         {
@@ -118,6 +118,27 @@ internal static class ReceiverUiCorrections
                 "startup milestones are exported in the ordinary Windows summary");
             Console.WriteLine("PASS startup milestones reflect real window events, listener binding, IPC and dry-run neutral readiness");
             Console.WriteLine("PASS live WPF pairing, renewal and cancellation, preview scheduling, and sanitized recording-off diagnostics");
+            if (lanRebind)
+            {
+                var retainedHost = Field<HostConnection>("_host");
+                var replacement = (await Task.Run(ReceiverAdapter.ScanLan)).Candidates.FirstOrDefault();
+                Assert(replacement != null, "the runner exposes a real, eligible address to the production LAN scan");
+                Assert(await (Task<bool>)Invoke("RetireLanForChangeAsync", false)!, "the actual WPF retirement completes");
+                Assert(retainedHost.Ready && ReferenceEquals(Field<HostConnection>("_host"), retainedHost) &&
+                    receiver.ListeningEndpoint == null, "retirement preserves the same initialized Host");
+                await ((Task)Invoke("QueueConnection", replacement, false, true)!).WaitAsync(TimeSpan.FromSeconds(15));
+                var rebound = Field<RemoteReceiver>("_receiver");
+                Assert(rebound.ListeningEndpoint?.Address.Equals(replacement!.Address) == true &&
+                    ReferenceEquals(Field<HostConnection>("_host"), retainedHost), "WPF rebind starts the replacement listener without restarting Host");
+                Invoke("OnPairFromSaved", window, new RoutedEventArgs());
+                Assert(rebound.View.PairingExpiresUs > 0 && Field<string>("_pairText").Contains($"host={replacement.Address}"),
+                    "fresh QR carries the replacement address");
+                await (Task)Invoke("StopByRequestAsync")!;
+                await (Task)Invoke("LoadLanAdaptersAsync", true, true)!;
+                Assert(Field<RemoteReceiver>("_receiver") == null && Field<HostConnection>("_host") == null,
+                    "network refresh does not undo explicit Stop");
+                Console.WriteLine("PASS WPF LAN rebind retains the packaged dry-run Host, updates the QR address, and honors Stop");
+            }
         }
 
         async Task Sample(string phase, bool armed, TestPhone phone, RemoteReceiver receiver)

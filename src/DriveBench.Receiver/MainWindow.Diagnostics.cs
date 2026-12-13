@@ -147,7 +147,7 @@ public partial class MainWindow
             $"Exported UTC: {DateTimeOffset.UtcNow:O}; monotonic-us={MonoClock.Us}\n" +
             $"Listener: {(listener == null ? "not listening" : listener.ToString())}\n" +
             $"LAN selection: {(LanSettings.ManualAdapterId == null ? "automatic" : "manual override")}; {_lanSharingReport}\n" +
-            $"LAN discovery retirement pending: {_deferLanDiscovery}; Wi-Fi request deferred: {_deferWifiRequest}\n" +
+            $"LAN discovery retirement pending: {LanDiscoveryDeferred}; Wi-Fi request deferred: {WifiRequestDeferred}\n" +
             $"Phone connected: {view?.Connected == true}\nControls active: {view?.Armed == true}\n" +
             $"Windows output ready: {availability.Ready}\nWindows readback: {readback}\n" +
             "The phone's saved TCP destination and pre-TLS failures are available in the Android report.\n" +

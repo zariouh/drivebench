@@ -69,6 +69,14 @@ jobs:
             Write-Host "::error title=Packaged setup::$($_.Exception.Message) at $($_.InvocationInfo.PositionMessage -replace '[\r\n]+', ' ')"
             throw
           }
+      - name: Exercise the WPF rebind owner with the packaged dry-run Host
+        shell: pwsh
+        run: |
+          $extract = Join-Path $env:RUNNER_TEMP 'LAN rebind fixture'
+          Expand-Archive -LiteralPath (Get-Item artifacts/portable/*.zip).FullName -DestinationPath $extract
+          $output = @(dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- --lan-rebind-wpf "$extract/app/DriveBench.Host.exe")
+          if ($LASTEXITCODE) { throw 'WPF LAN lifecycle fixture failed' }
+          foreach ($line in $output) { Write-Host "::notice title=WPF rebind fixture::$line" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: windows-lan-rebind-candidate

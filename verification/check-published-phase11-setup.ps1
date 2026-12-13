@@ -69,10 +69,12 @@ try {
     Write-Host '::notice::Normal packaged launcher and visible Windows transport selection passed.'
 
     $pair = Wait-For {
+        $startButton = Element 'StartButton' $false $true
         $pairButton = Element 'ExplicitPairButton' $false $true
         $choose = Element 'ChooseAdapterButton' $false $true
         $missing = Element 'No network connection found' $true
         if ($pairButton) { return @{ Pair = $pairButton } }
+        if ($startButton) { return @{ Start = $startButton } }
         if ($choose) { return @{ Choose = $choose } }
         if ($missing) { return @{ Missing = $true } }
     } 'LAN adapter discovery'
@@ -95,7 +97,19 @@ try {
             if (!$adapter) { throw 'Adapter picker did not expose an eligible LAN choice' }
             Invoke-Element $adapter
         }
-        Invoke-Element (Wait-For { Element 'ExplicitPairButton' $false $true } 'Pair a phone')
+        if ($pair.Start) { Invoke-Element $pair.Start }
+        else {
+            $setup = Wait-For {
+                $pairButton = Element 'ExplicitPairButton' $false $true
+                if ($pairButton) { return @{ Pair = $pairButton } }
+                $startButton = Element 'StartButton' $false $true
+                if ($startButton) { return @{ Start = $startButton } }
+            } 'Pair a phone or Start Receiver'
+            if ($setup.Start) { Invoke-Element $setup.Start } else { Invoke-Element $setup.Pair }
+        }
+        if ($pair.Start -or $setup.Start) {
+            Invoke-Element (Wait-For { Element 'NewQrButton' $false $true } 'Pair a phone on the prepared listener')
+        }
         $null = Wait-For { Element 'Pairing QR code' $true } 'the Windows pairing QR'
         for ($attempt = 0; $attempt -lt 2; $attempt++) {
             Invoke-Element (Wait-For { Element 'Cancel pairing' $true $true } 'Cancel pairing')
@@ -109,6 +123,19 @@ try {
 
     if (!$receiver.CloseMainWindow() -or !$receiver.WaitForExit(20000)) { throw 'Receiver did not shut down cleanly' }
     Write-Host "Packaged Receiver shut down cleanly."
+} catch {
+    if ($window) {
+        foreach ($id in 'AdapterName','TransportLabel','SetupHint','RefreshAdapters','ChooseAdapterButton','StartButton','ExplicitPairButton','NewQrButton','Status') {
+            try {
+                $field = Element $id
+                if ($field) {
+                    $label = if ($id -in 'AdapterName') { 'present' } else { $field.Current.Name }
+                    Write-Host "::notice title=Packaged setup state::$id $label enabled=$($field.Current.IsEnabled)"
+                }
+            } catch { }
+        }
+    }
+    throw
 } finally {
     if ($receiver -and !$receiver.HasExited) { Stop-Process -Id $receiver.Id -ErrorAction SilentlyContinue }
 }

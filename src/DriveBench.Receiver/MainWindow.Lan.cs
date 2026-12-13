@@ -1,4 +1,3 @@
-using System.IO;
 using System.Net.NetworkInformation;
 using System.Windows;
 using DriveBench.Transport;
@@ -11,7 +10,11 @@ public partial class MainWindow
     private bool _networkRecheck, _preferLanAfterDisconnect, _lanRetryQueued;
     private int _lanRetries;
     private string _lanSharingReport = "";
-    private bool _deferLanDiscovery, _deferWifiRequest;
+    private Task<bool>? _lanDiscoveryRetirement;
+    private Task? _wifiRequestRetirement;
+    private bool LanDiscoveryDeferred => _lanDiscoveryRetirement is { IsCompletedSuccessfully: false } ||
+        _lanDiscoveryRetirement is { IsCompletedSuccessfully: true, Result: false };
+    private bool WifiRequestDeferred => _wifiRequestRetirement is { IsCompletedSuccessfully: false };
     private LanPreferences LanSettings => _preferences.Lan ?? new();
 
     private async Task ObserveLanNetworksAsync()
@@ -79,7 +82,8 @@ public partial class MainWindow
             var selection = ReceiverLanSelection.Choose(adapters, saved, settings, requireAuthorization: false);
             var automatic = ReceiverLanSelection.Choose(adapters, saved, settings, requireAuthorization: true);
             var current = bound?.Lan == null ? null : adapters.FirstOrDefault(a => ReceiverLanSelection.SameEndpoint(a, bound));
-            bool hotspotLost = bound?.Lan?.Kind == LanAdapterKind.Hotspot && current?.Lan?.Kind != LanAdapterKind.Hotspot;
+            bool hotspotLost = result.SharingComplete && bound?.Lan?.Kind == LanAdapterKind.Hotspot &&
+                current?.Lan?.Kind != LanAdapterKind.Hotspot;
             bool identityChanged = current?.Lan?.Network is { } identity && bound?.Lan?.Network is { } previous &&
                 (identity.Id != previous.Id || identity.Category != previous.Category && !ReceiverLanSelection.Authorized(current, saved, settings));
             // A missing NLM result on an otherwise valid address is retried. A change
@@ -117,18 +121,18 @@ public partial class MainWindow
                 return;
             }
 
-            if (_receiver != null || !mayFollow) return;
+            if (_receiver != null) return;
             if (_pairAfterSelection && ConnectionPanel.IsVisible && selection != null)
             {
                 _pairAfterSelection = false;
                 await RequestConnection(pair: true);
             }
-            else if ((prepareRemembered || _autoPreparePending) && automatic != null)
+            else if (mayFollow && (prepareRemembered || _autoPreparePending) && automatic != null)
             {
                 if (_connectionAttempt == 0) startup?.Mark(StartupPoint.RememberedAdapterValidated);
                 await QueueConnection(automatic, pair: false, navigate: false);
             }
-            else if (_autoPreparePending)
+            else if (mayFollow && _autoPreparePending)
             {
                 startup?.Preparation("waiting for an authorized LAN binding");
                 SetText(SetupHint, selection == null ? "Waiting for the selected network. Choose an adapter if several connections are available." :
@@ -163,7 +167,11 @@ public partial class MainWindow
         try
         {
             var discovery = _discovery;
-            Task<bool>? unadvertised = discovery?.StopAndConfirmAsync();
+            if (discovery != null)
+            {
+                _lanDiscoveryRetirement = discovery.Retirement;
+                _ = ResumeLanAdvertisementAfterRetirementAsync(_lanDiscoveryRetirement);
+            }
             _discovery = null;
             var wifi = _wifiLatency;
             Task? releaseWifi = wifi?.DisposeAsync().AsTask();
@@ -172,16 +180,11 @@ public partial class MainWindow
             _boundAdapter = null;
             _address = null;
             await _identityDiscoveryCleanup;
-            if (unadvertised != null && !await unadvertised)
-            {
-                _deferLanDiscovery = true;
-                RecordConnection("lan-discovery-retirement-unconfirmed", null);
-            }
             if (wifi != null)
             {
                 await releaseWifi!;
                 _wifiLatency = null;
-                _deferWifiRequest |= !wifi.Completion.IsCompletedSuccessfully;
+                _wifiRequestRetirement = wifi.Completion;
             }
             // A Host operation already in progress owns the slot until it completes.
             // No new Host is started here, and a healthy installed Host remains the owner.
@@ -211,4 +214,21 @@ public partial class MainWindow
             }
         }
     }
+    private async Task ResumeLanAdvertisementAfterRetirementAsync(Task<bool> retirement)
+    {
+        try
+        {
+            if (!await retirement || _closing || _stopping || _explicitlyStopped ||
+                !ReferenceEquals(retirement, _lanDiscoveryRetirement) || _discovery != null ||
+                _receiver?.ListeningEndpoint == null || _boundAdapter?.Lan is not { } lan) return;
+            _discovery = new ReceiverDiscovery(_boundAdapter.Address, _receiver.ControlPort, _receiver.Fingerprint,
+                Environment.MachineName, lan.Index);
+            Refresh();
+        }
+        catch (Exception ex)
+        {
+            if (!_closing) RecordConnection("lan-discovery-retirement-unconfirmed", _boundAdapter, error: ex);
+        }
+    }
+
 }

@@ -33,7 +33,7 @@ public sealed class ReceiverDiscovery
     private readonly TaskCompletionSource _stop = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _shutdown = new();
     private readonly object _shutdownGate = new();
-    private Task? _drain;
+    private Task<bool>? _drain;
     private readonly SemaphoreSlim _networkChanged = new(0, 1);
     private volatile TaskCompletionSource<uint> _completion = NewCompletion();
     private static TaskCompletionSource<uint> NewCompletion() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -52,12 +52,10 @@ public sealed class ReceiverDiscovery
 
     public async Task<bool> StopAndConfirmAsync()
     {
-        Task drain;
-        lock (_shutdownGate) drain = _drain ??= DrainAsync();
+        Task<bool> drain = Retirement;
         try
         {
-            await drain.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
-            return !_removalFailed;
+            return await drain.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -65,11 +63,20 @@ public sealed class ReceiverDiscovery
             return false;
         }
     }
-    private async Task DrainAsync()
+    public Task<bool> Retirement
+    {
+        get { lock (_shutdownGate) return _drain ??= DrainAsync(); }
+    }
+
+    private async Task<bool> DrainAsync()
     {
         _stop.TrySetResult();
         _shutdown.Cancel();
-        try { await _lifetime.ConfigureAwait(false); }
+        try
+        {
+            await _lifetime.ConfigureAwait(false);
+            return !_removalFailed;
+        }
         finally { _networkChanged.Dispose(); _shutdown.Dispose(); }
     }
     private void AddressChanged(object? sender, EventArgs e)

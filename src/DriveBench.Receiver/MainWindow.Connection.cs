@@ -476,13 +476,14 @@ public partial class MainWindow
             _explicitlyStopped = false;
             if (adapter.Usb == null && _testHostExecutable == null)
             {
-                if (!_deferWifiRequest)
+                if (!WifiRequestDeferred)
                     _wifiLatency = adapter.Lan is { } lan && Guid.TryParse(adapter.Id, out var id)
                         ? new WifiLatencyController(id, lan.Index) : new WifiLatencyController(adapter.Address);
-                if (!_deferLanDiscovery)
+                if (!LanDiscoveryDeferred && _discovery == null)
                     _discovery = new ReceiverDiscovery(adapter.Address, _receiver.ControlPort, _receiver.Fingerprint,
                         Environment.MachineName, adapter.Lan?.Index);
-                else SetText(DiagnosticStatus, "The previous discovery announcement is still retiring. A new QR or saved address can be used.");
+                if (LanDiscoveryDeferred)
+                    SetText(DiagnosticStatus, "The previous discovery announcement could not yet be withdrawn. A new QR or saved address can be used.");
             }
             if (_testHostExecutable == null)
             {
@@ -597,6 +598,7 @@ public partial class MainWindow
     private async Task StopByRequestAsync()
     {
         _connectionBusy = _explicitlyStopped = true;
+        _pairAfterSelection = false;
         _autoPreparePending = false;
         SetSetupActions(false);
         try

@@ -387,7 +387,7 @@ public partial class MainWindow : Window
         try { await _identityDiscoveryCleanup; }
         catch (Exception ex) { DiagnosticStatus.Text = "Could not stop the old discovery announcement. " + ex.Message; }
         if (_closing || !ReferenceEquals(_receiver, receiver)) return;
-        if (_boundAdapter?.Usb == null && !_deferLanDiscovery)
+        if (_boundAdapter?.Usb == null && !LanDiscoveryDeferred)
             _discovery = new ReceiverDiscovery(address, receiver.ControlPort, receiver.Fingerprint, Environment.MachineName, _boundAdapter?.Lan?.Index);
         Refresh();
     }
