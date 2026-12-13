@@ -48,7 +48,7 @@ public partial class MainWindow
         finally { _lanRetryQueued = false; }
     }
 
-    private async Task LoadLanAdaptersAsync(bool prepareRemembered, bool networkEvent = false)
+    private async Task LoadLanAdaptersAsync(bool prepareRemembered, bool networkEvent = false, bool showProgress = false)
     {
         if (_closing || _connectionBusy || _connectionNeedsCleanup || UsbSelected) return;
         var scan = ++_scanRevision;
@@ -57,11 +57,7 @@ public partial class MainWindow
         var saved = _preferences.Connection;
         var settings = LanSettings;
         var bound = _boundAdapter;
-        if (!networkEvent || bound == null)
-        {
-            _scanning = true;
-            UpdateSetup();
-        }
+        BeginAdapterScan(showProgress);
 
         try
         {
@@ -74,8 +70,6 @@ public partial class MainWindow
                 QueueNetworkUpdate();
                 return;
             }
-            _scanning = false;
-            _scanned = true;
             _usbLinkPresent = false;
             _lanSharingReport = result.SharingReport;
             var adapters = result.Candidates;
@@ -102,6 +96,9 @@ public partial class MainWindow
                 string? affinity = settings.Ordinary?.AdapterId ?? (saved is { Usb: false } ? saved.AdapterId : null);
                 if (affinity != null && !ReceiverLanSelection.SameId(automatic.Id, affinity)) automatic = null;
             }
+            var hint = _receiver == null && mayFollow && _autoPreparePending && automatic == null && selection != null
+                ? "Confirm the selected Wi-Fi / LAN connection to prepare Receiver." : null;
+            CompleteAdapterScan(hint);
             SetAdapterChoices(adapters, !invalid && !_editingConnection ? current ?? bound ?? selection : selection);
 
             if (snapshotPending && !invalid && mayFollow) _ = RecheckSettlingLanAsync();
@@ -136,8 +133,6 @@ public partial class MainWindow
             else if (mayFollow && _autoPreparePending)
             {
                 startup?.Preparation("waiting for an authorized LAN binding");
-                SetText(SetupHint, selection == null ? "Waiting for the selected network. Choose an adapter if several connections are available." :
-                    "Confirm the selected Wi-Fi / LAN connection to prepare Receiver.");
                 _ = RecheckSettlingLanAsync();
             }
         }
@@ -146,11 +141,10 @@ public partial class MainWindow
             startup?.Failure("lan-scan", ex);
             if (!_closing && scan == _scanRevision)
             {
-                _scanning = false;
-                _scanned = true;
-                UpdateSetup();
+                CompleteAdapterScan("Windows could not verify the local network. Check the connection and try again.");
                 RecordConnection("lan-scan-failed", _boundAdapter, error: ex);
-                SetText(SetupHint, "Windows could not verify the local network. Check the connection and try again.");
+                if (_receiver != null && !_editingConnection) Refresh();
+                else UpdateSetup();
                 if (_autoPreparePending || networkEvent) _ = RecheckSettlingLanAsync();
             }
         }

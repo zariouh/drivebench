@@ -275,7 +275,7 @@ public partial class MainWindow : Window
     }
     private async void OnNewQr(object sender, RoutedEventArgs e)
     {
-        if (_connectionBusy || _scanning || _closing) return;
+        if (_connectionBusy || _scanFeedback || _closing) return;
         if (_receiver?.UsbLost == true) await RecoverUsbAsync(pair: true);
         else if (_receiver == null && _autoPreparePending)
             await LoadAdaptersAsync(prepareRemembered: true);

@@ -22,13 +22,13 @@ public partial class MainWindow
     private RemoteReceiver? _lastUsbLoss;
     private int _connectionAttempt;
 
-    private async Task RecoverUsbAsync(bool pair = false)
+    private async Task RecoverUsbAsync(bool pair = false, bool showProgress = false)
     {
         if (_closing || _connectionBusy || _connectionNeedsCleanup || _explicitlyStopped ||
             _preferences.Connection is not { Usb: true } || !UsbSelected) return;
         RecordConnection("usb-recovery", _boundAdapter);
         _autoPreparePending = true;
-        await LoadAdaptersAsync(prepareRemembered: true, pair: pair);
+        await LoadAdaptersAsync(prepareRemembered: true, pair: pair, showProgress: showProgress);
         if (pair && _receiver?.UsbLost == true && (PairPanel.IsVisible || ConnectionPanel.IsVisible))
             SetText(DiagnosticStatus, "Waiting for the remembered USB connection. Reconnect the data cable and enable tethering, then try again.");
     }
@@ -50,6 +50,10 @@ public partial class MainWindow
         {
             _autoPreparePending = false;
             _pairAfterSelection = false;
+            _adapterScanHint = null;
+            _scanned = false;
+            _adapterChoices = [];
+            _selectedAdapter = null;
             if (_boundAdapter is { } bound && (bound.Usb != null) != UsbSelected) _editingConnection = true;
             await LoadAdaptersAsync();
         }
@@ -59,10 +63,10 @@ public partial class MainWindow
     {
         if (_receiver?.UsbLost == true && !_editingConnection)
         {
-            await RecoverUsbAsync();
+            await RecoverUsbAsync(showProgress: true);
             return;
         }
-        await LoadAdaptersAsync(prepareRemembered: _autoPreparePending && !_editingConnection);
+        await LoadAdaptersAsync(prepareRemembered: _autoPreparePending && !_editingConnection, showProgress: true);
     }
 
     private void OnNetworkAddressChanged(object? sender, EventArgs args)
@@ -113,13 +117,29 @@ public partial class MainWindow
 
     private ReceiverAdapter[] _adapterChoices = [];
     private ReceiverAdapter? _selectedAdapter;
-    private bool _scanning, _scanned, _usbLinkPresent, _syncingTransport;
+    private bool _scanning, _scanned, _scanFeedback, _usbLinkPresent, _syncingTransport;
+    private string? _adapterScanHint;
+
+    private void BeginAdapterScan(bool showProgress)
+    {
+        _scanning = true;
+        _scanFeedback = showProgress || _scanFeedback;
+        if (_scanFeedback || !_scanned) UpdateSetup();
+    }
+
+    private void CompleteAdapterScan(string? hint = null)
+    {
+        _scanning = _scanFeedback = false;
+        _scanned = true;
+        _adapterScanHint = hint;
+    }
 
     private void SetAdapterChoices(ReceiverAdapter[] choices, ReceiverAdapter? selected)
     {
         _adapterChoices = choices;
         _selectedAdapter = selected;
-        UpdateSetup();
+        if (_receiver != null && !_editingConnection) Refresh();
+        else UpdateSetup();
     }
 
     private async void OnShowAdapters(object sender, RoutedEventArgs args)
@@ -229,16 +249,16 @@ public partial class MainWindow
             SetupAdapterIcon.Content = FindResource(iconKey);
             AdapterIconBox.SetResourceReference(Border.BackgroundProperty, missing ? "WarningSurfaceBrush" : "ControlBrush");
         }
-        SetText(AdapterName, usbLost ? "USB connection ended" : _scanning ? "Checking available connections…" :
+        SetText(AdapterName, usbLost ? "USB connection ended" : _scanFeedback ? "Checking available connections…" :
             adapter?.Name ?? (choose ? "Choose a network adapter" : !_scanned ? "Checking available connections…" :
-                usb ? (_usbLinkPresent ? "Waiting for a USB address" : "Waiting for USB tethering") : "No network connection found"));
+                usb ? (_usbLinkPresent ? "Waiting for a USB address" : "Waiting for USB tethering") : "Waiting for a local network"));
         SetText(AdapterAddress, usbLost ? "Reconnect the data cable and enable USB tethering." : adapter?.Address.ToString() ??
             (choose ? "More than one local connection is available." : !_scanned ? "" : usb ?
                 (_usbLinkPresent ? "Windows is preparing the tethering link." : "Connect your controller phone to this PC.") : "Connect this PC to Wi-Fi or Ethernet."));
-        SetText(SetupHint, usbLost ? "Keep USB tethering enabled, then check the connection again." :
+        SetText(SetupHint, _adapterScanHint ?? (usbLost ? "Keep USB tethering enabled, then check the connection again." :
             choose ? "Choose the connection that your phone can reach." : stopped ? "Your previous connection is remembered." :
             usb ? "Keep the data cable connected and USB tethering enabled." :
-            _autoPreparePending && !available ? "Waiting for an eligible local network." : "Connect your phone to this network before pairing.");
+            _autoPreparePending && !available ? "Waiting for an eligible local network." : "Connect your phone to this network before pairing."));
         SetText(SetupActionTitle, stopped ? "Pairing stays saved." : available ? "Already paired?" : usb ? "Using a USB data cable?" : "Already connected?");
         SetText(SetupActionHint, stopped ? "Your saved phone can reconnect after startup." : available ?
             "Choose this PC in DriveBench on your phone." : usb ? "A charging-only cable cannot carry your controls." :
@@ -252,25 +272,26 @@ public partial class MainWindow
         SetText(ConnectionFooter, stopped ? "Receiver is not listening" : listening ? "Waiting for a phone" :
             available ? "Ready to pair" : "Connection needed");
         SetVisible(Adapters, available && _adapterChoices.Length > 0);
-        SetVisible(ChooseAdapterButton, choose && !_scanning);
+        SetVisible(ChooseAdapterButton, choose);
         SetVisible(RefreshAdapters, usbLost || !available && !choose);
         bool prepare = available && !listening && (stopped || _editingConnection || _autoPreparePending);
         SetVisible(StartButton, prepare);
         SetVisible(ExplicitPairButton, available && !prepare && !listening);
         SetVisible(NewQrButton, available && listening);
         SetVisible(FixConnectionButton, _bindingChanged && !usbLost);
-        StartButton.Content = _editingConnection && !stopped ? "Apply connection" : "Start Receiver";
-        bool canStart = available && !_closing && !_connectionBusy && !_connectionNeedsCleanup && !_scanning;
+        string action = _editingConnection && !stopped ? "Apply connection" : "Start Receiver";
+        if (!Equals(StartButton.Content, action)) StartButton.Content = action;
+        bool canStart = available && !_closing && !_connectionBusy && !_connectionNeedsCleanup && !_scanFeedback;
         StartButton.IsEnabled = ExplicitPairButton.IsEnabled = canStart;
-        RefreshAdapters.IsEnabled = !_scanning && !_closing && !_connectionBusy;
+        RefreshAdapters.IsEnabled = !_scanFeedback && !_closing && !_connectionBusy;
     }
 
-    private async Task LoadAdaptersAsync(bool prepareRemembered = false, bool pair = false)
+    private async Task LoadAdaptersAsync(bool prepareRemembered = false, bool pair = false, bool showProgress = false)
     {
         if (_closing || _connectionBusy || _connectionNeedsCleanup) return;
         if (!UsbSelected)
         {
-            await LoadLanAdaptersAsync(prepareRemembered);
+            await LoadLanAdaptersAsync(prepareRemembered, showProgress: showProgress);
             return;
         }
         int scan = ++_scanRevision;
@@ -278,8 +299,7 @@ public partial class MainWindow
         bool usb = UsbSelected;
         var saved = _preferences.Connection;
         var selected = _selectedAdapter;
-        _scanning = true;
-        UpdateSetup();
+        BeginAdapterScan(showProgress);
         try
         {
             var result = await Task.Run(() =>
@@ -293,15 +313,11 @@ public partial class MainWindow
             ReceiverAdapter? choice = result.remembered ?? result.adapters.FirstOrDefault(a => a == selected);
             if (choice == null && result.adapters.Length == 1 && (!prepareRemembered || saved == null))
                 choice = result.adapters[0];
-            _scanning = false;
-            _scanned = true;
+            bool unverified = prepareRemembered && saved != null && result.remembered == null;
+            CompleteAdapterScan(unverified ? "The remembered connection could not be verified. Select the intended adapter to continue." : null);
             _usbLinkPresent = result.present;
             SetAdapterChoices(result.adapters, choice);
-            if (prepareRemembered && saved != null && result.remembered == null)
-            {
-                initialScan?.Preparation("remembered adapter unavailable or no longer matches");
-                SetText(SetupHint, "The remembered connection could not be verified. Select the intended adapter to continue.");
-            }
+            if (unverified) initialScan?.Preparation("remembered adapter unavailable or no longer matches");
             if (_pairAfterSelection && ConnectionPanel.IsVisible && choice != null)
             {
                 _pairAfterSelection = false;
@@ -318,10 +334,8 @@ public partial class MainWindow
             initialScan?.Failure("adapter-scan", ex);
             if (scan == _scanRevision && !_closing)
             {
-                _scanning = false;
-                _scanned = true;
+                CompleteAdapterScan("Windows could not list adapters. Check the connection and try again.");
                 SetAdapterChoices([], null);
-                SetText(SetupHint, "Windows could not list adapters. Check the connection and try again.");
             }
         }
     }
@@ -365,6 +379,8 @@ public partial class MainWindow
     {
         if (_closing || _connectionBusy) return;
         _connectionBusy = true;
+        ++_scanRevision;
+        _scanning = _scanFeedback = false;
         SetSetupActions(false);
         try
         {

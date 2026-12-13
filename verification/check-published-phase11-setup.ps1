@@ -72,7 +72,7 @@ try {
         $startButton = Element 'StartButton' $false $true
         $pairButton = Element 'ExplicitPairButton' $false $true
         $choose = Element 'ChooseAdapterButton' $false $true
-        $missing = Element 'No network connection found' $true
+        $missing = (Element 'No network connection found' $true) -or (Element 'Waiting for a local network' $true)
         if ($pairButton) { return @{ Pair = $pairButton } }
         if ($startButton) { return @{ Start = $startButton } }
         if ($choose) { return @{ Choose = $choose } }

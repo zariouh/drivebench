@@ -423,11 +423,11 @@ public partial class MainWindow
             _lastReadback = readback;
             RecordControllerEvent(state.Controller);
         }
-        SetVisible(FixConnectionButton, state.UsbLost || _bindingChanged);
         if (_editingConnection) return;
         SetVisible(SetupPanel, !session);
         SetVisible(SessionPanel, session);
         SetVisible(DisconnectButton, view.Connected);
+        if (session) SetVisible(FixConnectionButton, state.UsbLost || _bindingChanged);
         SetWarningLayout(session && warning);
 
         if (!session)
