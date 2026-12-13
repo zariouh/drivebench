@@ -12,12 +12,17 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          run-id: 49120745192
+          run-id: 49121302238
           github-token: ${{ github.token }}
-          name: android-saved-reconnect-verification
+          pattern: android-*-8[23]
           path: evidence
-      - run: |
-          find evidence -name transport.log -o -name lifecycle.txt | while read -r file; do
-            detail=$(grep -E 'PASS DriveBench|FAIL DriveBench|^Unhandled exception|^Receiver transition|^Android ART peer|^Error|^INSTRUMENTATION_CODE' "$file" | tail -14 | tr '\n' ' ')
-            printf '::notice title=%s::%s\n' "$(basename "$file")" "$detail"
+      - shell: bash
+        run: |
+          set -euo pipefail
+          for directory in evidence/android-saved-reconnect-candidate-82 evidence/android-phase10-rollback-83; do
+            (
+              cd "$directory"
+              sha256sum -c SHA256SUMS.txt
+              printf '::notice title=%s::%s from %s\n' "$(basename "$directory")" "$(cat SHA256SUMS.txt)" "$(cat SOURCE_COMMIT.txt)"
+            )
           done
