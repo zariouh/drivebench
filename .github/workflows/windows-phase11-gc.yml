@@ -161,7 +161,7 @@ jobs:
           $program = Get-Content "$project/Program.cs" -Raw
           $namespace = 'using DriveBench.Transport;'
           if (!$program.Contains($namespace)) { throw 'NetworkTests program changed' }
-          $invoke = 'if (args is ["--gc-reconnect", var executable]) { await ReconnectResources.Run(executable); return; }'
+          $invoke = 'if (args is ["--gc-reconnect", var gcReconnectHost]) { await ReconnectResources.Run(gcReconnectHost); return; }'
           $program.Replace($namespace, "$namespace`n`n$invoke") | Set-Content -Encoding utf8 "$project/Program.cs"
           dotnet publish $project -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -p:TieredCompilation=false -o fixture
           if ($LASTEXITCODE) { throw 'Fixture compile failed' }
