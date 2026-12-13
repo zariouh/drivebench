@@ -107,3 +107,61 @@ jobs:
           name: windows-local-wifi-packaged-evidence
           path: artifacts/startup-evidence/
           if-no-files-found: ignore
+  comparison:
+    needs: [functional, package]
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49151403830
+          name: windows-lan-rebind-candidate
+          github-token: ${{ github.token }}
+          path: artifacts/reference
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-local-wifi-candidate
+          path: artifacts/candidate
+      - name: Compare packaged Windows assemblies at matched loopback load
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = (Get-Item artifacts/reference/*.zip).FullName
+          if ((Get-FileHash $base).Hash -ne '783c8e0b8bd6aba96140c9d92c3aba24efadaaff06ed78de36daec54472b0d5a') { throw '0.3.56 baseline ZIP identity mismatch' }
+          $candidate = (Get-Item artifacts/candidate/*.zip).FullName
+          $baseSource = Join-Path $env:RUNNER_TEMP 'local-wifi-reference'
+          git worktree add --detach $baseSource 7d1b127ac735e891eb91e41b83151fdc3fd1c64d
+          if ($LASTEXITCODE) { throw 'Could not stage matching baseline sources' }
+          dotnet build investigation/phase11/ResourceTrace.cs -c Release -o artifacts/collector
+          if ($LASTEXITCODE) { throw 'Resource collector build failed' }
+          foreach ($leg in 'A1','B','A2') {
+            $zip = if ($leg -eq 'B') { $candidate } else { $base }
+            $project = if ($leg -eq 'B') { 'tests/DriveBench.ReceiverVisuals' } else { "$baseSource/tests/DriveBench.ReceiverVisuals" }
+            $evidence = New-Item -ItemType Directory -Force "artifacts/comparison/$leg"
+            $env:DRIVEBENCH_LATENCY_TRACE_DIR = $evidence.FullName
+            ./investigation/phase11/Profile-Fixture.ps1 -Zip $zip -Project $project -Collector artifacts/collector/ResourceTrace.dll -Evidence $evidence.FullName
+            $metrics = Get-ChildItem $evidence -Filter 'drivebench-latency-*.csv' |
+              Get-Content | Where-Object { $_ -match '^metric,(HostRead,0|HostCompleted,[14]|FeedbackSent,0),' }
+            if ($metrics.Count -ne 4) { throw "$leg is missing compact metrics" }
+            foreach ($metric in $metrics) {
+              $parts = $metric.Split(',')
+              $samples = ($parts[4..($parts.Length - 1)] | Measure-Object -Sum).Sum
+              $above10 = ($parts[10..($parts.Length - 1)] | Measure-Object -Sum).Sum
+              Write-Host "::notice title=$leg $($parts[1..2] -join '/')::samples=$samples, max-us=$($parts[3]), >=10ms=$above10, histogram=$($parts[4..($parts.Length - 1)] -join ',')"
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-local-wifi-matched-comparison
+          path: |
+            artifacts/comparison/
+            !artifacts/comparison/**/*.etl
+          if-no-files-found: ignore

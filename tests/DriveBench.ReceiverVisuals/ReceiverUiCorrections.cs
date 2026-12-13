@@ -134,7 +134,7 @@ internal static class ReceiverUiCorrections
                 Assert(rebound.View.PairingExpiresUs > 0 && Field<string>("_pairText").Contains($"host={replacement.Address}"),
                     "fresh QR carries the replacement address");
                 await (Task)Invoke("StopByRequestAsync")!;
-                await (Task)Invoke("LoadLanAdaptersAsync", true, true)!;
+                await (Task)Invoke("LoadLanAdaptersAsync", true, true, false)!;
                 Assert(Field<RemoteReceiver>("_receiver") == null && Field<HostConnection>("_host") == null,
                     "network refresh does not undo explicit Stop");
                 Invoke("CompleteAdapterScan", new object?[] { null });
