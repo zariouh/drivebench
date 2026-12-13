@@ -29,16 +29,21 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
         var unavailable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var nic in nics)
         {
-            if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType is
-                NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel or NetworkInterfaceType.Ppp ||
-                !Guid.TryParse(nic.Id, out var id) || IsUsb(nic.Id)) continue;
+            if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel or
+                NetworkInterfaceType.Ppp || !Guid.TryParse(nic.Id, out var id)) continue;
+            var status = nic.OperationalStatus;
+            if (status == OperationalStatus.Unknown) unavailable.Add(nic.Id);
+            if (status != OperationalStatus.Up || IsUsb(nic.Id)) continue;
             try
             {
                 var properties = nic.GetIPProperties();
                 // Several Up interfaces (for example, IPv6-only interfaces) have no
                 // IPv4 properties, and .NET can throw instead of returning null.
-                var native = NativeLanInterface.Read(properties.GetIPv4Properties()?.Index ?? 0, id);
-                if (native.Index > 0 && !native.Tunnel && !native.MediaDisconnected) links.Add((nic, id, native, properties));
+                int index = properties.GetIPv4Properties()?.Index ?? 0;
+                if (index <= 0) continue;
+                var native = NativeLanInterface.Read(index, id);
+                if (native.Index == 0) unavailable.Add(nic.Id);
+                else if (!native.Tunnel && !native.MediaDisconnected) links.Add((nic, id, native, properties));
             }
             catch (NetworkInformationException) { unavailable.Add(nic.Id); }
         }
