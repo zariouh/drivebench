@@ -54,6 +54,11 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
         return eligible.Length == 1 ? eligible[0] : null;
     }
 
+    internal static bool SameBinding(ReceiverAdapter? first, ReceiverAdapter? second) =>
+        first == null || second == null ? first == second :
+        SameId(first.Id, second.Id) && first.Address.Equals(second.Address) &&
+        first.InterfaceIndex == second.InterfaceIndex && first.Usb?.PrefixLength == second.Usb?.PrefixLength;
+
     internal static bool IsCurrent(ReceiverAdapter binding)
     {
         // This is revalidation of a selected binding, not a fresh adapter picker.
@@ -65,7 +70,7 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
                 adapter.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel ||
                 IsUsb(DeviceInstance(adapter.Id)) != usb)
                 continue;
-            if (Addresses(adapter, usb, DeviceInstance(adapter.Id)).Contains(binding)) return true;
+            if (Addresses(adapter, usb, null).Any(candidate => SameBinding(candidate, binding))) return true;
         }
         return false;
     }

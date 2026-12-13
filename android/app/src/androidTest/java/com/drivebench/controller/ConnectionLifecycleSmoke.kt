@@ -197,7 +197,6 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         val hubField = MainActivity::class.java.getDeclaredField("connectionHub").apply { isAccessible = true }
         val hub = hubField.get(activity) as ConnectionHub
         fun field(name: String) = ConnectionHub::class.java.getDeclaredField(name).apply { isAccessible = true }
-        val render = ConnectionHub::class.java.getDeclaredMethod("render").apply { isAccessible = true }
         val wifi = DiscoveredPc(pin, "My computer 1", pc.wifiEndpoint!!.host, 49174, true)
         val usb = DiscoveredPc(pin, "My computer 1", pc.usbEndpoint!!.host, 49174, true, ConnectionTransport.USB)
         val fixtures = linkedMapOf("usb-only" to listOf(usb), "wifi-only" to listOf(wifi),
@@ -210,7 +209,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             runOnMainSync {
                 field("wifi").set(hub, paths.filter { it.transport == ConnectionTransport.WIFI })
                 field("usb").set(hub, paths.filter { it.transport == ConnectionTransport.USB })
-                render.invoke(hub)
+                hub.update(PhoneConnection.link(targetContext).view)
             }
             val expected = paths.ifEmpty { listOf(usb, wifi) }.map { it.key }.toSet()
             await("Rendered $name transport rows") {

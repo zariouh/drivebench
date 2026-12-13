@@ -296,6 +296,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
     public void AddPath(IPAddress address, UsbReceiverBinding? usb = null,
         int controlPort = DefaultControlPort, int inputPort = DefaultInputPort, int interfaceIndex = 0)
     {
+        // Revalidating the OS adapter can enumerate addresses. Keep it outside session admission.
+        if (usb != null && (!usb.Address.Equals(address) || usb.Index <= 0 || !usb.IsAvailable()))
+            throw new IOException("The selected USB adapter is unavailable. Enable tethering and refresh the adapter list.");
         lock (_gate)
         {
             if (_shutdown != null) throw new ObjectDisposedException(nameof(RemoteReceiver));
@@ -310,8 +313,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
             {
                 if (usb != null)
                 {
-                    if (!usb.Address.Equals(address) || usb.Index <= 0 || !usb.IsAvailable())
-                        throw new IOException("The selected USB adapter is unavailable. Enable tethering and refresh the adapter list.");
                     usb.Configure(listener.Server);
                     usb.Configure(udp);
                 }
@@ -336,7 +337,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     else bound.Trace = _usbTrace = new AdmissionTrace();
                 }
                 bound.Ingress = new ReceiveWorker(udp, (bytes, peer, received) => ProcessDatagram(bound, bytes, peer, received),
-                    reason => IngressFailed(bound, reason), bound.Trace, Latency);
+                    reason => PathFailed(bound, reason), bound.Trace, Latency);
                 if (usb == null) _lan = bound;
                 else { _wired = bound; _usbLost = false; }
                 bound.Ingress.Start();
@@ -430,6 +431,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             // A delayed cancel must never revoke a different invitation or an established session.
             if (_active != null || _bootstrap == null || _pairUntil != expiresUs) return false;
             _bootstrap = null;
+            _pairPath = null;
             _pairUntil = 0;
             _message = "Pairing cancelled";
             return true;
@@ -721,7 +723,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 }
                 else credential = persistent ? "" : _credential ?? Wire.Token();
                 // A valid invitation grants one session. Check and consume it before releasing the gate.
-                _bootstrap = null; _pairUntil = 0;
+                _bootstrap = null; _pairPath = null; _pairUntil = 0;
                 if (!persistent) _credential = credential;
                 session = new Session(path, address) { PhoneName = string.IsNullOrWhiteSpace(phoneName) ? null : TrustedDeviceStore.FriendlyName(phoneName), ButtonProtocol = buttons, AutomaticControls = automatic, PostureProtocol = posture, Resuming = resume }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
                 _active = session; _output.Disarm();
@@ -1229,13 +1231,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
         ConnectionPath? path;
         lock (_gate) path = _wired;
         if (path != null) PathFailed(path, "USB connection ended. Connect the data cable and enable tethering again.");
-    }
-
-    private void IngressFailed(ConnectionPath path, string reason)
-    {
-        lock (_gate)
-            if (!path.Retired && ReferenceEquals(_active?.Path, path))
-                StopInput(reason, includeTiming: true, terminal: true);
     }
 
     private void PathFailed(ConnectionPath path, string reason)

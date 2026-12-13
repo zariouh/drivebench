@@ -257,12 +257,22 @@ public partial class MainWindow
         }
         bool wired = adapter.Usb != null;
         var old = wired ? _usbAdapter : _lanAdapter;
-        if (old != adapter && _receiver?.ActiveUsesUsb == wired &&
+        if (!ReceiverAdapter.SameBinding(old, adapter) && _receiver?.ActiveUsesUsb == wired &&
             !Confirm("Change connection?", "Applying this adapter will disconnect the current phone. Saved phones stay paired.", "Apply adapter")) return;
         _autoPreparePending = false;
         _explicitlyStopped = false;
         _applyingAdapter = adapter;
-        try { await QueueConnection(adapter, pair); }
+        try
+        {
+            await QueueConnection(adapter, pair);
+            if (_testHostExecutable == null && !_closing && _receiver?.EndpointFor(wired) != null &&
+                ReceiverAdapter.SameBinding(adapter, wired ? _usbAdapter : _lanAdapter) &&
+                _preferences.ForTransport(wired) is { Automatic: true } preference)
+            {
+                _preferences = _preferences.Remember(preference with { Automatic = false }, manual: true);
+                SavePreferences();
+            }
+        }
         finally { _applyingAdapter = null; }
     }
 
@@ -320,13 +330,10 @@ public partial class MainWindow
 
     private async Task ApplyPathsAsync(RemoteReceiver receiver, ReceiverAdapter? lan, ReceiverAdapter? usb)
     {
-        if (_lanAdapter != lan || receiver.EndpointFor(false) == null)
-        {
-            if (_discovery is { } discovery) { await discovery.StopAsync(); _discovery = null; }
-            if (_wifiLatency is { } wifi) { await wifi.DisposeAsync(); _wifiLatency = null; }
+        if (!ReceiverAdapter.SameBinding(_lanAdapter, lan) || receiver.EndpointFor(false) == null && lan != null ||
+            lan == null && (_discovery != null || _wifiLatency != null))
             await ApplyPathAsync(receiver, lan, wired: false);
-        }
-        if (_usbAdapter != usb || receiver.EndpointFor(true) == null)
+        if (!ReceiverAdapter.SameBinding(_usbAdapter, usb) || receiver.EndpointFor(true) == null && usb != null)
             await ApplyPathAsync(receiver, usb, wired: true);
         _boundAdapter = _lanAdapter ?? _usbAdapter;
         _bindingChanged = receiver.ListeningEndpoint == null;
@@ -334,8 +341,22 @@ public partial class MainWindow
 
     private async Task ApplyPathAsync(RemoteReceiver receiver, ReceiverAdapter? adapter, bool wired)
     {
-        await receiver.RemovePathAsync(wired);
         if (wired) _usbAdapter = null; else _lanAdapter = null;
+        try
+        {
+            await receiver.RemovePathAsync(wired);
+            if (!wired)
+            {
+                if (_discovery is { } discovery) { await discovery.StopAsync(); _discovery = null; }
+                if (_wifiLatency is { } wifi) { await wifi.DisposeAsync(); _wifiLatency = null; }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or System.Net.Sockets.SocketException)
+        {
+            RecordConnection("listener-retirement-pending", adapter, error: ex);
+            SetText(DiagnosticStatus, $"The previous {(wired ? "USB" : "LAN")} listener is still stopping. Check this connection and try again.");
+            return;
+        }
         if (_closing || adapter == null) return;
         var remembered = _preferences.ForTransport(wired);
         bool manual = _applyingAdapter == adapter;
@@ -361,7 +382,8 @@ public partial class MainWindow
             }
             if (_closing) return;
             if (_testHostExecutable != null) receiver.AddPath(adapter.Address, controlPort: 0, inputPort: 0);
-            else receiver.AddPath(adapter.Address, adapter.Usb, interfaceIndex: adapter.InterfaceIndex);
+            else await Task.Run(() => receiver.AddPath(adapter.Address, adapter.Usb, interfaceIndex: adapter.InterfaceIndex));
+            if (_closing) return;
             if (wired) _usbAdapter = adapter;
             else
             {
@@ -370,7 +392,7 @@ public partial class MainWindow
                 {
                     _wifiLatency = new WifiLatencyController(adapter.Address);
                     _discovery = new ReceiverDiscovery(adapter.Address, receiver.EndpointFor(false)!.Port,
-                        receiver.Fingerprint, Environment.MachineName);
+                        receiver.Fingerprint, Environment.MachineName, adapter.InterfaceIndex);
                 }
             }
             RecordConnection("listening", adapter, receiver.EndpointFor(wired)?.Port);

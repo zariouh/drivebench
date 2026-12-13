@@ -1,6 +1,7 @@
 """Verify the released binaries with the pinned investigation peer and ETW collector."""
 import csv
 import json
+import re
 from pathlib import Path
 import sys
 
@@ -50,6 +51,7 @@ for flavor in flavors:
         assert reader == ["Optimized"], reader
         assert len({name for name, _ in targets}) >= 4 and all(early for _, early in targets), targets
         assert "thread_allocated_B=0" in summary["slot"]
-        assert "overflow=0" in snapshot["ingress"] and "recoveries=0" in summary["peer"]
+        overflows = re.findall(r"\boverflow=(\d+)", snapshot["ingress"])
+        assert overflows and all(count == "0" for count in overflows) and "recoveries=0" in summary["peer"]
     else:
         assert "OptimizedTier1OSR" in reader, reader

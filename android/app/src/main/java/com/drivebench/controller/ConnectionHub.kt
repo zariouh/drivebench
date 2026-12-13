@@ -294,8 +294,12 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         if (!HubDirectory.canConnect(view, busy, true)) return
         val pc = HubDirectory.computers(link.savedPcEndpoints, found).firstOrNull { it.key == key }
             ?: link.savedPcEndpoints.firstOrNull { it.key == key } ?: return
-        if (!pc.compatible) return
-        selected = key
+        connectRow(pc)
+    }
+
+    private fun connectRow(pc: DiscoveredPc) {
+        if (!HubDirectory.canConnect(view, busy, pc.compatible)) return
+        selected = pc.key
         localError=null
         try { connect(pc); update(link.view) } catch (_: Exception) { progress.text = context.getString(R.string.hub_retry_error) }
     }
@@ -333,9 +337,9 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         val shade=FrameLayout(context).apply{isClickable=true;setOnClickListener{closeOverlay()}}
         val box=LinearLayout(context).apply{orientation=VERTICAL;background=HubV2Style.shape(context,HubV2Style.menu,12,true);setPadding(dp(8),dp(8),dp(8),dp(8));isClickable=true}
         box.addView(HubV2Style.label(context,aliases[id]?:names[id]?:"Saved computer",13f,600))
-        listOf("Retry connection","Change saved address","Connection details","Rename display name","Forget this PC").forEachIndexed{i,label->
+        listOf("Retry connection","Change saved Wi-Fi address","Connection details","Rename display name","Forget this PC").forEachIndexed{i,label->
             box.addView(HubV2Style.button(context,label){closeOverlay();when(i){0->pick(key);1->editAddress(id);2->details(id);3->rename(id);4->confirmForget(id)}}.apply{
-                gravity=Gravity.START or Gravity.CENTER_VERTICAL;isEnabled=i==2 || (view.offlinePractice && !busy && (i != 1 || key.transport == ConnectionTransport.WIFI))
+                gravity=Gravity.START or Gravity.CENTER_VERTICAL;isEnabled=i==2 || (view.offlinePractice && !busy)
                 val glyph=HubV2Style.Glyph(context,listOf("refresh","edit","info","pc","trash")[i]).apply{setBounds(0,0,dp(18),dp(18))}
                 setCompoundDrawablesRelative(glyph,null,null,null);compoundDrawablePadding=dp(10)
                 if(i==4)setTextColor(HubV2Style.danger)
@@ -357,7 +361,16 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
             "${transport.label} address: ${endpoint ?: "No saved address"}"
         }
         val box=modal("Connection details","$addresses\nTLS identity: ${pc.pin}\n\nThe saved TLS pin is checked on every connection.")
-        if(!view.offlinePractice)box.addView(HubV2Style.button(context,"Disconnect / cancel connection"){action(ConnectionMenuAction.DISCONNECT);closeOverlay()})
+        if (!view.offlinePractice) {
+            box.addView(HubV2Style.button(context,"Disconnect / cancel connection"){action(ConnectionMenuAction.DISCONNECT);closeOverlay()})
+        } else {
+            link.savedPcEndpoints.filter { it.identity == id }.forEach { saved ->
+                box.addView(HubV2Style.button(context,"Try saved ${saved.transport.label} address") {
+                    closeOverlay()
+                    connectRow(saved)
+                })
+            }
+        }
         box.addView(HubV2Style.button(context,"Troubleshooting report"){help()})
     }
     private fun help(){val report=link.connectionReport();val box=modal("Connection report",report)
@@ -369,7 +382,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     private fun editAddress(id:String){
         val saved=link.savedPc(id)?:return
         val field=EditText(context).apply{setText(saved.wifiEndpoint?.host.orEmpty());setTextColor(HubV2Style.text);setSingleLine();inputType=android.text.InputType.TYPE_CLASS_PHONE}
-        val box=modal("Change saved address","PC identity and credential remain unchanged.");box.addView(field)
+        val box=modal("Change saved Wi-Fi address","PC identity and credential remain unchanged.");box.addView(field)
         box.addView(HubV2Style.button(context,"Save address",true){
             try{val address=SavedPairing.wifiAddress(saved,field.text.toString()).host;closeOverlay();background{link.changeSavedAddress(id,address);emptyMap()}}
             catch(_:IllegalArgumentException){field.error="Enter a local IPv4 address"}
@@ -388,7 +401,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         })
     }
     private fun confirmForget(id:String){
-        val box=modal("Forget this computer?","Remove its saved credential from this phone. A new QR will be required. Other computers and Windows authorization remain unchanged.")
+        val box=modal("Forget this computer?","Remove this computer’s credential and saved USB and Wi-Fi addresses from this phone. Connecting again requires a pairing QR.")
         box.addView(HubV2Style.button(context,"Cancel"){closeOverlay()})
         box.addView(HubV2Style.button(context,"Forget PC"){
             closeOverlay();background{link.forgetPc(id);context.applicationContext.getSharedPreferences("hub-pc-labels",Context.MODE_PRIVATE).edit{remove(id);remove("nickname-"+id)};emptyMap()}

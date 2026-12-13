@@ -7,7 +7,7 @@ permissions:
   actions: read
 concurrency:
   group: automatic-multi-transport-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 env:
   BASELINE_URL: https://github.com/zariouh/drivebench/releases/download/windows-phase11-receiver-v0.3.55/DriveBench-Windows-Receiver-0.3.55-Host-0.3.35-Receiver-ReadyToRun-x64.zip
   BASELINE_SHA: 763e6386e31c1811afdeafd8639939b5730ef96d0ec65d6cff83f943ebcf6a88
@@ -42,6 +42,14 @@ jobs:
             -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true -PdrivebenchGravityFeedback=true \
             -PdrivebenchFeedbackPrecision=true -PdrivebenchPostureReacquisition=true -PdrivebenchPhase10=true \
             -PdrivebenchMultiTransport=true testPreviewReleaseUnitTest lintPreviewRelease assemblePreviewRelease assemblePreviewReleaseAndroidTest
+          python3 - <<'PYTEST'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          suites = [ElementTree.parse(p).getroot() for p in Path('app/build/test-results/testPreviewReleaseUnitTest').glob('TEST-*.xml')]
+          counts = {key: sum(int(suite.get(key, '0')) for suite in suites) for key in ('tests', 'failures', 'errors', 'skipped')}
+          assert counts['tests'] > 0 and counts['failures'] == counts['errors'] == 0
+          print(f'::notice title=Android unit tests and lint::{len(suites)} suites; {counts}')
+          PYTEST
           mkdir -p "$RUNNER_TEMP/android-candidate" "$RUNNER_TEMP/android-ui"
           candidate="$RUNNER_TEMP/android-candidate/DriveBench-Android-0.3.69-multi-transport.apk"
           cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$candidate"
@@ -60,6 +68,7 @@ jobs:
           grep -Fq 'WIFI_LOW_LATENCY = true;' "$flags"
           grep -Fq "SOURCE_REVISION = \"$GITHUB_SHA\";" "$flags"
           (cd "$RUNNER_TEMP/android-candidate"; printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt; sha256sum -- *.apk > SHA256SUMS.txt)
+          printf '::notice title=Signed Android candidate::%s\n' "$(cat "$RUNNER_TEMP/android-candidate/SHA256SUMS.txt")"
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
           global-json-file: global.json
@@ -117,6 +126,7 @@ jobs:
           $zip = $r2r.Replace('-ReadyToRun-Experiment-', '-ReadyToRun-')
           Move-Item "$r2r" "$zip"
           "$((Get-FileHash -LiteralPath $zip).Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($zip))" | Set-Content -Encoding ascii artifacts/portable/SHA256SUMS.txt
+          Write-Host "::notice title=Portable Windows candidate::$(Get-Content artifacts/portable/SHA256SUMS.txt)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: windows-candidate

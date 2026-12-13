@@ -403,7 +403,8 @@ public partial class MainWindow : Window
         catch (Exception ex) { DiagnosticStatus.Text = "Could not stop the old discovery announcement. " + ex.Message; }
         if (_closing || !ReferenceEquals(_receiver, receiver)) return;
         if (_discovery == null && receiver.EndpointFor(false) is { } local)
-            _discovery = new ReceiverDiscovery(local.Address, local.Port, receiver.Fingerprint, Environment.MachineName);
+            _discovery = new ReceiverDiscovery(local.Address, local.Port, receiver.Fingerprint, Environment.MachineName,
+                _lanAdapter?.InterfaceIndex ?? 0);
         Refresh();
     }
     private void OnCopy(object sender, RoutedEventArgs e)

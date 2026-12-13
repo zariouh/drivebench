@@ -28,6 +28,7 @@ public sealed class ReceiverDiscovery
             ["id", "pv", "auth", "name"], [pin, "1", "2", friendly]);
     }
     private readonly IPAddress _address;
+    private readonly int _interfaceIndex;
     private readonly TaskCompletionSource _stop = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _shutdown = new();
     private readonly object _shutdownGate = new();
@@ -40,10 +41,11 @@ public sealed class ReceiverDiscovery
     private readonly Task _lifetime;
     private static readonly Complete Callback = Completed;
 
-    public ReceiverDiscovery(IPAddress address, int port, string pin, string friendlyName)
+    public ReceiverDiscovery(IPAddress address, int port, string pin, string friendlyName, int interfaceIndex = 0)
     {
         _address = address;
-        _lifetime = Run(pin, friendlyName, port);
+        _interfaceIndex = interfaceIndex;
+        _lifetime = Task.Run(() => Run(pin, friendlyName, port));
     }
     public async Task StopAsync()
     {
@@ -66,7 +68,12 @@ public sealed class ReceiverDiscovery
         catch (ObjectDisposedException) { /* A queued notification can outlive subscription removal. */ }
     }
     private bool AddressPresent() => NetworkInterface.GetAllNetworkInterfaces().Any(n =>
-        n.OperationalStatus == OperationalStatus.Up && n.GetIPProperties().UnicastAddresses.Any(a => a.Address.Equals(_address)));
+    {
+        if (n.OperationalStatus != OperationalStatus.Up) return false;
+        var properties = n.GetIPProperties();
+        return (_interfaceIndex == 0 || properties.GetIPv4Properties()?.Index == _interfaceIndex) &&
+            properties.UnicastAddresses.Any(a => a.Address.Equals(_address));
+    });
     private async Task AddressLost(CancellationToken token)
     {
         try { while (AddressPresent()) await _networkChanged.WaitAsync(token); }
@@ -75,15 +82,17 @@ public sealed class ReceiverDiscovery
     }
     private async Task Run(string pin, string friendlyName, int port)
     {
+        if (_stop.Task.IsCompleted) return;
         if (!OperatingSystem.IsWindows()) { _status = "Local discovery needs Windows; QR/manual connection remains available"; return; }
         IntPtr instance = IntPtr.Zero, request = IntPtr.Zero;
         GCHandle root = default;
         try
         {
             var advertisement = Describe(pin, friendlyName, port, Dns.GetHostName());
-            uint index = (uint)(NetworkInterface.GetAllNetworkInterfaces().First(n =>
-                n.GetIPProperties().UnicastAddresses.Any(a => a.Address.Equals(_address)))
-                .GetIPProperties().GetIPv4Properties()?.Index ?? throw new IOException("Network interface unavailable"));
+            uint index = (uint)(_interfaceIndex > 0 ? _interfaceIndex :
+                NetworkInterface.GetAllNetworkInterfaces().First(n =>
+                    n.GetIPProperties().UnicastAddresses.Any(a => a.Address.Equals(_address)))
+                    .GetIPProperties().GetIPv4Properties()?.Index ?? throw new IOException("Network interface unavailable"));
             uint ip = BitConverter.ToUInt32(_address.GetAddressBytes());
             instance = DnsServiceConstructInstance(advertisement.Instance, advertisement.Host, ref ip, IntPtr.Zero,
                 advertisement.Port, 0, 0, (uint)advertisement.Keys.Length, advertisement.Keys, advertisement.Values);
@@ -105,7 +114,7 @@ public sealed class ReceiverDiscovery
             {
                 while (!AddressPresent())
                 {
-                    Volatile.Write(ref _status, "Selected PC address unavailable · restart Receiver if its address changed");
+                    Volatile.Write(ref _status, "Selected PC address unavailable · waiting for the adapter");
                     await _networkChanged.WaitAsync(_shutdown.Token);
                 }
                 if (_stop.Task.IsCompleted) break;

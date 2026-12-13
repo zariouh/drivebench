@@ -2,6 +2,8 @@
 set -euo pipefail
 candidate="$RUNNER_TEMP/android-candidate/DriveBench-Android-0.3.69-multi-transport.apk"
 package=com.drivebench.controller.preview
+# The emulator has no user to acknowledge Android’s one-time immersive-mode education dialog.
+adb shell settings put secure immersive_mode_confirmations confirmed
 adb install "$RUNNER_TEMP/android-reference.apk"
 adb shell am start -W -n "$package/com.drivebench.controller.MainActivity"
 adb install -r "$candidate"
@@ -19,6 +21,16 @@ fi
 for state in usb-only wifi-only both unavailable; do
   adb pull "/data/local/tmp/drivebench-$state.png" "$RUNNER_TEMP/android-ui/$state.png"
   test -s "$RUNNER_TEMP/android-ui/$state.png"
+  python3 - "$RUNNER_TEMP/android-ui/$state.png" "$state" <<'PYSCREEN'
+from pathlib import Path
+from struct import unpack
+import sys
+png = Path(sys.argv[1]).read_bytes()
+assert png.startswith(b"\x89PNG\r\n\x1a\n")
+width, height = unpack(">II", png[16:24])
+assert width > height and height >= 360
+print(f"::notice title=Landscape screenshot::{sys.argv[2]} {width}×{height}, {len(png)} bytes")
+PYSCREEN
 done
 
 # Isolate the visual fixtures from the real authenticated Wi-Fi lifecycle test.
