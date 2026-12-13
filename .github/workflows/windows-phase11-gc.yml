@@ -7,6 +7,7 @@ permissions:
   actions: read
 jobs:
   peer:
+    if: "!contains(github.event.head_commit.message, '[gc-original-fixture]') && !contains(github.event.head_commit.message, '[gc-readback]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
@@ -96,3 +97,25 @@ jobs:
             gc-evidence
             !gc-evidence/*.etl
             !gc-evidence/*.etlx
+
+  original-fixture:
+    if: contains(github.event.head_commit.message, '[gc-original-fixture]')
+    runs-on: windows-2022
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - shell: pwsh
+        run: ./investigation/phase11-gc/Run-OriginalFixture.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: phase11-gc-original-fixture
+          path: |
+            original-evidence
+            !original-evidence/*.etl
+            !original-evidence/*.etlx
