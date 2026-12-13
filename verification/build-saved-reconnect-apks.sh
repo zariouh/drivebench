@@ -31,22 +31,25 @@ mkdir -p "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/restoration"
   cp app/build/outputs/apk/androidTest/previewRelease/*.apk "$RUNNER_TEMP/reconnect-instrumentation.apk"
   cp app/build/generated/source/buildConfig/previewRelease/com/drivebench/controller/BuildConfig.java "$RUNNER_TEMP/candidate-flags.java"
 )
-git worktree add --detach "$RUNNER_TEMP/exact-phase10" "$PHASE10_SOURCE"
-cat > "$RUNNER_TEMP/phase10-restoration.gradle" <<'GRADLE'
+rollback_source="${ROLLBACK_SOURCE:-${PHASE10_SOURCE:-}}"
+test -n "$rollback_source"
+export ROLLBACK_VERSION_CODE="${ROLLBACK_VERSION_CODE:-83}"
+git worktree add --detach "$RUNNER_TEMP/exact-restoration" "$rollback_source"
+cat > "$RUNNER_TEMP/restoration.gradle" <<'GRADLE'
 gradle.beforeProject { project ->
     project.pluginManager.withPlugin('com.android.application') {
         project.androidComponents.finalizeDsl { android ->
-            android.defaultConfig.versionCode = 83
+            android.defaultConfig.versionCode = System.getenv('ROLLBACK_VERSION_CODE').toInteger()
         }
     }
 }
 GRADLE
 (
-  cd "$RUNNER_TEMP/exact-phase10/android"
-  GITHUB_SHA="$PHASE10_SOURCE" sh ./gradlew --no-daemon -I "$RUNNER_TEMP/phase10-restoration.gradle" "${flags[@]}" assemblePreviewRelease
+  cd "$RUNNER_TEMP/exact-restoration/android"
+  GITHUB_SHA="$rollback_source" sh ./gradlew --no-daemon -I "$RUNNER_TEMP/restoration.gradle" "${flags[@]}" assemblePreviewRelease
   cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$RUNNER_TEMP/restoration/$RESTORATION_APK"
   cp app/build/generated/source/buildConfig/previewRelease/com/drivebench/controller/BuildConfig.java "$RUNNER_TEMP/restoration-flags.java"
-  git diff --exit-code "$PHASE10_SOURCE" -- .
+  git diff --exit-code "$rollback_source" -- .
 )
 
 sdk="$ANDROID_HOME/build-tools/35.0.0"
@@ -70,7 +73,8 @@ record() {
     done
     printf '%s\n' "$revision" > SOURCE_COMMIT.txt
     sha256sum "$apk" | tee SHA256SUMS.txt
+    printf '::notice title=Signed Android %s SHA-256::%s\n' "$dir" "$(cat SHA256SUMS.txt)"
   )
 }
-record candidate "$CANDIDATE_APK" 82 0.3.70-saved-reconnect "$GITHUB_SHA"
-record restoration "$RESTORATION_APK" 83 0.3.68-android-allocations "$PHASE10_SOURCE"
+record candidate "$CANDIDATE_APK" "${CANDIDATE_VERSION_CODE:-82}" "${CANDIDATE_VERSION_NAME:-0.3.70-saved-reconnect}" "$GITHUB_SHA"
+record restoration "$RESTORATION_APK" "$ROLLBACK_VERSION_CODE" "${ROLLBACK_VERSION_NAME:-0.3.68-android-allocations}" "$rollback_source"
