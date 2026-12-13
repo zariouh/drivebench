@@ -224,8 +224,10 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             waitForIdleSync()
             // Keep this exact rendered state on screen while the runner captures the compositor output.
             shell("touch /data/local/tmp/drivebench-$name-ready")
+            val captured = "/data/local/tmp/drivebench-$name-captured"
             await("Native landscape capture of $name") {
-                shellOutput("if [ -f /data/local/tmp/drivebench-$name-captured ]; then echo yes; fi").trim() == "yes"
+                // UiAutomation executes an argv command without shell conditionals or redirection.
+                shellOutput("ls $captured").trim() == captured
             }
         }
     }

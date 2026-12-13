@@ -26,7 +26,11 @@ for state in usb-only wifi-only both unavailable; do
     sleep 0.15
   done
   if ! "$ready"; then break; fi
-  timeout 20s adb exec-out screencap -p > "$RUNNER_TEMP/android-ui/$state.png"
+  file="$RUNNER_TEMP/android-ui/$state.png"
+  if ! timeout 15s adb exec-out screencap -p > "$file"; then
+    timeout 15s adb shell screencap -p "/data/local/tmp/drivebench-$state.png"
+    adb pull "/data/local/tmp/drivebench-$state.png" "$file"
+  fi
   adb shell touch "/data/local/tmp/drivebench-$state-captured"
   python3 - "$RUNNER_TEMP/android-ui/$state.png" "$state" <<'PYSCREEN'
 from pathlib import Path
