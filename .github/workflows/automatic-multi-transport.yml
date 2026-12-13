@@ -266,14 +266,16 @@ jobs:
           $base = Join-Path $env:RUNNER_TEMP 'phase11.zip'
           curl.exe -fsSL --retry 2 -o "$base" $env:BASELINE_URL
           if ($LASTEXITCODE -or (Get-FileHash $base).Hash -ne $env:BASELINE_SHA) { throw 'Phase 11 package digest differs' }
-          dotnet build investigation/phase11/ResourceTrace.cs -c Release -o artifacts/collector
-          if ($LASTEXITCODE) { throw 'Resource collector build failed' }
           foreach ($leg in 'A1','B','A2') {
             $zip = if ($leg -eq 'B') { $sample } else { $base }
-            ./investigation/phase11/Profile-Wpf.ps1 -Zip $zip -Collector artifacts/collector/ResourceTrace.dll -Evidence "artifacts/idle-$leg" -Seconds 12 -UnpairedOnly
-            if ($LASTEXITCODE) { throw "Idle profile failed on $leg" }
-            python investigation/phase11/annotate-resources.py "artifacts/idle-$leg"
-            if ($LASTEXITCODE) { throw "Idle profile parsing failed on $leg" }
+            try {
+              ./investigation/phase11/Profile-Wpf.ps1 -Zip $zip -Evidence "artifacts/idle-$leg" -Seconds 12 -UnpairedOnly -ProcessCountersOnly
+              $resources = Get-Content "artifacts/idle-$leg/resources.csv" | ConvertFrom-Csv
+              Write-Host "::notice title=Packaged WPF idle $leg::$($resources | ConvertTo-Json -Compress)"
+            } catch {
+              Write-Host "::error title=Packaged WPF idle $leg::$($_.Exception.Message)"
+              throw
+            }
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

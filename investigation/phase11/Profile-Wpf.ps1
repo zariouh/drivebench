@@ -1,9 +1,10 @@
 param(
     [Parameter(Mandatory)][string] $Zip,
-    [Parameter(Mandatory)][string] $Collector,
+    [string] $Collector,
     [Parameter(Mandatory)][string] $Evidence,
     [ValidateRange(10, 60)][int] $Seconds = 20,
-    [switch] $UnpairedOnly
+    [switch] $UnpairedOnly,
+    [switch] $ProcessCountersOnly
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, PresentationCore, PresentationFramework, System.IO.Compression.FileSystem
@@ -14,10 +15,14 @@ $root = Join-Path $env:RUNNER_TEMP ('Phase11 WPF ' + [guid]::NewGuid().ToString(
 $receiver = $null
 $private = Join-Path $root 'configuration'
 $null = New-Item -ItemType Directory -Force $private
-$collector = (Resolve-Path $Collector).Path
 $preferences = Join-Path $env:LOCALAPPDATA 'DriveBench/receiver-preferences.json'
 $old = if (Test-Path $preferences) { [IO.File]::ReadAllBytes($preferences) } else { $null }
-$trace = Start-Process dotnet.exe -ArgumentList @("`"$collector`"",'capture',"`"$Evidence`"") -PassThru -RedirectStandardError (Join-Path $Evidence 'trace.stderr')
+$trace = $null
+if (!$ProcessCountersOnly) {
+    if (!$Collector) { throw 'Specify an ETW collector or select process counters only.' }
+    $collector = (Resolve-Path $Collector).Path
+    $trace = Start-Process dotnet.exe -ArgumentList @("`"$collector`"",'capture',"`"$Evidence`"") -PassThru -RedirectStandardError (Join-Path $Evidence 'trace.stderr')
+}
 $rows = Join-Path $Evidence 'windows.csv'
 $resources = Join-Path $Evidence 'resources.csv'
 'phase,start_qpc,end_qpc,receiver,host' | Set-Content -Encoding ascii $rows
@@ -104,10 +109,12 @@ function Stop-Receiver([string] $Phase) {
     $receiver.Dispose()
 }
 try {
-    $null = Wait-For {
-        if ($trace.HasExited) { throw 'ETW trace failed to initialize.' }
-        Test-Path "$Evidence/trace-ready"
-    } 'ETW readiness'
+    if ($trace) {
+        $null = Wait-For {
+            if ($trace.HasExited) { throw 'ETW trace failed to initialize.' }
+            Test-Path "$Evidence/trace-ready"
+        } 'ETW readiness'
+    }
     if (Test-Path $preferences) { Remove-Item -LiteralPath $preferences }
     $receiver = Start-Receiver
     "startup-fresh,$launch,$([Diagnostics.Stopwatch]::GetTimestamp()),$($receiver.Id),0" | Add-Content -Encoding ascii $rows
@@ -148,9 +155,13 @@ try {
     }
     if ($null -eq $old) { Remove-Item -LiteralPath $preferences -ErrorAction SilentlyContinue }
     else { [IO.File]::WriteAllBytes($preferences, $old) }
-    $null = New-Item -ItemType File -Force "$Evidence/trace-stop"
-    if (!$trace.WaitForExit(15000)) { $trace.Kill(); throw 'ETW failed to retire.' }
+    if ($trace) {
+        $null = New-Item -ItemType File -Force "$Evidence/trace-stop"
+        if (!$trace.WaitForExit(15000)) { $trace.Kill(); throw 'ETW failed to retire.' }
+    }
 }
-if ($trace.ExitCode -ne 0) { throw 'ETW capture failed.' }
-dotnet $collector summarize $Evidence
-if ($LASTEXITCODE) { throw 'ETW found event loss or the profile could not be summarized.' }
+if ($trace) {
+    if ($trace.ExitCode -ne 0) { throw 'ETW capture failed.' }
+    dotnet $collector summarize $Evidence
+    if ($LASTEXITCODE) { throw 'ETW found event loss or the profile could not be summarized.' }
+}
