@@ -98,6 +98,11 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             check(report.wifiRequest == wifiBeforePairing) { "USB must never request a Wi-Fi lock" }
         }
         val session = link.diagnosticSession
+        if (args.getString("wifi_stability") == "true") {
+            check(!usb)
+            verifyLocalWifi(cockpit, invitation, savedTrust, link, session)
+            return
+        }
         val hadFrameworkLock = link.connectionReport().lineSequence().lastOrNull { "held=" in it }?.endsWith("held=true") == true
         if (args.getString("network_fixture") == "emulator") {
             check(link.supportsGameButton) { "The Receiver did not negotiate Start/Menu" }
@@ -171,6 +176,50 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
                 shell("svc wifi enable")
             }
             runOnMainSync { cockpit.finishAndRemoveTask() }
+        }
+    }
+
+    private fun verifyLocalWifi(
+        cockpit: MainActivity, invitation: PairInfo, saved: SavedPairing, link: PhoneLink, session: Long
+    ) {
+        val acquired = "Active local Wi-Fi request acquired"
+        val released = "Active local Wi-Fi request released"
+        await("Both Wi-Fi callbacks agree on the selected network") {
+            val report = link.connectionReport()
+            acquired in report && "Active Wi-Fi request satisfied · selected=true" in report && released in report
+        }
+        await("Fresh active controls before Home") { freshDriving(link, session) }
+        systemKey(KeyEvent.KEYCODE_HOME)
+        await("Background keeps selected Wi-Fi and the active request") {
+            sameReleasedConnection(link, session) &&
+                link.connectionReport().lastIndexOf(acquired) > link.connectionReport().lastIndexOf(released)
+        }
+        shell("am start --activity-reorder-to-front -n ${targetContext.packageName}/${MainActivity::class.java.name}")
+        await("Foreground resumes automatic activation") {
+            link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING
+        }
+        runOnMainSync { link.disconnectAfterRelease() }
+        await("Explicit disconnect releases the active network request") {
+            !link.connectionActive && !serviceRunning() &&
+                link.connectionReport().lastIndexOf(released) > link.connectionReport().lastIndexOf(acquired)
+        }
+        runOnMainSync { cockpit.finishAndRemoveTask() }
+        val reopened = launchFocusedCockpit(gyro = false).first
+        reconnectThroughDirectory(reopened, invitation.transport, useSavedAddress = true)
+        await("Saved Wi-Fi reconnect acquires a fresh request and activates") {
+            link.diagnosticSession != session && link.view.phase == DrivePhase.DRIVING && serviceRunning() &&
+                link.connectionReport().lastIndexOf(acquired) > link.connectionReport().lastIndexOf(released)
+        }
+        try {
+            shell("svc wifi disable")
+            await("Loss of selected Wi-Fi releases the request and retires controls") {
+                !link.connectionActive && !serviceRunning() &&
+                    link.connectionReport().lastIndexOf(released) > link.connectionReport().lastIndexOf(acquired)
+            }
+            check(PairingVault(targetContext).load().single { it.pin == invitation.pin } == saved)
+        } finally {
+            shell("svc wifi enable")
+            runOnMainSync { reopened.finishAndRemoveTask() }
         }
     }
 

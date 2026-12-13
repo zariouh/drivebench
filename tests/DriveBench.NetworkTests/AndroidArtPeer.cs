@@ -26,7 +26,7 @@ internal static class AndroidArtPeer
         Console.WriteLine("PASS: expired proof denies the grant, fresh pending neutral permits the explicit grant, and the old epoch cannot disarm it.");
     }
 
-    internal static async Task Run(string invitationFile, string finishFile, bool requireMovement)
+    internal static async Task Run(string invitationFile, string finishFile, bool requireMovement, int expectedMenuPulses)
     {
         var output = new FakeOutput();
         using var aes = new AesGcm(RandomNumberGenerator.GetBytes(32), 16);
@@ -56,8 +56,8 @@ internal static class AndroidArtPeer
         }
         if (armedSamples == 0 || (requireMovement && (armedSamples < 20 || nonNeutralSamples == 0)))
             throw new InvalidOperationException($"Missing authenticated test input. Armed samples={armedSamples}, movement samples={nonNeutralSamples}");
-        if (!requireMovement && (output.GameButtonPulses != 1 || receiver.View.Armed))
-            throw new InvalidOperationException($"Expected a single Start/Menu pulse and retired controls. Pulses={output.GameButtonPulses}, armed={receiver.View.Armed}");
+        if (!requireMovement && (output.GameButtonPulses != expectedMenuPulses || receiver.View.Armed))
+            throw new InvalidOperationException($"Expected {expectedMenuPulses} Start/Menu pulses and retired controls. Pulses={output.GameButtonPulses}, armed={receiver.View.Armed}");
         Console.WriteLine($"Android ART peer verified authenticated input. Armed samples={armedSamples}, movement samples={nonNeutralSamples}, Start/Menu pulses={output.GameButtonPulses}.");
 
         byte[] Protect(byte[] clear)

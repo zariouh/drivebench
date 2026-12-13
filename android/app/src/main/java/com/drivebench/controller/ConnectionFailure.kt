@@ -17,17 +17,19 @@ class ConnectionTrace {
     private val gate=Any()
     private val events=ArrayDeque<String>()
     private var failure=""
+    private val started = System.nanoTime()
+    private fun timestamp() = "+${(System.nanoTime() - started) / 1_000_000} ms"
     fun reset()=synchronized(gate) { events.clear();failure="" }
     fun event(text: String)=synchronized(gate) {
         if(events.size>=24) events.removeFirst()
-        events.addLast(scrub(text).take(220))
+        events.addLast("${timestamp()} ${scrub(text).take(200)}")
     }
     fun fail(step: ConnectionStep,error: Throwable): String = synchronized(gate) {
         val deepest = error.connectionCauses().last()
         val detail=scrub(deepest.message ?: "No error text supplied")
         failure="${step.name}: ${deepest.javaClass.simpleName}: $detail".take(220)
         if(events.size>=24) events.removeFirst()
-        events.addLast("FAILED ${step.name}")
+        events.addLast("${timestamp()} FAILED ${step.name}")
         failure
     }
     fun guidance(step: ConnectionStep): String = when (step) {

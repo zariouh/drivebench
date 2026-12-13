@@ -16,9 +16,10 @@ if (args is ["--android-neutral-arm"])
 }
 
 if (args is [var artPeer, var invitationFile, var finishFile] &&
-    artPeer is "--android-art-peer" or "--android-art-lifecycle-peer")
+    artPeer is "--android-art-peer" or "--android-art-lifecycle-peer" or "--android-wifi-lifecycle-peer")
 {
-    await AndroidArtPeer.Run(invitationFile, finishFile, artPeer == "--android-art-peer");
+    await AndroidArtPeer.Run(invitationFile, finishFile, artPeer == "--android-art-peer",
+        expectedMenuPulses: artPeer == "--android-wifi-lifecycle-peer" ? 0 : 1);
     return;
 }
 

@@ -4,8 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
-import android.net.LinkProperties
 import android.os.Build
 import android.os.SystemClock
 import org.json.JSONObject
@@ -102,10 +100,10 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     @Volatile private var transportReport = "Transport: no connection attempted"
     private val attempt = ConnectionAttempt({ if (transport == ConnectionTransport.WIFI) wifi.beginPairing() }) { reason ->
         wifi.endConnection(reason)
-        unregisterWifiCallback()
+        closeWifiMonitoring()
     }
     internal val connectionActive get() = attempt.isActive
-    private var wifiCallbackRegistered = false
+    private var wifiMonitoring: WifiConnectionMonitoring? = null
     @Volatile private var lastTiming=""
     @Volatile private var pcVersion="not reported by this receiver"
     fun connectionReport(contactResets: List<ContactReset> = snapshot.contactResets): String {
@@ -143,36 +141,30 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         val sender = Executors.newSingleThreadExecutor()
         fun close() { alive=false; state.close(SystemClock.elapsedRealtimeNanos() / 1000); sender.shutdownNow(); try { udp?.close() } catch (_: Exception) {}; try { raw?.close() } catch (_: Exception) {} }
     }
-    private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { synchronized(wifiChanged) { wifiChanged.notifyAll() } }
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { synchronized(wifiChanged) { wifiChanged.notifyAll() } }
-        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) { synchronized(wifiChanged) { wifiChanged.notifyAll() } }
-        override fun onLost(network: Network) {
-            current?.takeIf { it.network == network }?.let {
-                flight?.add(FlightKind.WIFI, now(), it.id, it.state.view.epoch,
-                    reason=FlightReason.END, incident=true)
-                end(it,"Wi-Fi changed · Reconnect", outcome = PairingOutcome.NETWORK_LOST)
+    private fun startWifiMonitoring(attemptTrace: ConnectionTrace) {
+        val monitoring = WifiConnectionMonitoring(connectivity, attemptTrace, {
+            synchronized(wifiChanged) { wifiChanged.notifyAll() }
+        }) { owner, network ->
+            synchronized(connectionGate) {
+                if (wifiMonitoring !== owner) return@synchronized
+                current?.takeIf { it.usb == null && it.network == network }?.let {
+                    it.trace.event("Selected Wi-Fi Network removed · closing bound session")
+                    flight?.add(FlightKind.WIFI, now(), it.id, it.state.view.epoch,
+                        reason=FlightReason.END, incident=true)
+                    end(it, "Wi-Fi changed · Reconnect", outcome = PairingOutcome.NETWORK_LOST)
+                }
             }
         }
+        wifiMonitoring = monitoring
+        monitoring.start()
     }
-    private fun registerWifiCallback() {
-        if (wifiCallbackRegistered) return
-        connectivity.registerNetworkCallback(NetworkRequest.Builder()
-            .removeCapability(NetworkCapabilities.NET_CAPABILITY_TRUSTED)
-            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),callback)
-        wifiCallbackRegistered = true
+
+    private fun closeWifiMonitoring() {
+        val monitoring = wifiMonitoring
+        wifiMonitoring = null
+        monitoring?.close()
     }
-    private fun unregisterWifiCallback() {
-        if (!wifiCallbackRegistered) return
-        try {
-            connectivity.unregisterNetworkCallback(callback)
-            wifiCallbackRegistered = false
-        } catch (error: RuntimeException) {
-            trace.event("Wi-Fi callback cleanup failed (${error.javaClass.simpleName})")
-        }
-    }
+
     internal fun cockpitConnection(): CockpitConnection {
         val at=now()
         val s=current ?: return CockpitConnection(connectionView,false,sampledAtUs=at)
@@ -211,12 +203,12 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         pauses.resume()
         attemptTrace.event("PC ${request.endpoint}; ${if (request.resume) "reconnect" else "new pairing"}")
         try {
-            if (selectedTransport == ConnectionTransport.WIFI) registerWifiCallback()
+            if (selectedTransport == ConnectionTransport.WIFI) startWifiMonitoring(attemptTrace)
             attempt.start { token ->
                 Thread({ connectOnWorker(request, binding, attemptTrace, token, selectionStep) }, "DriveBenchControl").start()
             }
         } catch (error: RuntimeException) {
-            unregisterWifiCallback()
+            closeWifiMonitoring()
             recordSelectionFailure(attemptTrace, selectionStep, error)
         }
     }
@@ -280,6 +272,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 if (usb == null) {
                     transportReport = "Transport: Wi-Fi"
                     attemptTrace.event("Selected Wi-Fi; local IPv4=$addresses")
+                    wifiMonitoring?.retain(checkNotNull(selected))
                 } else {
                     val mechanism = if (usb.linkLocal) "IPv6 link-local scope"
                         else if (selected != null) "Android USB Network" else "SO_BINDTOIFINDEX"
@@ -425,6 +418,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 reason=FlightReason.CANCELLED) }
             val requestEnd = if (current?.state?.view?.connected == true) "disconnected" else "pairing cancelled"
             current?.let {
+                it.trace.event("Session ended · $requestEnd")
                 it.close()
                 lastTiming = it.timing.report(now())
             }
@@ -437,7 +431,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     }
     internal fun serviceStopped() = synchronized(connectionGate) {
         if (connectionActive) disconnect()
-        unregisterWifiCallback()
+        closeWifiMonitoring()
         wifi.retryCleanup()
     }
     private fun end(s: Session, reason: String, stage: LinkStage = LinkStage.FAILED, timedOut: Boolean = false,
@@ -460,6 +454,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         s.close()
         synchronized(connectionGate) {
             if (current === s) {
+                s.trace.event("Session ended · $requestEnd")
                 lastTiming = s.timing.report(now())
                 connectionView = LinkView(reason = reason, stage = stage)
                 current = null
