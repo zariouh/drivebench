@@ -36,11 +36,14 @@ internal static class ReceiverLanSelection
         return null;
     }
 
-    internal static bool AdmissionUncertain(ReceiverAdapter bound, ReceiverAdapter? current, bool localSnapshotUnavailable) =>
-        localSnapshotUnavailable || current == null ||
-        bound.Lan?.Network == null && current.Lan?.Network != null ||
-        bound.Lan?.Network != null && current.Lan?.Network == null ||
-        bound.Lan?.Kind == LanAdapterKind.Hotspot && current.Lan?.Kind != LanAdapterKind.Hotspot;
+    internal static bool AdmissionUncertain(ReceiverAdapter bound, ReceiverAdapter? current, bool localSnapshotUnavailable)
+    {
+        if (localSnapshotUnavailable || current == null) return true;
+        // The verified ICS downstream role independently authorizes a Mobile Hotspot.
+        // A positive change between two known NLM identities still retires its binding.
+        if (bound.Lan?.Kind == LanAdapterKind.Hotspot) return current.Lan?.Kind != LanAdapterKind.Hotspot;
+        return (bound.Lan?.Network == null) != (current.Lan?.Network == null);
+    }
 
     internal static bool Authorized(ReceiverAdapter adapter, RememberedConnection? saved, LanPreferences preferences)
     {

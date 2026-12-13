@@ -38,8 +38,14 @@ internal static class ReceiverLanChecks
         Check(ReceiverLanSelection.BindingLoss(wifi, null, false, false) != null, "confirmed local endpoint loss retires the binding");
         Check(ReceiverLanSelection.BindingLoss(wifi, moved, false, true) == "local-network-identity-changed", "same-IP network transition retires the binding");
         Check(ReceiverLanSelection.BindingLoss(wifi, dhcp, false, true) != null, "DHCP address change retires the binding");
-        Check(ReceiverLanSelection.BindingLoss(hotspot, hotspot with { Lan = hotspot.Lan! with { Kind = LanAdapterKind.Manual } },
-            false, false) == null, "sharing metadata change alone does not retire a hotspot binding");
+        var roleUnknown = hotspot with { Lan = hotspot.Lan! with { Kind = LanAdapterKind.Manual } };
+        var hotspotProfile = hotspot with { Lan = hotspot.Lan! with { Network = new("hotspot", LanNetworkCategory.Public) } };
+        Check(ReceiverLanSelection.BindingLoss(hotspot, roleUnknown, false, false) == null &&
+            ReceiverLanSelection.AdmissionUncertain(hotspot, roleUnknown, false),
+            "sharing metadata change alone fences admission without retiring the hotspot");
+        Check(!ReceiverLanSelection.AdmissionUncertain(hotspot, hotspotProfile, false) &&
+            !ReceiverLanSelection.AdmissionUncertain(hotspotProfile, hotspot, false),
+            "independently verified hotspot keeps admitting peers without an NLM snapshot");
         Check(ReceiverNetworkIdentity.InternetOnly(0x20, 0x60) &&
             ReceiverNetworkIdentity.InternetOnly(0x600, 0x200) &&
             !ReceiverNetworkIdentity.InternetOnly(0x20, 0), "Internet flags are separate from local connectivity");
