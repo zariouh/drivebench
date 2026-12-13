@@ -11,9 +11,9 @@ internal sealed record ReceiverPreferences(ReceiverTheme Theme, RememberedConnec
     internal RememberedConnection? ForTransport(bool usb) => (usb ? UsbConnection : LanConnection) ??
         (Connection?.Usb == usb ? Connection : null);
 
-    internal ReceiverPreferences Remember(RememberedConnection binding) => this with
+    internal ReceiverPreferences Remember(RememberedConnection binding, bool manual) => this with
     {
-        Connection = binding,
+        Connection = manual || Connection == null || Connection.Usb == binding.Usb ? binding : Connection,
         LanConnection = binding.Usb ? ForTransport(false) : binding,
         UsbConnection = binding.Usb ? binding : ForTransport(true)
     };

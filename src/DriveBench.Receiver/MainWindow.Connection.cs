@@ -377,7 +377,7 @@ public partial class MainWindow
             if (_testHostExecutable == null)
             {
                 _preferences = _preferences.Remember(new(wired, adapter.Id, identity, adapter.Address.IsIPv6LinkLocal,
-                    Automatic: !manual && (remembered?.Automatic ?? true)));
+                    Automatic: !manual && (remembered?.Automatic ?? true)), manual);
                 SavePreferences();
             }
         }

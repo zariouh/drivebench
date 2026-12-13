@@ -11,8 +11,39 @@ adb shell wm dismiss-keyguard
 adb shell pm grant "$package" android.permission.POST_NOTIFICATIONS
 adb shell am instrument -w -e connection_screenshots true \
   "$package.test/com.drivebench.controller.ConnectionLifecycleSmoke" | tee "$RUNNER_TEMP/android-ui/instrumentation.txt"
-grep -Fq 'PASS DriveBench runtime connection lifecycle' "$RUNNER_TEMP/android-ui/instrumentation.txt"
+if ! grep -Fq 'PASS DriveBench runtime connection lifecycle' "$RUNNER_TEMP/android-ui/instrumentation.txt"; then
+  detail=$(grep -E 'FAIL DriveBench|INSTRUMENTATION_(FAILED|ABORTED|CODE)' "$RUNNER_TEMP/android-ui/instrumentation.txt" | head -2 | tr '\n' ' ' || true)
+  printf '::error title=Android landscape fixture::%s\n' "$detail"
+  exit 1
+fi
 for state in usb-only wifi-only both unavailable; do
   adb pull "/data/local/tmp/drivebench-$state.png" "$RUNNER_TEMP/android-ui/$state.png"
   test -s "$RUNNER_TEMP/android-ui/$state.png"
 done
+
+# Isolate the visual fixtures from the real authenticated Wi-Fi lifecycle test.
+adb shell pm clear "$package"
+adb shell pm grant "$package" android.permission.POST_NOTIFICATIONS
+peer="$RUNNER_TEMP/android-ui"
+mkdir -p "$RUNNER_TEMP/android-peer-state"
+state="$RUNNER_TEMP/android-peer-state"
+dotnet "$RUNNER_TEMP/android-peer/DriveBench.NetworkTests.dll" --android-art-lifecycle-peer \
+  "$state/invite" "$state/finished" > "$peer/transport-peer.txt" 2>&1 &
+peer_pid=$!
+trap 'kill "$peer_pid" 2>/dev/null || true' EXIT
+for ((attempt=0; attempt < 50; attempt++)); do
+  test -s "$state/invite" && break
+  kill -0 "$peer_pid"
+  sleep 0.2
+done
+test -s "$state/invite"
+# Pass the URI as a single shell argument. Keep the invitation out of published results.
+adb shell "am instrument -w -e network_fixture emulator -e pairing '$(cat "$state/invite")' '$package.test/com.drivebench.controller.ConnectionLifecycleSmoke'" |
+  tee "$peer/connection-lifecycle.txt"
+if ! grep -Fq 'PASS DriveBench runtime connection lifecycle' "$peer/connection-lifecycle.txt"; then
+  detail=$(grep -E 'FAIL DriveBench|INSTRUMENTATION_(FAILED|ABORTED|CODE)' "$peer/connection-lifecycle.txt" | head -2 | tr '\n' ' ' || true)
+  printf '::error title=Android authenticated lifecycle::%s\n' "$detail"
+  exit 1
+fi
+touch "$state/finished"
+wait "$peer_pid"

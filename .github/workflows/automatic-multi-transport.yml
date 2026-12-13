@@ -60,8 +60,12 @@ jobs:
           grep -Fq 'WIFI_LOW_LATENCY = true;' "$flags"
           grep -Fq "SOURCE_REVISION = \"$GITHUB_SHA\";" "$flags"
           (cd "$RUNNER_TEMP/android-candidate"; printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt; sha256sum -- *.apk > SHA256SUMS.txt)
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
       - name: Prepare the published Phase 10 APK and emulator
         run: |
+          dotnet build tests/DriveBench.NetworkTests -c Release -o "$RUNNER_TEMP/android-peer"
           test -c /dev/kvm
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
@@ -168,6 +172,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -192,7 +197,12 @@ jobs:
           name: compiled-peers
           path: compiled-peers
       - shell: pwsh
-        run: ./scripts/verify-ipc-prerelease.ps1 -MultiTransportComparison
+        run: |
+          New-Item -ItemType Directory -Force artifacts/ipc-evidence | Out-Null
+          Start-Transcript -Path artifacts/ipc-evidence/workflow.txt
+          try { ./scripts/verify-ipc-prerelease.ps1 -MultiTransportComparison }
+          catch { Write-Host "::error::$($_.Exception.Message)"; throw }
+          finally { Stop-Transcript }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

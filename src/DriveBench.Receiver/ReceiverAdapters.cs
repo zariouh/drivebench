@@ -36,7 +36,14 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
 
     internal static ReceiverAdapter? SelectAutomatic(ReceiverAdapter[] candidates, RememberedConnection? saved, bool usb)
     {
-        if (saved != null) return SelectRemembered(candidates, saved);
+        if (saved != null)
+        {
+            var remembered = SelectRemembered(candidates, saved);
+            if (remembered != null || !usb) return remembered;
+            var sameDevice = candidates.Where(candidate => SameId(candidate.Id, saved.AdapterId)).Take(2).ToArray();
+            // The original tether adapter can lose one family while retaining the other.
+            return sameDevice.Length == 1 ? sameDevice[0] : null;
+        }
         var eligible = candidates.Where(adapter => adapter.Automatic &&
             (usb || ReceiverNetworkIdentity.AllowsAutomaticListener(adapter.Id))).ToArray();
         if (usb && eligible.Length > 1 && eligible.All(adapter => SameId(adapter.Id, eligible[0].Id)))

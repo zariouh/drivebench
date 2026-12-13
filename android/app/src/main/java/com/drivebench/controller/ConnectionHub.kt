@@ -60,14 +60,21 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     private var aliases = emptyMap<String, String>()
     private var view = link.view
     private var selected: ConnectionRowKey? = link.connectedPcPin?.lowercase()?.let { ConnectionRowKey(it, link.transport) }
-    private var signature: Any? = null
+    private data class RenderInputs(val saved: List<TrustedPc>, val wifi: List<DiscoveredPc>, val usb: List<DiscoveredPc>,
+        val selected: ConnectionRowKey?, val stage: LinkStage, val connected: Boolean, val busy: Boolean) {
+        fun matches(saved: List<TrustedPc>, wifi: List<DiscoveredPc>, usb: List<DiscoveredPc>,
+            selected: ConnectionRowKey?, stage: LinkStage, connected: Boolean, busy: Boolean) =
+            this.saved === saved && this.wifi === wifi && this.usb === usb && this.selected == selected &&
+                this.stage == stage && this.connected == connected && this.busy == busy
+    }
+    private var rendered: RenderInputs? = null
     private var open = true
     private var browsing = false
     private var checkingDiscovery = false
     private var busy = false
     private var localError:String?=null
     private var buildPending = false
-    private val buildMore = Runnable { buildPending = false; signature = null; render() }
+    private val buildMore = Runnable { buildPending = false; rendered = null; render() }
 
     private val discovery: Lazy<LocalPcDiscovery> = lazy(LazyThreadSafetyMode.NONE) {
         LocalPcDiscovery(context, { link.trustedPins }) { pcs, message ->
@@ -97,7 +104,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     private fun updateDiscoveryStatus() {
         if (!view.offlinePractice) return
         val message = when {
-            found.any { it.compatible && it.identity in link.trustedPins } -> "Choose a connection to your computer."
+            usb.isNotEmpty() || wifi.any { it.compatible && link.savedPc(it.identity) != null } -> "Choose a connection to your computer."
             checkingDiscovery -> "Looking for nearby computers…"
             else -> "No saved computers discovered. Try Refresh, a saved address or a pairing QR."
         }
@@ -128,7 +135,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
             val prefs=context.applicationContext.getSharedPreferences("hub-pc-labels",Context.MODE_PRIVATE)
             val cached=link.trustedPins.mapNotNull { id->prefs.getString(id,null)?.let{id to it} }.toMap()
             val local=link.trustedPins.mapNotNull { id->prefs.getString("nickname-"+id,null)?.let{id to it} }.toMap()
-            post{if(open){aliases=local;signature=null;render()}}
+            post{if(open){aliases=local;rendered=null;render()}}
             cached
         }
         empty.setPadding(0,dp(HubV2Style.GAP),0,dp(HubV2Style.GAP));list.addView(empty)
@@ -173,12 +180,17 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
 
     fun update(next: LinkView) {
         view = next
-        if (next.connected) selected = link.connectedPcPin?.lowercase()?.let { ConnectionRowKey(it, link.transport) }
+        if (next.connected) {
+            val pin = link.connectedPcPin?.lowercase()
+            if (pin != null && (selected?.identity != pin || selected?.transport != link.transport))
+                selected = ConnectionRowKey(pin, link.transport)
+        }
         val message=localError?:if(next.stage==LinkStage.FAILED)next.reason else if(next.connected) "Controls stay neutral while this hub is open." else if(!next.offlinePractice)next.reason else ""
         if(progress.text!=message)progress.text=message
         progress.visibility=if(message.isEmpty()||pairing||actionPages.isNotEmpty())GONE else VISIBLE
         failureActions.visibility=if(!pairing && actionPages.isEmpty() && next.stage==LinkStage.FAILED)VISIBLE else GONE
-        failureActions.getChildAt(0).visibility=if(SheetContentPolicy.canRetry(next,selected?.identity,link.trustedPins))VISIBLE else GONE
+        failureActions.getChildAt(0).visibility=if(next.stage == LinkStage.FAILED &&
+            SheetContentPolicy.canRetry(next,selected?.identity,link.trustedPins))VISIBLE else GONE
         if (!next.offlinePractice) discoveryStatus.text =
             if (next.connected) "Connected via ${link.transport.label}" else "Connecting via ${link.transport.label}…"
         browse()
@@ -187,14 +199,15 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     }
     private fun render() {
         if (!open) return
+        val savedComputers = link.trustedComputers
+        if (rendered?.matches(savedComputers, wifi, usb, selected, view.stage, view.connected, busy) == true) return
+        rendered = RenderInputs(savedComputers, wifi, usb, selected, view.stage, view.connected, busy)
         val saved = link.savedPcEndpoints
         val trusted = link.trustedPins
-        val model = HubDirectory.computers(saved, found)
-        val advertised = found.filter { it.compatible }.map { it.key }.toSet()
+        val evidence = found
+        val model = HubDirectory.computers(saved, evidence)
+        val advertised = evidence.filter { it.compatible }.map { it.key }.toSet()
         val authenticated = if (view.connected) selected else null
-        val next = listOf(model, names, aliases, advertised, checkingDiscovery, selected, authenticated, view.stage, view.connected, busy, link.transport)
-        if (signature == next) return
-        signature = next
         val ids = model.map { it.key }.toSet()
         rows.keys.filter { it !in ids }.toList().forEach { id -> list.removeView(rows.remove(id)?.box) }
         empty.visibility = if (saved.isEmpty()) VISIBLE else GONE
@@ -417,7 +430,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     }
     fun goBack(){
         if(overlay!=null||actionPages.isNotEmpty()){closeOverlay();return}
-        if(pairing){pairing=false;signature=null;syncPage()}else dismiss()
+        if(pairing){pairing=false;rendered=null;syncPage()}else dismiss()
     }
 
     private fun background(management: Boolean = true, work: () -> Map<String, String>) {
@@ -428,7 +441,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
                 if (!open) return@post
                 if (management) busy = false
                 result.onSuccess { names = names + it }.onFailure { localError = context.getString(R.string.hub_storage_error) }
-                signature = null
+                rendered = null
                 update(link.view)
             }
         }

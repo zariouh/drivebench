@@ -112,10 +112,11 @@ public sealed class RemoteReceiver : IAsyncDisposable
         _usbTrace?.WriteZipEntries(zip, "admission-usb");
     }
     private readonly Func<CancellationToken, Task>? _beforeFeedbackSend;
-    private sealed class ConnectionPath(TcpListener listener, Socket udp, UsbReceiverBinding? usb, int interfaceIndex, CancellationToken shutdown)
+    private sealed class ConnectionPath(TcpListener listener, Socket udp, UsbReceiverBinding? usb, int interfaceIndex, bool nativeFeedback, CancellationToken shutdown)
     {
         public readonly TcpListener Listener = listener;
         public readonly Socket Udp = udp;
+        public readonly SafeSocketHandle? FeedbackSocket = nativeFeedback ? udp.SafeHandle : null;
         public readonly UsbReceiverBinding? Usb = usb;
         public readonly int InterfaceIndex = interfaceIndex;
         public readonly IPEndPoint Control = (IPEndPoint)listener.LocalEndpoint;
@@ -325,7 +326,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 udp.ReceiveBufferSize = 16_384;
                 udp.Bind(new IPEndPoint(address, inputPort));
                 if (_dedicatedFeedback && !OperatingSystem.IsWindows()) udp.SendTimeout = 50;
-                path = new ConnectionPath(listener, udp, usb, interfaceIndex, _stop.Token);
+                path = new ConnectionPath(listener, udp, usb, interfaceIndex,
+                    _dedicatedFeedback && OperatingSystem.IsWindows(), _stop.Token);
                 var bound = path;
                 if (_admissionTrace != null)
                 {
@@ -340,8 +342,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 bound.Ingress.Start();
                 bound.Tasks = usb == null
                     ? [Task.Run(() => AcceptLoop(bound))]
-                    : [Task.Run(() => AcceptLoop(bound)), Task.Run(() => WatchUsb(bound, usb)),
-                        _trust == null ? Task.CompletedTask : Task.Run(() => UsbEndpointDiscovery.Listen(usb, bound.Control.Port,
+                    : [Task.Run(() => AcceptLoop(bound)), _trust == null ? Task.CompletedTask : Task.Run(() => UsbEndpointDiscovery.Listen(usb, bound.Control.Port,
                             (device, nonce, endpoint) => SignUsbEndpoint(bound, device, nonce, endpoint),
                             error => RecordConnectionEvent("usb-discovery", error), bound.Stop.Token))];
                 if (!_workersStarted)
@@ -620,6 +621,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     {
         Session? session = null;
         X509Certificate2? serverCertificate = null;
+        Task usbWatch = Task.CompletedTask;
         string endReason = "retired";
         int controlStage = 1;
         long invitationAttempt = 0;
@@ -726,6 +728,11 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 FreezeReceive((resume ? "Phone reconnected" : "Phone paired") + (path.Usb == null ? "" : " over USB"));
                 FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch,
                     flags: resume ? 1 : 0, reason: FlightReason.START);
+            }
+            if (path.Usb is { } binding)
+            {
+                var sessionStop = session.Stop.Token;
+                usbWatch = Task.Run(() => WatchUsb(path, binding, sessionStop));
             }
             controlStage = 3;
             await ControlFraming.WriteAsync(tls, new { type = "welcome", v = 1, session = session.Id, inputPort = path.InputPort,
@@ -855,7 +862,19 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     Retire(session); _active = null; _output.Disarm(); _message = "Phone disconnected · Reconnect on the phone";
                 }
             }
-            if (session != null) { session.ControlEnded.TrySetResult(); session.Stop.Cancel(); session.Stop.Dispose(); session.Changed.Dispose(); CryptographicOperations.ZeroMemory(session.InKey); CryptographicOperations.ZeroMemory(session.OutKey); }
+            if (session != null)
+            {
+                session.ControlEnded.TrySetResult();
+                session.Stop.Cancel();
+                try { await usbWatch.ConfigureAwait(false); }
+                finally
+                {
+                    session.Stop.Dispose();
+                    session.Changed.Dispose();
+                    CryptographicOperations.ZeroMemory(session.InKey);
+                    CryptographicOperations.ZeroMemory(session.OutKey);
+                }
+            }
         }
     }
     private void ProcessDatagram(ConnectionPath path, byte[] buffer, DatagramSource endpoint, long receivedUs)
@@ -1137,7 +1156,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     FlightRecording.Record(FlightKind.FEEDBACK_SEND_START, attempted, session.Id, candidate.Epoch,
                         candidate.Sequence, sequence, a: due, c: attempted - due, d: attempted - candidate.AdmittedUs, flags: flags);
                     if (OperatingSystem.IsWindows() && native != null)
-                        native.Send(session.Path.Udp, bytes, destination, token);
+                        native.Send(session.Path.FeedbackSocket!, bytes, destination, token);
                     else if (_dedicatedFeedback)
                         session.Path.Udp.SendTo(bytes, SocketFlags.None, destination);
                     else
@@ -1189,19 +1208,19 @@ public sealed class RemoteReceiver : IAsyncDisposable
         s.Input.AnnotateInterruption(s.Diagnostics.Explain(s.Input.Reason,now));
         _output.Disarm();Notify(s);
     }
-    private async Task WatchUsb(ConnectionPath path, UsbReceiverBinding usb)
+    private async Task WatchUsb(ConnectionPath path, UsbReceiverBinding usb, CancellationToken stop)
     {
         try
         {
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
-            while (await timer.WaitForNextTickAsync(path.Stop.Token))
+            while (await timer.WaitForNextTickAsync(stop))
             {
                 if (usb.IsAvailable()) continue;
                 PathFailed(path, "USB connection ended. Connect the data cable and enable tethering again.");
                 return;
             }
         }
-        catch (OperationCanceledException) when (path.Stop.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (NetworkInformationException) { PathFailed(path, "USB adapter is unavailable"); }
     }
 
