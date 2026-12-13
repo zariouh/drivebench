@@ -1,0 +1,93 @@
+name: Verify downloaded local Wi-Fi candidate evidence
+on:
+  push:
+    branches: [verification/local-wifi-candidate-evidence]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CANDIDATE_SOURCE: 00b8982c41fcd6dca5b773c03bafadfce7bc1f19
+      ROLLBACK_SOURCE: fb79cd62728365e0dd0f4afd8481366280e996d9
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49161258207
+          name: windows-local-wifi-candidate
+          github-token: ${{ github.token }}
+          path: windows
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49161258205
+          name: android-local-wifi-candidate-84
+          github-token: ${{ github.token }}
+          path: android
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49161258205
+          name: android-saved-reconnect-rollback-85
+          github-token: ${{ github.token }}
+          path: rollback
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49161258207
+          name: windows-local-wifi-matched-comparison
+          github-token: ${{ github.token }}
+          path: replay
+      - name: Recheck downloaded candidate hashes, signing and revisions
+        run: |
+          set -euo pipefail
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          for folder in windows android rollback; do
+            (
+              cd "$folder"
+              sha256sum -c SHA256SUMS.txt
+              printf '::notice title=Rechecked downloaded %s::%s\n' "$folder" "$(cat SHA256SUMS.txt)"
+              case "$folder" in
+                windows)
+                  test "$(unzip -p ./*.zip docs/SOURCE_COMMIT.txt | tr -d '\r')" = "$CANDIDATE_SOURCE"
+                  unzip -tq ./*.zip
+                  ;;
+                android|rollback)
+                  cert="$("$signer" verify --print-certs ./*.apk | sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p')"
+                  test "$cert" = dc53ee70c0f322e8417a77c34e0dae4dcaf72806c34fa607e7742d30120f2c6c
+                  if [[ $folder == android ]]; then
+                    test "$(cat SOURCE_COMMIT.txt)" = "$CANDIDATE_SOURCE"
+                  else
+                    test "$(cat SOURCE_COMMIT.txt)" = "$ROLLBACK_SOURCE"
+                    grep -F 'encrypted pairing file were preserved' VERIFICATION.txt
+                  fi
+                  ;;
+              esac
+            )
+          done
+      - name: Report all three Windows comparison legs
+        run: |
+          python - <<'PY'
+          import csv
+          from pathlib import Path
+          stages = {('HostRead', '0'): 'IPC', ('HostCompleted', '4'): 'selection',
+                    ('HostCompleted', '1'): 'fresh', ('FeedbackSent', '0'): 'feedback'}
+          for name in ('A1', 'B', 'A2'):
+              leg = Path('replay', name)
+              with (leg / 'fixture-resources.csv').open(newline='') as file:
+                  row = next(row for row in csv.DictReader(file) if row['phase'] == 'active-connection')
+              span = float(row['measurement_s'])
+              print(f"::notice title={name} WPF window::{span:.3f}s, {int(row['offered'])/span:.1f}Hz, "
+                    f"Receiver+peer alloc={row['receiver_and_phone_allocated_B']}B, "
+                    f"Receiver+peer CPU={row['receiver_cpu_ms']}ms, Host CPU={row['host_cpu_ms']}ms")
+              summary = {}
+              for trace in leg.glob('drivebench-latency-*.csv'):
+                  with trace.open(newline='') as file:
+                      for row in csv.reader(file):
+                          if row[:1] != ['metric'] or tuple(row[1:3]) not in stages:
+                              continue
+                          stage = stages[tuple(row[1:3])]
+                          bins = [int(n) for n in row[4:]]
+                          summary[stage] = f"{stage}: n={sum(bins)}, max={row[3]}µs, <100µs={bins[0]}, ≥10ms={sum(bins[6:])}"
+              assert len(summary) == 4, summary
+              print(f"::notice title={name} compact timings::" + ' / '.join(summary.values()))
+          PY
