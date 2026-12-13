@@ -90,7 +90,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             emptyList()
         }
     val canReconnect get() = remembered.isNotEmpty()
-    val rememberedAddress get() = savedPcEndpoints.firstOrNull()?.host.orEmpty()
+    val rememberedAddress get() = remembered.firstOrNull()?.wifiEndpoint?.host.orEmpty()
     val wantsDriving get() = view.phase==DrivePhase.ARM_PENDING || view.phase==DrivePhase.DRIVING || view.phase==DrivePhase.RECOVERING
     private val connectionGate = Any()
     private val wifiChanged = Object()
@@ -100,11 +100,6 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     @Volatile internal var transport = ConnectionTransport.WIFI
         private set
     @Volatile private var transportReport = "Transport: no connection attempted"
-    internal fun selectTransport(selected: ConnectionTransport) = synchronized(connectionGate) {
-        if (connectionActive) return@synchronized
-        transport = selected
-        connectionView = LinkView()
-    }
     private val attempt = ConnectionAttempt({ if (transport == ConnectionTransport.WIFI) wifi.beginPairing() }) { reason ->
         wifi.endConnection(reason)
         unregisterWifiCallback()
@@ -199,18 +194,13 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     }
     internal fun connectInvitation(invitation: PairInfo) = synchronized(connectionGate) {
         if (connectionActive) return@synchronized
-        if (invitation.transport != transport) {
-            lastPairingFailure = PairingFailure.capture(now(), ConnectionStep.INVITATION, PairingOutcome.INCOMPATIBLE)
-            connectionView = LinkView(stage = LinkStage.FAILED,
-                reason = "Start Receiver in ${transport.label} mode and scan its matching QR.")
-            return@synchronized
-        }
-        connect(PairingRequest.invitation(invitation, transport, savedPc(invitation.pin)))
+        connect(PairingRequest.invitation(invitation, invitation.transport, savedPc(invitation.pin)))
     }
 
-    private fun connect(request: PairingRequest) {
+    private fun connect(request: PairingRequest, path: DiscoveredPc? = null) {
         val selectedTransport = request.transport
         disconnect("Finding the ${selectedTransport.label} connection to your PC…", LinkStage.FINDING_WIFI)
+        transport = selectedTransport
         transportReport = "Transport requested: ${selectedTransport.label}; awaiting interface"
         if (selectedTransport == ConnectionTransport.USB)
             transportReport += "; Android API=${Build.VERSION.SDK_INT}; kernel=" +
@@ -223,7 +213,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         try {
             if (selectedTransport == ConnectionTransport.WIFI) registerWifiCallback()
             attempt.start { token ->
-                Thread({ connectOnWorker(request, attemptTrace, token, selectionStep) }, "DriveBenchControl").start()
+                Thread({ connectOnWorker(request, path, attemptTrace, token, selectionStep) }, "DriveBenchControl").start()
             }
         } catch (error: RuntimeException) {
             unregisterWifiCallback()
@@ -237,7 +227,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         connectionView = LinkView(reason = attemptTrace.guidance(step), stage = LinkStage.FAILED)
     }
 
-    private fun connectOnWorker(request: PairingRequest, attemptTrace: ConnectionTrace, token: ConnectionAttempt.Token,
+    private fun connectOnWorker(request: PairingRequest, path: DiscoveredPc?, attemptTrace: ConnectionTrace, token: ConnectionAttempt.Token,
                                 selectionStep: ConnectionStep) {
         val transport = request.transport
         val useUsb = transport == ConnectionTransport.USB
@@ -249,16 +239,18 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             var usb: UsbInterface? = null
             while(attempt.isCurrent(token) && now()<until) {
                 if (useUsb) {
-                    usb = UsbInterface.find(request.endpoint.host, discover = request.resume)
+                    val required = path?.usbInterface
+                    usb = UsbInterface.find(request.endpoint.host, discover = request.resume && required == null, expected = required)
+                        ?.takeIf { required == null || required == it }
                     network = usb?.takeUnless { it.linkLocal }?.let(::selectUsbNetwork)
-                } else network = selectWifi(request.endpoint.host)
+                } else network = selectWifi(request.endpoint.host, path?.wifiNetwork)
                 if (network != null || usb != null) break
                 synchronized(wifiChanged) { wifiChanged.wait(200) }
             }
             var currentRequest = request
             val trusted = request.saved
             val tether = usb
-            if (tether != null && trusted != null && attempt.isCurrent(token)) {
+            if (tether != null && trusted != null && path?.usbInterface == null && attempt.isCurrent(token)) {
                 val found = try { UsbEndpointDiscovery.find(trusted, tether, network) { attempt.isCurrent(token) } }
                     catch (_: IOException) { null }
                 if (found != null) {
@@ -305,7 +297,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         }
     }
     @Suppress("DEPRECATION")
-    private fun selectUsbNetwork(usb: UsbInterface): Network? {
+    internal fun selectUsbNetwork(usb: UsbInterface): Network? {
         if (Build.VERSION.SDK_INT < 31) return null
         return connectivity.allNetworks.singleOrNull { network ->
             val caps = connectivity.getNetworkCapabilities(network) ?: return@singleOrNull false
@@ -321,9 +313,10 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     }
 
     @Suppress("DEPRECATION") // One snapshot per selection attempt, with callback-driven change notifications.
-    private fun selectWifi(pc: String): Network? {
+    private fun selectWifi(pc: String, required: Network? = null): Network? {
         val active=connectivity.activeNetwork
         val candidates=connectivity.allNetworks.mapNotNull { network ->
+            if (required != null && required != network) return@mapNotNull null
             val capabilities=connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
             val prefixes=connectivity.getLinkProperties(network)?.linkAddresses.orEmpty().mapNotNull {
                 if(it.address is Inet4Address) Ipv4Prefix(it.address.hostAddress ?: return@mapNotNull null,it.prefixLength) else null
@@ -333,12 +326,11 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         }
         return WifiSelection.choose(candidates,pc)
     }
-    fun reconnect() { savedPcEndpoints.firstOrNull { it.compatible }?.let(::reconnectDiscovered) }
     fun reconnectAt(address: String) = synchronized(connectionGate) {
-        if (connectionActive || transport != ConnectionTransport.WIFI) return@synchronized
+        if (connectionActive) return@synchronized
         val saved = remembered.firstOrNull() ?: return@synchronized
         try {
-            connect(PairingRequest.reconnect(saved, SavedPairing.wifiAddress(saved, address), transport))
+            connect(PairingRequest.reconnect(saved, SavedPairing.wifiAddress(saved, address), ConnectionTransport.WIFI))
         } catch (error: EndpointValidationException) {
             reportEndpointFailure(error)
         }
@@ -346,14 +338,16 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     internal fun savedPc(pin: String) = remembered.firstOrNull { it.pin.equals(pin, true) }
     internal val connectedPcPin get() = current?.request?.pin
     internal val trustedPins get() = remembered.map { it.pin.lowercase() }.toSet()
-    internal val savedPcEndpoints get() = remembered.map {
-        val endpoint = it.endpoint(transport)
-        DiscoveredPc(it.pin.lowercase(), "Saved PC", endpoint?.host.orEmpty(), endpoint?.port ?: 0, endpoint != null)
+    internal val trustedComputers get() = remembered
+    internal val savedPcEndpoints get() = remembered.flatMap { pc ->
+        ConnectionTransport.entries.mapNotNull { transport ->
+            pc.endpoint(transport)?.let { DiscoveredPc(pc.pin.lowercase(), "Saved PC", it.host, it.port, true, transport) }
+        }
     }
     internal fun reconnectDiscovered(pc: DiscoveredPc) = synchronized(connectionGate) {
         if (connectionActive) return@synchronized
         try {
-            connect(SavedPairing.discovered(remembered, pc, transport))
+            connect(SavedPairing.discovered(remembered, pc, pc.transport), pc)
         } catch (error: EndpointValidationException) {
             reportEndpointFailure(error)
         }
@@ -544,7 +538,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 return
             }
             if (!s.request.transport.acceptsPeer(welcome.optString("link"))) {
-                end(s, "Start the matching Receiver in ${s.request.transport.label} mode, then reconnect.", outcome = PairingOutcome.INCOMPATIBLE)
+                end(s, "The Receiver did not accept the selected ${s.request.transport.label} connection.", outcome = PairingOutcome.INCOMPATIBLE)
                 return
             }
             if (s.request.resume) {

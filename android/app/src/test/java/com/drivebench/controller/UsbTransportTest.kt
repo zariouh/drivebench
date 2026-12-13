@@ -85,7 +85,7 @@ class UsbTransportTest {
             val usbRequest = PairingRequest.invitation(invitation, usb, record)
             assertEquals(SavedPairing.proof(oldWifi, nonce), usbRequest.reconnectProof("challenge", 2, nonce))
             record = usbRequest.remember(device, "")
-            val cachedUsb = DiscoveredPc(pin, "Saved PC", host, invitation.endpoint.port, true)
+            val cachedUsb = DiscoveredPc(pin, "Saved PC", host, invitation.endpoint.port, true, usb)
             assertEquals(invitation.endpoint, SavedPairing.discovered(listOf(record), cachedUsb, usb).endpoint)
             val cachedWifi = DiscoveredPc(pin, "Saved PC", wifiEndpoint.host, wifiEndpoint.port, true)
             val wifiReconnect = SavedPairing.discovered(listOf(record), cachedWifi, wifi)

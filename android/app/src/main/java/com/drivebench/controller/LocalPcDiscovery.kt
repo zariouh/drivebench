@@ -174,7 +174,8 @@ internal class LocalPcDiscovery(context: Context, private val trusted: () -> Set
         try { nsd.resolveService(request.info, callback) }
         catch (_: Exception) { resolving = null; resolveNext(ticket) }
     }
-    private fun publish() { changed(catalog.rows(trusted()), "Tap a saved PC to reconnect · TLS verifies its identity") }
+    private fun publish() { changed(catalog.rows(trusted()).map { it.copy(wifiNetwork = selected?.first) },
+        "Tap a saved PC to reconnect · TLS verifies its identity") }
     private fun releaseMulticast() {
         val held = multicast; multicast = null
         runCatching { if (held?.isHeld == true) held.release() }

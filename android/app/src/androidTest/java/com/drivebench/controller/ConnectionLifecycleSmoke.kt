@@ -28,7 +28,8 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
 
     override fun onStart() {
         try {
-            exercise(checkNotNull(args.getString("pairing")) { "Supply a fresh pairing URI for the test Receiver" })
+            if (args.getString("connection_screenshots") == "true") screenshotConnections()
+            else exercise(checkNotNull(args.getString("pairing")) { "Supply a fresh pairing URI for the test Receiver" })
             finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\nPASS DriveBench runtime connection lifecycle\n") })
         } catch (failure: Exception) {
             finish(Activity.RESULT_CANCELED, Bundle().apply {
@@ -52,7 +53,6 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         if (reuseSavedTrust) check(priorTrust?.endpoint(otherTransport) != null) {
             "First pair this Receiver using its other connection type"
         }
-        link.selectTransport(invitation.transport)
         val wifiBeforePairing = link.connectionExport().wifiRequest
         // A deliberate invalid paste exercises the Activity -> PhoneLink -> real shared ZIP path before TLS exists.
         runOnMainSync { cockpit.pair("private-invalid-invitation") }
@@ -153,7 +153,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         check(link.view.offlinePractice && !link.connectionActive && link.canReconnect) {
             "Reopened cockpit must be disconnected with pairing still available"
         }
-        runOnMainSync { cockpit.reconnectSavedPc() }
+        reconnectFromDirectory(cockpit, invitation.transport)
         await("Saved PC reconnect activates a new session automatically") {
             link.diagnosticSession != session && link.view.phase == DrivePhase.DRIVING && serviceRunning()
         }
@@ -161,7 +161,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         await("Second task removal retires the service and transport") { !link.connectionActive && !serviceRunning() }
         if (args.getString("network_fixture") == "emulator") {
             cockpit = launchFocusedCockpit(gyro = false).first
-            runOnMainSync { cockpit.reconnectSavedPc() }
+            reconnectFromDirectory(cockpit, invitation.transport)
             await("Reconnect before Wi-Fi interruption") { link.view.phase == DrivePhase.DRIVING && serviceRunning() }
             try {
                 shell("svc wifi disable")
@@ -171,6 +171,67 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
                 shell("svc wifi enable")
             }
             runOnMainSync { cockpit.finishAndRemoveTask() }
+        }
+    }
+
+    private fun reconnectFromDirectory(cockpit: MainActivity, transport: ConnectionTransport) {
+        runOnMainSync { cockpit.reconnectSavedPc() }
+        await("Saved ${transport.label} connection row is selectable") {
+            var clicked = false
+            runOnMainSync {
+                val action = findAction(cockpit.window.decorView, "Connect via ${transport.label}")
+                if (action?.isEnabled == true) clicked = action.performClick()
+            }
+            clicked
+        }
+    }
+
+    private fun screenshotConnections() {
+        val pin = "a".repeat(64)
+        val pc = TrustedPc(pin, "b".repeat(43), "c".repeat(43),
+            PcEndpoint("192.168.1.20", 49174), PcEndpoint("fe80::2", 49174))
+        PairingVault(targetContext).save(listOf(pc))
+        val activity = launchFocusedCockpit(gyro = false).first
+        runOnMainSync { activity.reconnectSavedPc() }
+        waitForIdleSync()
+        val hubField = MainActivity::class.java.getDeclaredField("connectionHub").apply { isAccessible = true }
+        val hub = hubField.get(activity) as ConnectionHub
+        fun field(name: String) = ConnectionHub::class.java.getDeclaredField(name).apply { isAccessible = true }
+        val render = ConnectionHub::class.java.getDeclaredMethod("render").apply { isAccessible = true }
+        val wifi = DiscoveredPc(pin, "My computer 1", pc.wifiEndpoint!!.host, 49174, true)
+        val usb = DiscoveredPc(pin, "My computer 1", pc.usbEndpoint!!.host, 49174, true, ConnectionTransport.USB)
+        val fixtures = linkedMapOf("usb-only" to listOf(usb), "wifi-only" to listOf(wifi),
+            "both" to listOf(usb, wifi), "unavailable" to emptyList())
+        runOnMainSync {
+            ((field("discovery").get(hub) as Lazy<*>).value as LocalPcDiscovery).stop()
+            ((field("wired").get(hub) as Lazy<*>).value as WiredPcDiscovery).stop()
+        }
+        for ((name, paths) in fixtures) {
+            runOnMainSync {
+                field("wifi").set(hub, paths.filter { it.transport == ConnectionTransport.WIFI })
+                field("usb").set(hub, paths.filter { it.transport == ConnectionTransport.USB })
+                render.invoke(hub)
+            }
+            val expected = paths.ifEmpty { listOf(usb, wifi) }.map { it.key }.toSet()
+            await("Rendered $name transport rows") {
+                var ready = false
+                runOnMainSync {
+                    val rows = field("rows").get(hub) as Map<*, *>
+                    ready = rows.keys == expected && hub.isShown && hub.width > hub.height
+                }
+                ready
+            }
+            // Let the compositor present the measured landscape hierarchy before taking its screenshot.
+            val drawn = java.util.concurrent.CountDownLatch(1)
+            runOnMainSync { hub.postOnAnimation { hub.postOnAnimation { drawn.countDown() } } }
+            check(drawn.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            val picture = checkNotNull(uiAutomation.takeScreenshot())
+            val streams = uiAutomation.executeShellCommandRw("cat > /data/local/tmp/drivebench-$name.png")
+            ParcelFileDescriptor.AutoCloseOutputStream(streams[1]).use {
+                check(picture.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+            ParcelFileDescriptor.AutoCloseInputStream(streams[0]).use { it.readBytes() }
+            picture.recycle()
         }
     }
 

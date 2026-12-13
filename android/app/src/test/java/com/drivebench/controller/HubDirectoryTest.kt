@@ -36,6 +36,16 @@ class HubDirectoryTest {
     @Test fun repeatedDiscoveryCannotDuplicateOrReorderSavedComputers() {
         repeat(1000) { assertEquals(listOf(a,b), HubDirectory.computers(listOf(a,b),listOf(b,a,b))) }
     }
+    @Test fun discoveredTransportsAreIndependentAndUnavailableEndpointsStayUnverified() {
+        val usb = a.copy(transport = ConnectionTransport.USB, host = "fe80::2")
+        val changed = usb.copy(host = "fe80::3")
+        assertEquals(listOf(a), HubDirectory.computers(listOf(a, usb), listOf(a)))
+        assertEquals(listOf(changed), HubDirectory.computers(listOf(a, usb), listOf(changed)))
+        assertEquals(listOf(changed, a), HubDirectory.computers(listOf(a, usb), listOf(changed, a, changed)))
+        assertEquals(listOf(usb, a), HubDirectory.computers(listOf(a, usb), emptyList()))
+        assertEquals(listOf(changed, a, b), HubDirectory.computers(listOf(a, usb, b), listOf(b, a, changed)))
+    }
+
     @Test fun duplicateRequestsAndActiveSessionSwitchesAreDisabled() {
         assertTrue(HubDirectory.canConnect(LinkView(), false, true))
         assertFalse(HubDirectory.canConnect(LinkView(), true, true))

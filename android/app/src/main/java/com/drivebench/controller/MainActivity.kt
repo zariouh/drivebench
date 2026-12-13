@@ -713,7 +713,7 @@ class MainActivity : Activity() {
             panel.showReport(getString(title), report, ::copyReport, export)
         }
     }
-    internal fun reconnectSavedPc() = beginConnection { reconnect() }
+    internal fun reconnectSavedPc() = showConnection()
 
     internal fun pair(text: String) {
         try {
@@ -941,10 +941,9 @@ class MainActivity : Activity() {
             linkPanel.addView(connectionStatus)
             linkPanel.addView(connectionReason)
             val nearbyPanel = settingsGroup(connection, R.string.discovery_title)
-            val nearby = PcDiscoveryView(context, link) { pc ->
-                if (link.view.offlinePractice) closeThen { beginConnection { reconnectDiscovered(pc) } }
-            }.apply { available = link.view.offlinePractice }
-            nearbyPanel.addView(nearby)
+            nearbyPanel.addView(ControlCenterStyle.button(context, getString(R.string.hub_v2_computers)) {
+                closeThen { showConnection() }
+            })
             yield(Unit)
             val pairingPanel = settingsGroup(connection, R.string.control_center_pair_pc)
             val actionButtons = mutableMapOf<ConnectionMenuAction, Button>()
@@ -956,7 +955,6 @@ class MainActivity : Activity() {
                 }
                 setIfChanged(connectionStatus, status)
                 setIfChanged(connectionReason, view.reason)
-                nearby.available = view.offlinePractice
                 nearbyPanel.visibility = if (view.offlinePractice) View.VISIBLE else View.GONE
                 val available = ConnectionMenuAction.available(view, link.canReconnect)
                 pairingPanel.visibility = if (ConnectionMenuAction.SCAN in available) View.VISIBLE else View.GONE

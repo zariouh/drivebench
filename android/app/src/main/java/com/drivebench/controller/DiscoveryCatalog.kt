@@ -1,7 +1,14 @@
 package com.drivebench.controller
 
+import android.net.Network
+
 internal data class DiscoveredPc(val identity: String, val name: String, val host: String, val port: Int,
-    val compatible: Boolean)
+    val compatible: Boolean, val transport: ConnectionTransport = ConnectionTransport.WIFI,
+    val wifiNetwork: Network? = null, val usbInterface: UsbInterface? = null) {
+    val key get() = ConnectionRowKey(identity, transport)
+}
+
+internal data class ConnectionRowKey(val identity: String, val transport: ConnectionTransport)
 
 /** Bounded untrusted directory; it has no credential or authentication authority. Main thread only. */
 internal class DiscoveryCatalog {

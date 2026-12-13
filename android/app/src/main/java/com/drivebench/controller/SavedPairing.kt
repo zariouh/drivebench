@@ -132,10 +132,11 @@ internal object SavedPairing {
         val trusted = infos.firstOrNull { it.pin.equals(pc.identity, ignoreCase = true) }
             ?: throw IllegalArgumentException("Pair this PC using its QR first")
         require(pc.compatible)
+        if (pc.transport != transport) throw EndpointValidationException("Connection row belongs to another transport")
         val endpoint = PcEndpoint(pc.host, pc.port)
-        // Only a USB invitation can replace the USB address. Discovery is Wi-Fi only.
-        if (transport == ConnectionTransport.USB && endpoint != trusted.usbEndpoint)
-            throw EndpointValidationException("Scan a USB QR to update the saved USB address")
+        // A changed USB endpoint must have come from a credential-authenticated probe.
+        if (transport == ConnectionTransport.USB && pc.usbInterface == null && endpoint != trusted.usbEndpoint)
+            throw EndpointValidationException("Refresh USB discovery or scan a USB pairing QR")
         return PairingRequest.reconnect(trusted, endpoint, transport)
     }
 

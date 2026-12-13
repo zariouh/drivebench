@@ -3,7 +3,14 @@ package com.drivebench.controller
 /** Presentation only. Discovery never supplies a credential or changes a saved identity. */
 internal object HubDirectory {
     fun computers(saved: List<DiscoveredPc>, found: List<DiscoveredPc>): List<DiscoveredPc> =
-        saved.map { pc -> found.firstOrNull { it.identity == pc.identity } ?: pc }
+        saved.groupBy { it.identity }.flatMap { (identity, endpoints) ->
+            val discovered = found.filter { it.identity == identity }.distinctBy { it.transport }
+            val reachable = discovered.filter { it.compatible }
+            val visible = reachable.ifEmpty {
+                (discovered + endpoints).distinctBy { it.transport }
+            }
+            visible.sortedByDescending { it.transport.ordinal }
+        }
     enum class Status(val label: String) {
         AVAILABLE("Available"), UNKNOWN("Status unknown"), CHECKING("Checking…"),
         CONNECTED("Connected"), FAILED("Connection failed"), INCOMPATIBLE("Receiver update required")

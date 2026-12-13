@@ -11,7 +11,7 @@ import android.widget.LinearLayout.HORIZONTAL
 import androidx.core.content.edit
 import androidx.core.view.isGone
 
-/** In-window, event-driven picker. No networking, credential storage or discovery lookup on open. */
+/** In-window picker. Discovery has the lifetime of its visible directory. */
 @SuppressLint("ViewConstructor")
 @Suppress("DEPRECATION")
 internal class ConnectionHub(context: Context, private val link: PhoneLink,
@@ -37,7 +37,6 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         addView(footer);isFillViewport=false;isVerticalScrollBarEnabled=false
     }
     private val mainArea=HubWorkspace(context,listScroll,railScroll)
-    private val transportAction = HubV2Style.button(context, "Connection: ${link.transport.label}") { chooseTransport() }
     private val refreshAction=HubV2Style.action(context,"Refresh","refresh"){refreshDiscovery()}
     private val pairAction=HubV2Style.action(context,"Pair new PC","plus",true){showPairing()}
     private var pairBody:LinearLayout?=null
@@ -52,13 +51,15 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     private var overlay:FrameLayout? = null
     private data class ActionPage(val title:String,val scroll:ScrollView)
     private val actionPages=ArrayDeque<ActionPage>()
-    private data class Row(val box: LinearLayout, val connect: Button, val menu: View)
-    private val rows = linkedMapOf<String, Row>()
-    private var found = emptyList<DiscoveredPc>()
+    private data class Row(val box: LinearLayout, val connect: Button, val chevron: View, val menu: View)
+    private val rows = linkedMapOf<ConnectionRowKey, Row>()
+    private var wifi = emptyList<DiscoveredPc>()
+    private var usb = emptyList<DiscoveredPc>()
+    private val found get() = wifi + usb
     private var names = emptyMap<String, String>()
     private var aliases = emptyMap<String, String>()
     private var view = link.view
-    private var selected: String? = link.connectedPcPin?.lowercase()
+    private var selected: ConnectionRowKey? = link.connectedPcPin?.lowercase()?.let { ConnectionRowKey(it, link.transport) }
     private var signature: Any? = null
     private var open = true
     private var browsing = false
@@ -70,9 +71,9 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
 
     private val discovery: Lazy<LocalPcDiscovery> = lazy(LazyThreadSafetyMode.NONE) {
         LocalPcDiscovery(context, { link.trustedPins }) { pcs, message ->
-            found = pcs
+            wifi = pcs
             checkingDiscovery = message.startsWith("Looking")
-            discoveryStatus.text=HubSheetPresentation.discovery(message,pcs.size)
+            updateDiscoveryStatus()
             render()
             // Public labels only, bounded to saved identities. Disk work uses the shared platform executor.
             val labels = pcs.filter { it.identity in link.trustedPins }.associate { it.identity to it.name }
@@ -83,6 +84,25 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
             }
         }
     }
+    private val wired = lazy(LazyThreadSafetyMode.NONE) {
+        WiredPcDiscovery(context, link) { pcs ->
+            if (pcs != usb) {
+                usb = pcs
+                updateDiscoveryStatus()
+                render()
+            }
+        }
+    }
+
+    private fun updateDiscoveryStatus() {
+        if (!view.offlinePractice) return
+        val message = when {
+            found.any { it.compatible && it.identity in link.trustedPins } -> "Choose a connection to your computer."
+            checkingDiscovery -> "Looking for nearby computers…"
+            else -> "No saved computers discovered. Try Refresh, a saved address or a pairing QR."
+        }
+        if (discoveryStatus.text != message) discoveryStatus.text = message
+    }
     init {
         setBackgroundColor(0x99000000.toInt()); isClickable=true
         header.addView(back)
@@ -91,7 +111,6 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         shell.assemble(header, close)
         shell.content.addView(mainArea,FrameLayout.LayoutParams(-1,-1))
         primary.addView(list,LinearLayout.LayoutParams(-1,-2))
-        footer.addView(transportAction, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(HubV2Style.RAIL_GAP) })
         footer.addView(pairAction,LinearLayout.LayoutParams(-1,-2))
         footer.addView(refreshAction,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(HubV2Style.RAIL_GAP)})
         footer.addView(discoveryStatus,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(HubV2Style.RAIL_GAP)})
@@ -100,7 +119,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         failureActions.addView(HubV2Style.button(context,"Retry connection"){selected?.let{pick(it)}},LinearLayout.LayoutParams(0,-2,1f))
         failureActions.addView(HubV2Style.button(context,"View details"){
             val id=selected
-            if(id!=null && link.savedPc(id)!=null) details(id) else help()
+            if(id!=null && link.savedPc(id.identity)!=null) details(id.identity) else help()
         },LinearLayout.LayoutParams(0,-2,1f))
         primary.addView(failureActions,LinearLayout.LayoutParams(-1,-2))
         discoveryStatus.setOnClickListener{help()}
@@ -130,71 +149,99 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); browse() }
     override fun onDetachedFromWindow() { shutdown(); super.onDetachedFromWindow() }
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        browse()
+    }
+
     private fun browse() {
-        if (open && isAttachedToWindow && view.offlinePractice && !browsing && !busy &&
-            link.transport == ConnectionTransport.WIFI) {
-            browsing = true; discovery.value.start()
+        val visible = open && isAttachedToWindow && isShown && windowVisibility == VISIBLE &&
+            view.offlinePractice && !pairing && actionPages.isEmpty() && !busy
+        if (visible == browsing) return
+        browsing = visible
+        if (visible) {
+            wifi = emptyList()
+            usb = emptyList()
+            discovery.value.start()
+            wired.value.start()
+        } else {
+            discovery.value.stop()
+            wired.value.stop()
+            checkingDiscovery = false
         }
     }
+
     fun update(next: LinkView) {
         view = next
-        if (!next.offlinePractice && browsing) { discovery.value.stop(); browsing = false }
-        if (selected == null && next.connected) selected = link.connectedPcPin?.lowercase()
+        if (next.connected) selected = link.connectedPcPin?.lowercase()?.let { ConnectionRowKey(it, link.transport) }
         val message=localError?:if(next.stage==LinkStage.FAILED)next.reason else if(next.connected) "Controls stay neutral while this hub is open." else if(!next.offlinePractice)next.reason else ""
         if(progress.text!=message)progress.text=message
         progress.visibility=if(message.isEmpty()||pairing||actionPages.isNotEmpty())GONE else VISIBLE
         failureActions.visibility=if(!pairing && actionPages.isEmpty() && next.stage==LinkStage.FAILED)VISIBLE else GONE
-        failureActions.getChildAt(0).visibility=if(SheetContentPolicy.canRetry(next,selected,link.trustedPins))VISIBLE else GONE
-        transportAction.text = "Connection: ${link.transport.label}"
+        failureActions.getChildAt(0).visibility=if(SheetContentPolicy.canRetry(next,selected?.identity,link.trustedPins))VISIBLE else GONE
         if (!next.offlinePractice) discoveryStatus.text =
             if (next.connected) "Connected via ${link.transport.label}" else "Connecting via ${link.transport.label}…"
-        else if (link.transport == ConnectionTransport.USB)
-            discoveryStatus.text = "Use a data cable and enable USB tethering. Scan the Receiver’s USB QR for a new address."
-        browse(); render()
+        browse()
+        updateDiscoveryStatus()
+        render()
     }
     private fun render() {
         if (!open) return
         val saved = link.savedPcEndpoints
         val trusted = link.trustedPins
         val model = HubDirectory.computers(saved, found)
-        val advertised = found.filter { it.compatible }.map { it.identity }.toSet()
-        val authenticated = if (view.connected) link.connectedPcPin?.lowercase() else null
+        val advertised = found.filter { it.compatible }.map { it.key }.toSet()
+        val authenticated = if (view.connected) selected else null
         val next = listOf(model, names, aliases, advertised, checkingDiscovery, selected, authenticated, view.stage, view.connected, busy, link.transport)
         if (signature == next) return
         signature = next
-        val ids = model.map { it.identity }.toSet()
+        val ids = model.map { it.key }.toSet()
         rows.keys.filter { it !in ids }.toList().forEach { id -> list.removeView(rows.remove(id)?.box) }
         empty.visibility = if (saved.isEmpty()) VISIBLE else GONE
         val emptyCopy=SheetContentPolicy.emptyText(view)
         if(empty.text!=emptyCopy)empty.text=emptyCopy
-        val buildId = model.firstOrNull { it.identity !in rows }?.identity
+        val buildId = model.firstOrNull { it.key !in rows }?.key
         var deferred = false
         model.forEachIndexed { index, pc ->
-            if (pc.identity !in rows && pc.identity != buildId) { deferred = true; return@forEachIndexed }
-            val row = rows.getOrPut(pc.identity) {
+            if (pc.key !in rows && pc.key != buildId) { deferred = true; return@forEachIndexed }
+            val row = rows.getOrPut(pc.key) {
                 val target = dp(HubV2Style.TOUCH_TARGET)
                 val verticalInset = dp(HubV2Style.ROW_INSET)
                 val box = LinearLayout(context).apply {
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(dp(8),verticalInset,dp(4),verticalInset)
                 }
-                val pick = HubV2Style.button(context, ""){this@ConnectionHub.pick(pc.identity)}.apply {
+                val pick = HubV2Style.button(context, ""){this@ConnectionHub.pick(pc.key)}.apply {
                     gravity=Gravity.START or Gravity.CENTER_VERTICAL
                     setPadding(paddingLeft,verticalInset,paddingRight,verticalInset)
                     val glyph=HubV2Style.Glyph(context,"pc").apply{setBounds(0,0,dp(29),dp(29))}
                     setCompoundDrawablesRelative(glyph,null,null,null);compoundDrawablePadding=dp(16)
                 }
-                val menu = HubV2Style.icon(context,"more","Computer actions"){menu(pc.identity)}
+                val menu = HubV2Style.icon(context,"more","Computer actions"){menu(pc.key)}
                 box.addView(pick, LinearLayout.LayoutParams(0, -2, 1f))
-                box.addView(HubV2Style.icon(context,"chevron","Connect to this computer"){this@ConnectionHub.pick(pc.identity)},LinearLayout.LayoutParams(target,target))
+                val pill = HubV2Style.label(context, pc.transport.label, 12f, 600).apply {
+                    background = HubV2Style.shape(context, HubV2Style.menu, 12, true)
+                    setPadding(dp(9), dp(5), dp(9), dp(5))
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+                val chevron = HubV2Style.icon(context,"chevron","Connect via ${pc.transport.label}"){this@ConnectionHub.pick(pc.key)}
+                box.addView(pill, LinearLayout.LayoutParams(-2, -2))
+                box.addView(chevron,LinearLayout.LayoutParams(target,target))
                 box.addView(menu, LinearLayout.LayoutParams(target,target))
-                box.setOnClickListener{pick(pc.identity)}
-                list.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(HubV2Style.GAP) }); Row(box, pick, menu)
+                box.setOnClickListener{pick(pc.key)}
+                list.addView(box, minOf(index + 1, list.childCount), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(HubV2Style.GAP) })
+                Row(box, pick, chevron, menu)
             }
-            val name = aliases[pc.identity] ?: names[pc.identity] ?: found.firstOrNull { it.identity == pc.identity }?.name ?: "My computer ${index + 1}"
-            val status = HubDirectory.status(view, selected == pc.identity, authenticated == pc.identity,
-                pc.identity in advertised, checkingDiscovery, pc.compatible)
-            val detail = if (pc.host.isEmpty()) "Scan ${link.transport.label} QR" else status.label
+            val name = aliases[pc.identity] ?: names[pc.identity] ?: wifi.firstOrNull { it.identity == pc.identity }?.name ?:
+                "My computer ${trusted.indexOf(pc.identity) + 1}"
+            val status = HubDirectory.status(view, selected == pc.key, authenticated == pc.key,
+                pc.key in advertised, false, pc.compatible)
+            val detail = when (status) {
+                HubDirectory.Status.UNKNOWN -> "Saved · not verified"
+                HubDirectory.Status.CHECKING -> "Connecting…"
+                HubDirectory.Status.AVAILABLE -> if (pc.transport == ConnectionTransport.USB) "Available" else "Discovered"
+                else -> status.label
+            }
             val label = context.getString(R.string.hub_computer_row, name, "• $detail")
             if (row.connect.text.toString() != label) row.connect.text = android.text.SpannableString(label).apply {
                 setSpan(android.text.style.AbsoluteSizeSpan(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,17f,resources.displayMetrics).toInt()), 0, name.length, 0)
@@ -216,39 +263,26 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
             row.connect.isEnabled = pc.identity in trusted && HubDirectory.canConnect(view, busy, pc.compatible)
             row.menu.visibility = if (pc.identity in trusted) VISIBLE else GONE
             row.menu.isEnabled = !busy
-            row.box.getChildAt(1).isEnabled=row.connect.isEnabled
-            val active=selected==pc.identity && (!view.offlinePractice || view.stage==LinkStage.FAILED)
+            val description = "$name, ${pc.transport.label}, $detail"
+            if (row.connect.contentDescription != description) row.connect.contentDescription = description
+            row.chevron.isEnabled=row.connect.isEnabled
+            val active=selected==pc.key && (!view.offlinePractice || view.stage==LinkStage.FAILED)
             row.box.background=if(active)android.graphics.drawable.LayerDrawable(arrayOf(
                 HubV2Style.rowBackground(context,true),HubV2Style.shape(context,HubV2Style.accent,2))).apply{
                     setLayerSize(1,dp(3),dp(28));setLayerGravity(1,Gravity.START or Gravity.CENTER_VERTICAL)
                 }else HubV2Style.rowBackground(context)
         }
         if (deferred && !buildPending) { buildPending = true; postOnAnimation(buildMore) }
-        transportAction.isEnabled = view.offlinePractice && !busy
-        refreshAction.visibility = if (link.transport == ConnectionTransport.WIFI) VISIBLE else GONE
         refreshAction.isEnabled=view.offlinePractice && !busy
         pairAction.isEnabled=view.offlinePractice && !busy
     }
-    private fun chooseTransport() {
-        val page = modal("Connection type")
-        for (transport in ConnectionTransport.entries) {
-            page.addView(HubV2Style.button(context, transport.label) {
-                if (browsing) discovery.value.stop()
-                browsing = false
-                checkingDiscovery = false
-                found = emptyList()
-                localError = null
-                link.selectTransport(transport)
-                closeOverlay()
-                update(link.view)
-            })
-        }
-    }
-    private fun pick(id: String) {
+
+    private fun pick(key: ConnectionRowKey) {
         if (!HubDirectory.canConnect(view, busy, true)) return
-        val pc = HubDirectory.computers(link.savedPcEndpoints, found).firstOrNull { it.identity == id } ?: return
+        val pc = HubDirectory.computers(link.savedPcEndpoints, found).firstOrNull { it.key == key }
+            ?: link.savedPcEndpoints.firstOrNull { it.key == key } ?: return
         if (!pc.compatible) return
-        selected = id
+        selected = key
         localError=null
         try { connect(pc); update(link.view) } catch (_: Exception) { progress.text = context.getString(R.string.hub_retry_error) }
     }
@@ -279,15 +313,16 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         heading.text=action?.title?:context.getString(if(pairing)R.string.hub_v2_pair else R.string.hub_v2_computers)
         update(link.view)
     }
-    private fun menu(id:String){
-        val anchor=rows[id]?.menu?:return
+    private fun menu(key: ConnectionRowKey){
+        val anchor=rows[key]?.menu?:return
+        val id = key.identity
         closeMenu()
         val shade=FrameLayout(context).apply{isClickable=true;setOnClickListener{closeOverlay()}}
         val box=LinearLayout(context).apply{orientation=VERTICAL;background=HubV2Style.shape(context,HubV2Style.menu,12,true);setPadding(dp(8),dp(8),dp(8),dp(8));isClickable=true}
         box.addView(HubV2Style.label(context,aliases[id]?:names[id]?:"Saved computer",13f,600))
         listOf("Retry connection","Change saved address","Connection details","Rename display name","Forget this PC").forEachIndexed{i,label->
-            box.addView(HubV2Style.button(context,label){closeOverlay();when(i){0->pick(id);1->editAddress(id);2->details(id);3->rename(id);4->confirmForget(id)}}.apply{
-                gravity=Gravity.START or Gravity.CENTER_VERTICAL;isEnabled=i==2 || (view.offlinePractice && !busy && (i != 1 || link.transport == ConnectionTransport.WIFI))
+            box.addView(HubV2Style.button(context,label){closeOverlay();when(i){0->pick(key);1->editAddress(id);2->details(id);3->rename(id);4->confirmForget(id)}}.apply{
+                gravity=Gravity.START or Gravity.CENTER_VERTICAL;isEnabled=i==2 || (view.offlinePractice && !busy && (i != 1 || key.transport == ConnectionTransport.WIFI))
                 val glyph=HubV2Style.Glyph(context,listOf("refresh","edit","info","pc","trash")[i]).apply{setBounds(0,0,dp(18),dp(18))}
                 setCompoundDrawablesRelative(glyph,null,null,null);compoundDrawablePadding=dp(10)
                 if(i==4)setTextColor(HubV2Style.danger)
@@ -303,9 +338,12 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     }
     private fun details(id:String){
         val pc=link.savedPc(id)?:return
-        val endpoint = link.savedPcEndpoints.firstOrNull { it.identity == id }
-        val address = if (endpoint?.compatible == true) PcEndpoint(endpoint.host, endpoint.port).toString() else "Scan the ${link.transport.label} QR"
-        val box=modal("Connection details","${link.transport.label} address: $address\nTLS identity: ${pc.pin}\n\nA nickname or discovery advertisement is not authentication. The saved TLS pin is checked on every connection.")
+        val addresses = ConnectionTransport.entries.joinToString("\n") { transport ->
+            val row = found.firstOrNull { it.identity == id && it.transport == transport && it.compatible }
+            val endpoint = if (row != null) PcEndpoint(row.host, row.port) else pc.endpoint(transport)
+            "${transport.label} address: ${endpoint ?: "No saved address"}"
+        }
+        val box=modal("Connection details","$addresses\nTLS identity: ${pc.pin}\n\nThe saved TLS pin is checked on every connection.")
         if(!view.offlinePractice)box.addView(HubV2Style.button(context,"Disconnect / cancel connection"){action(ConnectionMenuAction.DISCONNECT);closeOverlay()})
         box.addView(HubV2Style.button(context,"Troubleshooting report"){help()})
     }
@@ -358,7 +396,12 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         }
         syncPage()
     }
-    private fun refreshDiscovery(){if(view.offlinePractice&&!busy){discovery.value.stop();browsing=false;browse()}}
+    private fun refreshDiscovery() {
+        if (!view.offlinePractice || busy || !browsing) return
+        discovery.value.stop()
+        discovery.value.start()
+        wired.value.refresh()
+    }
 
     private fun pasteCode(){
         val field=EditText(context).apply{hint="drivebench://pair?…";setTextColor(HubV2Style.text);maxLines=4}
@@ -394,6 +437,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         if (discovery.isInitialized()) {
             discovery.value.stop()
         }
+        if (wired.isInitialized()) wired.value.stop()
         browsing = false
         removeCallbacks(buildMore)
         buildPending = false
