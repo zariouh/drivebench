@@ -17,15 +17,21 @@ def patch(data, tag_type, fmt, old, new):
     count = unpack_from(">H", image, 8)[0]
     sizes = {3:4, 4:4, 5:8, 6:8, 7:2, 8:2, 9:4, 10:4, 11:4, 12:4, 15:3, 16:2, 17:4, 18:4, 19:2, 20:2}
     i, offset, changes = 1, 10, 0
+    constants = []
     while i < count:
         tag = image[offset]
         offset += 1
-        if tag == tag_type and unpack_from(fmt, image, offset)[0] == old:
-            pack_into(fmt, image, offset, new)
-            changes += 1
+        if tag == tag_type:
+            value = unpack_from(fmt, image, offset)[0]
+            constants.append(value)
+            # Kotlin may implement an inclusive upper bound with a strict
+            # comparison against (maximum + 1).
+            if value == old or (tag_type == 5 and value == old + 1):
+                pack_into(fmt, image, offset, new + value - old)
+                changes += 1
         offset += 2 + unpack_from(">H", image, offset)[0] if tag == 1 else sizes[tag]
         i += 2 if tag in (5, 6) else 1
-    assert changes == 1, (old, new, changes)
+    assert changes == 1, (old, new, changes, constants)
     return image
 
 for name in ("peer-B.jar", "kotlin-stdlib.jar", "jna-5.17.0.jar"):
