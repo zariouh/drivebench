@@ -253,12 +253,23 @@ public sealed class RemoteReceiver : IAsyncDisposable
             return true;
         }
     }
-    public void Start(IPAddress address, int controlPort = DefaultControlPort, int inputPort = DefaultInputPort, UsbReceiverBinding? usb = null)
+    private (uint Subnet, uint Mask)? _lanSubnet;
+
+    public void Start(IPAddress address, int controlPort = DefaultControlPort, int inputPort = DefaultInputPort,
+        UsbReceiverBinding? usb = null, int? lanPrefixLength = null)
     {
         lock (_gate)
         {
             if (_shutdown != null) throw new ObjectDisposedException(nameof(RemoteReceiver));
             if (_listener != null) throw new InvalidOperationException("Receiver already started");
+            if (lanPrefixLength is { } prefix)
+            {
+                if (usb != null || address.AddressFamily != AddressFamily.InterNetwork || prefix is < 1 or > 32)
+                    throw new ArgumentException("LAN requires an IPv4 address and its local prefix.");
+                uint mask = uint.MaxValue << (32 - prefix);
+                _lanSubnet = (Ipv4Number(address) & mask, mask);
+            }
+            else _lanSubnet = null;
             var listener = new TcpListener(address, controlPort);
             var udp = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
             try
@@ -537,6 +548,14 @@ public sealed class RemoteReceiver : IAsyncDisposable
             }
         }
     }
+    private static uint Ipv4Number(IPAddress address)
+    {
+        Span<byte> bytes = stackalloc byte[4];
+        if (!address.TryWriteBytes(bytes, out int length) || length != bytes.Length)
+            throw new ArgumentException("Expected an IPv4 address.", nameof(address));
+        return BinaryPrimitives.ReadUInt32BigEndian(bytes);
+    }
+
     private async Task Serve(TcpClient client)
     {
         Session? session = null;
@@ -554,6 +573,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 if (!usb.Allows(address)) return;
                 usb.Configure(client.Client);
             }
+            else if (_lanSubnet is { } lan &&
+                (address.AddressFamily != AddressFamily.InterNetwork || (Ipv4Number(address) & lan.Mask) != lan.Subnet))
+                return;
             lock (_gate)
             {
                 if (_stop.IsCancellationRequested || IdentityHealth == ReceiverIdentityHealth.Expired) return;

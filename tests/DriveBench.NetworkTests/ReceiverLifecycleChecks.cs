@@ -182,7 +182,13 @@ internal static class ReceiverLifecycleChecks
         try
         {
             await using var old = new RemoteReceiver(slot, new TrustedDeviceStore(directory, b => b.ToArray(), b => b.ToArray()));
-            old.Start(IPAddress.Loopback, 0, 0);
+            old.Start(IPAddress.Loopback, 0, 0, lanPrefixLength: 32);
+            using (var remote = new TcpClient(new IPEndPoint(IPAddress.Parse("127.0.0.2"), 0)))
+            {
+                await remote.ConnectAsync(IPAddress.Loopback, old.ControlPort);
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                Require(await remote.GetStream().ReadAsync(new byte[1], deadline.Token) == 0, "off-subnet TCP peer rejected before TLS");
+            }
             int tcp = old.ControlPort, udp = old.InputPort;
             string pin = old.Fingerprint;
             var invite = old.OpenPairing(IPAddress.Loopback)!.Value;
@@ -201,7 +207,7 @@ internal static class ReceiverLifecycleChecks
             Require(slot.Owns(owner), "drained listener does not detach output");
             owner.PermitArm = false;
             await using var next = new RemoteReceiver(slot, new TrustedDeviceStore(directory, b => b.ToArray(), b => b.ToArray()));
-            next.Start(IPAddress.Loopback, tcp, udp);
+            next.Start(IPAddress.Loopback, tcp, udp, lanPrefixLength: 32);
             Require(next.Fingerprint == pin, "replacement at the same address retains Receiver identity");
             try
             {

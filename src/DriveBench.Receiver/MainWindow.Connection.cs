@@ -345,7 +345,7 @@ public partial class MainWindow
         {
             int revision = Volatile.Read(ref _networkRevision);
             if (!Confirm("Follow Wi-Fi networks on this adapter?",
-                "DriveBench can automatically reconnect when this Wi-Fi adapter joins another personal hotspot, including networks Windows labels Public. It will listen only on the selected adapter’s local address. Windows firewall rules and phone authentication still apply. You can revoke this permission in the adapter picker.",
+                "This permits DriveBench to listen on the local subnet of any Public Wi-Fi network Windows joins on this adapter. Grant it if you want automatic following on this adapter. Windows firewall rules and phone authentication still apply. You can revoke this permission in the adapter picker.",
                 "Allow on this Wi-Fi adapter")) return;
             if (_closing || _connectionBusy || UsbSelected || _selectedAdapter != adapter ||
                 revision != Volatile.Read(ref _networkRevision)) return;
@@ -464,7 +464,7 @@ public partial class MainWindow
                 }
             }
             if (_testHostExecutable != null) _receiver.Start(adapter.Address, 0, 0);
-            else _receiver.Start(adapter.Address, usb: adapter.Usb);
+            else _receiver.Start(adapter.Address, usb: adapter.Usb, lanPrefixLength: adapter.Lan?.PrefixLength);
             startup?.Mark(StartupPoint.ListenerReady);
             _recordingConnectionStarted = _recording.ActiveDirectory != null;
             _boundAdapter = adapter;
