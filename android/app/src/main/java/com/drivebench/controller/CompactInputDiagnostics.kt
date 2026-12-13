@@ -122,7 +122,7 @@ internal class CompactInputDiagnostics(private val startedUs: Long) {
         gyroPose[row, 2] = gyroGeneration
         gyroPose[row, 3] = filter.gravityReference.ordinal.toLong()
         gyroPose[row, 4] = if (filter.valid) (filter.rawDegrees * 1_000).roundToLong() else Long.MIN_VALUE
-        gyroPose[row, 5] = (filter.output.takeIf { filter.valid } ?: 0.0).times(1_000_000).roundToLong()
+        gyroPose[row, 5] = (if (filter.valid) filter.output else 0.0).times(1_000_000).roundToLong()
         gyroPose[row, 6] = Long.MIN_VALUE // Reserved former comparison column.
         gyroPose[row, 7] = (filter.sampleProjection * 1_000_000).roundToLong()
         gyroPose[row, 8] = if (armed) 1 else 0
