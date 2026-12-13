@@ -1,0 +1,202 @@
+name: Automatic multi-transport candidates
+on:
+  push:
+    branches: [development/automatic-multi-transport]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: automatic-multi-transport-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  BASELINE_URL: https://github.com/zariouh/drivebench/releases/download/windows-phase11-receiver-v0.3.55/DriveBench-Windows-Receiver-0.3.55-Host-0.3.35-Receiver-ReadyToRun-x64.zip
+  BASELINE_SHA: 763e6386e31c1811afdeafd8639939b5730ef96d0ec65d6cff83f943ebcf6a88
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - name: Test, lint and sign the latency-enabled candidate and its instrumentation fixture
+        working-directory: android
+        env:
+          DRIVEBENCH_PREVIEW_KEYSTORE_B64: ${{ secrets.DRIVEBENCH_PREVIEW_KEYSTORE_B64 }}
+          DRIVEBENCH_PREVIEW_STORE_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_STORE_PASSWORD }}
+          DRIVEBENCH_PREVIEW_KEY_ALIAS: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_ALIAS }}
+          DRIVEBENCH_PREVIEW_KEY_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export DRIVEBENCH_PREVIEW_KEYSTORE="$(mktemp "$RUNNER_TEMP/multi-transport-signing.XXXXXXXX")"
+          trap 'rm -f "$DRIVEBENCH_PREVIEW_KEYSTORE"' EXIT
+          printf '%s' "$DRIVEBENCH_PREVIEW_KEYSTORE_B64" | base64 --decode > "$DRIVEBENCH_PREVIEW_KEYSTORE"
+          unset DRIVEBENCH_PREVIEW_KEYSTORE_B64
+          sh ./gradlew --no-daemon -PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true \
+            -PdrivebenchInputDiagnostics=true -PdrivebenchGyroInput=true -PdrivebenchGravityFeedback=true \
+            -PdrivebenchFeedbackPrecision=true -PdrivebenchPostureReacquisition=true -PdrivebenchPhase10=true \
+            -PdrivebenchMultiTransport=true testPreviewReleaseUnitTest lintPreviewRelease assemblePreviewRelease assemblePreviewReleaseAndroidTest
+          mkdir -p "$RUNNER_TEMP/android-candidate" "$RUNNER_TEMP/android-ui"
+          candidate="$RUNNER_TEMP/android-candidate/DriveBench-Android-0.3.69-multi-transport.apk"
+          cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$candidate"
+          cp app/build/outputs/apk/androidTest/previewRelease/app-previewRelease-androidTest.apk "$RUNNER_TEMP/connection-fixture.apk"
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          certs="$("$sdk/apksigner" verify --print-certs "$candidate")"
+          mapfile -t signers < <(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' <<< "$certs")
+          [[ ${#signers[@]} == 1 && ${signers[0]} == dc53ee70c0f322e8417a77c34e0dae4dcaf72806c34fa607e7742d30120f2c6c ]]
+          badging="$("$sdk/aapt" dump badging "$candidate")"
+          grep -Fq "package: name='com.drivebench.controller.preview' versionCode='80' versionName='0.3.69-multi-transport'" <<< "$badging"
+          ! grep -q application-debuggable <<< "$badging"
+          flags=app/build/generated/source/buildConfig/previewRelease/com/drivebench/controller/BuildConfig.java
+          grep -Fq 'MINIMAL_DIAGNOSTICS = true;' "$flags"
+          grep -Fq 'FLIGHT_RECORDER = false;' "$flags"
+          grep -Fq 'ART_ENGINEERING = false;' "$flags"
+          grep -Fq 'WIFI_LOW_LATENCY = true;' "$flags"
+          grep -Fq "SOURCE_REVISION = \"$GITHUB_SHA\";" "$flags"
+          (cd "$RUNNER_TEMP/android-candidate"; printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt; sha256sum -- *.apk > SHA256SUMS.txt)
+      - name: Prepare the published Phase 10 APK and emulator
+        run: |
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/android-reference.apk" \
+            https://github.com/zariouh/drivebench/releases/download/android-phase10-v0.3.68/DriveBench-Android-0.3.68-android-allocations.apk
+          echo "4ae014be01cf7e3aeaf97b41b67558d98fa00d2f76283947cd527a046e39b645  $RUNNER_TEMP/android-reference.apk" | sha256sum -c
+      - name: Upgrade in place and render the landscape computer picker on Android API 35
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: Nexus 6
+          script: bash android/tools/check-multi-transport-ui.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-candidate
+          path: ${{ runner.temp }}/android-candidate
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-native-screenshots
+          path: ${{ runner.temp }}/android-ui
+          if-no-files-found: ignore
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Build and audit the portable Receiver-only ReadyToRun package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/package-wifi.ps1 -StartupCandidates
+          $normal = (Get-Item artifacts/portable/*-Conventional-x64.zip).FullName
+          $r2r = (Get-Item artifacts/portable/*-ReadyToRun-Experiment-x64.zip).FullName
+          $base = Join-Path $env:RUNNER_TEMP 'phase11.zip'
+          curl.exe -fsSL --retry 2 -o "$base" $env:BASELINE_URL
+          if ($LASTEXITCODE -or (Get-FileHash $base).Hash -ne $env:BASELINE_SHA) { throw 'Phase 11 ZIP digest differs' }
+          python scripts/check-startup-packages.py "$normal" --experiment "$r2r" --baseline "$base" --source $env:GITHUB_SHA --host-policy-b --receiver-version 0.3.56-preview --transport-version 0.3.27 --core-version 0.3.17
+          if ($LASTEXITCODE) { throw 'Portable PE audit failed' }
+          Remove-Item -LiteralPath $normal
+          $zip = $r2r.Replace('-ReadyToRun-Experiment-', '-ReadyToRun-')
+          Move-Item "$r2r" "$zip"
+          "$((Get-FileHash -LiteralPath $zip).Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($zip))" | Set-Content -Encoding ascii artifacts/portable/SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-candidate
+          path: artifacts/portable
+          if-no-files-found: error
+  windows-functional:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-candidate
+          path: artifacts/portable
+      - name: Test transport isolation, saved trust, activation, and packaged launch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/check-receiver-xaml.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet run --project tests/DriveBench.Tests -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build tests/DriveBench.NetworkTests -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($suite in 'usb','persistent-trust','posture','feedback-deadline','neutral-feedback-ipv6','game-button','receiver-lifecycle','reconnect-lifecycle','udp-retirement','resource-efficiency') {
+            dotnet run --project tests/DriveBench.NetworkTests -c Release --no-build -- --$suite
+            if ($LASTEXITCODE) { throw "$suite failed" }
+          }
+          $zip = (Get-Item artifacts/portable/*.zip).FullName
+          ./scripts/check-portable-windows.ps1 -Zip $zip -FunctionalOnly -Evidence artifacts/startup-evidence
+          $dir = Join-Path $env:RUNNER_TEMP 'portable candidate with spaces'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $hostPath = Join-Path $dir 'app/DriveBench.Host.exe'
+          foreach ($mode in '--functional','--startup-faults') {
+            dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- $mode "$hostPath"
+            if ($LASTEXITCODE) { throw "$mode failed" }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-functional-evidence
+          path: artifacts/startup-evidence
+  windows-replay:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 549b2e8c57d44b87a1acd027c1c63779d60b17a3
+          path: replay-source
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-candidate
+          path: artifacts/portable
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 48994841215
+          github-token: ${{ github.token }}
+          name: compiled-peers
+          path: compiled-peers
+      - shell: pwsh
+        run: ./scripts/verify-ipc-prerelease.ps1 -MultiTransportComparison
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-replay-evidence
+          path: |
+            artifacts/ipc-evidence
+            !artifacts/ipc-evidence/**/scheduler.etl
