@@ -52,7 +52,6 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         if (reuseSavedTrust) check(priorTrust?.endpoint(otherTransport) != null) {
             "First pair this Receiver using its other connection type"
         }
-        link.selectTransport(invitation.transport)
         val wifiBeforePairing = link.connectionExport().wifiRequest
         // A deliberate invalid paste exercises the Activity -> PhoneLink -> real shared ZIP path before TLS exists.
         runOnMainSync { cockpit.pair("private-invalid-invitation") }
@@ -82,7 +81,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         val failedTls = checkNotNull(link.connectionExport().lastPairingFailure)
         check(failedTls.exceptionTypes.isNotEmpty())
 
-        runOnMainSync { cockpit.pair(pairing) }
+        pairThroughDirectory(cockpit, pairing)
         await("Automatic activation after secure pairing and fresh UDP feedback") {
             link.view.phase == DrivePhase.DRIVING && serviceRunning()
         }
@@ -153,7 +152,8 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         check(link.view.offlinePractice && !link.connectionActive && link.canReconnect) {
             "Reopened cockpit must be disconnected with pairing still available"
         }
-        runOnMainSync { cockpit.reconnectSavedPc() }
+        val useSavedAddress = args.getString("network_fixture") == "emulator"
+        reconnectThroughDirectory(cockpit, invitation.transport, useSavedAddress)
         await("Saved PC reconnect activates a new session automatically") {
             link.diagnosticSession != session && link.view.phase == DrivePhase.DRIVING && serviceRunning()
         }
@@ -161,7 +161,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         await("Second task removal retires the service and transport") { !link.connectionActive && !serviceRunning() }
         if (args.getString("network_fixture") == "emulator") {
             cockpit = launchFocusedCockpit(gyro = false).first
-            runOnMainSync { cockpit.reconnectSavedPc() }
+            reconnectThroughDirectory(cockpit, invitation.transport, useSavedAddress = true)
             await("Reconnect before Wi-Fi interruption") { link.view.phase == DrivePhase.DRIVING && serviceRunning() }
             try {
                 shell("svc wifi disable")
@@ -172,6 +172,58 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             }
             runOnMainSync { cockpit.finishAndRemoveTask() }
         }
+    }
+
+    private fun pairThroughDirectory(cockpit: MainActivity, pairing: String) {
+        click(cockpit, targetContext.getString(R.string.cockpit_connect))
+        click(cockpit, "Pair new PC")
+        click(cockpit, "Paste pairing code instead")
+        runOnMainSync {
+            val field = findView(cockpit.window.decorView) { it is android.widget.EditText } as? android.widget.EditText
+            checkNotNull(field) { "Pairing code field missing" }.setText(pairing)
+        }
+        click(cockpit, "Connect securely")
+        click(cockpit, "Close connection hub")
+    }
+
+    private fun reconnectThroughDirectory(cockpit: MainActivity, transport: ConnectionTransport, useSavedAddress: Boolean) {
+        click(cockpit, targetContext.getString(R.string.cockpit_connect))
+        val evidence = if (transport == ConnectionTransport.USB) "Verified" else "Discovered"
+        await("Saved computer row for ${transport.label}") {
+            var tapped = false
+            runOnMainSync {
+                check(findView(cockpit.window.decorView) { (it as? android.widget.TextView)?.text?.startsWith("Connection: ") == true } == null)
+                val row = findView(cockpit.window.decorView) {
+                    val description = it.contentDescription?.toString().orEmpty()
+                    description.endsWith(", ${transport.label}, $evidence") ||
+                        useSavedAddress && description.endsWith(", Saved · not verified")
+                }
+                if (row?.isEnabled == true) tapped = row.performClick()
+            }
+            tapped
+        }
+        if (useSavedAddress && observedLink?.connectionActive != true) click(cockpit, "Try saved ${transport.label}")
+        // As in normal use, close Connect so the input owner can provide fresh neutral.
+        click(cockpit, "Close connection hub")
+    }
+
+    private fun click(cockpit: MainActivity, label: String) = await("$label button") {
+        var tapped = false
+        runOnMainSync {
+            val button = findView(cockpit.window.decorView) {
+                it.isShown && it.isEnabled && it.isClickable &&
+                    (it.contentDescription == label || (it as? android.widget.TextView)?.text == label)
+            }
+            tapped = button?.performClick() == true
+        }
+        tapped
+    }
+
+    private fun findView(view: View, predicate: (View) -> Boolean): View? {
+        if (predicate(view)) return view
+        if (view is ViewGroup) for (index in 0 until view.childCount)
+            findView(view.getChildAt(index), predicate)?.let { return it }
+        return null
     }
 
     private fun findAction(view: View, label: String): View? {

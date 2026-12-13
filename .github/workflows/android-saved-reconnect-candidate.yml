@@ -1,0 +1,88 @@
+name: Verify signed Android saved reconnect candidate
+on:
+  push:
+    branches: [development/android-saved-reconnect]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      PHASE10_SOURCE: bf75070adcb3b4b75dcfb841c482cf5bf6d0d523
+      CANDIDATE_APK: DriveBench-Android-0.3.70-saved-reconnect.apk
+      RESTORATION_APK: DriveBench-Android-0.3.68-Phase10-Restoration-83.apk
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - name: Verify source and assemble the unchanged Linux transport fixture
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse android-phase10-v0.3.68^{commit})" = "$PHASE10_SOURCE"
+          test "$(git rev-parse windows-phase11-receiver-v0.3.55^{commit})" = 4684d11004c6be7f678ca481c8c27404421fae17
+          git diff --exit-code 4684d11004c6be7f678ca481c8c27404421fae17 HEAD -- src
+          dotnet build tests/DriveBench.NetworkTests -c Release
+      - name: Test, lint, and sign candidate and exact Phase 10 restoration
+        env:
+          DRIVEBENCH_PREVIEW_KEYSTORE_B64: ${{ secrets.DRIVEBENCH_PREVIEW_KEYSTORE_B64 }}
+          DRIVEBENCH_PREVIEW_STORE_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_STORE_PASSWORD }}
+          DRIVEBENCH_PREVIEW_KEY_ALIAS: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_ALIAS }}
+          DRIVEBENCH_PREVIEW_KEY_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_PASSWORD }}
+        run: bash verification/build-saved-reconnect-apks.sh
+      - name: Enable KVM for the disposable Android emulator
+        run: |
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Verify signed pairing and reconnect flows and in-place rollback on API 35
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-boot-timeout: 180
+          script: bash verification/check-saved-reconnect-apks.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-saved-reconnect-candidate-82
+          path: ${{ runner.temp }}/candidate
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-phase10-rollback-83
+          path: ${{ runner.temp }}/restoration
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-saved-reconnect-verification
+          path: |
+            android/app/build/test-results/testPreviewReleaseUnitTest/
+            android/app/build/reports/lint-results-previewRelease.xml
+            ${{ runner.temp }}/android-evidence/
+          if-no-files-found: warn
+          retention-days: 30
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Launch the published Phase 11 Receiver and exercise visible setup
+        shell: powershell
+        run: ./verification/check-published-phase11-setup.ps1

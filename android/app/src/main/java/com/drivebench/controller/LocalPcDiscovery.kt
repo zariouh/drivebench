@@ -123,9 +123,8 @@ internal class LocalPcDiscovery(context: Context, private val trusted: () -> Set
             }
             override fun onServiceUpdated(info: NsdServiceInfo) {
                 if (!active || ticket != catalog.generation || wanted[request.key] != request.serial) return
-                if (info.network != null && info.network != selected?.first) return
                 val host = info.hostAddresses.firstOrNull { it is java.net.Inet4Address }?.hostAddress.orEmpty()
-                catalog.update(ticket, request.key, host, info.port, info.attributes); publish()
+                accept(ticket, request.key, info, host)
             }
             override fun onServiceLost() {
                 if (active && ticket == catalog.generation && wanted[request.key] == request.serial) {
@@ -156,16 +155,7 @@ internal class LocalPcDiscovery(context: Context, private val trusted: () -> Set
                 if (!active || ticket != catalog.generation) { resolveNext(catalog.generation); return@post }
                 if (info != null && wanted[request.key] == request.serial) {
                     val host = info.host?.hostAddress.orEmpty()
-                    val onWifi = if (Build.VERSION.SDK_INT >= 33) {
-                        info.network == null || info.network == selected?.first
-                    } else {
-                        connectivity.getLinkProperties(selected?.first)?.linkAddresses.orEmpty().any {
-                            Ipv4Prefix(it.address.hostAddress.orEmpty(), it.prefixLength).matches(host)
-                        }
-                    }
-                    if (onWifi) {
-                        catalog.update(ticket, request.key, host, info.port, info.attributes); publish()
-                    }
+                    accept(ticket, request.key, info, host)
                 }
                 resolveNext(ticket)
             } }
@@ -174,6 +164,17 @@ internal class LocalPcDiscovery(context: Context, private val trusted: () -> Set
         try { nsd.resolveService(request.info, callback) }
         catch (_: Exception) { resolving = null; resolveNext(ticket) }
     }
+    private fun accept(ticket: Long, key: String, info: NsdServiceInfo, host: String) {
+        val wifi = selected?.first ?: return
+        val reported = if (Build.VERSION.SDK_INT >= 33) info.network else null
+        val onWifi = if (reported != null) reported == wifi else
+            connectivity.getLinkProperties(wifi)?.linkAddresses.orEmpty().any {
+                Ipv4Prefix(it.address.hostAddress.orEmpty(), it.prefixLength).matches(host)
+            }
+        if (!onWifi || !catalog.update(ticket, key, host, info.port, info.attributes, wifi)) catalog.lost(ticket, key)
+        publish()
+    }
+
     private fun publish() { changed(catalog.rows(trusted()), "Tap a saved PC to reconnect · TLS verifies its identity") }
     private fun releaseMulticast() {
         val held = multicast; multicast = null

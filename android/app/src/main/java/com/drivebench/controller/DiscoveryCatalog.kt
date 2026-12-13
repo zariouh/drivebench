@@ -1,14 +1,16 @@
 package com.drivebench.controller
 
+import android.net.Network
+
 internal data class DiscoveredPc(val identity: String, val name: String, val host: String, val port: Int,
-    val compatible: Boolean)
+    val compatible: Boolean, val wifi: Network? = null)
 
 /** Bounded untrusted directory; it has no credential or authentication authority. Main thread only. */
 internal class DiscoveryCatalog {
     private val entries = linkedMapOf<String, DiscoveredPc>()
     var generation = 0L; private set
     fun reset(): Long { entries.clear(); return ++generation }
-    fun update(ticket: Long, service: String, host: String, port: Int, txt: Map<String, ByteArray?>): Boolean {
+    fun update(ticket: Long, service: String, host: String, port: Int, txt: Map<String, ByteArray?>, wifi: Network? = null): Boolean {
         if (ticket != generation || service.length !in 1..255 || port !in 1024..65535 ||
             txt.keys != setOf("id", "pv", "auth", "name")) return false
         if (service !in entries && entries.size >= 32) return false
@@ -20,7 +22,7 @@ internal class DiscoveryCatalog {
         val name = bytes.toString(Charsets.UTF_8).filter { !it.isISOControl() &&
             Character.getType(it) != Character.FORMAT.toInt() }.take(48).ifBlank { "DriveBench PC" }
         entries[service] = DiscoveredPc(id, name, host, port,
-            txt["pv"]?.contentEquals(byteArrayOf(49)) == true && txt["auth"]?.contentEquals(byteArrayOf(50)) == true)
+            txt["pv"]?.contentEquals(byteArrayOf(49)) == true && txt["auth"]?.contentEquals(byteArrayOf(50)) == true, wifi)
         return true
     }
     fun lost(ticket: Long, service: String) { if (ticket == generation) entries.remove(service) }

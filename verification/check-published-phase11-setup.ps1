@@ -1,0 +1,101 @@
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+
+$zip = Join-Path $env:RUNNER_TEMP 'published-phase11.zip'
+$folder = Join-Path $env:RUNNER_TEMP 'Published Phase 11 Receiver'
+$url = 'https://github.com/zariouh/drivebench/releases/download/windows-phase11-receiver-v0.3.55/DriveBench-Windows-Receiver-0.3.55-Host-0.3.35-Receiver-ReadyToRun-x64.zip'
+& curl.exe --fail --silent --show-error --location --retry 2 -o $zip $url
+if ($LASTEXITCODE -ne 0) { throw 'Published Windows asset download failed' }
+$checksum = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($checksum -ne '763e6386e31c1811afdeafd8639939b5730ef96d0ec65d6cff83f943ebcf6a88') { throw 'Phase 11 ZIP SHA-256 mismatch' }
+Expand-Archive -Path $zip -DestinationPath $folder
+& (Join-Path $folder 'DriveBench.exe') | Out-Null
+
+function Wait-For([scriptblock]$Check, [string]$Description, [int]$Seconds = 20) {
+    $until = [DateTime]::UtcNow.AddSeconds($Seconds)
+    do {
+        $result = & $Check
+        if ($result) { return $result }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $until)
+    throw "Did not find $Description"
+}
+
+$receiver = $null
+try {
+    $receiver = Wait-For {
+        Get-Process 'DriveBench.Receiver' -ErrorAction SilentlyContinue |
+            Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase) } |
+            Select-Object -First 1
+    } 'the window from the ordinary portable launcher'
+    $window = [Windows.Automation.AutomationElement]::FromHandle($receiver.MainWindowHandle)
+
+    function Element([string]$Value, [bool]$ByName = $false, [bool]$Enabled = $false) {
+        $property = if ($ByName) { [Windows.Automation.AutomationElement]::NameProperty }
+            else { [Windows.Automation.AutomationElement]::AutomationIdProperty }
+        $condition = New-Object Windows.Automation.PropertyCondition($property, $Value)
+        $elements = $window.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)
+        foreach ($element in $elements) {
+            if (!$element.Current.IsOffscreen -and (!$Enabled -or $element.Current.IsEnabled)) { return $element }
+        }
+    }
+
+    function Invoke-Element($Element) {
+        $Element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+    function Select-Element($Element) {
+        $Element.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
+
+    $usb = Wait-For { Element 'UsbChoice' } 'the visible Direct USB radio button'
+    $null = Wait-For { Element 'LocalChoice' } 'the visible Wi-Fi / LAN radio button'
+    Select-Element $usb
+    $null = Wait-For { Element 'USB CONNECTION' $true } 'the selected USB setup'
+    Select-Element (Wait-For { Element 'LocalChoice' } 'the LAN selector')
+    $null = Wait-For { Element 'LOCAL CONNECTION' $true } 'the selected LAN setup'
+    Write-Host 'Normal Phase 11 launcher and visible Windows transport selection passed.'
+
+    $pair = Wait-For {
+        $pairButton = Element 'ExplicitPairButton' $false $true
+        $choose = Element 'ChooseAdapterButton' $false $true
+        $missing = Element 'No network connection found' $true
+        if ($pairButton) { return @{ Pair = $pairButton } }
+        if ($choose) { return @{ Choose = $choose } }
+        if ($missing) { return @{ Missing = $true } }
+    } 'LAN adapter discovery'
+    if ($pair.Missing) {
+        Write-Host '::warning::This Windows runner exposes no eligible LAN adapter for ordinary setup. QR generation could not be exercised.'
+    } else {
+        if ($pair.Choose) {
+            Invoke-Element $pair.Choose
+            $dialog = Wait-For {
+                $root = [Windows.Automation.AutomationElement]::RootElement
+                $type = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Window)
+                $root.FindAll([Windows.Automation.TreeScope]::Children, $type) |
+                    Where-Object { $_.Current.ProcessId -eq $receiver.Id -and $_.Current.NativeWindowHandle -ne $receiver.MainWindowHandle } |
+                    Select-Object -First 1
+            } 'the native adapter picker'
+            $button = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+            $adapter = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, $button) |
+                Where-Object { $_.Current.IsEnabled -and $_.Current.Name -match ', (10\.|172\.|192\.168\.)' } |
+                Select-Object -First 1
+            if (!$adapter) { throw 'Adapter picker did not expose an eligible LAN choice' }
+            Invoke-Element $adapter
+        }
+        Invoke-Element (Wait-For { Element 'ExplicitPairButton' $false $true } 'Pair a phone')
+        $null = Wait-For { Element 'Pairing QR code' $true } 'the Windows pairing QR'
+        for ($attempt = 0; $attempt -lt 2; $attempt++) {
+            Invoke-Element (Wait-For { Element 'Cancel pairing' $true $true } 'Cancel pairing')
+            if ($attempt -eq 0) {
+                Invoke-Element (Wait-For { Element 'NewQrButton' $false $true } 'Pair a phone after cancellation')
+                $null = Wait-For { Element 'Pairing QR code' $true } 'a fresh pairing QR'
+            }
+        }
+        Write-Host 'Normal packaged Windows LAN QR generation, cancellation and regeneration passed.'
+    }
+
+    if (!$receiver.CloseMainWindow() -or !$receiver.WaitForExit(20000)) { throw 'Receiver did not shut down cleanly' }
+    Write-Host "Published Windows Phase 11 ZIP verified at SHA-256 $checksum."
+} finally {
+    if ($receiver -and !$receiver.HasExited) { Stop-Process -Id $receiver.Id -ErrorAction SilentlyContinue }
+}

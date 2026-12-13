@@ -19,16 +19,16 @@ internal class PcDiscoveryView(context: Context, private val link: PhoneLink,
         LocalPcDiscovery(context, { link.trustedPins }) { pcs, message ->
             val found = pcs.map { it.identity }.toSet()
             val trusted = link.trustedPins
-            entries = pcs.filter { it.identity in trusted } + link.savedPcEndpoints.filter { it.identity !in found } +
+            entries = pcs.filter { it.identity in trusted } + link.savedWifiEndpoints.filter { it.identity !in found } +
                 pcs.filter { it.identity !in trusted }
-            status.text = if (pcs.isEmpty()) "$message\nSaved addresses remain available. Pair new PC to add another." else message
+            status.text = if (pcs.isEmpty()) "$message\nSaved Wi-Fi addresses remain available. Pair new PC to add another." else message
             val ids = entries.map { it.identity }.toSet()
             buttons.keys.filter { it !in ids }.toList().forEach { id -> rows.removeView(buttons.remove(id)) }
             rows.removeAllViews()
             var previousGroup = ""
             entries.forEach { pc ->
                 val saved = pc.identity in trusted
-                val group = when { !saved -> "Unpaired PCs"; pc.identity in found -> "Available trusted PCs"; else -> "Saved PCs · not currently discovered" }
+                val group = when { !saved -> "Unpaired PCs"; pc.identity in found -> "Discovered on Wi-Fi"; else -> "Saved PCs · not currently discovered" }
                 if (group != previousGroup) {
                     rows.addView(ControlCenterStyle.note(context, group)); previousGroup = group
                 }

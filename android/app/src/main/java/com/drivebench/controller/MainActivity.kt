@@ -598,7 +598,7 @@ class MainActivity : Activity() {
         val previous = cockpitRoot.importantForAccessibility
         val focusability = cockpitRoot.descendantFocusability
         val previousFocus = currentFocus
-        val hub = ConnectionHub(this, link, { pc -> beginConnection { reconnectDiscovered(pc) } }, { action ->
+        val hub = ConnectionHub(this, link, { pin, transport, route -> beginConnection { reconnectSaved(pin, transport, route) } }, { action ->
             if (action == ConnectionMenuAction.SCAN || action == ConnectionMenuAction.PASTE) connectionHub?.dismiss()
             runConnectionAction(action)
         }, { value -> pair(value) })
@@ -713,7 +713,7 @@ class MainActivity : Activity() {
             panel.showReport(getString(title), report, ::copyReport, export)
         }
     }
-    internal fun reconnectSavedPc() = beginConnection { reconnect() }
+    internal fun reconnectSavedPc() = showConnection()
 
     internal fun pair(text: String) {
         try {
@@ -942,7 +942,7 @@ class MainActivity : Activity() {
             linkPanel.addView(connectionReason)
             val nearbyPanel = settingsGroup(connection, R.string.discovery_title)
             val nearby = PcDiscoveryView(context, link) { pc ->
-                if (link.view.offlinePractice) closeThen { beginConnection { reconnectDiscovered(pc) } }
+                if (link.view.offlinePractice) closeThen { beginConnection { reconnectWifi(pc) } }
             }.apply { available = link.view.offlinePractice }
             nearbyPanel.addView(nearby)
             yield(Unit)

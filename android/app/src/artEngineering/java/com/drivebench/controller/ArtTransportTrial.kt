@@ -21,7 +21,6 @@ internal object ArtTransportTrial {
         main {
             link.attachUi(owner) {}
             link.setInteractive(owner, true)
-            link.selectTransport(invitation.transport)
             link.connectInvitation(invitation)
         }
         var samples = 0L

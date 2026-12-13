@@ -4,6 +4,11 @@ package com.drivebench.controller
 internal object HubDirectory {
     fun computers(saved: List<DiscoveredPc>, found: List<DiscoveredPc>): List<DiscoveredPc> =
         saved.map { pc -> found.firstOrNull { it.identity == pc.identity } ?: pc }
+    // The Receiver listens on one selected transport. A scoped USB proof is stronger than an announcement.
+    fun preferredRoute(pin: String, usb: ReconnectRoute?, wifi: List<DiscoveredPc>): ReconnectRoute? =
+        usb?.takeIf { it.pin == pin && it.binding is ReconnectBinding.Usb }
+            ?: wifi.firstOrNull { it.identity == pin && it.compatible }?.wifiRoute()
+
     enum class Status(val label: String) {
         AVAILABLE("Available"), UNKNOWN("Status unknown"), CHECKING("Checking…"),
         CONNECTED("Connected"), FAILED("Connection failed"), INCOMPATIBLE("Receiver update required")

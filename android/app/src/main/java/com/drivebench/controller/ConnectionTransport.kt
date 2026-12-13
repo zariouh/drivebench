@@ -1,6 +1,8 @@
 package com.drivebench.controller
 
+import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.Os
@@ -57,6 +59,21 @@ internal data class UsbInterface(val name: String, val index: Int, val prefix: I
                 else usbLinkLocal(it.prefix.address)?.let { local -> local != peer } == true
             }
         }
+
+        fun discoveryBindings(): List<UsbInterface> = buildList {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@buildList
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!tetherName.matches(iface.name) || !iface.isUp || iface.index <= 0) continue
+                for (binding in iface.interfaceAddresses) {
+                    val ip = binding.address
+                    val length = binding.networkPrefixLength.toInt()
+                    if (!(ip is Inet4Address && length in 1..30 || ip is Inet6Address && ip.isLinkLocalAddress)) continue
+                    val host = ip.hostAddress?.substringBefore('%') ?: continue
+                    add(UsbInterface(iface.name, iface.index, Ipv4Prefix(host, length)))
+                }
+            }
+        }.distinct()
 
         fun find(pc: String, discover: Boolean = false, expected: UsbInterface? = null): UsbInterface? {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
@@ -140,6 +157,22 @@ internal data class UsbInterface(val name: String, val index: Int, val prefix: I
             }
         } catch (error: Exception) {
             throw IOException("Android could not bind this socket to the USB adapter", error)
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+internal fun ConnectivityManager.usbNetwork(usb: UsbInterface): Network? {
+    if (Build.VERSION.SDK_INT < 31) return null
+    return allNetworks.singleOrNull { network ->
+        val caps = getNetworkCapabilities(network) ?: return@singleOrNull false
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_USB) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return@singleOrNull false
+        val properties = getLinkProperties(network) ?: return@singleOrNull false
+        properties.interfaceName == usb.name && properties.linkAddresses.any {
+            it.address.hostAddress == usb.prefix.address && it.prefixLength == usb.prefix.length
         }
     }
 }

@@ -21,6 +21,7 @@ internal object UsbEndpointDiscovery {
     private val encoder = Base64.getUrlEncoder().withoutPadding()
 
     fun find(saved: TrustedPc, usb: UsbInterface, network: Network?, continueAttempt: () -> Boolean): PcEndpoint? {
+        if (!continueAttempt()) return null
         val nonce = encoder.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
         val query = "DBUSB1 ${saved.device} $nonce".toByteArray(Charsets.US_ASCII)
         val group = if (usb.linkLocal) Inet6Address.getByAddress(null, InetAddress.getByName("ff12::db47").address, usb.index)
@@ -29,6 +30,7 @@ internal object UsbEndpointDiscovery {
             usb.bind(socket, network)
             socket.networkInterface = NetworkInterface.getByIndex(usb.index) ?: return null
             socket.timeToLive = 1
+            if (!continueAttempt()) return null
             socket.send(DatagramPacket(query, query.size, InetSocketAddress(group, port)))
             val deadline = SystemClock.elapsedRealtime() + 650
             val reply = DatagramPacket(ByteArray(160), 160)
