@@ -10,11 +10,11 @@ namespace DriveBench.Transport;
 /// <summary>Cold-path, user-protected installation identity and bounded trusted-phone registry.</summary>
 public sealed class TrustedDeviceStore : IDisposable
 {
-    internal sealed record Device(string Id, string Secret, string? Name = null);
-    public sealed record Phone(string Id, string Name);
+    internal sealed record Device(string Id, string Secret, string? Name = null, string? Nickname = null);
+    public sealed record Phone(string Id, string Name, string? Nickname = null);
     internal Phone[] Phones => Describe(_devices);
     private static Phone[] Describe(IEnumerable<Device> devices) =>
-        devices.Select(d => new Phone(d.Id, FriendlyName(d.Name))).ToArray();
+        devices.Select(d => new Phone(d.Id, FriendlyName(d.Name), CleanName(d.Nickname))).ToArray();
 
     private static string UserDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "DriveBench", "trust");
@@ -34,8 +34,9 @@ public sealed class TrustedDeviceStore : IDisposable
         catch (FileNotFoundException) { return []; }
         catch (DirectoryNotFoundException) { return []; }
     }
-    internal static string FriendlyName(string? name) => new string((name ?? "").Where(c => !char.IsControl(c) &&
-        char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format).Take(48).ToArray()).Trim() is { Length: > 0 } clean ? clean : "Previously paired phone";
+    internal static string FriendlyName(string? name) => CleanName(name) ?? "Previously paired phone";
+    private static string? CleanName(string? name) => new string((name ?? "").Where(c => !char.IsControl(c) &&
+        char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format).Take(48).ToArray()).Trim() is { Length: > 0 } clean ? clean : null;
     private sealed record Saved(int Version, byte[] Certificate, Device[] Devices);
     private readonly string _path;
     private readonly Func<byte[], byte[]> _protect;
@@ -173,6 +174,30 @@ public sealed class TrustedDeviceStore : IDisposable
         if (index < 0) return false;
         var device = _devices[index]; _devices.RemoveAt(index);
         try { Save(); } catch { _devices.Insert(index, device); throw; }
+        return true;
+    }
+
+    internal bool Rename(string id, string? nickname)
+    {
+        int index = _devices.FindIndex(d => Wire.EqualToken(d.Id, id));
+        if (index < 0) return false;
+        var previous = _devices[index];
+        var clean = CleanName(nickname);
+        if (previous.Nickname == clean) return true;
+        _devices[index] = previous with { Nickname = clean };
+        try { Save(); } catch { _devices[index] = previous; throw; }
+        return true;
+    }
+
+    internal bool RevokeSelected(string keptId, IReadOnlyCollection<string> ids)
+    {
+        if (ids.Count is < 1 or > 31 || !Contains(keptId)) return false;
+        var selected = ids.ToHashSet(StringComparer.Ordinal);
+        if (selected.Contains(keptId) || selected.Any(id => !Contains(id))) return false;
+        var remaining = _devices.Where(d => !selected.Contains(d.Id)).ToArray();
+        Save(_saved with { Devices = remaining });
+        _devices.Clear();
+        _devices.AddRange(remaining);
         return true;
     }
 

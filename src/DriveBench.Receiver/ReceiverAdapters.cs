@@ -77,9 +77,17 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
                 unavailable.Add(link.Nic.Id);
             }
         }
-        // Socket/address and DNS discovery must both have a single interface owner.
-        var unique = candidates.GroupBy(a => a.Address).Where(g => g.Count() == 1).Select(g => g.Single()).ToArray();
-        return (unique, $"{sharing.Report}; {unique.Count(a => a.Lan?.Kind == LanAdapterKind.Hotspot)} qualifying hotspot addresses; {unavailable.Count} unavailable interface snapshots", sharing.Complete, unavailable);
+        // Only inspect source flags when an interface has competing addresses.
+        // A failed read supplies no evidence and leaves the address in contention.
+        var unique = candidates.GroupBy(a => a.Address).Where(g => g.Count() == 1).Select(g => g.Single())
+            .GroupBy(a => (a.Id, a.Lan!.Index))
+            .SelectMany(group => group.Count() == 1 ? group : group.Select(a => a with
+            {
+                Lan = a.Lan! with { SkipAsSource = ReceiverIpv4Source.SkipAsSource(a.Address, a.Lan!.Index) }
+            })).ToArray();
+        var groups = unique.GroupBy(a => (a.Id, a.Lan!.Index)).Take(24)
+            .Select(group => $"{group.First().Lan!.Kind}:{group.Count()} address(es), {group.Count(a => a.Lan!.SkipAsSource == true)} excluded as source");
+        return (unique, $"{sharing.Report}; interfaces [{string.Join("; ", groups)}]; {unavailable.Count} unavailable snapshots", sharing.Complete, unavailable);
     }
 
     internal static bool IsCurrent(ReceiverAdapter binding)

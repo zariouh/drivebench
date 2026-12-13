@@ -82,8 +82,8 @@ public partial class MainWindow
             _usbLinkPresent = false;
             _lanSharingReport = result.SharingReport;
             var adapters = result.Candidates;
-            var selection = ReceiverLanSelection.Choose(adapters, saved, settings, requireAuthorization: false);
-            var automatic = ReceiverLanSelection.Choose(adapters, saved, settings, requireAuthorization: true);
+            var selection = ReceiverLanSelection.Choose(adapters, saved, settings, requireAuthorization: false, out string selectionReason);
+            var automatic = ReceiverLanSelection.Choose(adapters, saved, settings, requireAuthorization: true, out string automaticReason);
             var current = bound?.Lan == null ? null : adapters.FirstOrDefault(a => ReceiverLanSelection.SameEndpoint(a, bound));
             string? loss = null;
             bool snapshotPending = false;
@@ -107,10 +107,23 @@ public partial class MainWindow
             if (automatic?.Lan is { Kind: not LanAdapterKind.Hotspot } && settings.ManualAdapterId == null)
             {
                 string? affinity = settings.Ordinary?.AdapterId ?? (saved is { Usb: false } ? saved.AdapterId : null);
-                if (affinity != null && !ReceiverLanSelection.SameId(automatic.Id, affinity)) automatic = null;
+                if (affinity != null && !ReceiverLanSelection.SameId(automatic.Id, affinity))
+                {
+                    automatic = null;
+                    automaticReason = "other interface requires confirmation";
+                }
             }
-            var hint = _receiver == null && mayFollow && _autoPreparePending && automatic == null && selection != null
-                ? "Confirm the selected Wi-Fi / LAN connection to prepare Receiver." : null;
+            _lanSharingReport = $"{result.SharingReport}; selection={selectionReason}; automatic={automaticReason}";
+            var hint = _receiver != null || !mayFollow ? null : selection == null && adapters.Length > 0
+                ? selectionReason switch
+                {
+                    "one interface has several distinct subnets" => "This adapter serves several local networks. Choose the address on your phone’s network.",
+                    "saved override unavailable" => "The saved adapter override is unavailable. Choose Automatic adapter selection to use another connection.",
+                    "multiple eligible interfaces" => "Several separate networks can host Receiver. Choose the network your phone is using.",
+                    _ => "Windows could not confirm a usable local address. Check the connection or choose an adapter."
+                }
+                : _autoPreparePending && automatic == null && selection != null
+                    ? "Confirm the selected Wi-Fi / LAN connection to prepare Receiver." : null;
             CompleteAdapterScan(hint);
             SetAdapterChoices(adapters, !invalid && !_editingConnection ? current ?? bound ?? selection : selection);
 
@@ -225,7 +238,8 @@ public partial class MainWindow
         {
             _connectionNeedsCleanup = true;
             RecordConnection("lan-retirement-incomplete", _boundAdapter, error: ex);
-            SetText(DiagnosticStatus, "The previous connection is still retiring. Close Receiver to finish cleanup.");
+            _connectionProblem = "The previous connection is still retiring. Close Receiver to finish cleanup.";
+            ShowToast(ToastTone.Warning, "Connection cleanup pending", _connectionProblem, "cleanup-pending");
             return false;
         }
         finally

@@ -124,11 +124,11 @@ public partial class MainWindow : Window
             Closed += (_, _) => NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
         }
         if (recording.StartupNotice is { } notice)
-            SetText(DiagnosticStatus, recording.SavedDirectory is { } location ? $"{notice}\n{location}" : notice);
+            ShowToast(ToastTone.Information, notice);
         if (FlightRecording.Enabled && Environment.GetEnvironmentVariable(AdmissionTrace.EnvironmentVariable) == "1")
         {
             _admissionTrace = new AdmissionTrace();
-            DiagnosticStatus.Text = "Admission recording is on. Export diagnostics after a delay.";
+            ShowToast(ToastTone.Information, "Admission recording is on", "Export diagnostics after a delay.");
         }
         _flightJournal = FlightRecording.Enabled ? new FlightJournal(FlightRecorder.Receiver,
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench", "flight"),
@@ -241,11 +241,11 @@ public partial class MainWindow : Window
                 ? "Open Saved phones to renew this PC’s pairing identity."
                 : _receiver?.View.Connected == true ? "Disconnect the current phone before pairing another."
                 : "Check the selected connection, then try a new pairing code.";
-            SetText(DiagnosticStatus, message);
+            ShowToast(ToastTone.Warning, "Pairing code unavailable", message);
             return;
         }
         _pairAfterSelection = false;
-        SetText(DiagnosticStatus, "");
+        ClearBackgroundToast("prepare-failed");
         EnsurePage(PairPanel);
         (_pairText, _qrUntil) = invitation;
         _pairingPage = true;
@@ -283,7 +283,7 @@ public partial class MainWindow : Window
         {
             var adapter = _selectedAdapter;
             if (adapter != null) await QueueConnection(adapter, pair: true, navigate: false);
-            else SetText(DiagnosticStatus, "Return to Connection to select an adapter, then try pairing again.");
+            else ShowToast(ToastTone.Warning, "Select a connection first", "Return to Connection, then try pairing again.");
         }
         else MakeQr();
     }
@@ -294,7 +294,7 @@ public partial class MainWindow : Window
         TrustStatus.Text = _receiver == null ? "Start receiver to manage saved phones." : "";
         PopulateTrusted();
     }
-    private sealed record SavedPhone(string Id, string Name, bool CanEdit);
+    private sealed record SavedPhone(string Id, string Name, string ProfileDetail, string? Nickname, bool CanEdit);
     private int _savedPage;
     private const int SavedPhonesPerPage = 2;
     private void OnPreviousPhones(object sender, RoutedEventArgs e) { _savedPage--; PopulateTrusted(); }
@@ -315,10 +315,12 @@ public partial class MainWindow : Window
         var canEdit = !_closing && _receiver != null && _trustedWasConnected == false;
         int lastPage = Math.Max(0, (phones.Length - 1) / SavedPhonesPerPage);
         _savedPage = Math.Clamp(_savedPage, 0, lastPage);
-        var names = phones.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        var lastPhone = _receiver?.LastAuthenticatedPhone;
         TrustedPhones.ItemsSource = phones.Skip(_savedPage * SavedPhonesPerPage).Take(SavedPhonesPerPage)
-            .Select(p => new SavedPhone(p.Id, names[p.Name] == 1 ? p.Name : $"{p.Name} · {p.Id[..6]}", canEdit)).ToArray();
+            .Select(p => new SavedPhone(p.Id, p.Nickname ?? p.Name,
+                p.Id == lastPhone ? "Most recently connected" : p.Nickname == null ? "Saved on this PC" : p.Name,
+                p.Nickname, canEdit)).ToArray();
+        ReviewPhonesButton.IsEnabled = canEdit && phones.Length > 1 && phones.Any(p => p.Id == lastPhone);
         SetVisible(SavedPhonePages, lastPage > 0);
         PreviousPhones.IsEnabled = _savedPage > 0;
         NextPhones.IsEnabled = _savedPage < lastPage;
@@ -385,7 +387,7 @@ public partial class MainWindow : Window
         if (retiredDiscovery != null) _identityDiscoveryCleanup = retiredDiscovery.StopAsync();
         Refresh();
         try { await _identityDiscoveryCleanup; }
-        catch (Exception ex) { DiagnosticStatus.Text = "Could not stop the old discovery announcement. " + ex.Message; }
+        catch (Exception ex) { RecordConnection("discovery-retirement-failed", _boundAdapter, error: ex); ShowToast(ToastTone.Warning, "Discovery cleanup incomplete"); }
         if (_closing || !ReferenceEquals(_receiver, receiver)) return;
         if (_boundAdapter?.Usb == null && !LanDiscoveryDeferred)
             _discovery = new ReceiverDiscovery(address, receiver.ControlPort, receiver.Fingerprint, Environment.MachineName, _boundAdapter?.Lan?.Index, _boundAdapter?.Id);
@@ -425,7 +427,7 @@ public partial class MainWindow : Window
         if (!_reportedAdmissionIncident && _admissionTrace?.HasIncident == true)
         {
             _reportedAdmissionIncident = true;
-            SetText(DiagnosticStatus, "Admission delay captured. Export diagnostics after driving.");
+            ShowToast(ToastTone.Information, "Admission delay captured", "Export diagnostics after driving.", "admission-captured");
         }
         if (!LatencyTrace.MinimalBuild && _timingWrite.IsCompleted && _savedReceiveFault != _receiver.ReceiveFaultNumber)
         {
@@ -539,7 +541,7 @@ public partial class MainWindow : Window
     private async void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         if (_closed) return; e.Cancel = true; if (_closing) return;
-        _closing = true; _recovery.Stop(); _timer.Stop(); _previewTimer.Stop(); _lifetime.Cancel();
+        _closing = true; StopToasts(); _recovery.Stop(); _timer.Stop(); _previewTimer.Stop(); _lifetime.Cancel();
         StartButton.IsEnabled = NewQrButton.IsEnabled = false;
         if (RestartButton != null) RestartButton.IsEnabled = false;
         SetText(Status, "Closing Receiver");

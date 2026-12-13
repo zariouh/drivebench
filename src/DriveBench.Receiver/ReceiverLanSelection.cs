@@ -1,11 +1,14 @@
+using System.Buffers.Binary;
+using System.Net;
+
 namespace DriveBench.Receiver;
 
 internal enum LanAdapterKind { Manual, Ethernet, Wifi, Hotspot }
 internal enum LanNetworkCategory { Public, Private, Domain }
 internal sealed record LanNetwork(string Id, LanNetworkCategory Category);
-internal sealed record LanBinding(int Index, int PrefixLength, LanAdapterKind Kind, LanNetwork? Network);
+internal sealed record LanBinding(int Index, int PrefixLength, LanAdapterKind Kind, LanNetwork? Network, bool? SkipAsSource = null);
 internal sealed record LanPreferences(string? ManualAdapterId = null, string? ManualNetworkId = null,
-    string? FollowWifiAdapterId = null, RememberedConnection? Ordinary = null);
+    string? FollowWifiAdapterId = null, RememberedConnection? Ordinary = null, string? ManualAddress = null, RememberedConnection? Hotspot = null);
 
 internal static class ReceiverLanSelection
 {
@@ -64,25 +67,85 @@ internal static class ReceiverLanSelection
         saved is { Usb: false, NetworkId: not null } && SameId(a.Id, saved.AdapterId) && a.Lan?.Network?.Id == saved.NetworkId;
 
     internal static ReceiverAdapter? Choose(ReceiverAdapter[] candidates, RememberedConnection? saved,
-        LanPreferences preferences, bool requireAuthorization)
+        LanPreferences preferences, bool requireAuthorization) =>
+        Choose(candidates, saved, preferences, requireAuthorization, out _);
+
+    internal static ReceiverAdapter? Choose(ReceiverAdapter[] candidates, RememberedConnection? saved,
+        LanPreferences preferences, bool requireAuthorization, out string reason)
     {
         var pool = candidates.Where(a => a.Lan != null &&
             (!requireAuthorization || Authorized(a, saved, preferences))).ToArray();
-        if (preferences.ManualAdapterId != null)
+        var affinity = preferences.Ordinary ?? (saved is { Usb: false } ? saved : null);
+        bool manual = preferences.ManualAdapterId != null;
+        ReceiverAdapter[] eligible;
+        if (manual)
+            eligible = pool.Where(a => SameId(a.Id, preferences.ManualAdapterId)).ToArray();
+        else
         {
-            var manual = pool.Where(a => SameId(a.Id, preferences.ManualAdapterId)).ToArray();
-            return manual.Length == 1 ? manual[0] : null;
+            var hotspots = pool.Where(a => a.Lan?.Kind == LanAdapterKind.Hotspot).ToArray();
+            var ordinary = pool.Where(a => a.Lan?.Kind is LanAdapterKind.Wifi or LanAdapterKind.Ethernet).ToArray();
+            var preferred = ordinary.Where(a => SameId(a.Id, affinity?.AdapterId)).ToArray();
+            eligible = hotspots.Length != 0 ? hotspots : preferred.Length != 0 ? preferred : ordinary;
+        }
+        if (eligible.Length == 0)
+        {
+            reason = manual ? "saved override unavailable" : "no eligible interface";
+            return null;
+        }
+        var first = eligible[0];
+        if (eligible.Any(a => !SameId(a.Id, first.Id) || a.Lan!.Index != first.Lan!.Index))
+        {
+            reason = "multiple eligible interfaces";
+            return null;
         }
 
-        var hotspots = pool.Where(a => a.Lan?.Kind == LanAdapterKind.Hotspot).ToArray();
-        if (hotspots.Length != 0) return hotspots.Length == 1 ? hotspots[0] : null;
+        string? rememberedAddress = manual ? preferences.ManualAddress :
+            first.Lan!.Kind == LanAdapterKind.Hotspot ? RememberedHotspotAddress(first, preferences.Hotspot, saved) :
+            MatchesSaved(first, affinity) ? affinity?.Address : null;
+        if (IPAddress.TryParse(rememberedAddress, out var ip) &&
+            eligible.FirstOrDefault(a => a.Address.Equals(ip) && (manual || a.Lan!.SkipAsSource != true)) is { } remembered)
+        {
+            reason = manual ? "explicit address on selected interface" : "remembered address on selected interface";
+            return remembered;
+        }
 
-        // Manual-only virtual or unclassified adapters stay in the picker. They cannot win
-        // ordinary selection or make an otherwise unambiguous physical adapter ambiguous.
-        var ordinary = pool.Where(a => a.Lan?.Kind is LanAdapterKind.Wifi or LanAdapterKind.Ethernet).ToArray();
-        var affinity = preferences.Ordinary?.AdapterId ?? saved?.AdapterId;
-        var preferred = ordinary.Where(a => SameId(a.Id, affinity)).ToArray();
-        return preferred.Length != 0 ? preferred.Length == 1 ? preferred[0] : null :
-            ordinary.Length == 1 ? ordinary[0] : null;
+        // Windows excludes SkipAsSource addresses from normal source selection
+        // and DNS registration. They remain accessible as explicit overrides.
+        var usable = manual ? eligible : eligible.Where(a => a.Lan!.SkipAsSource != true).ToArray();
+        if (usable.Length == 1)
+        {
+            reason = eligible.Length == 1 ? "single usable address" : "single address eligible as a source";
+            return usable[0];
+        }
+        if (usable.Length > 1 && usable.All(a => HaveSamePrefix(a, usable[0])))
+        {
+            reason = "equivalent addresses on one local subnet";
+            return usable.OrderByDescending(a => a.Lan!.SkipAsSource == false)
+                .ThenBy(a => Ipv4Key(a.Address)).First();
+        }
+        reason = usable.Length == 0 ? "no address eligible as a source" : "one interface has several distinct subnets";
+        return null;
+    }
+
+    private static string? RememberedHotspotAddress(ReceiverAdapter adapter, RememberedConnection? hotspot,
+        RememberedConnection? saved)
+    {
+        var matching = SameId(adapter.Id, hotspot?.AdapterId) ? hotspot : saved;
+        return matching is { Usb: false } && SameId(adapter.Id, matching.AdapterId) &&
+            (matching.NetworkId == null || adapter.Lan!.Network?.Id == matching.NetworkId) ? matching.Address : null;
+    }
+
+    private static bool HaveSamePrefix(ReceiverAdapter first, ReceiverAdapter second)
+    {
+        int prefix = first.Lan!.PrefixLength;
+        return prefix == second.Lan!.PrefixLength &&
+            (Ipv4Key(first.Address) >> (32 - prefix)) == (Ipv4Key(second.Address) >> (32 - prefix));
+    }
+
+    private static uint Ipv4Key(IPAddress address)
+    {
+        Span<byte> data = stackalloc byte[4];
+        address.TryWriteBytes(data, out _);
+        return BinaryPrimitives.ReadUInt32BigEndian(data);
     }
 }

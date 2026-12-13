@@ -43,8 +43,8 @@ public partial class MainWindow
     {
         string build = await GetBuildDetailsAsync();
         if (_closing) return;
-        try { System.Windows.Clipboard.SetText(build); SetText(DiagnosticStatus, "Build information copied."); }
-        catch (System.Runtime.InteropServices.ExternalException) { SetText(DiagnosticStatus, "Windows clipboard is busy. Try again."); }
+        try { System.Windows.Clipboard.SetText(build); ShowToast(ToastTone.Success, "Build information copied"); }
+        catch (System.Runtime.InteropServices.ExternalException) { ShowToast(ToastTone.Warning, "Windows clipboard is busy", "Try again."); }
     }
 
     private void OnRecording(object sender, RoutedEventArgs e)
@@ -68,7 +68,7 @@ public partial class MainWindow
             Close();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        { SetText(DiagnosticStatus, "Couldn’t prepare the restart. Check that the portable package is complete and the recordings folder is writable."); }
+        { ShowToast(ToastTone.Error, "Couldn’t prepare the restart", "Check the portable package and recordings folder."); }
     }
 
     private async Task<bool> RestartAfterCleanup(bool errors)
@@ -86,7 +86,7 @@ public partial class MainWindow
         {
             _recordingRestart = false;
             SetText(RecordingStatus, "Receiver stopped. Close this window and reopen DriveBench.exe.");
-            SetText(DiagnosticStatus, (result ?? "Receiver couldn’t restart.") + (saved == null ? "" : $"\n{saved}"));
+            ShowToast(ToastTone.Error, result ?? "Receiver couldn’t restart", saved == null ? null : "The recording remains in the recordings folder.");
             MessageBox.Show(this, "Receiver stopped safely but could not restart. Close this window and reopen DriveBench.exe.",
                 "DriveBench", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
@@ -102,7 +102,7 @@ public partial class MainWindow
             using var opened = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
-        { SetText(DiagnosticStatus, "Couldn’t open the recordings folder."); }
+        { ShowToast(ToastTone.Error, "Couldn’t open the recordings folder"); }
     }
 
     private void RecordControllerEvent(string state)
@@ -115,8 +115,8 @@ public partial class MainWindow
     {
         string transport = _boundAdapter == null ? "Receiver not listening" : _boundAdapter.Usb != null ? "Direct USB" : "Local network";
         string output = $"DriveBench Receiver {RemoteReceiver.Version}\n{transport}\n{_controllerSummary}";
-        try { Clipboard.SetText(output); SetText(DiagnosticStatus, "Connection information copied."); }
-        catch (System.Runtime.InteropServices.ExternalException) { SetText(DiagnosticStatus, "Couldn’t copy connection information. Try again."); }
+        try { Clipboard.SetText(output); ShowToast(ToastTone.Success, "Connection information copied"); }
+        catch (System.Runtime.InteropServices.ExternalException) { ShowToast(ToastTone.Error, "Couldn’t copy connection information", "Try again."); }
     }
 
     private readonly Queue<string> _connectionHistory = new();
@@ -150,6 +150,7 @@ public partial class MainWindow
             $"Listener: {(listener == null ? "not listening" : listener.ToString())}\n" +
             $"LAN selection: {(LanSettings.ManualAdapterId == null ? "automatic" : "manual override")}; {_lanSharingReport}\n" +
             $"LAN discovery: {_discovery?.Status ?? "inactive"}\nWLAN: {_wifiLatency?.Report ?? _lastLanWlanReport}\n{internetEvents}\n" +
+            $"Connection problem: {_connectionProblem ?? "none"}\n" +
             $"LAN discovery retirement pending: {LanDiscoveryDeferred}; Wi-Fi request deferred: {WifiRequestDeferred}\n" +
             $"Phone connected: {view?.Connected == true}\nControls active: {view?.Armed == true}\n" +
             $"Windows output ready: {availability.Ready}\nWindows readback: {readback}\n" +
@@ -168,8 +169,9 @@ public partial class MainWindow
             FileName = $"DriveBench-Windows-{DateTime.Now:yyyyMMdd-HHmmss}.zip"
         };
         if (picker.ShowDialog(this) != true) return;
+        EnsurePage(HelpPanel);
         DiagnosticsButton.IsEnabled = false;
-        SetText(DiagnosticStatus, "Preparing Windows diagnostics…");
+        SetText(DiagnosticsOperation, "Preparing Windows diagnostics…");
         var journal = _flightJournal;
         string summary = WindowsSummary();
         try
@@ -190,11 +192,11 @@ public partial class MainWindow
                 }
             });
             await _diagnosticsExport;
-            SetText(DiagnosticStatus, "Windows diagnostics ZIP saved.");
+            ShowToast(ToastTone.Success, "Diagnostics ready", "The Windows diagnostics ZIP was saved.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        { SetText(DiagnosticStatus, "Couldn’t save Windows diagnostics. Choose a writable folder."); }
-        finally { if (!_closing) DiagnosticsButton.IsEnabled = true; }
+        { ShowToast(ToastTone.Error, "Couldn’t save Windows diagnostics", "Choose a writable folder."); }
+        finally { if (!_closing) { DiagnosticsButton.IsEnabled = true; SetText(DiagnosticsOperation, ""); } }
 
         void AddSummary(ZipArchive zip)
         {

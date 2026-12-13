@@ -21,6 +21,7 @@ internal static class Program
     private static void Main(string[] args)
     {
         if (args is ["--drive", var host, var results]) { ReceiverUiWorkload.Run(host, results); return; }
+        if (args is ["--toast-check", var screenshots]) { ReceiverToastChecks.Run(screenshots); return; }
         if (args is ["--preferences"]) { ReceiverPreferenceChecks.Run(); return; }
         if (args is ["--lan-rebind-wpf", var lanHost]) { ReceiverUiCorrections.Run(lanHost, lanRebind: true); return; }
         if (args is ["--lan-selection"]) { ReceiverLanChecks.Run(); return; }
@@ -160,12 +161,12 @@ internal static class Program
             Present(active);
             Capture(prefix + "diagnostics");
             CaptureApplicationDialog(prefix + "diagnostics-details", "OnBuildDetails");
-            Set("DiagnosticStatus", "Couldn’t listen on the selected USB address. Check the cable and try again.");
+            window.ShowToast(MainWindow.ToastTone.Error, "Receiver couldn’t listen", "Check the cable and try again.");
             Setup(null, true);
             Set("Status", "Couldn’t prepare Receiver");
             Set("StatusHint", "Check the selected connection and try again.");
             Capture(prefix + "preparation-error");
-            Set("DiagnosticStatus", "");
+            window.DismissToast();
             CaptureDialog(prefix + "dialog-recording", "Restart to record timing?", "The Receiver restarts to enable compact timing. Controls are released and the phone disconnects. Reconnect from DriveBench on your phone when the Receiver is ready.", "Restart and record");
             CaptureDialog(prefix + "dialog-forget", "Forget this phone?", "This phone will need to scan a new pairing code before it can reconnect.", "Forget phone", true);
             CaptureDialog(prefix + "dialog-forget-all", "Forget all saved phones?", "Each phone will need to scan a new pairing code. This PC’s pairing identity is kept.", "Forget all phones", true);

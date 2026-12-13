@@ -1015,7 +1015,8 @@ sealed class TestPhone : IAsyncDisposable
     public void Arm(uint? expectedEpoch = null) { lock (_gate) { _command++; _commandName = "arm"; _requestedEpoch = expectedEpoch ?? _epoch; } }
     public void Stop() { lock (_gate) { _command++; _commandName = "stop"; } }
     public static async Task<TestPhone> Connect(RemoteReceiver receiver, string token, bool resume, bool supportsRecovery=true,
-        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false, IPAddress? target=null, bool dedicatedInput=false, bool dedicatedFeedbackReader=false, bool posture=false)
+        bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false, IPAddress? target=null, bool dedicatedInput=false, bool dedicatedFeedbackReader=false, bool posture=false,
+        string? enrollmentId=null, string? enrollmentSecret=null)
     {
         target ??= IPAddress.Loopback;
         var p = new TestPhone();
@@ -1029,7 +1030,7 @@ sealed class TestPhone : IAsyncDisposable
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             object hello = persistent
                 ? new { v = 1, recovery = supportsRecovery ? 4 : 3, token = resume ? "" : token, resume,
-                    name = "Loopback test phone", auth = 2, device = deviceId, gameButton = buttonVersion, posture = posture ? 1 : 0, automaticControls = automatic ? 1 : 0, link = usb ? "usb" : null }
+                    name = "Loopback test phone", auth = 2, device = deviceId, enrollDevice = enrollmentId, enrollCredential = enrollmentSecret, gameButton = buttonVersion, posture = posture ? 1 : 0, automaticControls = automatic ? 1 : 0, link = usb ? "usb" : null }
                 : new { v = 1, recovery = supportsRecovery ? 4 : 3, token, resume, name = "Loopback test phone", gameButton = buttonVersion, posture = posture ? 1 : 0, automaticControls = automatic ? 1 : 0, link = usb ? "usb" : null };
             await ControlFraming.WriteAsync(p._tls, hello, timeout.Token);
             var welcome = await ControlFraming.ReadAsync(p._tls, timeout.Token);

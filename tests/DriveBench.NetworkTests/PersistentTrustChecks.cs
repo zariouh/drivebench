@@ -117,6 +117,47 @@ internal static class PersistentTrustChecks
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }
 
+    private static async Task CheckSelectedRevocation(string directory, Func<byte[], byte[]> protect, Func<byte[], byte[]> unprotect)
+    {
+        try
+        {
+            string token() => Wire.Token();
+            string keptId, legacyId, unrelatedId;
+            var store = new TrustedDeviceStore(directory, protect, unprotect);
+            await using (var server = new RemoteReceiver(new FakeOutput(), store))
+            {
+                server.Start(IPAddress.Loopback, 0, 0);
+                string enrollmentId = token(), enrollmentSecret = token();
+                legacyId = store.Enroll("Same model").Id;
+                unrelatedId = store.Enroll("Same model").Id;
+                for (int repeat = 0; repeat < 3; repeat++)
+                {
+                    string invitation = server.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1];
+                    await using var phone = await TestPhone.Connect(server, invitation, false, persistent: true,
+                        enrollmentId: enrollmentId, enrollmentSecret: enrollmentSecret);
+                    Check(phone.DeviceId == enrollmentId && server.TrustedPhones.Length == 3,
+                        "fresh QR with the same enrollment preserves the stored phone count");
+                    Check(!server.RevokeSelectedTrustedPhones(enrollmentId, [legacyId]), "active session blocks bulk revocation");
+                    await phone.Close();
+                    await phone.Wait(() => !server.View.Connected, "phone disconnects before cleanup");
+                }
+                keptId = enrollmentId;
+                Check(server.LastAuthenticatedPhone == keptId &&
+                    !server.RevokeSelectedTrustedPhones(keptId, [keptId, legacyId]) &&
+                    !server.RevokeSelectedTrustedPhones(unrelatedId, [legacyId]) &&
+                    !server.RevokeSelectedTrustedPhones(keptId, [legacyId, token()]) &&
+                    server.TrustedPhones.Length == 3, "bulk review protects the authenticated phone and fails atomically on changed selections");
+                Check(server.RenameTrustedPhone(keptId, "Personal phone") &&
+                    server.RevokeSelectedTrustedPhones(keptId, [legacyId]), "explicit revocation removes exactly the selected credential");
+            }
+            using var reopened = new TrustedDeviceStore(directory, protect, unprotect);
+            Check(reopened.Phones.Length == 2 && reopened.Phones.Any(p => p.Id == unrelatedId) &&
+                reopened.Phones.Any(p => p.Id == keptId && p.Nickname == "Personal phone") && !reopened.Contains(legacyId),
+                "revocation and nickname persisted while unrelated trust survived");
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
     private static async Task RejectTransport(RemoteReceiver server, string token, bool usb)
     {
         try { await using var rejected = await TestPhone.Connect(server, token, false, automatic: true, usb: usb); }
@@ -150,6 +191,7 @@ internal static class PersistentTrustChecks
         try
         {
             await CheckRenewal(directory + "-renewal", Protect, Unprotect);
+            await CheckSelectedRevocation(directory + "-review", Protect, Unprotect);
             string pin, id, secret, secondId, secondSecret;
             ulong oldSession;
             using (var store = Open())

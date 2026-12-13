@@ -159,7 +159,7 @@
                                             </Border>
                                             <StackPanel VerticalAlignment="Center">
                                                 <TextBlock Text="{Binding Name}" Style="{StaticResource StripTitle}"/>
-                                                <TextBlock Text="Saved on this PC" Style="{StaticResource CaptionText}" Margin="0,6,0,0"/>
+                                                <TextBlock Text="{Binding ProfileDetail}" Style="{StaticResource CaptionText}" Margin="0,6,0,0"/>
                                             </StackPanel>
                                         </DockPanel>
                                     </DockPanel>
@@ -173,7 +173,8 @@
                                                     </StackPanel>
                                                 </Button>
                                             </StackPanel>
-                                            <TextBlock Text="Wi-Fi and USB use the same saved identity." Style="{StaticResource CaptionText}" VerticalAlignment="Center"/>
+                                            <Button Content="Rename" Style="{StaticResource GhostButton}" Click="OnRenamePhone"
+                                                    IsEnabled="{Binding CanEdit}" HorizontalAlignment="Left" VerticalAlignment="Center"/>
                                         </DockPanel>
                                     </Border>
                                 </StackPanel>
@@ -211,6 +212,14 @@
                         <StackPanel Margin="0,22,0,0">
                             <Border Padding="0,9" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
                                 <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="Review saved phones" x:Name="ReviewPhonesButton"
+                                            Click="OnReviewPhones" Margin="20,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Connect and disconnect the phone you want to keep, then select old entries to remove."
+                                               Style="{StaticResource Supporting}" MaxWidth="490" HorizontalAlignment="Left"/>
+                                </DockPanel>
+                            </Border>
+                            <Border Padding="0,9" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
+                                <DockPanel>
                                     <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
                                         <Button Content="Forget all phones" x:Name="ForgetTrustedButton" Click="OnForgetTrusted"/>
                                     </StackPanel>
@@ -243,6 +252,7 @@
                 <StackPanel Margin="0,0,0,14">
                     <TextBlock Text="Diagnostics" Style="{StaticResource Headline}"/>
                     <TextBlock Text="A clearer view of what each part is reporting." Style="{StaticResource Subtitle}"/>
+                    <TextBlock x:Name="DiagnosticsOperation" Style="{StaticResource OptionalCaption}"/>
                 </StackPanel>
                 <Border Style="{StaticResource Panel}" Padding="16,14,16,0">
                     <StackPanel>
@@ -775,23 +785,29 @@
                     </Grid>
                 </Border>
             </ScrollViewer>
-        <Border Grid.Row="1" Grid.Column="1" Background="{DynamicResource ControlBrush}" Margin="24,0,24,10" Padding="12,6">
-            <Border.Style>
-                <Style TargetType="Border" BasedOn="{StaticResource Panel}">
-                    <Style.Triggers>
-                        <DataTrigger Binding="{Binding Text, ElementName=DiagnosticStatus}" Value="">
-                            <Setter Property="Visibility" Value="Collapsed"/>
-                        </DataTrigger>
-                    </Style.Triggers>
-                </Style>
-            </Border.Style>
-            <DockPanel>
-                <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
-                    <Button Content="Dismiss" Style="{StaticResource QuietButton}" Click="OnDismissMessage"/>
-                </StackPanel>
-                <TextBlock x:Name="DiagnosticStatus" Style="{StaticResource CaptionText}" AutomationProperties.LiveSetting="Polite"/>
-            </DockPanel>
-        </Border>
+            <Grid x:Name="ToastOverlay" Grid.Column="1" Grid.RowSpan="2" Panel.ZIndex="1"
+                  Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                  MaxWidth="456" Margin="16,0,16,15">
+                <Border Style="{StaticResource ToastSurface}"/>
+                <Grid Margin="14,10,10,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="ToastBadge" Width="34" Height="34" CornerRadius="9" Margin="0,0,12,0" IsHitTestVisible="False">
+                        <local:ReceiverIcon x:Name="ToastGlyph" Width="22" Height="22"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <TextBlock x:Name="ToastTitle" Style="{StaticResource StrongText}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                        <TextBlock x:Name="ToastDetail" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                    </StackPanel>
+                    <Button Grid.Column="2" x:Name="ToastClose" Style="{StaticResource QuietButton}" Width="34" Height="34"
+                            Margin="9,0,0,0" Padding="6" AutomationProperties.Name="Dismiss notification" ToolTip="Dismiss notification" Click="OnDismissMessage">
+                        <local:ReceiverIcon Content="{StaticResource XIcon}" Width="16" Height="16"/>
+                    </Button>
+                </Grid>
+            </Grid>
         </Grid>
         <Border x:Name="ModalShade" Grid.RowSpan="2" Style="{StaticResource ModalShade}" Visibility="Collapsed" Panel.ZIndex="2"/>
     </Grid>

@@ -364,14 +364,13 @@ public partial class MainWindow
         finally { _openingBuildDetails = false; }
     }
 
-    private void OnDismissMessage(object sender, RoutedEventArgs args) => SetText(DiagnosticStatus, "");
 
     private void OnDriverHelp(object sender, RoutedEventArgs args)
     {
         if (MessageBox.Show(this, "Open the official ViGEmBus download page? After installing the driver, reopen Receiver.",
             "Set up the Xbox controller", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         try { Process.Start(new ProcessStartInfo("https://github.com/nefarius/ViGEmBus/releases") { UseShellExecute = true }); }
-        catch (Win32Exception) { SetText(DiagnosticStatus, "Could not open the browser. Look for ViGEmBus releases on GitHub."); }
+        catch (Win32Exception) { ShowToast(ToastTone.Error, "Couldn’t open the browser", "Look for ViGEmBus releases on GitHub."); }
     }
 
     private void ClearPairingVisual()

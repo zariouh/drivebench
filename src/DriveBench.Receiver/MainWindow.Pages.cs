@@ -37,6 +37,8 @@ public partial class MainWindow
     private Button NextPhones = null!;
     private Border EmptyPhones = null!;
     private Button EmptyPair = null!;
+    private Button ReviewPhonesButton = null!;
+    private TextBlock DiagnosticsOperation = null!;
     private Button ForgetTrustedButton = null!;
     private Button RenewIdentityButton = null!;
     private TextBlock IdentityStatus = null!;
@@ -118,6 +120,8 @@ public partial class MainWindow
                 NextPhones = ConnectPageElement<Button>(content, nameof(NextPhones));
                 EmptyPhones = ConnectPageElement<Border>(content, nameof(EmptyPhones));
                 EmptyPair = ConnectPageElement<Button>(content, nameof(EmptyPair));
+                ReviewPhonesButton = ConnectPageElement<Button>(content, nameof(ReviewPhonesButton));
+                ReviewPhonesButton.IsEnabled = false;
                 ForgetTrustedButton = ConnectPageElement<Button>(content, nameof(ForgetTrustedButton));
                 RenewIdentityButton = ConnectPageElement<Button>(content, nameof(RenewIdentityButton));
                 IdentityStatus = ConnectPageElement<TextBlock>(content, nameof(IdentityStatus));
@@ -139,6 +143,7 @@ public partial class MainWindow
                 RecordingActions = ConnectPageElement<Grid>(content, nameof(RecordingActions));
                 RecordingButtons = ConnectPageElement<WrapPanel>(content, nameof(RecordingButtons));
                 RecordingButton = ConnectPageElement<Button>(content, nameof(RecordingButton));
+                DiagnosticsOperation = ConnectPageElement<TextBlock>(content, nameof(DiagnosticsOperation));
                 DiagnosticsButton = ConnectPageElement<Button>(content, nameof(DiagnosticsButton));
                 RestartButton = ConnectPageElement<Button>(content, nameof(RestartButton));
                 HelpControllerStatus = ConnectPageElement<TextBlock>(content, nameof(HelpControllerStatus));

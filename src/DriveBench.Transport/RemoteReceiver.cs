@@ -223,6 +223,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             var replacement = _trust.RenewIdentity();
             var previous = _certificate;
             _certificate = replacement;
+            _lastAuthenticatedPhone = null;
             _credential = _bootstrap = null;
             _pairUntil = 0;
             _message = "Pairing identity renewed. Scan a new QR on each phone.";
@@ -232,6 +233,25 @@ public sealed class RemoteReceiver : IAsyncDisposable
     }
     public TrustedDeviceStore.Phone[] TrustedPhones
     { get { lock (_gate) return _trust?.Phones ?? []; } }
+    private string? _lastAuthenticatedPhone;
+    public string? LastAuthenticatedPhone
+    {
+        get { lock (_gate) return _lastAuthenticatedPhone; }
+    }
+
+    public bool RenameTrustedPhone(string id, string? nickname)
+    {
+        lock (_gate)
+            return _active == null && !_stop.IsCancellationRequested && _trust?.Rename(id, nickname) == true;
+    }
+
+    public bool RevokeSelectedTrustedPhones(string keptId, IReadOnlyCollection<string> ids)
+    {
+        lock (_gate)
+            return _active == null && !_stop.IsCancellationRequested && _lastAuthenticatedPhone == keptId &&
+                _trust?.RevokeSelected(keptId, ids) == true;
+    }
+
     public bool RevokeTrustedPhone(string id)
     {
         lock (_gate)
@@ -692,7 +712,11 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 inputKey = Convert.ToBase64String(session.InKey), statusKey = Convert.ToBase64String(session.OutKey), credential,
                 auth = persistent ? 2 : 1, device = deviceId,
                 receiverVersion = Version, link = _usb != null ? "usb" : "wifi", recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, automaticControls = automatic ? 1 : 0, posture = posture ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
-            lock (_gate) session.WelcomeSent = true;
+            lock (_gate)
+            {
+                session.WelcomeSent = true;
+                if (persistent && ReferenceEquals(_active, session)) _lastAuthenticatedPhone = deviceId;
+            }
             using var controlWriter = new ControlFraming.EstablishedWriter();
             while (!session.Stop.IsCancellationRequested)
             {

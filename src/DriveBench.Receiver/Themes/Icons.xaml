@@ -172,4 +172,6 @@
         <PathGeometry Figures="M12 16v-4"/>
         <PathGeometry Figures="M12 8h.01"/>
     </GeometryGroup>
+    <PathGeometry x:Key="ToastWarningIcon" Figures="M 12,3 L 22,20 L 2,20 Z M 12,9 L 12,14 M 12,17 L 12,18"/>
+    <PathGeometry x:Key="ToastErrorIcon" Figures="M 12,2 A 10,10 0 1 1 11.99,2 Z M 12,6 L 12,13 M 12,16 L 12,17"/>
 </ResourceDictionary>

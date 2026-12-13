@@ -30,7 +30,7 @@ public partial class MainWindow
         _autoPreparePending = true;
         await LoadAdaptersAsync(prepareRemembered: true, pair: pair, showProgress: showProgress);
         if (pair && _receiver?.UsbLost == true && (PairPanel.IsVisible || ConnectionPanel.IsVisible))
-            SetText(DiagnosticStatus, "Waiting for the remembered USB connection. Reconnect the data cable and enable tethering, then try again.");
+            ShowToast(ToastTone.Warning, "Waiting for USB tethering", "Reconnect the data cable and enable tethering.", "usb-unavailable");
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs args)
@@ -201,7 +201,7 @@ public partial class MainWindow
         {
             var settings = LanSettings;
             _preferences = _preferences with { Lan = automatic
-                ? settings with { ManualAdapterId = null, ManualNetworkId = null }
+                ? settings with { ManualAdapterId = null, ManualNetworkId = null, ManualAddress = null }
                 : settings with { FollowWifiAdapterId = null } };
             SavePreferences();
             _editingConnection = false;
@@ -210,7 +210,7 @@ public partial class MainWindow
         }
         if (choice == null || !_adapterChoices.Contains(choice) || revision != Volatile.Read(ref _networkRevision)) return;
         if (choice.Lan is { } lan)
-            _preferences = _preferences with { Lan = LanSettings with { ManualAdapterId = choice.Id, ManualNetworkId = lan.Network?.Id } };
+            _preferences = _preferences with { Lan = LanSettings with { ManualAdapterId = choice.Id, ManualNetworkId = lan.Network?.Id, ManualAddress = choice.Address.ToString() } };
         if (_boundAdapter != null && _boundAdapter != choice) _editingConnection = true;
         SetAdapterChoices(_adapterChoices, choice);
         if (_pairAfterSelection && ConnectionPanel.IsVisible)
@@ -232,6 +232,8 @@ public partial class MainWindow
         string hint = stopped ? "Start the receiver when you’re ready to connect." : "Choose how your phone connects to this PC.";
         if (listening && state is { ShowBeforeConnection: true } operationalState)
             (title, hint) = (operationalState.Headline, operationalState.Detail);
+        if (!listening && !stopped && _connectionProblem is { } failure)
+            (title, hint) = ("Connection needs attention", failure);
         SetText(Status, title);
         SetText(StatusHint, hint);
         SetText(TransportLabel, usb ? "USB CONNECTION" : "LOCAL CONNECTION");
@@ -481,6 +483,10 @@ public partial class MainWindow
             }
             if (_testHostExecutable != null) _receiver.Start(adapter.Address, 0, 0);
             else _receiver.Start(adapter.Address, usb: adapter.Usb, lanPrefixLength: adapter.Lan?.PrefixLength);
+            _connectionProblem = null;
+            ClearBackgroundToast("prepare-failed");
+            ClearBackgroundToast("cleanup-pending");
+            if (adapter.Usb != null) ClearBackgroundToast("usb-unavailable");
             startup?.Mark(StartupPoint.ListenerReady);
             _recordingConnectionStarted = _recording.ActiveDirectory != null;
             _boundAdapter = adapter;
@@ -502,15 +508,17 @@ public partial class MainWindow
                     RecordConnection("lan-discovery-registration-started", adapter);
                 }
                 if (LanDiscoveryDeferred)
-                    SetText(DiagnosticStatus, "The previous discovery announcement could not yet be withdrawn. A new QR or saved address can be used.");
+                    ShowToast(ToastTone.Warning, "Discovery cleanup pending", "Use a new QR or saved address to connect.", "discovery-pending");
             }
             if (_testHostExecutable == null)
             {
                 var remembered = new RememberedConnection(adapter.Usb != null, adapter.Id,
-                    adapter.Lan?.Network?.Id, adapter.Address.IsIPv6LinkLocal);
+                    adapter.Lan?.Network?.Id, adapter.Address.IsIPv6LinkLocal, adapter.Lan == null ? null : adapter.Address.ToString());
                 var lanSettings = LanSettings;
                 if (adapter.Lan is { Kind: LanAdapterKind.Wifi or LanAdapterKind.Ethernet, Network: not null })
                     lanSettings = lanSettings with { Ordinary = remembered };
+                else if (adapter.Lan?.Kind == LanAdapterKind.Hotspot)
+                    lanSettings = lanSettings with { Hotspot = remembered };
                 _preferences = _preferences with { Connection = remembered, Lan = lanSettings };
                 SavePreferences();
             }
@@ -558,13 +566,14 @@ public partial class MainWindow
                 SetText(SetupHint, ex is IOException && !File.Exists(HostExecutable)
                     ? "Extract the complete portable ZIP and open DriveBench.exe from that folder."
                     : "Open Diagnostics for troubleshooting.");
-                SetText(DiagnosticStatus, stage switch
+                _connectionProblem = stage switch
                 {
                     "package" => "Extract the full portable package, then reopen DriveBench.exe.",
                     "open-trust" or "prepare-certificate" => "Saved pairing could not be opened. Check the Windows user and close other Receiver instances.",
                     "bind-listener" => "Couldn’t listen on this address. Check that the selected connection is still available and close other Receiver instances.",
                     _ => "Connection preparation failed. Export details from Diagnostics."
-                });
+                };
+                ShowToast(ToastTone.Error, stage == "bind-listener" ? "Receiver couldn’t listen" : "Receiver couldn’t prepare", _connectionProblem, "prepare-failed");
             }
         }
         finally
@@ -673,7 +682,8 @@ public partial class MainWindow
                 SetText(StatusHint, "Close Receiver to finish cleaning up the connection.");
                 SetText(Output, "Controller status unavailable during cleanup");
                 SetControllerSummary("Controller status unavailable during cleanup");
-                SetText(DiagnosticStatus, string.Join(" ", errors));
+                _connectionProblem = "Receiver cleanup requires attention. See Diagnostics.";
+                ShowToast(ToastTone.Warning, "Connection cleanup pending", _connectionProblem, "cleanup-pending");
                 _connectionNeedsCleanup = true;
                 return false;
             }
@@ -689,6 +699,6 @@ public partial class MainWindow
         if (_testHostExecutable != null) return;
         try { _preferences.SaveIfChanged(ref _persistedPreferences); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        { SetText(DiagnosticStatus, "Couldn’t save your Receiver preferences."); }
+        { ShowToast(ToastTone.Error, "Couldn’t save Receiver preferences"); }
     }
 }

@@ -26,9 +26,28 @@ internal static class ReceiverLanChecks
             permitted with { ManualAdapterId = wifi.Id, ManualNetworkId = "original" }, true) == wifi, "manual selection overrides hotspot");
         Check(ReceiverLanSelection.Choose([wifi, ethernet], null, new(), false) == null, "ambiguous unrelated networks");
         Check(ReceiverLanSelection.Choose([manual, ethernet], null, new(), false) == ethernet, "virtual adapter cannot win automatic selection");
-        Check(ReceiverLanSelection.Choose([wifi, dhcp], remembered, ordinary, true) == null, "ambiguous addresses on one adapter");
+        Check(ReceiverLanSelection.Choose([wifi, dhcp], remembered, ordinary, true) == wifi, "same-subnet addresses select deterministically on one adapter");
         Check(ReceiverLanSelection.Choose([wifi with { Lan = wifi.Lan! with { Network = null } }], remembered, permitted, true) == null,
             "missing network identity cannot qualify a new ordinary listener");
+
+        var uplink = Adapter("wifi", "10.243.146.201", 7, LanAdapterKind.Wifi, wifi.Lan!.Network);
+        var shared = Adapter("shared", "192.168.137.1", 9, LanAdapterKind.Hotspot, null) with { Name = "Connexion au réseau local* 2" };
+        var alternate = shared with { Address = IPAddress.Parse("192.168.5.1") };
+        Check(ReceiverLanSelection.Choose([uplink, alternate, shared], null, new(), false, out var unresolved) == null &&
+            unresolved == "one interface has several distinct subnets", "same hotspot index, two distinct subnets, no source evidence");
+        Check(ReceiverLanSelection.Choose([shared, alternate with { Lan = alternate.Lan! with { SkipAsSource = true } }, uplink],
+            null, new(), true) == shared, "native source exclusion resolves the reported shape");
+        Check(ReceiverLanSelection.Choose([shared with { Lan = shared.Lan! with { SkipAsSource = true } }, alternate, uplink],
+            null, new(), true) == alternate, "the address spelling does not decide the hotspot subnet");
+        Check(ReceiverLanSelection.Choose([shared, alternate with { Id = "other", Lan = alternate.Lan! with { Index = 19 } }],
+            null, new(), true) == null, "interfaces sharing a name must remain separate");
+        Check(ReceiverLanSelection.Choose([shared, alternate], new(false, shared.Id, null, false, "192.168.5.1"),
+            new(), true) == alternate, "the prior endpoint on the independently verified hotspot remains usable");
+        Check(ReceiverLanSelection.Choose([shared, alternate, uplink], null,
+            new(ManualAdapterId: shared.Id, ManualAddress: shared.Address.ToString()), true) == shared,
+            "manual override persists the exact address");
+        var loopbackIndex = System.Net.NetworkInformation.NetworkInterface.LoopbackInterfaceIndex;
+        Check(ReceiverIpv4Source.SkipAsSource(IPAddress.Loopback, loopbackIndex) != null, "native IP Helper unicast row is readable");
 
         var noIdentity = wifi with { Lan = wifi.Lan! with { Network = null } };
         Check(ReceiverLanSelection.BindingLoss(wifi, noIdentity, false, false) == null &&
