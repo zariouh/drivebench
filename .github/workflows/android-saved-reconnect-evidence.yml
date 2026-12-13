@@ -1,0 +1,23 @@
+name: Read Android candidate smoke evidence
+on:
+  push:
+    branches: [verification/android-saved-reconnect-evidence]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49120745192
+          github-token: ${{ github.token }}
+          name: android-saved-reconnect-verification
+          path: evidence
+      - run: |
+          find evidence -name transport.log -o -name lifecycle.txt | while read -r file; do
+            detail=$(grep -E 'PASS DriveBench|FAIL DriveBench|^Unhandled exception|^Receiver transition|^Android ART peer|^Error|^INSTRUMENTATION_CODE' "$file" | tail -14 | tr '\n' ' ')
+            printf '::notice title=%s::%s\n' "$(basename "$file")" "$detail"
+          done
