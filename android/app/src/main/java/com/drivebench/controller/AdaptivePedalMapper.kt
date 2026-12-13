@@ -28,7 +28,20 @@ object AdaptivePedalMapper {
     internal const val neutralHalfWidthDp = 2f
     fun map(inwardDp: Float, upwardDp: Float, settings: AdaptivePedalSettings,
             direction: ThrottleDirection=ThrottleDirection.UP): PedalValues {
-        if(!inwardDp.isFinite() || !upwardDp.isFinite()) return PedalValues()
+        val result = Result()
+        mapInto(inwardDp, upwardDp, settings, direction, result)
+        return PedalValues(result.throttle, result.brake)
+    }
+
+    internal class Result(var throttle: Float = 0f, var brake: Float = 0f)
+
+    internal fun mapInto(inwardDp: Float, upwardDp: Float, settings: AdaptivePedalSettings,
+                         direction: ThrottleDirection, result: Result) {
+        if (!inwardDp.isFinite() || !upwardDp.isFinite()) {
+            result.throttle = 0f
+            result.brake = 0f
+            return
+        }
         val inside=max(0f,inwardDp);val up=max(0f,direction.accelerationDistance(upwardDp))
         val travel=settings.travelDp;val crossover=settings.crossoverDp
         fun curve(value: Float)=value.coerceIn(0f,1f).pow(settings.exponent)
@@ -40,6 +53,7 @@ object AdaptivePedalMapper {
         val release=1f-blend*blend*(3f-2f*blend)
         val throttle=(throttlePressure*release).coerceIn(0f,1f)
         val brake=curve((inside-brakeStart)/max(1f,travel-brakeStart))
-        return PedalValues(throttle,brake)
+        result.throttle = throttle
+        result.brake = brake
     }
 }

@@ -11,6 +11,18 @@ internal class CockpitHud {
     private var retryCenterUntilMs = 0L
     private var pairingErrorUntilMs = 0L
 
+    private var lastNotice: CockpitNotice? = null
+    private fun notice(text: String, warning: Boolean = false, state: HudState = HudState.OTHER): CockpitNotice {
+        val previous = lastNotice
+        if (previous?.text == text && previous.warning == warning && previous.state == state) return previous
+        return CockpitNotice(text, warning, state).also { lastNotice = it }
+    }
+
+    private var lastPause: CockpitNotice? = null
+    private var lastPauseReason: String? = null
+    private var lastPauseNeedsCenter = false
+    private var lastPauseBlock = ResumeBlock.NONE
+
     fun centered(nowMs: Long) {
         centeredUntilMs = nowMs + 1_500
         gyroTipUntilMs = 0
@@ -38,32 +50,32 @@ internal class CockpitHud {
         if (!connection.offlinePractice) pairingErrorUntilMs = 0
 
         val persistent = when {
-            connection.stage == LinkStage.RECEIVER_CLOSED -> CockpitNotice(presentation.message)
+            connection.stage == LinkStage.RECEIVER_CLOSED -> notice(presentation.message)
             connection.stage == LinkStage.FAILED ->
-                CockpitNotice(presentation.message, warning = true)
-            gyroAvailable && gyroNeedsUpright -> CockpitNotice(
+                notice(presentation.message, warning = true)
+            gyroAvailable && gyroNeedsUpright -> notice(
                 if (calibrated) "Hold phone more upright to steer" else "Hold phone more upright · Tap Center", warning = true)
             connection.phase == DrivePhase.RECOVERING ->
-                CockpitNotice("Inputs neutral · Keep controlling", warning = true)
+                notice("Inputs neutral · Keep controlling", warning = true)
             connection.phase == DrivePhase.DRIVING &&
                 (connection.feedbackDelayed || presentation.badge == ConnectionPolicy.Badge.FEEDBACK_DELAYED) ->
-                CockpitNotice("PC feedback delayed · Keep driving", warning = true, state = HudState.FEEDBACK_DELAY)
+                notice("PC feedback delayed · Keep driving", warning = true, state = HudState.FEEDBACK_DELAY)
             connection.phase == DrivePhase.DRIVING && (!connection.sync || !connection.ready) ->
-                CockpitNotice("PC input channel unavailable", warning = true)
+                notice("PC input channel unavailable", warning = true)
             gyroMode && !sensorAvailable ->
-                CockpitNotice("Motion sensor unavailable · Use Touch steering", warning = true)
+                notice("Motion sensor unavailable · Use Touch steering", warning = true)
             gyroAvailable && throttleNeedsNeutral ->
-                CockpitNotice("Return throttle to its starting dot", warning = true)
+                notice("Return throttle to its starting dot", warning = true)
             !connection.connected && !connection.offlinePractice ->
-                CockpitNotice(presentation.message)
+                notice(presentation.message)
             connection.posturePending || connection.connected && connection.phase == DrivePhase.ARM_PENDING ->
-                CockpitNotice("Preparing controls · waiting for PC")
+                notice("Preparing controls · waiting for PC")
             connection.connected && connection.phase != DrivePhase.DRIVING ->
                 pauseNotice(pauseReason, gyroAvailable && !calibrated, activationBlock)
             nowMs < pairingErrorUntilMs ->
-                CockpitNotice("Invalid pairing text · Try again", warning = true)
+                notice("Invalid pairing text · Try again", warning = true)
             gyroAvailable && !calibrated ->
-                CockpitNotice(if (nowMs < retryCenterUntilMs) "Hold still · Tap the center icon"
+                notice(if (nowMs < retryCenterUntilMs) "Hold still · Tap the center icon"
                     else "Hold naturally · Tap the center icon")
             else -> null
         }
@@ -80,8 +92,8 @@ internal class CockpitHud {
             gyroTipUntilMs = nowMs + 4_000
         }
         return when {
-            nowMs < gyroTipUntilMs -> CockpitNotice("Turn your phone like a steering wheel")
-            nowMs < centeredUntilMs -> CockpitNotice("Gyro centered")
+            nowMs < gyroTipUntilMs -> notice("Turn your phone like a steering wheel")
+            nowMs < centeredUntilMs -> notice("Gyro centered")
             else -> null
         }
     }
@@ -89,6 +101,9 @@ internal class CockpitHud {
     private fun pauseNotice(
         reason: String?, needsCenter: Boolean, block: ResumeBlock
     ): CockpitNotice {
+        val previous = lastPause
+        if (previous != null && lastPauseReason == reason && lastPauseNeedsCenter == needsCenter && lastPauseBlock == block)
+            return previous
         val (next, state) = when {
             needsCenter || block == ResumeBlock.GYRO_NOT_READY -> "Tap the center icon" to HudState.NEEDS_CENTER
             else -> when (block) {
@@ -112,7 +127,10 @@ internal class CockpitHud {
             ?.trim()?.takeIf { it.isNotEmpty() }
         val warning = reason != null && (reason.startsWith("PC: ") ||
             safetyPauses.any { reason.startsWith(it.message) })
-        return CockpitNotice(if (cause == null || cause == next) next else "$cause · $next", warning, state)
+        lastPauseReason = reason
+        lastPauseNeedsCenter = needsCenter
+        lastPauseBlock = block
+        return notice(if (cause == null || cause == next) next else "$cause · $next", warning, state).also { lastPause = it }
     }
 
     private companion object {

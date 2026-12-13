@@ -21,24 +21,58 @@ internal fun ControlEngine.inputForSession(connection: LinkView, nowUs: Long, to
 
 /** Immutable, detached copies: the renderer never reads or mutates the control engine. */
 data class RenderContact(val id: Int, val role: Role, val originX: Float, val originY: Float, val x: Float, val y: Float)
-data class ControlRenderState(val controls: Controls = Controls(), val mode: DrivingMode = DrivingMode.TOUCH,
+data class ControlRenderState(val controls: Controls = Controls.NEUTRAL, val mode: DrivingMode = DrivingMode.TOUCH,
     val paused: Boolean = true, val ready: Boolean = false, val needsNeutral: Boolean = false,
     val contacts: List<RenderContact> = emptyList(), val width: Int = 0, val height: Int = 0,
     val throttleDirection: ThrottleDirection = ThrottleDirection.UP) {
     companion object {
         fun capture(engine: ControlEngine, ready: Boolean, width: Int, height: Int,
-                    controls: Controls = engine.output()): ControlRenderState =
-            ControlRenderState(controls,engine.mode,engine.paused,ready,engine.throttleNeedsNeutral(),
-                engine.contacts.map { RenderContact(it.id,it.role,it.originX,it.originY,it.x,it.y) },width,height,engine.throttleDirection)
+                    controls: Controls = engine.output(), previous: ControlRenderState? = null): ControlRenderState {
+            val count = engine.contactCount
+            val priorContacts = previous?.contacts
+            var sameContacts = priorContacts != null && priorContacts.size == count
+            if (sameContacts) {
+                for (i in 0 until count) {
+                    if (!priorContacts!![i].matches(engine.contactAt(i))) {
+                        sameContacts = false
+                        break
+                    }
+                }
+            }
+            val needsNeutral = engine.throttleNeedsNeutral()
+            if (sameContacts && previous != null && previous.controls == controls && previous.mode == engine.mode &&
+                previous.paused == engine.paused && previous.ready == ready && previous.needsNeutral == needsNeutral &&
+                previous.width == width && previous.height == height && previous.throttleDirection == engine.throttleDirection)
+                return previous
+            val contacts = when {
+                count == 0 -> emptyList()
+                sameContacts -> priorContacts!!
+                else -> List(count) { i ->
+                    val point = engine.contactAt(i)
+                    val prior = priorContacts?.getOrNull(i)
+                    if (prior != null && prior.matches(point)) prior
+                    else RenderContact(point.id, point.role, point.originX, point.originY, point.x, point.y)
+                }
+            }
+            return ControlRenderState(controls, engine.mode, engine.paused, ready, needsNeutral,
+                contacts, width, height, engine.throttleDirection)
+        }
+
+        private fun RenderContact.matches(point: Contact): Boolean =
+            id == point.id && role == point.role && originX.toBits() == point.originX.toBits() &&
+                originY.toBits() == point.originY.toBits() && x.toBits() == point.x.toBits() && y.toBits() == point.y.toBits()
     }
 }
 
 /** MotionEvent uses uptime, whereas network/sensor freshness uses elapsed realtime. */
 object InputEventTime {
-    fun elapsedUs(eventUptimeMs: Long, uptimeNowMs: Long, elapsedNowUs: Long): Long? {
-        val ageMs=uptimeNowMs-eventUptimeMs
-        if(ageMs !in 0..50) return null
-        return (elapsedNowUs-(ageMs+1)*1000).takeIf { it>0 }
+    fun elapsedUs(eventUptimeMs: Long, uptimeNowMs: Long, elapsedNowUs: Long): Long? =
+        positiveElapsedUs(eventUptimeMs, uptimeNowMs, elapsedNowUs).takeIf { it > 0 }
+
+    internal fun positiveElapsedUs(eventUptimeMs: Long, uptimeNowMs: Long, elapsedNowUs: Long): Long {
+        val ageMs = uptimeNowMs - eventUptimeMs
+        if (ageMs !in 0..50) return 0
+        return (elapsedNowUs - (ageMs + 1) * 1000).coerceAtLeast(0)
     }
 }
 
@@ -46,7 +80,8 @@ object InputEventTime {
 class InputDispatchProgress {
     private var positionUs=0L
     fun position(eventUptimeMs: Long, uptimeNowMs: Long, elapsedNowUs: Long): Boolean {
-        val source=InputEventTime.elapsedUs(eventUptimeMs,uptimeNowMs,elapsedNowUs) ?: return false
+        val source = InputEventTime.positiveElapsedUs(eventUptimeMs, uptimeNowMs, elapsedNowUs)
+        if (source == 0L) return false
         positionUs=source;return true
     }
     fun reset() { positionUs = 0 }

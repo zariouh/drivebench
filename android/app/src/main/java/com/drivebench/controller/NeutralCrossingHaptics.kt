@@ -53,7 +53,7 @@ class NeutralPedalHaptics(private val pulse: () -> Unit, private val invalidate:
         }
     fun synchronize(engine: ControlEngine, available: Boolean): Contact? {
         val current=if(enabled && available && engine.mode==DrivingMode.TOUCH && !engine.paused)
-            engine.contacts.firstOrNull { it.role==Role.PEDALS } else null
+            engine.contactFor(Role.PEDALS) else null
         // Identity also detects ID reuse or a new stream without an intervening UP.
         if(current !== contact) { notch.reset();invalidate();contact=current }
         return current
