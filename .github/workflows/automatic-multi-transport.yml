@@ -6,13 +6,14 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: automatic-multi-transport-${{ github.ref }}-${{ contains(github.event.head_commit.message, '[android-verification]') }}
+  group: automatic-multi-transport-${{ github.ref }}-${{ contains(github.event.head_commit.message, '[android-verification]') }}-${{ contains(github.event.head_commit.message, '[windows-idle-verification]') }}
   cancel-in-progress: false
 env:
   BASELINE_URL: https://github.com/zariouh/drivebench/releases/download/windows-phase11-receiver-v0.3.55/DriveBench-Windows-Receiver-0.3.55-Host-0.3.35-Receiver-ReadyToRun-x64.zip
   BASELINE_SHA: 763e6386e31c1811afdeafd8639939b5730ef96d0ec65d6cff83f943ebcf6a88
 jobs:
   android:
+    if: ${{ !contains(github.event.head_commit.message, '[windows-idle-verification]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     steps:
@@ -101,7 +102,7 @@ jobs:
           path: ${{ runner.temp }}/android-ui
           if-no-files-found: ignore
   windows:
-    if: ${{ !contains(github.event.head_commit.message, '[android-verification]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[android-verification]') && !contains(github.event.head_commit.message, '[windows-idle-verification]') }}
     runs-on: windows-2022
     timeout-minutes: 18
     steps:
@@ -221,3 +222,46 @@ jobs:
           path: |
             artifacts/ipc-evidence
             !artifacts/ipc-evidence/**/scheduler.etl
+
+  windows-idle:
+    if: contains(github.event.head_commit.message, '[windows-idle-verification]')
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49109741749
+          github-token: ${{ github.token }}
+          name: windows-candidate
+          path: artifacts/portable
+      - name: Profile exact packaged Receiver idle and minimized states
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sample = (Get-Item artifacts/portable/*.zip).FullName
+          if ((Get-FileHash $sample).Hash -ne '3c1de5e3a8defc222d6b0e65f4ea00fdb14344031a20ea6478f70a9fab93e4c0') { throw 'Candidate package digest differs' }
+          $base = Join-Path $env:RUNNER_TEMP 'phase11.zip'
+          curl.exe -fsSL --retry 2 -o "$base" $env:BASELINE_URL
+          if ($LASTEXITCODE -or (Get-FileHash $base).Hash -ne $env:BASELINE_SHA) { throw 'Phase 11 package digest differs' }
+          dotnet build investigation/phase11/ResourceTrace.cs -c Release -o artifacts/collector
+          if ($LASTEXITCODE) { throw 'Resource collector build failed' }
+          foreach ($leg in 'A1','B','A2') {
+            $zip = if ($leg -eq 'B') { $sample } else { $base }
+            ./investigation/phase11/Profile-Wpf.ps1 -Zip $zip -Collector artifacts/collector/ResourceTrace.dll -Evidence "artifacts/idle-$leg" -Seconds 12
+            if ($LASTEXITCODE) { throw "Idle profile failed on $leg" }
+            python investigation/phase11/annotate-resources.py "artifacts/idle-$leg"
+            if ($LASTEXITCODE) { throw "Idle profile parsing failed on $leg" }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-idle-evidence
+          path: |
+            artifacts/idle-*
+            !artifacts/idle-*/resources.etl
