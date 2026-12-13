@@ -21,6 +21,15 @@ jobs:
         run: |
           git diff --exit-code fb79cd62728365e0dd0f4afd8481366280e996d9 HEAD -- android
           if ($LASTEXITCODE) { throw 'Accepted Android source was modified' }
+          foreach ($suite in '--lan-selection','--preferences') {
+            $output = @(dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- $suite 2>&1)
+            $exit = $LASTEXITCODE
+            if ($exit) {
+              Write-Host "::error title=${suite}::$($output | Select-Object -Last 10 | Out-String -Stream | Join-String -Separator ' ')"
+              throw "$suite failed"
+            }
+            foreach ($line in $output) { Write-Host "::notice title=Windows LAN check::$line" }
+          }
           dotnet build tests/DriveBench.NetworkTests -c Release
           if ($LASTEXITCODE) { throw 'Transport tests did not build' }
           foreach ($suite in 'receiver-lifecycle','persistent-trust','usb','reconnect-lifecycle','udp-retirement','posture','allocation-contracts') {
@@ -31,15 +40,6 @@ jobs:
               Write-Host "::error title=${suite}::$($result | Select-Object -Last 9 | Out-String -Stream | Join-String -Separator ' ')"
               throw "$suite failed"
             }
-          }
-          foreach ($suite in '--lan-selection','--preferences') {
-            $output = @(dotnet run --project tests/DriveBench.ReceiverVisuals -c Release -- $suite 2>&1)
-            $exit = $LASTEXITCODE
-            if ($exit) {
-              Write-Host "::error title=${suite}::$($output | Select-Object -Last 10 | Out-String -Stream | Join-String -Separator ' ')"
-              throw "$suite failed"
-            }
-            foreach ($line in $output) { Write-Host "::notice title=Windows LAN check::$line" }
           }
   package:
     runs-on: windows-2025

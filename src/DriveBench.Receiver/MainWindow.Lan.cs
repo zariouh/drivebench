@@ -146,6 +146,9 @@ public partial class MainWindow
             if (!_closing && scan == _scanRevision)
             {
                 _scanning = false;
+                _scanned = true;
+                UpdateSetup();
+                RecordConnection("lan-scan-failed", _boundAdapter, error: ex);
                 SetText(SetupHint, "Windows could not verify the local network. Check the connection and try again.");
                 if (_autoPreparePending || networkEvent) _ = RecheckSettlingLanAsync();
             }

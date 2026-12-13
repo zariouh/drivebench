@@ -3,7 +3,7 @@ using System.Runtime.InteropServices.ComTypes;
 
 namespace DriveBench.Receiver;
 
-internal static class ReceiverNetworkIdentity
+public static class ReceiverNetworkIdentity
 {
     private static readonly Guid ManagerClass = new("DCB00C01-570F-4A9B-8D69-199FDBA5723B");
     private static object OpenManager() => Activator.CreateInstance(Type.GetTypeFromCLSID(ManagerClass)!)!;
@@ -65,7 +65,7 @@ internal static class ReceiverNetworkIdentity
     }
 
     private static bool Unavailable(Exception ex) =>
-        ex is COMException or InvalidCastException or ArgumentException or UnauthorizedAccessException;
+        ex is COMException or InvalidCastException or ArgumentException or UnauthorizedAccessException or InvalidOperationException;
 
     private sealed class Subscription(object manager, IConnectionPoint point, int cookie) : IDisposable
     {

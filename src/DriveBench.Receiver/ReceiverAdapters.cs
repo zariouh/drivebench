@@ -26,14 +26,21 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
     {
         var nics = NetworkInterface.GetAllNetworkInterfaces();
         var links = new List<(NetworkInterface Nic, Guid Id, NativeLanInterface Native, IPInterfaceProperties Properties)>();
+        int omitted = 0;
         foreach (var nic in nics)
         {
             if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType is
                 NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel or NetworkInterfaceType.Ppp ||
                 !Guid.TryParse(nic.Id, out var id) || IsUsb(nic.Id)) continue;
-            var properties = nic.GetIPProperties();
-            var native = NativeLanInterface.Read(properties.GetIPv4Properties()?.Index ?? 0, id);
-            if (native.Index > 0 && !native.Tunnel) links.Add((nic, id, native, properties));
+            try
+            {
+                var properties = nic.GetIPProperties();
+                // Several Up interfaces (for example, IPv6-only interfaces) have no
+                // IPv4 properties, and .NET can throw instead of returning null.
+                var native = NativeLanInterface.Read(properties.GetIPv4Properties()?.Index ?? 0, id);
+                if (native.Index > 0 && !native.Tunnel) links.Add((nic, id, native, properties));
+            }
+            catch (NetworkInformationException) { omitted++; }
         }
         var networks = ReceiverNetworkIdentity.ReadConnected();
         var sharing = ReceiverSharingRole.Read();
@@ -48,18 +55,26 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
                 ? LanAdapterKind.Wifi : link.Native.Hardware && link.Nic.NetworkInterfaceType is
                     NetworkInterfaceType.Ethernet or NetworkInterfaceType.GigabitEthernet or NetworkInterfaceType.FastEthernetFx or
                     NetworkInterfaceType.FastEthernetT ? LanAdapterKind.Ethernet : LanAdapterKind.Manual;
-            foreach (var entry in link.Properties.UnicastAddresses)
+            try
             {
-                if (entry.Address.AddressFamily != AddressFamily.InterNetwork || !Private(entry.Address) ||
-                    entry.PrefixLength is < 1 or > 32 || entry.DuplicateAddressDetectionState != DuplicateAddressDetectionState.Preferred)
-                    continue;
-                candidates.Add(new(link.Nic.Id, entry.Address, link.Nic.Name, null,
-                    new(link.Native.Index, entry.PrefixLength, kind, networks.GetValueOrDefault(link.Id))));
+                foreach (var entry in link.Properties.UnicastAddresses)
+                {
+                    if (entry.Address.AddressFamily != AddressFamily.InterNetwork || !Private(entry.Address) ||
+                        entry.PrefixLength is < 1 or > 32 || entry.DuplicateAddressDetectionState != DuplicateAddressDetectionState.Preferred)
+                        continue;
+                    candidates.Add(new(link.Nic.Id, entry.Address, link.Nic.Name, null,
+                        new(link.Native.Index, entry.PrefixLength, kind, networks.GetValueOrDefault(link.Id))));
+                }
+            }
+            catch (NetworkInformationException)
+            {
+                candidates.RemoveAll(a => a.Id == link.Nic.Id);
+                omitted++;
             }
         }
         // Socket/address and DNS discovery must both have a single interface owner.
         var unique = candidates.GroupBy(a => a.Address).Where(g => g.Count() == 1).Select(g => g.Single()).ToArray();
-        return (unique, $"{sharing.Report}; {unique.Count(a => a.Lan?.Kind == LanAdapterKind.Hotspot)} qualifying hotspot addresses", sharing.Complete);
+        return (unique, $"{sharing.Report}; {unique.Count(a => a.Lan?.Kind == LanAdapterKind.Hotspot)} qualifying hotspot addresses; {omitted} unavailable interface snapshots", sharing.Complete);
     }
 
     internal static bool IsCurrent(ReceiverAdapter binding)
