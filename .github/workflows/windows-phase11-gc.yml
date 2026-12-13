@@ -144,6 +144,7 @@ jobs:
           global-json-file: global.json
       - shell: pwsh
         env:
+          DRIVEBENCH_GC_POST_RETIRE_PROBE: ${{ contains(github.event.head_commit.message, '[gc-post-retire]') && '1' || '0' }}
           TAG: ${{ matrix.tag }}
           RECEIVER: ${{ matrix.receiver }}
           REVISION: ${{ matrix.revision }}

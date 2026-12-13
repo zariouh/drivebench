@@ -58,6 +58,24 @@ internal static class ReconnectResources
             }
         }
         finally { directory.Delete(recursive: true); }
+
+        // Separate diagnostic probe after the listener, all phones and all Hosts
+        // have retired. This intentionally does not simulate ordinary driving.
+        if (Environment.GetEnvironmentVariable("DRIVEBENCH_GC_POST_RETIRE_PROBE") == "1")
+        {
+            using var local = Process.GetCurrentProcess();
+            Snapshot("before induced post-retirement GC");
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
+            GC.WaitForPendingFinalizers();
+            await Task.Delay(TimeSpan.FromMilliseconds(500));
+            Snapshot("after induced post-retirement GC");
+            void Snapshot(string phase)
+            {
+                local.Refresh();
+                var types = WindowsSoakHandles.Count(local);
+                Console.WriteLine($"::notice title={phase}::event={types.GetValueOrDefault("Event")} thread_handles={types.GetValueOrDefault("Thread")} handles={local.HandleCount} threads={local.Threads.Count} managed_estimate={GC.GetTotalMemory(false)} collections={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}");
+            }
+        }
     }
 
     private sealed class HostProcess(HostConnection connection, Process process)
