@@ -205,8 +205,8 @@ internal static class ReceiverLifecycleChecks
             await phone.Wait(() => owner.Report.Throttle > 0, "driving before LAN loss");
             Require(old.SetLanAdmissionSuspended(true) && old.LanAdmissionSuspended &&
                 old.View.Armed && owner.Report.Throttle > 0, "uncertain metadata preserves authenticated active controls");
-            phone.Throttle = 250;
-            await phone.Wait(() => owner.Report.Throttle == 250, "fresh authenticated input still admitted through the fence");
+            phone.Throttle = 32768;
+            await phone.Wait(() => owner.Report.Throttle == 128, "fresh authenticated input still admitted through the fence");
             Require(old.SetLanAdmissionSuspended(false) && old.View.Armed, "verified local metadata reopens admissions without rearming");
             Require(!old.TryRetireLanBinding(onlyIdle: true, out _), "an elective move preserves the active phone");
             Require(old.TryRetireLanBinding(onlyIdle: false, out var retired), "confirmed LAN loss takes the listener offline");
