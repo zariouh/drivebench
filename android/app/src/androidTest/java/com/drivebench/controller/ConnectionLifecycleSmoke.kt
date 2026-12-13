@@ -74,15 +74,13 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         val untrusted = pairing.replace(Regex("(?i)(?<=pin=)[0-9a-f]{64}"), wrongPin)
         check(untrusted != pairing)
         runOnMainSync { cockpit.pair(untrusted) }
+        val verifyWifiRequest = args.getString("wifi_stability") == "true"
         await("Failed TLS pairing retires its service and preserves its failure") {
             !link.connectionActive && !serviceRunning() &&
-                link.connectionExport().lastPairingFailure?.step == ConnectionStep.TLS_HANDSHAKE
-        }
-        if (args.getString("wifi_stability") == "true") {
-            val report = link.connectionReport()
-            check("Active local Wi-Fi request acquired" in report && "Active local Wi-Fi request released" in report) {
-                "Failed TLS pairing did not acquire and retire its scoped Wi-Fi request"
-            }
+                link.connectionExport().lastPairingFailure?.step == ConnectionStep.TLS_HANDSHAKE &&
+                (!verifyWifiRequest || link.connectionReport().let {
+                    "Active local Wi-Fi request acquired" in it && "Active local Wi-Fi request released" in it
+                })
         }
         val failedTls = checkNotNull(link.connectionExport().lastPairingFailure)
         check(failedTls.exceptionTypes.isNotEmpty())
@@ -104,7 +102,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             check(report.wifiRequest == wifiBeforePairing) { "USB must never request a Wi-Fi lock" }
         }
         val session = link.diagnosticSession
-        if (args.getString("wifi_stability") == "true") {
+        if (verifyWifiRequest) {
             check(!usb)
             verifyLocalWifi(cockpit, invitation, savedTrust, link, session)
             return
