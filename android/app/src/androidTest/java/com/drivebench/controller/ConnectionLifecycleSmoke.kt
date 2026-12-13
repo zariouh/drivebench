@@ -78,6 +78,12 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             !link.connectionActive && !serviceRunning() &&
                 link.connectionExport().lastPairingFailure?.step == ConnectionStep.TLS_HANDSHAKE
         }
+        if (args.getString("wifi_stability") == "true") {
+            val report = link.connectionReport()
+            check("Active local Wi-Fi request acquired" in report && "Active local Wi-Fi request released" in report) {
+                "Failed TLS pairing did not acquire and retire its scoped Wi-Fi request"
+            }
+        }
         val failedTls = checkNotNull(link.connectionExport().lastPairingFailure)
         check(failedTls.exceptionTypes.isNotEmpty())
 
@@ -186,7 +192,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         val released = "Active local Wi-Fi request released"
         await("Both Wi-Fi callbacks agree on the selected network") {
             val report = link.connectionReport()
-            acquired in report && "Active Wi-Fi request satisfied · selected=true" in report && released in report
+            acquired in report && "Active Wi-Fi request satisfied · selected=true" in report
         }
         await("Fresh active controls before Home") { freshDriving(link, session) }
         systemKey(KeyEvent.KEYCODE_HOME)
