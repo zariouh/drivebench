@@ -108,6 +108,7 @@ internal static class ReceiverToastChecks
         Require(AutomationProperties.GetName(close) == "Dismiss notification" &&
             AutomationProperties.GetLiveSetting(title) == AutomationLiveSetting.Polite, "live region and close have accessibility metadata");
         // Exercise the actual working/complete transitions, outside the file picker.
+        window.Height = 520; // Ensure the test exercises an actual scroll offset on a full-size desktop.
         Element<RadioButton>("HelpButton").IsChecked = true;
         PumpFor(250);
         adapter = Element<FrameworkElement>("DiagnosticsButton");
