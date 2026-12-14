@@ -9,6 +9,60 @@ using DriveBench.Transport;
 
 internal static class PersistentTrustChecks
 {
+    internal static TrustedDeviceStore IsolatedStore(string directory) => TrustedDeviceStore.OpenUserStore(directory);
+
+    internal static (string Id, string Secret) Seed(TrustedDeviceStore store, string name)
+    {
+        var phone = store.Enroll(name);
+        return (phone.Id, phone.Secret);
+    }
+
+    internal static void VerifyCredentials(TrustedDeviceStore store, (string Id, string Secret)[] original, int retained)
+    {
+        string pin = new('a', 64);
+        foreach (var (id, secret) in original)
+        {
+            var nonce = Wire.Token();
+            Check(store.Verify(id, nonce, pin, TrustedDeviceStore.Proof(secret, id, nonce, pin)) ==
+                (id == original[retained].Id), "persisted credential challenge verification");
+        }
+    }
+
+    private static async Task CheckLifetime(string directory, Func<byte[],byte[]> protect, Func<byte[],byte[]> unprotect)
+    {
+        try
+        {
+            using (var store = new TrustedDeviceStore(directory, protect, unprotect))
+            {
+                var old = store.Enroll("Phone");
+                var other = store.Enroll("Phone");
+                var review = store.ReviewPhones();
+                string keep;
+                await using (var listener = store.CreateListener(new FakeOutput()))
+                {
+                    listener.Start(IPAddress.Loopback, 0, 0);
+                    var invitation = listener.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1];
+                    await using var phone = await TestPhone.Connect(listener, invitation, false, persistent: true);
+                    keep = phone.DeviceId;
+                    Check(!store.ForgetAllPhones(store.Revision), "driving connection blocks trust edits");
+                    await phone.Close();
+                    await phone.Wait(() => !listener.View.Connected, "disconnected");
+                }
+                Check(!store.ForgetAllPhones(review.Revision), "stale confirmation rejected across listener retirement");
+                var after = store.ReviewPhones();
+                Check(after.ProtectedId == keep && !store.ForgetSelected(after.Revision, [keep]), "protection survives rebind");
+                Check(store.ForgetSelected(after.Revision, [old.Id]), "offline removal");
+                await using var replacement = store.CreateListener(new FakeOutput());
+                Check(replacement.TrustedPhones.Length == 2 && store.Contains(other.Id), "replacement sees committed edits");
+                Check(store.RenamePhone(store.Revision, other.Id, "A") && store.ForgetPhone(store.Revision, other.Id), "idle edits");
+            }
+            using var reopened = new TrustedDeviceStore(directory, protect, unprotect);
+            Check(reopened.Phones.Length == 1 && reopened.ReviewPhones().ProtectedId == null, "restart keeps revocations without guessing identity");
+            Check(reopened.ForgetAllPhones(reopened.Revision) && reopened.Phones.Length == 0, "offline forget all");
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
     public static async Task RunUsb()
     {
         await using (var wifi = new RemoteReceiver(new FakeOutput()))
@@ -191,6 +245,7 @@ internal static class PersistentTrustChecks
         try
         {
             await CheckRenewal(directory + "-renewal", Protect, Unprotect);
+            await CheckLifetime(directory + "-lifetime", Protect, Unprotect);
             await CheckSelectedRevocation(directory + "-review", Protect, Unprotect);
             string pin, id, secret, secondId, secondSecret;
             ulong oldSession;

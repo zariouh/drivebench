@@ -100,6 +100,20 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private X509Certificate2 _certificate;
     private readonly Dictionary<X509Certificate2, int> _certificateUsers = new(ReferenceEqualityComparer.Instance);
     private readonly TrustedDeviceStore? _trust;
+    private readonly bool _borrowedTrust;
+    internal bool HasActivePhone => _active != null; // Called under the shared session gate.
+    internal void InvalidateInvitation()
+    {
+        _credential = _bootstrap = null;
+        _pairUntil = 0;
+    }
+
+    internal RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust, AdmissionTrace? trace, object gate)
+        : this(output, null, trust, trace)
+    {
+        _gate = gate;
+        _borrowedTrust = true;
+    }
     private readonly AdmissionTrace? _admissionTrace;
     private readonly Func<CancellationToken, Task>? _beforeFeedbackSend;
     private readonly List<Task> _clients = [];
@@ -715,7 +729,11 @@ public sealed class RemoteReceiver : IAsyncDisposable
             lock (_gate)
             {
                 session.WelcomeSent = true;
-                if (persistent && ReferenceEquals(_active, session)) _lastAuthenticatedPhone = deviceId;
+                if (persistent && ReferenceEquals(_active, session))
+                {
+                    _lastAuthenticatedPhone = deviceId;
+                    _trust!.Authenticated(deviceId);
+                }
             }
             using var controlWriter = new ControlFraming.EstablishedWriter();
             while (!session.Stop.IsCancellationRequested)
@@ -1279,7 +1297,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
         finally
         {
             _certificate.Dispose();
-            _trust?.Dispose();
+            if (_borrowedTrust) _trust!.Detach(this);
+            else _trust?.Dispose();
             _slots.Dispose();
             _feedbackWake.Dispose();
             _stop.Dispose();

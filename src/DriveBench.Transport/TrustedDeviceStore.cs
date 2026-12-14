@@ -8,7 +8,7 @@ using System.Text.Json;
 namespace DriveBench.Transport;
 
 /// <summary>Cold-path, user-protected installation identity and bounded trusted-phone registry.</summary>
-public sealed class TrustedDeviceStore : IDisposable
+public sealed partial class TrustedDeviceStore : IDisposable
 {
     internal sealed record Device(string Id, string Secret, string? Name = null, string? Nickname = null);
     public sealed record Phone(string Id, string Name, string? Nickname = null);
@@ -44,10 +44,12 @@ public sealed class TrustedDeviceStore : IDisposable
     private Saved _saved;
     private readonly List<Device> _devices;
 
-    public static TrustedDeviceStore OpenUserStore()
+    public static TrustedDeviceStore OpenUserStore() => OpenUserStore(UserDirectory);
+
+    internal static TrustedDeviceStore OpenUserStore(string directory)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows user protection is required");
-        return new(UserDirectory, data => UserProtection.Transform(data, protect: true),
+        return new(directory, data => UserProtection.Transform(data, protect: true),
             data => UserProtection.Transform(data, protect: false));
     }
 
@@ -61,18 +63,19 @@ public sealed class TrustedDeviceStore : IDisposable
             FileAccess.ReadWrite, FileShare.None);
         try
         {
-            if (File.Exists(_path))
+            bool creating = false;
+            try { _saved = ReadSaved(_path, unprotect); }
+            catch (FileNotFoundException)
             {
-                _saved = ReadSaved(_path, unprotect);
-            }
-            else
-            {
+                // File.Exists also returns false on access errors. Only a missing file
+                // is a first installation, and creation must never replace another identity.
+                creating = true;
                 _saved = new(2, NewCertificate(issuedAt ?? DateTimeOffset.UtcNow), []);
             }
             _devices = [.. _saved.Devices];
             using var certificate = LoadCertificate();
             if (!certificate.HasPrivateKey) throw new InvalidDataException();
-            if (!File.Exists(_path)) Save();
+            if (creating) Save(_saved, overwrite: false);
         }
         catch
         {
@@ -189,11 +192,11 @@ public sealed class TrustedDeviceStore : IDisposable
         return true;
     }
 
-    internal bool RevokeSelected(string keptId, IReadOnlyCollection<string> ids)
+    internal bool RevokeSelected(string? keptId, IReadOnlyCollection<string> ids)
     {
-        if (ids.Count is < 1 or > 31 || !Contains(keptId)) return false;
+        if (ids.Count is < 1 or > 32 || (keptId != null && !Contains(keptId))) return false;
         var selected = ids.ToHashSet(StringComparer.Ordinal);
-        if (selected.Contains(keptId) || selected.Any(id => !Contains(id))) return false;
+        if (selected.Count != ids.Count || (keptId != null && selected.Contains(keptId)) || selected.Any(id => !Contains(id))) return false;
         var remaining = _devices.Where(d => !selected.Contains(d.Id)).ToArray();
         Save(_saved with { Devices = remaining });
         _devices.Clear();
@@ -235,7 +238,7 @@ public sealed class TrustedDeviceStore : IDisposable
 
     private void Save() => Save(_saved with { Devices = _devices.ToArray() });
 
-    private void Save(Saved record)
+    private void Save(Saved record, bool overwrite = true)
     {
         byte[] plain = JsonSerializer.SerializeToUtf8Bytes(record);
         byte[] encrypted;
@@ -250,9 +253,16 @@ public sealed class TrustedDeviceStore : IDisposable
                 output.Write(encrypted);
                 output.Flush(flushToDisk: true);
             }
-            File.Move(temporary, _path, overwrite: true);
+            File.Move(temporary, _path, overwrite);
+            _revision++;
+            if (_recent != null && !record.Devices.Any(d => d.Id == _recent)) _recent = null;
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        catch
+        {
+            try { File.Delete(temporary); }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
     }
 
     private static bool ValidToken(string? text) =>
@@ -271,9 +281,13 @@ public sealed class TrustedDeviceStore : IDisposable
 
     public void Dispose()
     {
-        CryptographicOperations.ZeroMemory(_saved.Certificate);
-        _devices.Clear();
-        _lease.Dispose();
+        lock (Gate)
+        {
+            if (_attached != null) throw new InvalidOperationException("Retire the listener before closing saved trust.");
+            CryptographicOperations.ZeroMemory(_saved.Certificate);
+            _devices.Clear();
+            _lease.Dispose();
+        }
     }
 
     private static class UserProtection
