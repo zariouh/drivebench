@@ -229,19 +229,7 @@
                                     </StackPanel>
                                 </DockPanel>
                             </Border>
-                            <Border Padding="0,9" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
-                                <DockPanel>
-                                    <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
-                                        <Button Content="Renew identity" x:Name="RenewIdentityButton" Click="OnRenewIdentity"/>
-                                    </StackPanel>
-                                    <StackPanel>
-                                        <TextBlock Text="Replace this PC’s identity" Style="{StaticResource StrongText}"/>
-                                        <TextBlock Text="Renew only when needed. The existing identity is replaced and all saved phones must pair again." Style="{StaticResource Supporting}" Margin="0,5,0,0" MaxWidth="490" HorizontalAlignment="Left"/>
-                                    </StackPanel>
-                                </DockPanel>
-                            </Border>
                         </StackPanel>
-                        <TextBlock x:Name="IdentityStatus" Style="{StaticResource OptionalCaption}"/>
                         <TextBlock x:Name="TrustStatus" Style="{StaticResource OptionalCaption}"/>
                     </StackPanel>
                 </Border>

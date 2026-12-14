@@ -1016,7 +1016,7 @@ sealed class TestPhone : IAsyncDisposable
     public void Stop() { lock (_gate) { _command++; _commandName = "stop"; } }
     public static async Task<TestPhone> Connect(RemoteReceiver receiver, string token, bool resume, bool supportsRecovery=true,
         bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false, IPAddress? target=null, bool dedicatedInput=false, bool dedicatedFeedbackReader=false, bool posture=false,
-        string? enrollmentId=null, string? enrollmentSecret=null)
+        string? enrollmentId=null, string? enrollmentSecret=null, byte[]? expectedKey=null)
     {
         target ??= IPAddress.Loopback;
         var p = new TestPhone();
@@ -1025,7 +1025,9 @@ sealed class TestPhone : IAsyncDisposable
             await p._tcp.ConnectAsync(target, receiver.ControlPort); p._tcp.NoDelay = true;
             string pin = pinnedIdentity ?? receiver.Fingerprint;
             p._tls = new SslStream(p._tcp.GetStream(), false, (_, cert, _, _) => cert != null &&
-                Convert.ToHexString(SHA256.HashData(cert.GetRawCertData())).Equals(pin, StringComparison.OrdinalIgnoreCase));
+                (expectedKey == null
+                    ? Convert.ToHexString(SHA256.HashData(cert.GetRawCertData())).Equals(pin, StringComparison.OrdinalIgnoreCase)
+                    : cert.GetPublicKey().SequenceEqual(expectedKey)));
             await p._tls.AuthenticateAsClientAsync("DriveBench-test");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             object hello = persistent

@@ -483,9 +483,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) { throw java.security.cert.CertificateException("Client certificates are not used") }
                 override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                     val leaf=chain?.firstOrNull() ?: throw java.security.cert.CertificateException("Missing receiver certificate")
-                    if (!LanWire.certificateMatches(leaf.encoded,s.request.pin))
-                        throw java.security.cert.CertificateException("Receiver identity changed · Scan a fresh QR")
-                    leaf.checkValidity()
+                    ReceiverIdentity.verify(leaf, s.request.pin)
                 }
             }
             val ssl=SSLContext.getInstance("TLS").apply { init(null,arrayOf(trust),SecureRandom()) }

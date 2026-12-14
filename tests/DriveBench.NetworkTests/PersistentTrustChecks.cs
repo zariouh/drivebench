@@ -419,57 +419,52 @@ internal static class PersistentTrustChecks
 
     private static async Task CheckRenewal(string directory, Func<byte[], byte[]> protect, Func<byte[], byte[]> unprotect)
     {
-        bool failSave = false;
-        byte[] Protect(byte[] bytes) => failSave ? throw new IOException("Injected persistence failure") : protect(bytes);
-        TrustedDeviceStore Open() => new(directory, Protect, unprotect, DateTimeOffset.UtcNow.AddYears(-2));
         string path = Path.Combine(directory, "trusted-devices.bin");
-        string renewedPin;
         try
         {
-            await using (var server = new RemoteReceiver(new FakeOutput(), Open()))
+            // Start with a v2 installation whose original certificate has already expired.
+            var store = new TrustedDeviceStore(directory, protect, unprotect, DateTimeOffset.UtcNow.AddYears(-2));
+            var saved = store.Enroll("Loopback test phone");
+            using var anchor = store.LoadCertificate();
+            var key = anchor.GetPublicKey();
+            string pin = Convert.ToHexString(SHA256.HashData(anchor.RawData)).ToLowerInvariant();
+            byte[] prior = File.ReadAllBytes(path);
+            using var leaf = store.IssueLeaf(DateTimeOffset.UtcNow);
+            Check(leaf.GetPublicKey().SequenceEqual(key) && leaf.NotAfter > DateTime.Now &&
+                anchor.NotAfter < DateTime.Now, "a current TLS leaf uses the original key");
+            if (Environment.GetEnvironmentVariable("DRIVEBENCH_PUBLIC_VECTORS") is { } vectors)
             {
+                Directory.CreateDirectory(vectors);
+                File.WriteAllBytes(Path.Combine(vectors, "anchor.der"), anchor.RawData);
+                File.WriteAllBytes(Path.Combine(vectors, "leaf.der"), leaf.RawData);
+                using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                var request = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=Impostor", other, HashAlgorithmName.SHA256);
+                request.CertificateExtensions.Add(leaf.Extensions["2.5.29.17"]!);
+                using var fake = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+                File.WriteAllBytes(Path.Combine(vectors, "fake.der"), fake.RawData);
+            }
+            for (int pass = 0; pass < 2; pass++)
+            {
+                await using var server = new RemoteReceiver(new FakeOutput(), pass == 0 ? store :
+                    new TrustedDeviceStore(directory, protect, unprotect));
                 server.Start(IPAddress.Loopback, 0, 0);
-                string prior = server.Fingerprint;
-                Check(server.IdentityHealth == ReceiverIdentityHealth.Expired &&
-                    server.OpenPairing(IPAddress.Loopback) == null, "expired identity cannot issue QR invitations");
-                Check(server.IdentityHealthAt(server.IdentityExpires.AddDays(-15)) == ReceiverIdentityHealth.ExpiringSoon,
-                    "identity warns within 30 days of expiry");
-                byte[] priorRecord = File.ReadAllBytes(path);
-                failSave = true;
+                Check(server.Fingerprint == pin && server.OpenPairing(IPAddress.Loopback) != null, "original pin still issues invitations");
                 try
                 {
-                    server.RenewIdentity();
-                    throw new InvalidOperationException("Renewal reported success after failed persistence");
-                }
-                catch (IOException) { }
-                finally { failSave = false; }
-                Check(server.Fingerprint == prior && priorRecord.SequenceEqual(File.ReadAllBytes(path)),
-                    "failed renewal preserves both in-memory and committed identity");
-                Check(server.RenewIdentity() && server.IdentityHealth == ReceiverIdentityHealth.Valid, "explicit renewal creates a valid identity");
-                renewedPin = server.Fingerprint;
-                Check(renewedPin != prior, "renewed identity has a different fingerprint");
-                string token = server.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1];
-                try
-                {
-                    await using var obsolete = await TestPhone.Connect(server, token, false, persistent: true, pinnedIdentity: prior);
-                    throw new InvalidOperationException("Old fingerprint authenticated the replacement");
+                    await using var legacy = await TestPhone.Connect(server, saved.Secret, true, persistent: true, deviceId: saved.Id);
+                    throw new InvalidOperationException("Old leaf-only pin accepted a new leaf");
                 }
                 catch (AuthenticationException) { }
-                await using var phone = await TestPhone.Connect(server, token, false, persistent: true);
-                Check(!server.RenewIdentity() && server.TrustedPhones.Length == 1, "renewal cannot retire an active phone");
+                await using var phone = await TestPhone.Connect(server, saved.Secret, true, persistent: true,
+                    deviceId: saved.Id, pinnedIdentity: pin, expectedKey: key);
+                Check(server.TrustedPhones.Length == 1 && prior.SequenceEqual(File.ReadAllBytes(path)),
+                    "saved reconnect after maintenance leaves original v2 store intact");
                 await phone.Close();
-                await phone.Wait(() => !server.View.Connected, "renewal fixture phone disconnects");
-                await RejectProof(server, phone.DeviceId, phone.Credential, null, beforeProof: () =>
-                    Check(server.RenewIdentity() && server.TrustedPhones.Length == 0,
-                        "renewal removes prior phone credentials during an in-flight challenge"));
-                await RejectProof(server, phone.DeviceId, phone.Credential, null, expectChallenge: false);
-                renewedPin = server.Fingerprint;
+                await phone.Wait(() => !server.View.Connected, "disconnect before revocation");
+                if (pass == 1) Check(server.RevokeTrustedPhone(saved.Id), "revoke after maintenance");
             }
-            // An interrupted write may leave a staging file. Only the committed store is loaded.
-            File.WriteAllText(path + ".tmp", "uncommitted");
-            await using var reopened = new RemoteReceiver(new FakeOutput(), Open());
-            Check(reopened.Fingerprint == renewedPin && reopened.TrustedPhones.Length == 0,
-                "restart ignores uncommitted renewal data");
+            using var reopened = new TrustedDeviceStore(directory, protect, unprotect);
+            Check(reopened.Phones.Length == 0, "revocation remains committed");
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }

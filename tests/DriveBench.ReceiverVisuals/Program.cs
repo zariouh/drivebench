@@ -257,7 +257,7 @@ internal static class Program
         void Present(ReceiverView view, OutputReadback readback = OutputReadback.Matches, bool available = true, bool restoring = false, bool usbLost = false)
         {
             var state = ReceiverPresentation.From(view, new(available, available && !view.Armed, ""), readback,
-                false, restoring, usbLost, ReceiverIdentityHealth.Valid);
+                false, restoring, usbLost);
             Invoke("ApplyPresentation", state, view, readback);
             // Controlled visual states have no real Host. Hold their injected sample for the capture.
             var timer = (DispatcherTimer)typeof(MainWindow).GetField("_previewTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;

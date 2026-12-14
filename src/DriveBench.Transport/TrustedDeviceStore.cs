@@ -114,25 +114,16 @@ public sealed partial class TrustedDeviceStore : IDisposable
     private static X509Certificate2 LoadCertificate(byte[] pfx) => X509CertificateLoader.LoadPkcs12(pfx, null,
         OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.EphemeralKeySet);
 
-    internal X509Certificate2 RenewIdentity()
+    // The original public DER is the permanent pin preimage, even after its
+    // use as a TLS leaf ends. Keep the protected database byte-compatible.
+    internal X509Certificate2 IssueLeaf(DateTimeOffset now)
     {
-        var replacement = new Saved(2, NewCertificate(DateTimeOffset.UtcNow), []);
-        X509Certificate2? certificate = null;
-        try
-        {
-            certificate = LoadCertificate(replacement.Certificate);
-            Save(replacement);
-        }
-        catch
-        {
-            certificate?.Dispose();
-            CryptographicOperations.ZeroMemory(replacement.Certificate);
-            throw;
-        }
-        CryptographicOperations.ZeroMemory(_saved.Certificate);
-        _saved = replacement;
-        _devices.Clear();
-        return certificate;
+        using var anchor = X509CertificateLoader.LoadPkcs12(_saved.Certificate, null,
+            X509KeyStorageFlags.EphemeralKeySet | X509KeyStorageFlags.Exportable);
+        using var key = anchor.GetECDsaPrivateKey() ?? throw new CryptographicException("Missing PC key");
+        byte[] pfx = Issue(key, now, anchor.RawData);
+        try { return LoadCertificate(pfx); }
+        finally { CryptographicOperations.ZeroMemory(pfx); }
     }
 
     internal Device Enroll(string? name = null, string? id = null, string? secret = null)
@@ -272,10 +263,21 @@ public sealed partial class TrustedDeviceStore : IDisposable
     internal static byte[] NewCertificate(DateTimeOffset issuedAt)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return Issue(key, issuedAt, null);
+    }
+
+    private static byte[] Issue(ECDsa key, DateTimeOffset issuedAt, byte[]? anchor)
+    {
         var request = new CertificateRequest("CN=DriveBench local receiver", key, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
         request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
+        if (anchor != null)
+        {
+            var names = new SubjectAlternativeNameBuilder();
+            names.AddUri(new Uri("urn:drivebench:anchor:" + Convert.ToHexString(anchor)));
+            request.CertificateExtensions.Add(names.Build());
+        }
         using var certificate = request.CreateSelfSigned(issuedAt.AddDays(-1), issuedAt.AddYears(1));
         return certificate.Export(X509ContentType.Pfx);
     }

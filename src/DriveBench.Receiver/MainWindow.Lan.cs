@@ -208,7 +208,6 @@ public partial class MainWindow
             _offlineState = null;
             _boundAdapter = null;
             _address = null;
-            await _identityDiscoveryCleanup;
             if (wifi != null)
             {
                 await releaseWifi!;

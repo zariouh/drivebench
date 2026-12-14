@@ -22,7 +22,6 @@ public partial class MainWindow : Window
     private Task _timingWrite = Task.CompletedTask;
     private Task _startupCleanup = Task.CompletedTask;
     private bool _startingOutput;
-    private Task _identityDiscoveryCleanup = Task.CompletedTask;
     private long _savedReceiveFault = -1;
     private HostConnection? _host;
     private readonly OutputSlot _output = new();
@@ -286,9 +285,7 @@ public partial class MainWindow : Window
         if (_closing) return;
         if (_receiver == null || _address == null || _receiver.OpenPairing(_address) is not { } invitation)
         {
-            var message = _receiver?.IdentityHealth == ReceiverIdentityHealth.Expired
-                ? "Open Saved phones to renew this PC’s pairing identity."
-                : _receiver?.View.Connected == true ? "Disconnect the current phone before pairing another."
+            var message = _receiver?.View.Connected == true ? "Disconnect the current phone before pairing another."
                 : "Check the selected connection, then try a new pairing code.";
             ShowToast(ToastTone.Warning, "Pairing code unavailable", message);
             return;
@@ -373,7 +370,6 @@ public partial class MainWindow : Window
         SetVisible(TrustWarning, _trustedWasConnected == true);
         SavedPairButton.IsEnabled = EmptyPair.IsEnabled = !_closing && _trustedWasConnected != true;
         ForgetTrustedButton.IsEnabled = canEdit && phones.Length > 0;
-        RenewIdentityButton.IsEnabled = canEdit && _receiver != null && _identityDiscoveryCleanup.IsCompleted;
     }
 
     private async void OnPairFromSaved(object sender, RoutedEventArgs e)
@@ -389,41 +385,9 @@ public partial class MainWindow : Window
         await LoadAdaptersAsync();
     }
 
-    private async void OnRenewIdentity(object sender, RoutedEventArgs e)
-    {
-        if (_closing || _connectionBusy || _receiver is not { } receiver || _address is not { } address ||
-            receiver.View.Connected || !_identityDiscoveryCleanup.IsCompleted) return;
-        if (!Confirm("Renew pairing identity?", "This replaces the Receiver’s pairing identity and removes all saved phones. Every phone will need to pair again.",
-            "Renew identity", destructive: true)) return;
-        try
-        {
-            if (_closing || _savingTrust || _connectionBusy || !ReferenceEquals(_receiver, receiver) || !receiver.RenewIdentity())
-            {
-                TrustStatus.Text = "Disconnect the active phone before renewing the pairing identity.";
-                return;
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or System.ComponentModel.Win32Exception)
-        {
-            TrustStatus.Text = "Renewal failed. The existing identity and trusted phones were retained. " + ex.Message;
-            return;
-        }
-        var retiredDiscovery = _discovery;
-        _discovery = null;
-        TrustStatus.Text = "Pairing identity renewed. Pair each phone with a new code.";
-        PopulateTrusted();
-        if (retiredDiscovery != null) _identityDiscoveryCleanup = retiredDiscovery.StopAsync();
-        Refresh();
-        try { await _identityDiscoveryCleanup; }
-        catch (Exception ex) { RecordConnection("discovery-retirement-failed", _boundAdapter, error: ex); ShowToast(ToastTone.Warning, "Discovery cleanup incomplete"); }
-        if (_closing || !ReferenceEquals(_receiver, receiver)) return;
-        if (_boundAdapter?.Usb == null && !LanDiscoveryDeferred)
-            _discovery = new ReceiverDiscovery(address, receiver.ControlPort, receiver.Fingerprint, Environment.MachineName, _boundAdapter?.Lan?.Index, _boundAdapter?.Id);
-        Refresh();
-    }
     private void OnCopy(object sender, RoutedEventArgs e)
     {
-        if (_pairText != null && _receiver is { IdentityHealth: not ReceiverIdentityHealth.Expired } receiver &&
+        if (_pairText != null && _receiver is { } receiver &&
             receiver.View.PairingExpiresUs == _qrUntil && MonoClock.Us < _qrUntil)
         {
             try { Clipboard.SetText(_pairText); SetText(PairCopyStatus, "Pairing text copied."); }
@@ -501,10 +465,9 @@ public partial class MainWindow : Window
         if (sample is { } current) (view, availability) = current;
         else view = _receiver.ReadView(out availability);
         _offlineState = null;
-        var identityHealth = _receiver.IdentityHealth;
         var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
         var presentation = ReceiverPresentation.From(view, availability, readback, _startingOutput,
-            !_startingOutput && _recovery.InFlight, _receiver.UsbLost, identityHealth);
+            !_startingOutput && _recovery.InFlight, _receiver.UsbLost);
         ApplyPresentation(presentation, view, readback);
         SetText(ConnectionNotice, _bindingChanged && !_receiver.UsbLost
             ? "The selected adapter or address changed. Check the connection if the phone cannot reconnect." : "");
@@ -515,13 +478,6 @@ public partial class MainWindow : Window
         if (TrustedPanel.IsVisible)
         {
             if (!_savingTrust && _trust != null && (_trustedWasConnected != view.Connected || _trust.Revision != _displayedRevision)) PopulateTrusted();
-            var expires = _receiver.IdentityExpires;
-            if (IdentityStatus.Tag is not DateTimeOffset previous || previous != expires)
-            {
-                IdentityStatus.Tag = expires;
-                SetText(IdentityStatus, $"Pairing identity expires {expires.LocalDateTime:d}.");
-            }
-            RenewIdentityButton.IsEnabled = !_savingTrust && !view.Connected && _identityDiscoveryCleanup.IsCompleted;
         }
         if (SettingsPanel.IsVisible)
         {
@@ -531,20 +487,19 @@ public partial class MainWindow : Window
             SetText(DiscoveryStatus, _discovery?.Status ?? "");
         }
         if (RestartButton != null) RestartButton.IsEnabled = !availability.Ready && !_recovery.InFlight && !_connectionBusy;
-        NewQrButton.IsEnabled = !_receiver.UsbLost && !_receiver.LanAdmissionSuspended && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
+        NewQrButton.IsEnabled = !_receiver.UsbLost && !_receiver.LanAdmissionSuspended && !view.Connected;
         if (_pairingPage && _pairText == null)
-            RegenerateButton.IsEnabled = !_connectionBusy && !_receiver.LanAdmissionSuspended && !view.Connected && identityHealth != ReceiverIdentityHealth.Expired;
+            RegenerateButton.IsEnabled = !_connectionBusy && !_receiver.LanAdmissionSuspended && !view.Connected;
         if (_pairText != null)
         {
             long remaining = _qrUntil - MonoClock.Us;
-            if (view.Connected || _receiver.UsbLost || view.PairingExpiresUs != _qrUntil || remaining <= 0 ||
-                identityHealth == ReceiverIdentityHealth.Expired)
+            if (view.Connected || _receiver.UsbLost || view.PairingExpiresUs != _qrUntil || remaining <= 0)
             {
                 if (remaining <= 0) _receiver.CancelPairing(_qrUntil);
                 ClearPairingVisual();
                 if (view.Connected && PairPanel.IsVisible) ShowPage(ConnectionPanel);
                 else if (!view.Connected)
-                    InvalidatePairingPresentation(remaining <= 0, !_connectionBusy && identityHealth != ReceiverIdentityHealth.Expired);
+                    InvalidatePairingPresentation(remaining <= 0, !_connectionBusy);
             }
             else
             {
@@ -559,14 +514,13 @@ public partial class MainWindow : Window
 
     private ReceiverPresentation OfflinePresentation(OutputAvailability availability, OutputReadback readback) =>
         ReceiverPresentation.From(OfflineView, availability, readback, _startingOutput,
-            !_startingOutput && _recovery.InFlight, false, ReceiverIdentityHealth.Valid);
+            !_startingOutput && _recovery.InFlight, false);
 
     private void RefreshOffline()
     {
         if (TrustedPanel.IsVisible && !_savingTrust)
         {
             if (_trust != null && (_trustedWasConnected != false || _trust.Revision != _displayedRevision)) PopulateTrusted();
-            RenewIdentityButton.IsEnabled = false;
         }
         if (SettingsPanel.IsVisible)
         {
@@ -653,7 +607,6 @@ public partial class MainWindow : Window
         finally { _controllerGate.Release(); }
         await networkCleanup;
         await _controllerStartup;
-        await CleanupAsync(() => _identityDiscoveryCleanup, "Previous discovery announcement", errors);
         await CleanupAsync(async () =>
         {
             await _timingWrite;

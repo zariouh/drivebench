@@ -27,7 +27,7 @@ public readonly record struct ReceiverView(string Message, bool Connected, bool 
     public bool PairingAttemptFailed { get; init; }
 }
 
-public enum ReceiverIdentityHealth { Valid, ExpiringSoon, Expired }
+
 
 /// <summary>One phone, ephemeral trust, pinned TLS control, authenticated full-state UDP.</summary>
 public sealed class RemoteReceiver : IAsyncDisposable
@@ -199,16 +199,24 @@ public sealed class RemoteReceiver : IAsyncDisposable
     }
     public int ControlPort => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
     public int InputPort => (_udp?.LocalEndPoint as IPEndPoint)?.Port ?? 0;
-    public string Fingerprint { get { lock (_gate) return Convert.ToHexString(_certificate.GetCertHash(HashAlgorithmName.SHA256)).ToLowerInvariant(); } }
-    public DateTimeOffset IdentityExpires { get { lock (_gate) return _certificate.NotAfter.ToUniversalTime(); } }
-    public ReceiverIdentityHealth IdentityHealth => IdentityHealthAt(DateTimeOffset.UtcNow);
+    public string Fingerprint { get; }
 
-    internal ReceiverIdentityHealth IdentityHealthAt(DateTimeOffset now)
+    private static string Pin(X509Certificate2 certificate) =>
+        Convert.ToHexString(certificate.GetCertHash(HashAlgorithmName.SHA256)).ToLowerInvariant();
+
+    // Called under the session gate on TLS admission only. No timer, active
+    // session mutation, disk write or change to discovery and enrollment IDs.
+    internal void MaintainCertificate(DateTimeOffset now)
     {
-        var remaining = IdentityExpires - now;
-        if (remaining <= TimeSpan.Zero) return ReceiverIdentityHealth.Expired;
-        return remaining <= TimeSpan.FromDays(30) ? ReceiverIdentityHealth.ExpiringSoon : ReceiverIdentityHealth.Valid;
+        lock (_gate)
+        {
+            if (_trust == null || _active != null || _certificate.NotAfter.ToUniversalTime() > now.UtcDateTime.AddHours(1)) return;
+            var previous = _certificate;
+            _certificate = _trust.IssueLeaf(now);
+            if (!_certificateUsers.ContainsKey(previous)) previous.Dispose();
+        }
     }
+
     public RemoteReceiver(IOutputOwner output) : this(output, null, null, null) { }
     public RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust) : this(output, null, trust, null) { }
     public RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust, AdmissionTrace? admissionTrace)
@@ -222,28 +230,13 @@ public sealed class RemoteReceiver : IAsyncDisposable
         _output = output; _beforeFeedbackSend=beforeFeedbackSend; _trust = trust;
         _admissionTrace = admissionTrace;
         _gate = trust?.Gate ?? new object();
-        if (trust != null) { _certificate = trust.Attach(this); return; }
+        if (trust != null) { _certificate = trust.Attach(this); Fingerprint = Pin(_certificate); return; }
         // Windows Schannel needs an OS-backed temporary user key; an EphemeralKeySet import cannot serve TLS there.
         byte[] pfx = TrustedDeviceStore.NewCertificate(DateTimeOffset.UtcNow);
         try { _certificate = X509CertificateLoader.LoadPkcs12(pfx, null,
             OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.EphemeralKeySet); }
         finally { CryptographicOperations.ZeroMemory(pfx); }
-    }
-    public bool RenewIdentity()
-    {
-        lock (_gate)
-        {
-            if (_active != null || _shutdown != null || _trust == null) return false;
-            var replacement = _trust.RenewIdentity();
-            var previous = _certificate;
-            _certificate = replacement;
-            _lastAuthenticatedPhone = null;
-            _credential = _bootstrap = null;
-            _pairUntil = 0;
-            _message = "Pairing identity renewed. Scan a new QR on each phone.";
-            if (!_certificateUsers.ContainsKey(previous)) previous.Dispose();
-            return true;
-        }
+        Fingerprint = Pin(_certificate);
     }
     public TrustedDeviceStore.Phone[] TrustedPhones
     { get { lock (_gate) return _trust?.Phones ?? []; } }
@@ -365,8 +358,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private string? SignUsbEndpoint(string device, string nonce, string endpoint)
     {
         lock (_gate)
-            return _shutdown == null && !_usbLost && !_stop.IsCancellationRequested &&
-                IdentityHealth != ReceiverIdentityHealth.Expired
+            return _shutdown == null && !_usbLost && !_stop.IsCancellationRequested
                 ? _trust?.SignUsbEndpoint(device, nonce, Fingerprint, endpoint) : null;
     }
 
@@ -393,8 +385,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     {
         lock (_gate)
         {
-            if (_listener == null || _shutdown != null || _lanAdmissionSuspended || _stop.IsCancellationRequested || _active != null ||
-                IdentityHealth == ReceiverIdentityHealth.Expired) return null;
+            if (_listener == null || _shutdown != null || _lanAdmissionSuspended || _stop.IsCancellationRequested || _active != null) return null;
             _output.Disarm();
             _credential = null;
             _bootstrap = Wire.Token(); _pairUntil = Math.Max(_pairUntil + 1, MonoClock.Us + 60_000_000);
@@ -631,7 +622,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 return;
             lock (_gate)
             {
-                if (_stop.IsCancellationRequested || _lanAdmissionSuspended || IdentityHealth == ReceiverIdentityHealth.Expired) return;
+                if (_stop.IsCancellationRequested || _lanAdmissionSuspended) return;
+                MaintainCertificate(DateTimeOffset.UtcNow);
                 // Schannel uses the Receiver's OS-backed key. Retain the original key until
                 // each TLS worker exits, including a pending exchange during renewal.
                 serverCertificate = _certificate;
@@ -689,8 +681,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
             {
                 auth.Token.ThrowIfCancellationRequested();
                 if (_shutdown != null || _lanAdmissionSuspended) return;
-                if (!ReferenceEquals(serverCertificate, _certificate) || IdentityHealth == ReceiverIdentityHealth.Expired)
-                    throw new InvalidDataException("Receiver pairing identity changed or expired");
+                if (!ReferenceEquals(serverCertificate, _certificate))
+                    throw new InvalidDataException("TLS certificate changed during handshake");
                 if (_active != null)
                 {
                     if (resume && Wire.EqualToken(presented, _credential))

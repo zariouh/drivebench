@@ -8,7 +8,7 @@ internal readonly record struct ReceiverPresentation(string Headline, string Det
     bool UsbLost = false, bool ShowBeforeConnection = false)
 {
     internal static ReceiverPresentation From(ReceiverView view, OutputAvailability output, OutputReadback readback,
-        bool starting, bool recoveringHost, bool usbLost, ReceiverIdentityHealth identity)
+        bool starting, bool recoveringHost, bool usbLost)
     {
         // Readback is an observation. It never grants or revokes control authority.
         string controller = starting ? "Preparing controller" : recoveringHost ? "Restoring controller" :
@@ -31,8 +31,6 @@ internal readonly record struct ReceiverPresentation(string Headline, string Det
                 : "Open Diagnostics to check the controller or retry.";
             return new("Controller unavailable", remedy, controller, StatusTone.Error, ShowBeforeConnection: true);
         }
-        if (!view.Connected && identity == ReceiverIdentityHealth.Expired)
-            return new("Pairing identity expired", "Open Saved phones to renew this PC’s pairing identity.", controller, StatusTone.Warning, ShowBeforeConnection: true);
         if (readback == OutputReadback.PersistentMismatch)
             return new("Check controller output", "Windows observed controller output that differs from what DriveBench submitted.", controller, StatusTone.Error, ShowBeforeConnection: true);
         if (readback == OutputReadback.VerificationUnavailable)

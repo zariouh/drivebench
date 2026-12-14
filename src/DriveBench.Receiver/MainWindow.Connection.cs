@@ -668,7 +668,6 @@ public partial class MainWindow
             }
             finally { _controllerGate.Release(); }
             await network;
-            await CleanupAsync(() => _identityDiscoveryCleanup, "Discovery", errors);
             if (_receiver != null || _host != null || _wifiLatency != null || _discovery != null || errors.Count != 0)
             {
                 SetText(Status, "Receiver cleanup incomplete");
