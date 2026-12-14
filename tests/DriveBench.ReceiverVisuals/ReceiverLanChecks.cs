@@ -26,11 +26,14 @@ internal static class ReceiverLanChecks
         var ordinary = new LanPreferences(Ordinary: remembered);
         Check(ReceiverLanSelection.Choose([wifi, ethernet], remembered, new(), true) == wifi, "migrated remembered Public Wi-Fi");
         Check(ReceiverLanSelection.Choose([dhcp], remembered, new(), true) == dhcp, "DHCP on same network");
-        Check(ReceiverLanSelection.Choose([moved], remembered, ordinary, true) == null, "new Public profile requires permission");
-        Check(ReceiverLanSelection.Choose([moved], remembered, ordinary, false) == moved, "Public network needs no manual adapter choice");
-        var permitted = ordinary with { FollowWifiAdapterId = wifi.Id };
-        Check(ReceiverLanSelection.Choose([moved, ethernet], remembered, permitted, true) == moved, "one-time permission follows Public networks on same Wi-Fi adapter");
-        Check(!ReceiverLanSelection.Authorized(moved with { Id = "other" }, remembered, permitted), "permission cannot move to a different adapter");
+        var permitted = ordinary;
+        foreach (var category in Enum.GetValues<LanNetworkCategory>())
+        {
+            var candidate = moved with { Lan = moved.Lan! with { Network = new("next", category) } };
+            Check(ReceiverLanSelection.Choose([candidate], null, new(), true) == candidate, "automatic " + category);
+            Check(ReceiverLanSelection.Choose([candidate, ethernet], remembered, ordinary, true) == candidate, "adapter affinity");
+        }
+        Check(ReceiverLanSelection.Choose([wifi, ethernet], null, new(), true) == null, "automatic ambiguity");
         Check(ReceiverLanSelection.SameEndpoint(wifi, moved) && !ReceiverLanSelection.SameNetwork(wifi, moved), "network change at the same local address");
         Check(ReceiverLanSelection.Choose([hotspot, wifi, ethernet], remembered, permitted, true) == hotspot, "verified hotspot wins over its upstreams");
         Check(ReceiverLanSelection.Choose([hotspot, wifi], remembered,

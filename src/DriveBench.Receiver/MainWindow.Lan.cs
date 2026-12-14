@@ -102,17 +102,6 @@ public partial class MainWindow
             bool preferHotspot = !invalid && !snapshotPending && automatic?.Lan?.Kind == LanAdapterKind.Hotspot &&
                 bound?.Lan is { Kind: not LanAdapterKind.Hotspot } && !ReceiverLanSelection.SameEndpoint(automatic, bound);
             bool mayFollow = !_editingConnection && !_explicitlyStopped;
-            // A different ordinary physical adapter needs established intent. In particular,
-            // loss of the Wi-Fi adapter must not silently move the listener to Ethernet.
-            if (automatic?.Lan is { Kind: not LanAdapterKind.Hotspot } && settings.ManualAdapterId == null)
-            {
-                string? affinity = settings.Ordinary?.AdapterId ?? (saved is { Usb: false } ? saved.AdapterId : null);
-                if (affinity != null && !ReceiverLanSelection.SameId(automatic.Id, affinity))
-                {
-                    automatic = null;
-                    automaticReason = "other interface requires confirmation";
-                }
-            }
             _lanSharingReport = $"{result.SharingReport}; selection={selectionReason}; automatic={automaticReason}";
             var hint = _receiver != null || !mayFollow ? null : selection == null && adapters.Length > 0
                 ? selectionReason switch
@@ -122,9 +111,7 @@ public partial class MainWindow
                     "multiple eligible interfaces" => "Several separate networks can host Receiver. Choose the network your phone is using.",
                     _ => "Windows could not confirm a usable local address. Check the connection or choose an adapter."
                 }
-                : _autoPreparePending && automatic == null && selection != null
-                    ? "Confirm the selected Wi-Fi / LAN connection to prepare Receiver." : null;
-            _confirmationNeeded = selection != null && automatic == null;
+                : selection != null && automatic == null ? "Waiting for Windows to confirm the local network." : null;
             CompleteAdapterScan(hint);
             SetAdapterChoices(adapters, !invalid && !_editingConnection ? current ?? bound ?? selection : selection);
 
@@ -160,7 +147,7 @@ public partial class MainWindow
             }
             else if (mayFollow && _autoPreparePending)
             {
-                startup?.Preparation("waiting for an authorized LAN binding");
+                startup?.Preparation("waiting for a LAN binding");
                 _ = RecheckSettlingLanAsync();
             }
         }

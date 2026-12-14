@@ -8,7 +8,7 @@ internal enum LanNetworkCategory { Public, Private, Domain }
 internal sealed record LanNetwork(string Id, LanNetworkCategory Category);
 internal sealed record LanBinding(int Index, int PrefixLength, LanAdapterKind Kind, LanNetwork? Network, bool? SkipAsSource = null);
 internal sealed record LanPreferences(string? ManualAdapterId = null, string? ManualNetworkId = null,
-    string? FollowWifiAdapterId = null, RememberedConnection? Ordinary = null, string? ManualAddress = null, RememberedConnection? Hotspot = null);
+    RememberedConnection? Ordinary = null, string? ManualAddress = null, RememberedConnection? Hotspot = null);
 
 internal static class ReceiverLanSelection
 {
@@ -53,14 +53,9 @@ internal static class ReceiverLanSelection
         if (adapter.Lan is not { } binding) return false;
         if (preferences.ManualAdapterId != null)
             return SameId(adapter.Id, preferences.ManualAdapterId) &&
-                (binding.Kind == LanAdapterKind.Hotspot ||
-                 binding.Network is { } manual && manual.Id == preferences.ManualNetworkId);
-        if (binding.Kind == LanAdapterKind.Hotspot) return true;
-        if (binding.Kind == LanAdapterKind.Manual || binding.Network is not { } network) return false;
-        if (MatchesSaved(adapter, saved) || MatchesSaved(adapter, preferences.Ordinary)) return true;
-        return network.Category == LanNetworkCategory.Private ||
-            network.Category == LanNetworkCategory.Public && binding.Kind == LanAdapterKind.Wifi &&
-            SameId(adapter.Id, preferences.FollowWifiAdapterId);
+                (binding.Kind == LanAdapterKind.Hotspot || binding.Network != null);
+        return binding.Kind == LanAdapterKind.Hotspot ||
+            binding.Kind is LanAdapterKind.Wifi or LanAdapterKind.Ethernet && binding.Network != null;
     }
 
     private static bool MatchesSaved(ReceiverAdapter a, RememberedConnection? saved) =>

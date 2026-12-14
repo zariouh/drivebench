@@ -16,7 +16,7 @@ public partial class MainWindow
     private int _networkUpdateQueued, _scanRevision;
     private bool _bindingChanged, _connectionNeedsCleanup;
     private int _networkRevision;
-    private bool _autoPreparePending, _confirmationNeeded;
+    private bool _autoPreparePending, _usbChoicePending;
     private bool _pairAfterSelection;
     private RemoteReceiver? _lastUsbLoss;
     private int _connectionAttempt;
@@ -47,7 +47,7 @@ public partial class MainWindow
         BeginController();
         _monitorStartup = ObserveLanNetworksAsync();
         _autoPreparePending = true;
-        _startup?.Preparation("identifying an authorized connection");
+        _startup?.Preparation("identifying a local connection");
         await LoadAdaptersAsync(prepareRemembered: true);
     }
 
@@ -70,7 +70,7 @@ public partial class MainWindow
         ++_scanRevision;
         _preferences = _preferences with { PreferUsb = UsbSelected };
         SavePreferences();
-        _editingConnection = _pairAfterSelection = _confirmationNeeded = false;
+        _editingConnection = _pairAfterSelection = _usbChoicePending = false;
         _lanRetries = 0;
         _autoPreparePending = !_explicitlyStopped;
         _adapterScanHint = _connectionProblem = null;
@@ -174,19 +174,12 @@ public partial class MainWindow
         var choices = _adapterChoices;
         ReceiverAdapter? choice = null;
         bool automatic = false;
-        bool clearFollow = false;
         int revision = Volatile.Read(ref _networkRevision);
         if (!UsbSelected)
         {
             var useAutomatic = new Button { Content = "Automatic adapter selection", Margin = new Thickness(0, 0, 0, 10) };
             useAutomatic.Click += (_, _) => { automatic = true; dialog.Choose(); };
             content.Children.Add(useAutomatic);
-            if (LanSettings.FollowWifiAdapterId != null)
-            {
-                var disableFollowing = new Button { Content = "Revoke permission to follow Public Wi-Fi networks", Margin = new Thickness(0, 0, 0, 10) };
-                disableFollowing.Click += (_, _) => { clearFollow = true; dialog.Choose(); };
-                content.Children.Add(disableFollowing);
-            }
         }
         foreach (var adapter in choices)
         {
@@ -218,12 +211,10 @@ public partial class MainWindow
             content.Children.Add(button);
         }
         if (!ShowReceiverDialog(dialog) || _closing || _connectionBusy) return;
-        if (automatic || clearFollow)
+        if (automatic)
         {
             var settings = LanSettings;
-            _preferences = _preferences with { Lan = automatic
-                ? settings with { ManualAdapterId = null, ManualNetworkId = null, ManualAddress = null }
-                : settings with { FollowWifiAdapterId = null } };
+            _preferences = _preferences with { Lan = settings with { ManualAdapterId = null, ManualNetworkId = null, ManualAddress = null } };
             SavePreferences();
             _editingConnection = false;
             await LoadAdaptersAsync(prepareRemembered: _receiver != null || _autoPreparePending);
@@ -262,7 +253,7 @@ public partial class MainWindow
         else if (!listening && !stopped && !_editingConnection && _scanned && !available)
             (title, hint) = choose ? ("Choose a connection", "Select the adapter your phone can reach.") :
                 usb ? ("Waiting for USB tethering", "Connect your phone and enable tethering.") :
-                ("Waiting for a local network", "Receiver will listen when an authorized connection is available.");
+                ("Waiting for a local network", "Receiver will listen when a local connection is available.");
         else if (listening && _receiver?.LanAdmissionSuspended == true)
             (title, hint) = ("Checking the local network", "New connections will resume when Windows confirms this network.");
         else if (listening && state is { ShowBeforeConnection: false })
@@ -314,11 +305,11 @@ public partial class MainWindow
         SetVisible(Adapters, available && _adapterChoices.Length > 0);
         SetVisible(ChooseAdapterButton, choose);
         SetVisible(RefreshAdapters, !stopped && (usbLost || !available && !choose));
-        bool prepare = stopped || available && !listening && (_editingConnection || _confirmationNeeded || _connectionProblem != null);
+        bool prepare = stopped || available && !listening && (_editingConnection || _usbChoicePending || _connectionProblem != null);
         SetVisible(StartButton, prepare);
         SetVisible(NewQrButton, available && listening);
         SetVisible(FixConnectionButton, _bindingChanged && !usbLost);
-        string action = stopped ? "Restart Receiver" : _editingConnection ? "Apply connection" : _confirmationNeeded ? "Allow connection" : "Retry connection";
+        string action = stopped ? "Restart Receiver" : _editingConnection ? "Apply connection" : _usbChoicePending ? "Apply USB connection" : "Retry connection";
         if (!Equals(StartButton.Content, action)) StartButton.Content = action;
         bool canStart = (available || stopped) && !_closing && !_connectionBusy && !_connectionNeedsCleanup && !_scanFeedback;
         StartButton.IsEnabled = canStart;
@@ -350,7 +341,7 @@ public partial class MainWindow
             });
             if (_closing || scan != _scanRevision || _connectionBusy) return;
             ReceiverAdapter? choice = result.remembered ?? result.adapters.FirstOrDefault(a => a == selected);
-            _confirmationNeeded = choice != null && result.remembered == null;
+            _usbChoicePending = choice != null && result.remembered == null;
             bool unverified = result.adapters.Length > 0 && saved is { Usb: true } && result.remembered == null;
             CompleteAdapterScan(unverified ? "The remembered connection could not be verified. Select the intended adapter to continue." : null);
             _usbLinkPresent = result.present;
@@ -405,18 +396,6 @@ public partial class MainWindow
         }
         if (_receiver != null && _boundAdapter != adapter &&
             !Confirm("Change connection?", "Applying this connection will disconnect the current phone and close any pairing code. Saved phones stay paired.", "Apply connection")) return;
-        if (adapter.Lan is { Kind: LanAdapterKind.Wifi, Network.Category: LanNetworkCategory.Public } &&
-            !ReceiverLanSelection.SameId(adapter.Id, LanSettings.FollowWifiAdapterId) &&
-            LanSettings.ManualAdapterId == null && !ReceiverLanSelection.Authorized(adapter, _preferences.Connection, LanSettings))
-        {
-            int revision = Volatile.Read(ref _networkRevision);
-            if (!Confirm("Follow Wi-Fi networks on this adapter?",
-                "This permits DriveBench to listen on the local subnet of any Public Wi-Fi network Windows joins on this adapter. Grant it if you want automatic following on this adapter. Windows firewall rules and phone authentication still apply. You can revoke this permission in the adapter picker.",
-                "Allow on this Wi-Fi adapter")) return;
-            if (_closing || _connectionBusy || UsbSelected || _selectedAdapter != adapter ||
-                revision != Volatile.Read(ref _networkRevision)) return;
-            _preferences = _preferences with { Lan = LanSettings with { FollowWifiAdapterId = adapter.Id } };
-        }
         if (_closing || _explicitlyStopped || _connectionBusy || adapter != _selectedAdapter) return;
         _editingConnection = false;
         _autoPreparePending = true;

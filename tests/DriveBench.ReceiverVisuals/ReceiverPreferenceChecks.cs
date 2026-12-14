@@ -23,6 +23,9 @@ internal static class ReceiverPreferenceChecks
                 ReceiverPreferences.Load(out persisted, path) == waiting && waiting.UseUsb, "transport choice before tethering");
             File.Delete(path);
             Check(lan.SaveIfChanged(ref persisted, path), "deleted file was not repaired");
+            File.WriteAllText(path, """{"Lan":{"FollowWifiAdapterId":"legacy","ManualAdapterId":"adapter"},"PreferUsb":true}""");
+            var migrated = ReceiverPreferences.Load(out persisted, path);
+            Check(migrated.UseUsb && migrated.Lan?.ManualAdapterId == "adapter", "legacy permission ignored");
             File.WriteAllText(path, "{invalid");
             read = ReceiverPreferences.Load(out persisted, path);
             Check(persisted == null && read.SaveIfChanged(ref persisted, path), "corrupt preferences were not repaired");
