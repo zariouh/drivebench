@@ -7,7 +7,7 @@ internal enum LanAdapterKind { Manual, Ethernet, Wifi, Hotspot }
 internal enum LanNetworkCategory { Public, Private, Domain }
 internal sealed record LanNetwork(string Id, LanNetworkCategory Category);
 internal sealed record LanBinding(int Index, int PrefixLength, LanAdapterKind Kind, LanNetwork? Network, bool? SkipAsSource = null);
-internal sealed record LanPreferences(string? ManualAdapterId = null, string? ManualNetworkId = null,
+internal sealed record LanPreferences(string? ManualAdapterId = null,
     RememberedConnection? Ordinary = null, string? ManualAddress = null, RememberedConnection? Hotspot = null);
 
 internal static class ReceiverLanSelection

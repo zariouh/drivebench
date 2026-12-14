@@ -37,7 +37,7 @@ internal static class ReceiverLanChecks
         Check(ReceiverLanSelection.SameEndpoint(wifi, moved) && !ReceiverLanSelection.SameNetwork(wifi, moved), "network change at the same local address");
         Check(ReceiverLanSelection.Choose([hotspot, wifi, ethernet], remembered, permitted, true) == hotspot, "verified hotspot wins over its upstreams");
         Check(ReceiverLanSelection.Choose([hotspot, wifi], remembered,
-            permitted with { ManualAdapterId = wifi.Id, ManualNetworkId = "original" }, true) == wifi, "manual selection overrides hotspot");
+            permitted with { ManualAdapterId = wifi.Id }, true) == wifi, "manual selection overrides hotspot");
         Check(ReceiverLanSelection.Choose([wifi, ethernet], null, new(), false) == null, "ambiguous unrelated networks");
         Check(ReceiverLanSelection.Choose([manual, ethernet], null, new(), false) == ethernet, "virtual adapter cannot win automatic selection");
         Check(ReceiverLanSelection.Choose([wifi, dhcp], remembered, ordinary, true) == wifi, "same-subnet addresses select deterministically on one adapter");

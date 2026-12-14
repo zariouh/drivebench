@@ -214,16 +214,16 @@ public partial class MainWindow
         if (automatic)
         {
             var settings = LanSettings;
-            _preferences = _preferences with { Lan = settings with { ManualAdapterId = null, ManualNetworkId = null, ManualAddress = null } };
+            _preferences = _preferences with { Lan = settings with { ManualAdapterId = null, ManualAddress = null } };
             SavePreferences();
             _editingConnection = false;
             await LoadAdaptersAsync(prepareRemembered: _receiver != null || _autoPreparePending);
             return;
         }
         if (choice == null || !_adapterChoices.Contains(choice) || revision != Volatile.Read(ref _networkRevision)) return;
-        if (choice.Lan is { } lan)
+        if (choice.Lan != null)
         {
-            _preferences = _preferences with { Lan = LanSettings with { ManualAdapterId = choice.Id, ManualNetworkId = lan.Network?.Id, ManualAddress = choice.Address.ToString() } };
+            _preferences = _preferences with { Lan = LanSettings with { ManualAdapterId = choice.Id, ManualAddress = choice.Address.ToString() } };
             if (_explicitlyStopped || _boundAdapter == choice) SavePreferences();
         }
         if (_boundAdapter != null && _boundAdapter != choice) _editingConnection = true;
