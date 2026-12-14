@@ -106,6 +106,18 @@ internal sealed record ReceiverAdapter(string Id, IPAddress Address, string Name
         return false;
     }
 
+    internal static ReceiverAdapter? SelectUsb(ReceiverAdapter[] candidates, RememberedConnection? saved)
+    {
+        // A single tether can expose both address families. Keep a valid prior
+        // choice, otherwise prefer its unique scoped endpoint over IPv4.
+        if (saved is { Usb: true } && SelectRemembered(candidates, saved) is { } previous) return previous;
+        if (candidates.Length == 0 || candidates.Any(a => a.Usb == null || !SameId(a.Id, candidates[0].Id))) return null;
+        if (saved is { Usb: true } && !SameId(candidates[0].Id, saved.AdapterId)) return null;
+        if (candidates.Length == 1) return candidates[0];
+        var scoped = candidates.Where(a => a.Address.IsIPv6LinkLocal).Take(2).ToArray();
+        return scoped.Length == 1 ? scoped[0] : null;
+    }
+
     internal static ReceiverAdapter? SelectRemembered(ReceiverAdapter[] candidates, RememberedConnection saved)
     {
         var matches = candidates.Where(a => SameId(a.Id, saved.AdapterId)

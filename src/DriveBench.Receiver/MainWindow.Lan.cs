@@ -124,6 +124,7 @@ public partial class MainWindow
                 }
                 : _autoPreparePending && automatic == null && selection != null
                     ? "Confirm the selected Wi-Fi / LAN connection to prepare Receiver." : null;
+            _confirmationNeeded = selection != null && automatic == null;
             CompleteAdapterScan(hint);
             SetAdapterChoices(adapters, !invalid && !_editingConnection ? current ?? bound ?? selection : selection);
 
@@ -146,7 +147,7 @@ public partial class MainWindow
             }
 
             if (_receiver != null) return;
-            if (_pairAfterSelection && ConnectionPanel.IsVisible && selection != null)
+            if (mayFollow && _pairAfterSelection && ConnectionPanel.IsVisible && selection != null)
             {
                 _pairAfterSelection = false;
                 await RequestConnection(pair: true);
@@ -216,6 +217,7 @@ public partial class MainWindow
             Task? releaseWifi = wifi?.DisposeAsync().AsTask();
             await retirement;
             _receiver = null;
+            _offlineState = null;
             _boundAdapter = null;
             _address = null;
             await _identityDiscoveryCleanup;
@@ -252,6 +254,7 @@ public partial class MainWindow
                 SetVisible(SessionPanel, false);
                 SetVisible(DisconnectButton, false);
                 UpdateSetup();
+                RefreshOffline();
             }
         }
     }

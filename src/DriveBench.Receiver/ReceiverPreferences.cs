@@ -5,8 +5,10 @@ using System.Text.Json.Serialization;
 namespace DriveBench.Receiver;
 
 internal sealed record RememberedConnection(bool Usb, string AdapterId, string? NetworkId, bool IPv6, string? Address = null);
-internal sealed record ReceiverPreferences(ReceiverTheme Theme, RememberedConnection? Connection, LanPreferences? Lan = null)
+internal sealed record ReceiverPreferences(ReceiverTheme Theme, RememberedConnection? Connection, LanPreferences? Lan = null, bool? PreferUsb = null)
 {
+    internal bool UseUsb => PreferUsb ?? Connection?.Usb ?? false;
+
     private static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "DriveBench", "receiver-preferences.json");
 

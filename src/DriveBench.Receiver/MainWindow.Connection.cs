@@ -17,7 +17,7 @@ public partial class MainWindow
     private int _networkUpdateQueued, _scanRevision;
     private bool _bindingChanged, _connectionNeedsCleanup;
     private int _networkRevision;
-    private bool _autoPreparePending;
+    private bool _autoPreparePending, _confirmationNeeded;
     private bool _pairAfterSelection;
     private RemoteReceiver? _lastUsbLoss;
     private int _connectionAttempt;
@@ -25,7 +25,7 @@ public partial class MainWindow
     private async Task RecoverUsbAsync(bool pair = false, bool showProgress = false)
     {
         if (_closing || _connectionBusy || _connectionNeedsCleanup || _explicitlyStopped ||
-            _preferences.Connection is not { Usb: true } || !UsbSelected) return;
+            !UsbSelected) return;
         RecordConnection("usb-recovery", _boundAdapter);
         _autoPreparePending = true;
         await LoadAdaptersAsync(prepareRemembered: true, pair: pair, showProgress: showProgress);
@@ -40,25 +40,36 @@ public partial class MainWindow
         _openingTrust = OpenTrustAsync();
         BeginController();
         _ = ObserveLanNetworksAsync();
-        // Only a validated preference from an earlier run can auto-start.
-        _autoPreparePending = _preferences.Connection != null;
-        _startup?.Preparation(_autoPreparePending ? "validating remembered connection" : "no remembered connection");
-        await LoadAdaptersAsync(prepareRemembered: _autoPreparePending);
+        _autoPreparePending = true;
+        _startup?.Preparation("identifying an authorized connection");
+        await LoadAdaptersAsync(prepareRemembered: true);
     }
 
     private async void OnTransportChanged(object sender, RoutedEventArgs args)
     {
-        if (_tracksConnection && IsLoaded && !_connectionBusy && !_syncingTransport)
+        if (!_tracksConnection || !IsLoaded || _connectionBusy || _syncingTransport || _closing || _connectionNeedsCleanup) return;
+        if (_receiver is { } current)
         {
-            _autoPreparePending = false;
-            _pairAfterSelection = false;
-            _adapterScanHint = null;
-            _scanned = false;
-            _adapterChoices = [];
-            _selectedAdapter = null;
-            if (_boundAdapter is { } bound && (bound.Usb != null) != UsbSelected) _editingConnection = true;
-            await LoadAdaptersAsync();
+            if ((current.View.Connected || _pairText != null) &&
+                !Confirm("Change connection?", "Disconnect the phone and close the current pairing code? Saved phones stay paired.", "Change connection"))
+            {
+                OnShowConnection(sender, args);
+                return;
+            }
+            if (_closing || _connectionBusy || !ReferenceEquals(current, _receiver)) return;
+            var retiring = RetireLanForReasonAsync(false, "transport-change");
+            _connectionWork = retiring;
+            if (!await retiring || _closing) return;
         }
+        _preferences = _preferences with { PreferUsb = UsbSelected };
+        SavePreferences();
+        _editingConnection = _pairAfterSelection = _confirmationNeeded = false;
+        _autoPreparePending = !_explicitlyStopped;
+        _adapterScanHint = _connectionProblem = null;
+        _scanned = false;
+        _adapterChoices = [];
+        _selectedAdapter = null;
+        await LoadAdaptersAsync(prepareRemembered: _autoPreparePending);
     }
 
     private async void OnRefreshAdapters(object sender, RoutedEventArgs args)
@@ -215,10 +226,11 @@ public partial class MainWindow
             _preferences = _preferences with { Lan = LanSettings with { ManualAdapterId = choice.Id, ManualNetworkId = lan.Network?.Id, ManualAddress = choice.Address.ToString() } };
         if (_boundAdapter != null && _boundAdapter != choice) _editingConnection = true;
         SetAdapterChoices(_adapterChoices, choice);
-        if (_pairAfterSelection && ConnectionPanel.IsVisible)
+        if (!_explicitlyStopped)
         {
+            bool pair = _pairAfterSelection && ConnectionPanel.IsVisible;
             _pairAfterSelection = false;
-            await RequestConnection(pair: true);
+            await RequestConnection(pair);
         }
     }
 
@@ -229,13 +241,19 @@ public partial class MainWindow
         bool listening = _receiver?.ListeningEndpoint != null && !_editingConnection && !usbLost;
         bool choose = adapter == null && _adapterChoices.Length > 0;
         bool available = adapter != null && !usbLost;
-        bool stopped = _explicitlyStopped && !listening && !_editingConnection;
+        bool stopped = _explicitlyStopped;
         var title = stopped ? "Receiver stopped" : _editingConnection ? "Connection settings" : "Connect your phone";
         string hint = stopped ? "Start the receiver when you’re ready to connect." : "Choose how your phone connects to this PC.";
         if (listening && state is { ShowBeforeConnection: true } operationalState)
             (title, hint) = (operationalState.Headline, operationalState.Detail);
         if (!listening && !stopped && _connectionProblem is { } failure)
             (title, hint) = ("Connection needs attention", failure);
+        else if (!listening && !stopped && !_editingConnection && _scanned && !available)
+            (title, hint) = choose ? ("Choose a connection", "Select the adapter your phone can reach.") :
+                usb ? ("Waiting for USB tethering", "Connect your phone and enable tethering.") :
+                ("Waiting for a local network", "Receiver will listen when an authorized connection is available.");
+        else if (listening && state is { ShowBeforeConnection: false })
+            (title, hint) = ("Ready to connect", "Select this PC on your phone or pair a new phone.");
         SetText(Status, title);
         SetText(StatusHint, hint);
         SetText(TransportLabel, usb ? "USB CONNECTION" : "LOCAL CONNECTION");
@@ -279,18 +297,18 @@ public partial class MainWindow
         SetText(StatusBadgeText, stopped ? "Stopped" : verified ? "Controller ready" : controllerText);
         ApplyStatusTone(verified ? StatusTone.Good : state?.Tone ?? StatusTone.Neutral);
         SetText(ConnectionFooter, stopped ? "Receiver is not listening" : listening ? "Waiting for a phone" :
-            available ? "Ready to pair" : "Connection needed");
+            available ? "Checking connection" : "Connection needed");
         SetVisible(Adapters, available && _adapterChoices.Length > 0);
         SetVisible(ChooseAdapterButton, choose);
-        SetVisible(RefreshAdapters, usbLost || !available && !choose);
-        bool prepare = available && !listening && (stopped || _editingConnection || _autoPreparePending);
+        SetVisible(RefreshAdapters, !stopped && (usbLost || !available && !choose));
+        bool prepare = stopped || available && !listening && (_editingConnection || _confirmationNeeded || _connectionProblem != null);
         SetVisible(StartButton, prepare);
-        SetVisible(ExplicitPairButton, available && !prepare && !listening);
+        SetVisible(ExplicitPairButton, false);
         SetVisible(NewQrButton, available && listening);
         SetVisible(FixConnectionButton, _bindingChanged && !usbLost);
-        string action = _editingConnection && !stopped ? "Apply connection" : "Start Receiver";
+        string action = stopped ? "Restart Receiver" : _editingConnection ? "Apply connection" : _confirmationNeeded ? "Allow connection" : "Retry connection";
         if (!Equals(StartButton.Content, action)) StartButton.Content = action;
-        bool canStart = available && !_closing && !_connectionBusy && !_connectionNeedsCleanup && !_scanFeedback;
+        bool canStart = (available || stopped) && !_closing && !_connectionBusy && !_connectionNeedsCleanup && !_scanFeedback;
         StartButton.IsEnabled = ExplicitPairButton.IsEnabled = canStart;
         RefreshAdapters.IsEnabled = !_scanFeedback && !_closing && !_connectionBusy;
     }
@@ -315,19 +333,18 @@ public partial class MainWindow
             {
                 var (adapters, present) = ReceiverAdapter.Enumerate(usb);
                 initialScan?.Mark(StartupPoint.AdaptersEnumerated);
-                var remembered = saved?.Usb == usb && prepareRemembered ? ReceiverAdapter.SelectRemembered(adapters, saved) : null;
+                var remembered = ReceiverAdapter.SelectUsb(adapters, saved);
                 return (adapters, present, remembered);
             });
             if (_closing || scan != _scanRevision || _connectionBusy) return;
             ReceiverAdapter? choice = result.remembered ?? result.adapters.FirstOrDefault(a => a == selected);
-            if (choice == null && result.adapters.Length == 1 && (!prepareRemembered || saved == null))
-                choice = result.adapters[0];
-            bool unverified = prepareRemembered && saved != null && result.remembered == null;
+            _confirmationNeeded = choice != null && result.remembered == null;
+            bool unverified = result.adapters.Length > 0 && saved is { Usb: true } && result.remembered == null;
             CompleteAdapterScan(unverified ? "The remembered connection could not be verified. Select the intended adapter to continue." : null);
             _usbLinkPresent = result.present;
             SetAdapterChoices(result.adapters, choice);
             if (unverified) initialScan?.Preparation("remembered adapter unavailable or no longer matches");
-            if (_pairAfterSelection && ConnectionPanel.IsVisible && choice != null)
+            if (!_explicitlyStopped && _pairAfterSelection && ConnectionPanel.IsVisible && choice != null)
             {
                 _pairAfterSelection = false;
                 await RequestConnection(pair: true);
@@ -349,12 +366,27 @@ public partial class MainWindow
         }
     }
 
-    private async void OnStart(object sender, RoutedEventArgs args) => await RequestConnection(pair: false);
+    private async void OnStart(object sender, RoutedEventArgs args)
+    {
+        if (_explicitlyStopped) await RestartReceiverAsync();
+        else await RequestConnection(pair: false);
+    }
+
+    private async Task RestartReceiverAsync()
+    {
+        if (_closing || _connectionBusy || _connectionNeedsCleanup) return;
+        _explicitlyStopped = _editingConnection = false;
+        _autoPreparePending = true;
+        _connectionProblem = null;
+        BeginController();
+        UpdateStopAction(true);
+        await LoadAdaptersAsync(prepareRemembered: true);
+    }
     private async void OnPrepareAndPair(object sender, RoutedEventArgs args) => await RequestConnection(pair: true);
 
     private async Task RequestConnection(bool pair)
     {
-        if (_closing || _connectionBusy || _connectionNeedsCleanup) return;
+        if (_closing || _explicitlyStopped || _connectionBusy || _connectionNeedsCleanup) return;
         if (_selectedAdapter is not { } adapter)
         {
             SetText(SetupHint, "Choose an adapter before preparing Receiver.");
@@ -374,7 +406,9 @@ public partial class MainWindow
                 revision != Volatile.Read(ref _networkRevision)) return;
             _preferences = _preferences with { Lan = LanSettings with { FollowWifiAdapterId = adapter.Id } };
         }
-        _autoPreparePending = false;
+        if (_closing || _explicitlyStopped || _connectionBusy || adapter != _selectedAdapter) return;
+        _editingConnection = false;
+        _autoPreparePending = true;
         await QueueConnection(adapter, pair);
     }
 
@@ -386,7 +420,7 @@ public partial class MainWindow
 
     private async Task ChangeConnectionAsync(ReceiverAdapter adapter, bool pair, bool navigate)
     {
-        if (_closing || _connectionBusy) return;
+        if (_closing || _connectionBusy || _explicitlyStopped || _connectionNeedsCleanup) return;
         _connectionBusy = true;
         ++_scanRevision;
         _scanning = _scanFeedback = false;
@@ -497,7 +531,7 @@ public partial class MainWindow
                     lanSettings = lanSettings with { Ordinary = remembered };
                 else if (adapter.Lan?.Kind == LanAdapterKind.Hotspot)
                     lanSettings = lanSettings with { Hotspot = remembered };
-                _preferences = _preferences with { Connection = remembered, Lan = lanSettings };
+                _preferences = _preferences with { Connection = remembered, Lan = lanSettings, PreferUsb = adapter.Usb != null };
                 SavePreferences();
             }
             if (_closing) return;
@@ -564,18 +598,15 @@ public partial class MainWindow
     {
         if (StopButton == null) return;
         StopButton.IsEnabled = enabled && !_connectionNeedsCleanup && !_closing;
-        StopButton.Content = _receiver == null && !(_autoPreparePending && !_explicitlyStopped) && _host == null
-            ? "Start Receiver" : "Stop Receiver";
+        StopButton.Content = _explicitlyStopped ? "Restart Receiver" : "Stop Receiver";
     }
 
     private async void OnStopReceiver(object sender, RoutedEventArgs args)
     {
         if (_closing || _connectionBusy || _connectionNeedsCleanup) return;
-        if (_receiver == null && _host == null && !(_autoPreparePending && !_explicitlyStopped))
+        if (_explicitlyStopped)
         {
-            OnShowConnection(sender, args);
-            if (_selectedAdapter != null) await RequestConnection(pair: false);
-            else await LoadAdaptersAsync();
+            await RestartReceiverAsync();
             return;
         }
         if (_receiver?.View.Connected == true && !Confirm("Stop the receiver?",
@@ -587,6 +618,8 @@ public partial class MainWindow
     private async Task StopByRequestAsync()
     {
         _connectionBusy = _explicitlyStopped = true;
+        ++_scanRevision;
+        _scanning = _scanFeedback = false;
         _pairAfterSelection = false;
         _autoPreparePending = false;
         SetSetupActions(false);
@@ -606,7 +639,7 @@ public partial class MainWindow
         finally
         {
             _connectionBusy = false;
-            if (!_closing) { SetSetupActions(true); UpdateSetup(); RecheckNetworkAfterWork(); }
+            if (!_closing) { SetSetupActions(true); UpdateSetup(); RefreshOffline(); RecheckNetworkAfterWork(); }
         }
     }
 
@@ -614,6 +647,7 @@ public partial class MainWindow
     {
         _stopping = true;
         _controllerRequested = false;
+        _offlineState = null;
         _timer.Stop();
         _receiver?.CancelPairing(_qrUntil);
         if (PairPanel.IsVisible && _pairText != null)

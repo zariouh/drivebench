@@ -133,7 +133,7 @@ public partial class MainWindow : Window
         _flightJournal = FlightRecording.Enabled ? new FlightJournal(FlightRecorder.Receiver,
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench", "flight"),
             () => Volatile.Read(ref _host)?.FlightSnapshot()) : null;
-        if (_preferences.Connection?.Usb == true) UsbChoice.IsChecked = true;
+        if (_preferences.UseUsb) UsbChoice.IsChecked = true;
         else LocalChoice.IsChecked = true;
         UpdateSetup();
         _timer.Tick += (_, _) => TickReceiver();
@@ -323,15 +323,13 @@ public partial class MainWindow : Window
     }
     private async void OnNewQr(object sender, RoutedEventArgs e)
     {
-        if (_connectionBusy || _scanFeedback || _closing) return;
+        if (_connectionBusy || _scanFeedback || _closing || _explicitlyStopped) return;
         if (_receiver?.UsbLost == true) await RecoverUsbAsync(pair: true);
-        else if (_receiver == null && _autoPreparePending)
-            await LoadAdaptersAsync(prepareRemembered: true);
-        else if (_receiver == null && PairPanel.IsVisible)
+        else if (_receiver == null)
         {
-            var adapter = _selectedAdapter;
-            if (adapter != null) await QueueConnection(adapter, pair: true, navigate: false);
-            else ShowToast(ToastTone.Warning, "Select a connection first", "Return to Connection, then try pairing again.");
+            ShowPage(ConnectionPanel);
+            _pairAfterSelection = true;
+            await LoadAdaptersAsync(prepareRemembered: true);
         }
         else MakeQr();
     }
@@ -380,7 +378,9 @@ public partial class MainWindow : Window
     private async void OnPairFromSaved(object sender, RoutedEventArgs e)
     {
         if (_closing || _connectionBusy || _receiver?.View.Connected == true) return;
+        _editingConnection = false;
         ShowPage(ConnectionPanel);
+        if (_explicitlyStopped) { UpdateSetup(); return; }
         if (_receiver is { UsbLost: false }) { MakeQr(); return; }
         _pairAfterSelection = true;
         if (_scanning) return; // The in-flight scan owns completion of this request.
@@ -520,7 +520,7 @@ public partial class MainWindow : Window
         if (SettingsPanel.IsVisible)
         {
             StopButton.IsEnabled = !_connectionBusy;
-            StopButton.Content = "Stop Receiver";
+            UpdateStopAction(!_connectionBusy);
             SetText(ConnectionSettingsStatus, _boundAdapter?.Usb != null ? "Receiver listening on direct USB." : "Receiver listening on the local network.");
             SetText(DiscoveryStatus, _discovery?.Status ?? "");
         }
