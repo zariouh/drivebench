@@ -93,7 +93,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     }
 
     internal int FeedbackThreadId { get; private set; }
-    private readonly object _gate = new();
+    private readonly object _gate;
     private readonly IOutputOwner _output;
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _slots = new(2);
@@ -108,11 +108,10 @@ public sealed class RemoteReceiver : IAsyncDisposable
         _pairUntil = 0;
     }
 
-    internal RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust, AdmissionTrace? trace, object gate)
+    internal RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust, AdmissionTrace? trace, bool borrowTrust)
         : this(output, null, trust, trace)
     {
-        _gate = gate;
-        _borrowedTrust = true;
+        _borrowedTrust = borrowTrust;
     }
     private readonly AdmissionTrace? _admissionTrace;
     private readonly Func<CancellationToken, Task>? _beforeFeedbackSend;
@@ -222,7 +221,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
     {
         _output = output; _beforeFeedbackSend=beforeFeedbackSend; _trust = trust;
         _admissionTrace = admissionTrace;
-        if (trust != null) { _certificate = trust.LoadCertificate(); return; }
+        _gate = trust?.Gate ?? new object();
+        if (trust != null) { _certificate = trust.Attach(this); return; }
         // Windows Schannel needs an OS-backed temporary user key; an EphemeralKeySet import cannot serve TLS there.
         byte[] pfx = TrustedDeviceStore.NewCertificate(DateTimeOffset.UtcNow);
         try { _certificate = X509CertificateLoader.LoadPkcs12(pfx, null,
@@ -1300,8 +1300,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         finally
         {
             _certificate.Dispose();
-            if (_borrowedTrust) _trust!.Detach(this);
-            else _trust?.Dispose();
+            _trust?.Detach(this, dispose: !_borrowedTrust);
             _slots.Dispose();
             _feedbackWake.Dispose();
             _stop.Dispose();

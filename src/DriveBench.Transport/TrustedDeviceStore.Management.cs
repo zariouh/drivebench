@@ -4,25 +4,34 @@ public sealed partial class TrustedDeviceStore
 {
     // Application-owned mode. The listener borrows the installation lease and uses
     // this as its existing session gate. No additional lock on the input path.
-    private readonly object Gate = new();
+    internal readonly object Gate = new();
     private RemoteReceiver? _attached;
     private long _revision;
     private string? _recent;
 
-    public RemoteReceiver CreateListener(IOutputOwner output, AdmissionTrace? trace = null)
+    public RemoteReceiver CreateListener(IOutputOwner output, AdmissionTrace? trace = null) =>
+        new(output, this, trace, borrowTrust: true);
+
+    internal System.Security.Cryptography.X509Certificates.X509Certificate2 Attach(RemoteReceiver receiver)
     {
         lock (Gate)
         {
             ObjectDisposedException.ThrowIf(!_lease.CanRead, this);
             if (_attached != null) throw new InvalidOperationException("Previous listener is still retiring.");
-            return _attached = new RemoteReceiver(output, this, trace, Gate);
+            var certificate = LoadCertificate();
+            _attached = receiver;
+            return certificate;
         }
     }
 
-    internal void Detach(RemoteReceiver receiver)
+    internal void Detach(RemoteReceiver receiver, bool dispose)
     {
         lock (Gate)
-            if (ReferenceEquals(_attached, receiver)) _attached = null;
+        {
+            if (!ReferenceEquals(_attached, receiver)) return;
+            _attached = null;
+            if (dispose) Dispose();
+        }
     }
 
     internal void Authenticated(string id)
@@ -64,11 +73,7 @@ public sealed partial class TrustedDeviceStore
 
     private bool Remove(long revision, IReadOnlyCollection<string> ids, bool protectRecent)
     {
-        lock (Gate)
-        {
-            if (!CanEdit(revision) || !RevokeSelected(protectRecent ? _recent : null, ids)) return false;
-            return true;
-        }
+        lock (Gate) return CanEdit(revision) && RevokeSelected(protectRecent ? _recent : null, ids);
     }
 
     private bool CanEdit(long revision) =>

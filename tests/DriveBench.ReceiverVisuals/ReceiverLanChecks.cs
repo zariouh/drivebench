@@ -5,6 +5,17 @@ internal static class ReceiverLanChecks
 {
     internal static void Run()
     {
+        var v4 = IPAddress.Parse("192.168.42.2");
+        var v6 = IPAddress.Parse("fe80::2%8");
+        var cable = new ReceiverAdapter("usb", v4, "Cable", new("usb", "Cable", 8, v4, 24));
+        var scoped = new ReceiverAdapter("usb", v6, "Cable", new("usb", "Cable", 8, v6, 64));
+        Check(ReceiverAdapter.SelectUsb([], null) == null && ReceiverAdapter.SelectUsb([cable], null) == cable &&
+            ReceiverAdapter.SelectUsb([cable, scoped], null) == scoped, "tethering arrives with one or two address families");
+        Check(ReceiverAdapter.SelectUsb([scoped, cable], new(true, "usb", null, false)) == cable &&
+            ReceiverAdapter.SelectUsb([cable], new(true, "different", null, false)) == null &&
+            ReceiverAdapter.SelectUsb([cable, scoped with { Id = "another" }], null) == null,
+            "remember USB family and require confirmation for different or competing interfaces");
+
         var wifi = Adapter("wifi", "192.168.10.2", 7, LanAdapterKind.Wifi, new("original", LanNetworkCategory.Public));
         var moved = wifi with { Lan = wifi.Lan! with { Network = new("different", LanNetworkCategory.Public) } };
         var dhcp = wifi with { Address = IPAddress.Parse("192.168.10.4") };

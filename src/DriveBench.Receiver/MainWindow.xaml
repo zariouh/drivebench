@@ -624,12 +624,6 @@
                                             </Button>
                                             <Button x:Name="ChooseAdapterButton" Style="{StaticResource PrimaryButton}" Content="Choose adapter" Click="OnShowAdapters" Visibility="Collapsed" MinWidth="158"/>
                                             <Button Content="Prepare Receiver" x:Name="StartButton" Style="{StaticResource PrimaryButton}" Click="OnStart" Visibility="Collapsed" MinWidth="158"/>
-                                            <Button AutomationProperties.Name="Pair a phone" x:Name="ExplicitPairButton" Style="{StaticResource PrimaryButton}" Click="OnPrepareAndPair" IsEnabled="False" MinWidth="158" Visibility="Collapsed">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <local:ReceiverIcon Content="{StaticResource ScanLineIcon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                                                    <AccessText Text="Pair a phone" TextWrapping="Wrap"/>
-                                                </StackPanel>
-                                            </Button>
                                             <Button Content="Pair a phone" x:Name="NewQrButton" Style="{StaticResource PrimaryButton}" Click="OnNewQr" Visibility="Collapsed" MinWidth="158"/>
                                         </WrapPanel>
                                     </StackPanel>

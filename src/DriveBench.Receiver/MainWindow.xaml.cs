@@ -18,6 +18,7 @@ public partial class MainWindow : Window
 {
     private readonly ReceiverStartup? _startup;
     private bool UsbSelected => UsbChoice.IsChecked == true;
+    private Task _monitorStartup = Task.CompletedTask;
     private Task _timingWrite = Task.CompletedTask;
     private Task _startupCleanup = Task.CompletedTask;
     private bool _startingOutput;
@@ -120,7 +121,6 @@ public partial class MainWindow : Window
         if (loadConnection)
         {
             Loaded += OnLoaded;
-            NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
             Closed += (_, _) => NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
         }
         if (recording.StartupNotice is { } notice)
@@ -155,8 +155,9 @@ public partial class MainWindow : Window
 
     private void BeginController()
     {
-        if ((_controllerRequested && !_packageCheck.IsFaulted) || _closing || _explicitlyStopped || !_recovery.TryBeginManual()) return;
+        if (_closing || _explicitlyStopped || _controllerRequested || !_recovery.TryBeginManual()) return;
         _controllerRequested = _startingOutput = true;
+        _offlineState = null;
         _timer.Start();
         _controllerStartup = InitializeControllerAsync();
     }
@@ -513,15 +514,20 @@ public partial class MainWindow : Window
         SetVisible(RecoveryStatus, RecoveryStatus.Text.Length != 0);
         if (TrustedPanel.IsVisible)
         {
-            if (!_savingTrust && (_trustedWasConnected != view.Connected || _trust?.Revision != _displayedRevision)) PopulateTrusted();
-            SetText(IdentityStatus, $"Pairing identity expires {_receiver.IdentityExpires.LocalDateTime:d}.");
+            if (!_savingTrust && _trust != null && (_trustedWasConnected != view.Connected || _trust.Revision != _displayedRevision)) PopulateTrusted();
+            var expires = _receiver.IdentityExpires;
+            if (IdentityStatus.Tag is not DateTimeOffset previous || previous != expires)
+            {
+                IdentityStatus.Tag = expires;
+                SetText(IdentityStatus, $"Pairing identity expires {expires.LocalDateTime:d}.");
+            }
             RenewIdentityButton.IsEnabled = !_savingTrust && !view.Connected && _identityDiscoveryCleanup.IsCompleted;
         }
         if (SettingsPanel.IsVisible)
         {
-            StopButton.IsEnabled = !_connectionBusy;
             UpdateStopAction(!_connectionBusy);
-            SetText(ConnectionSettingsStatus, _boundAdapter?.Usb != null ? "Receiver listening on direct USB." : "Receiver listening on the local network.");
+            SetText(ConnectionSettingsStatus, _receiver.ListeningEndpoint == null ? "Waiting for a local connection." :
+                _boundAdapter?.Usb != null ? "Receiver listening on direct USB." : "Receiver listening on the local network.");
             SetText(DiscoveryStatus, _discovery?.Status ?? "");
         }
         if (RestartButton != null) RestartButton.IsEnabled = !availability.Ready && !_recovery.InFlight && !_connectionBusy;
@@ -577,7 +583,7 @@ public partial class MainWindow : Window
         _offlineState = current;
         var state = OfflinePresentation(availability, readback);
         PresentHealth(OfflineView, state);
-        if (!_connectionBusy) UpdateSetup(state: state, readback: readback);
+        UpdateSetup(state: state, readback: readback);
     }
 
     private Task SaveReceiveTiming(string report) => Task.Run(() =>
@@ -626,6 +632,7 @@ public partial class MainWindow : Window
         // before the second Close, while keeping subsequent close requests guarded.
         await Task.Yield();
         await _connectionWork;
+        await CleanupAsync(() => _monitorStartup, "Network observer", errors);
         if (_lanNetworkEvents is { } observer)
         {
             _lanNetworkEvents = null;

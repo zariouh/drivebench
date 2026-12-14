@@ -40,6 +40,18 @@ internal static class PersistentTrustChecks
                 string keep;
                 await using (var listener = store.CreateListener(new FakeOutput()))
                 {
+                    try
+                    {
+                        await using var conflict = store.CreateListener(new FakeOutput());
+                        throw new Exception("Two listeners attached");
+                    }
+                    catch (InvalidOperationException) { }
+                    try
+                    {
+                        using var conflict = new TrustedDeviceStore(directory, protect, unprotect);
+                        throw new Exception("Two databases opened");
+                    }
+                    catch (IOException) { }
                     listener.Start(IPAddress.Loopback, 0, 0);
                     var invitation = listener.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1];
                     await using var phone = await TestPhone.Connect(listener, invitation, false, persistent: true);

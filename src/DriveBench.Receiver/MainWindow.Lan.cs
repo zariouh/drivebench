@@ -137,7 +137,8 @@ public partial class MainWindow
                 {
                     // Read a fresh snapshot after worker and discovery retirement, even
                     // when the same address is being reused by the next network.
-                    _autoPreparePending = mayFollow;
+                    _editingConnection = false;
+                    _autoPreparePending = !_explicitlyStopped;
                     _networkRecheck = true;
                     RecheckNetworkAfterWork();
                 }

@@ -1,6 +1,6 @@
 # DriveBench Windows execution
 
-Extract the complete archive and open `DriveBench.exe`. Choose USB or local network on first use. On subsequent launches Receiver prepares the saved connection after validating the same adapter and transport. Android 0.3.61-phase6 and 0.3.60-minimal use the same protocol. Windows trust and Android pairing stay in their existing stores.
+Extract the complete archive and open `DriveBench.exe`. The application opens the user trust store, starts one neutral Host and scans the selected transport independently. A listener borrows the installation lease and shares its session gate. Confirmed edits check the reviewed revision and require a disconnected session. Stop retires the listener and Host while keeping local management available. Reopening resumes automatic preparation. Wi-Fi / LAN is the default until USB is selected. Windows trust and Android pairing stay in their existing stores.
 
 ## Production policy
 

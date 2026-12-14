@@ -18,6 +18,9 @@ internal static class ReceiverPreferenceChecks
             Check(read == usb && !usb.SaveIfChanged(ref persisted, path), "saved USB did not round trip");
             var lan = usb with { Connection = new(false, "test-adapter", "other-network", false), Theme = ReceiverTheme.Light };
             Check(lan.SaveIfChanged(ref persisted, path), "transport and theme change did not persist");
+            var waiting = lan with { PreferUsb = true };
+            Check(!defaults.UseUsb && usb.UseUsb && !lan.UseUsb && waiting.SaveIfChanged(ref persisted, path) &&
+                ReceiverPreferences.Load(out persisted, path) == waiting && waiting.UseUsb, "transport choice before tethering");
             File.Delete(path);
             Check(lan.SaveIfChanged(ref persisted, path), "deleted file was not repaired");
             File.WriteAllText(path, "{invalid");

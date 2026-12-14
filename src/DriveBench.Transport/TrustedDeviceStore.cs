@@ -73,6 +73,7 @@ public sealed partial class TrustedDeviceStore : IDisposable
                 _saved = new(2, NewCertificate(issuedAt ?? DateTimeOffset.UtcNow), []);
             }
             _devices = [.. _saved.Devices];
+            _saved = _saved with { Devices = [] }; // Do not retain a second, stale copy after revocation.
             using var certificate = LoadCertificate();
             if (!certificate.HasPrivateKey) throw new InvalidDataException();
             if (creating) Save(_saved, overwrite: false);
