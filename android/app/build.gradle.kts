@@ -42,8 +42,8 @@ android {
         applicationId = "com.drivebench.controller"
         minSdk = 26
         targetSdk = 35
-        versionCode = if (phaseTen) 87 else if (postureReacquisition) 76 else if (feedbackPrecision) 74 else if (gravityFeedback) 72 else if (gyroInput) 70 else if (inputDiagnostics) 68 else if (usbCorrection) 66 else if (phaseSix) 64 else 63
-        versionName = if (phaseTen) "0.3.73-cockpit" else if (postureReacquisition) "0.3.67-posture-reacquisition" else if (feedbackPrecision) "0.3.66-feedback-precision" else if (gravityFeedback) "0.3.65-gravity-feedback" else if (gyroInput) "0.3.64-gyro-input" else if (inputDiagnostics) "0.3.63-input-diagnostics" else if (usbCorrection) "0.3.62-usb" else if (phaseSix) "0.3.61-phase6" else if (minimalDiagnostics) "0.3.60-minimal" else "0.3.60"
+        versionCode = if (phaseTen) 88 else if (postureReacquisition) 76 else if (feedbackPrecision) 74 else if (gravityFeedback) 72 else if (gyroInput) 70 else if (inputDiagnostics) 68 else if (usbCorrection) 66 else if (phaseSix) 64 else 63
+        versionName = if (phaseTen) "0.3.74-cockpit" else if (postureReacquisition) "0.3.67-posture-reacquisition" else if (feedbackPrecision) "0.3.66-feedback-precision" else if (gravityFeedback) "0.3.65-gravity-feedback" else if (gyroInput) "0.3.64-gyro-input" else if (inputDiagnostics) "0.3.63-input-diagnostics" else if (usbCorrection) "0.3.62-usb" else if (phaseSix) "0.3.61-phase6" else if (minimalDiagnostics) "0.3.60-minimal" else "0.3.60"
         testInstrumentationRunner = if (artEngineering) "com.drivebench.controller.ArtRuntimeTrial"
             else "com.drivebench.controller.ConnectionLifecycleSmoke"
         buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")

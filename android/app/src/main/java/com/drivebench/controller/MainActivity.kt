@@ -366,7 +366,10 @@ class MainActivity : Activity() {
             neutralHapticSettings=hapticPreferences.load()
             setThrottleDirection(this@MainActivity.engine.throttleDirection)
         }
-        root.addView(pad, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(2) })
+        root.addView(pad, LinearLayout.LayoutParams(-1, 0, 1f).apply {
+            topMargin = dp(2)
+            bottomMargin = dp(22) // Reserve the former readout row outside the touch surface.
+        })
         cockpitRoot = root
         cockpitHost = FrameLayout(this).apply { addView(root, FrameLayout.LayoutParams(-1, -1)) }
         ViewCompat.setOnApplyWindowInsetsListener(cockpitHost) { _, insets ->
