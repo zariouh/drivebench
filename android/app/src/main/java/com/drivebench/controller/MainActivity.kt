@@ -29,6 +29,7 @@ import android.window.OnBackInvokedDispatcher
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.drivebench.controller.ConnectionPolicy.Badge
 import java.util.concurrent.atomic.AtomicBoolean
@@ -61,9 +62,6 @@ class MainActivity : Activity() {
     private lateinit var pad: ControllerView
     private lateinit var centerButton: ImageButton
     private lateinit var pauseButton: ImageButton
-    private lateinit var steeringReadout: TextView
-    private lateinit var throttleReadout: TextView
-    private lateinit var brakeReadout: TextView
     private lateinit var connectionButton: Button
     private lateinit var connectionStatus: LinearLayout
     private lateinit var headerActions: LinearLayout
@@ -263,6 +261,14 @@ class MainActivity : Activity() {
         engine.setMode(PhoneConnection.mode)
         engine.bindConnection(link.view)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30)
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         manager = getSystemService(SENSOR_SERVICE) as SensorManager
         sensor = manager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: manager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
@@ -361,27 +367,12 @@ class MainActivity : Activity() {
             setThrottleDirection(this@MainActivity.engine.throttleDirection)
         }
         root.addView(pad, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(2) })
-        val feedback = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.rgb(20,30,40))
-        }
-        fun percentage(): TextView = label("", 14f, Color.WHITE).apply {
-            typeface = Typeface.MONOSPACE
-            gravity = Gravity.CENTER
-            setSingleLine()
-            minHeight = dp(22)
-            feedback.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
-        }
-        steeringReadout = percentage()
-        throttleReadout = percentage()
-        brakeReadout = percentage()
-        root.addView(feedback, LinearLayout.LayoutParams(-1, -2))
         cockpitRoot = root
         cockpitHost = FrameLayout(this).apply { addView(root, FrameLayout.LayoutParams(-1, -1)) }
         ViewCompat.setOnApplyWindowInsetsListener(cockpitHost) { _, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
                 WindowInsetsCompat.Type.systemGestures() or WindowInsetsCompat.Type.mandatorySystemGestures())
-            root.setPadding(safe.left + sideGutter, safe.top, safe.right + sideGutter, safe.bottom)
+            // Keep transient bars over the cockpit. Only inset the modal controls.
             controlCenter?.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             connectionHub?.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             insets
@@ -528,9 +519,6 @@ class MainActivity : Activity() {
         practiceLabel.setTextColor(if (issue) Color.rgb(243, 196, 128) else Color.rgb(181,198,212))
         practiceLabel.visibility = if (primary) View.VISIBLE else View.GONE
     }
-    private var displayedSteering = Int.MIN_VALUE
-    private var displayedThrottle = Int.MIN_VALUE
-    private var displayedBrake = Int.MIN_VALUE
     private var lastReadoutPresentation: ConnectionPolicy.Presentation? = null
 
     private fun refreshReadout() {
@@ -548,22 +536,6 @@ class MainActivity : Activity() {
         if (centerButton.visibility != centerVisibility) centerButton.visibility = centerVisibility
         val gyroReady = !gyroMode || gyro.calibrated
         updateGameButton(connection)
-        val output = engine.output()
-        val steer = (output.steering * 100).roundToInt()
-        val throttle = (output.throttle * 100).roundToInt()
-        val brake = (output.brake * 100).roundToInt()
-        if (displayedSteering != steer) {
-            displayedSteering = steer
-            steeringReadout.text = "STEER ${if (steer >= 0) "+" else ""}$steer%"
-        }
-        if (displayedThrottle != throttle) {
-            displayedThrottle = throttle
-            throttleReadout.text = "THROTTLE $throttle%"
-        }
-        if (displayedBrake != brake) {
-            displayedBrake = brake
-            brakeReadout.text = "BRAKE $brake%"
-        }
         val visible = controlCenter == null && connectionHub == null
         val notice = cockpitHud.select(connection, presentation, status.pauseReason,
             gyroMode, sensorAvailable, gyro.calibrated, engine.throttleNeedsNeutral(),
@@ -1365,7 +1337,8 @@ class MainActivity : Activity() {
             window.insetsController?.systemBarsBehavior=WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         } else {
             @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         }
     }
     private fun describeFallback() {

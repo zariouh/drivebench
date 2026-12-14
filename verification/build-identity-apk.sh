@@ -25,9 +25,15 @@ GRADLE
 mkdir -p "$RUNNER_TEMP/candidate"
 (
   cd android
-  sh ./gradlew --no-daemon -I "$RUNNER_TEMP/reconnect-test.gradle" "${flags[@]}" \
-    testPreviewReleaseUnitTest --tests '*ReceiverIdentityTest' assemblePreviewRelease
-  python3 -c 'import glob,xml.etree.ElementTree as E; t=E.parse(glob.glob("app/build/test-results/testPreviewReleaseUnitTest/*ReceiverIdentityTest.xml")[0]).getroot(); assert t.get("tests")=="1" and t.get("skipped")=="0"'
+  if [[ ${COCKPIT_CHECKS:-false} == true ]]; then
+    sh ./gradlew --no-daemon -I "$RUNNER_TEMP/reconnect-test.gradle" "${flags[@]}" \
+      testPreviewReleaseUnitTest --tests '*CockpitGuidanceTest' --tests '*CockpitReadoutScheduleTest' \
+      --tests '*HubLayoutGeometryTest' assemblePreviewRelease
+  else
+    sh ./gradlew --no-daemon -I "$RUNNER_TEMP/reconnect-test.gradle" "${flags[@]}" \
+      testPreviewReleaseUnitTest --tests '*ReceiverIdentityTest' assemblePreviewRelease
+    python3 -c 'import glob,xml.etree.ElementTree as E; t=E.parse(glob.glob("app/build/test-results/testPreviewReleaseUnitTest/*ReceiverIdentityTest.xml")[0]).getroot(); assert t.get("tests")=="1" and t.get("skipped")=="0"'
+  fi
   cp app/build/outputs/apk/previewRelease/app-previewRelease.apk "$RUNNER_TEMP/candidate/$CANDIDATE_APK"
   cp app/build/generated/source/buildConfig/previewRelease/com/drivebench/controller/BuildConfig.java "$RUNNER_TEMP/candidate-flags.java"
 )
