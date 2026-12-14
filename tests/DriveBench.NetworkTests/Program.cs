@@ -9,6 +9,15 @@ using System.Reflection;
 using DriveBench.Core;
 using DriveBench.Transport;
 
+if (args is ["--digital-native"])
+{
+    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+    await DigitalChecks.Native();
+    return;
+}
+if (args is ["--digital-lease"]) { DigitalChecks.LeaseIsolation(); return; }
+if (args is ["--digital-contract"]) { await DigitalChecks.Run(); return; }
+if (args is ["--menu-contract"]) { await GameButtonChecks.Run(); return; }
 if (args is ["--android-neutral-arm"])
 {
     AndroidArtPeer.VerifyPendingNeutral();
@@ -933,6 +942,13 @@ sealed class FakeOutput : IOutputOwner
     private readonly object _gate = new();
     private PadReport _report;
     private int _gameButtonPulses, _gameButtonCancels;
+    public bool SupportsDigital { get; init; }
+    public volatile int DigitalHeld;
+    public void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
+    {
+        if (sequence != 0) Publish(report, deadline, sequence);
+        DigitalHeld = update.Held;
+    }
     public int GameButtonPulses => Volatile.Read(ref _gameButtonPulses);
     public int GameButtonCancels => Volatile.Read(ref _gameButtonCancels);
     public void PulseGameButton(long untilUs) { if (untilUs > MonoClock.Us) Interlocked.Increment(ref _gameButtonPulses); }
@@ -970,6 +986,8 @@ sealed class TestPhone : IAsyncDisposable
     public ulong Session { get; private set; }
     public string Credential { get; private set; } = "";
     public bool Buttons { get; private set; }
+    public volatile bool UseDigital;
+    public bool Digital { get; private set; }
     public volatile bool Interactive = true;
     private long _gameTapUs, _queuedTapAgeUs = -1;
     public void TapGameButton(long ageUs = 0) => Interlocked.Exchange(ref _queuedTapAgeUs, ageUs);
@@ -1016,7 +1034,7 @@ sealed class TestPhone : IAsyncDisposable
     public void Stop() { lock (_gate) { _command++; _commandName = "stop"; } }
     public static async Task<TestPhone> Connect(RemoteReceiver receiver, string token, bool resume, bool supportsRecovery=true,
         bool persistent=false, string deviceId="", int buttonVersion=0, bool automatic=false, string? pinnedIdentity=null, bool usb=false, IPAddress? target=null, bool dedicatedInput=false, bool dedicatedFeedbackReader=false, bool posture=false,
-        string? enrollmentId=null, string? enrollmentSecret=null, byte[]? expectedKey=null)
+        string? enrollmentId=null, string? enrollmentSecret=null, byte[]? expectedKey=null, bool digital=false)
     {
         target ??= IPAddress.Loopback;
         var p = new TestPhone();
@@ -1032,8 +1050,8 @@ sealed class TestPhone : IAsyncDisposable
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             object hello = persistent
                 ? new { v = 1, recovery = supportsRecovery ? 4 : 3, token = resume ? "" : token, resume,
-                    name = "Loopback test phone", auth = 2, device = deviceId, enrollDevice = enrollmentId, enrollCredential = enrollmentSecret, gameButton = buttonVersion, posture = posture ? 1 : 0, automaticControls = automatic ? 1 : 0, link = usb ? "usb" : null }
-                : new { v = 1, recovery = supportsRecovery ? 4 : 3, token, resume, name = "Loopback test phone", gameButton = buttonVersion, posture = posture ? 1 : 0, automaticControls = automatic ? 1 : 0, link = usb ? "usb" : null };
+                    name = "Loopback test phone", auth = 2, device = deviceId, enrollDevice = enrollmentId, enrollCredential = enrollmentSecret, gameButton = buttonVersion, digitalButtons = digital ? 1 : 0, posture = posture ? 1 : 0, automaticControls = automatic ? 1 : 0, link = usb ? "usb" : null }
+                : new { v = 1, recovery = supportsRecovery ? 4 : 3, token, resume, name = "Loopback test phone", gameButton = buttonVersion, digitalButtons = digital ? 1 : 0, posture = posture ? 1 : 0, automaticControls = automatic ? 1 : 0, link = usb ? "usb" : null };
             await ControlFraming.WriteAsync(p._tls, hello, timeout.Token);
             var welcome = await ControlFraming.ReadAsync(p._tls, timeout.Token);
             if (welcome.GetProperty("type").GetString() == "error")
@@ -1051,6 +1069,8 @@ sealed class TestPhone : IAsyncDisposable
             if (automatic && welcome.GetProperty("automaticControls").GetInt32() != 1)
                 throw new InvalidDataException("Receiver does not support automatic controls");
             p.PostureSupported = welcome.TryGetProperty("posture", out var support) && support.GetInt32() == 1;
+            p.Digital = welcome.TryGetProperty("digitalButtons", out var feature) && feature.GetInt32() == 1 &&
+                welcome.GetProperty("digitalInputBytes").GetInt32() == DigitalPacket.Size;
             p.Buttons = welcome.TryGetProperty("gameButton", out var buttons) && buttons.GetInt32() == 2;
             if (welcome.GetProperty("inputBytes").GetInt32() != (p.Buttons ? InputPacket.ButtonSize : InputPacket.Size))
                 throw new InvalidDataException("Unexpected input format");
@@ -1185,7 +1205,15 @@ sealed class TestPhone : IAsyncDisposable
             sent, sent - SourceAgeUs, epoch, armed ? Steering : (short)0, 0,
             armed ? Throttle : (ushort)0, Gyro ? SourceAgeUs : 0, SourceAgeUs,
             Buttons, foreground ? _gameTapUs : 0);
-        return packet.Encode(_inputKey);
+        if (!UseDigital || !armed) return packet.Encode(_inputKey);
+        var bytes = new byte[DigitalPacket.Size];
+        packet.Encode(_inputKey).AsSpan(0, 72).CopyTo(bytes);
+        bytes[4] = 5;
+        bytes[73] = 1;
+        bytes[140] = 1;
+        bytes.AsSpan(80, 28).Fill(255);
+        Wire.Sign(bytes, _inputKey, 164);
+        return bytes;
     }
     private async Task Feedback()
     {

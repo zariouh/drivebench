@@ -7,6 +7,33 @@ import java.nio.ByteOrder
 
 class LanWireTest {
     private val key=ByteArray(32) { it.toByte() }
+    @Test fun digitalVectorAndCachedPublicationExpiry() {
+        val fields = LanWire.DigitalFields().apply {
+            held = 256
+            publishedUs = 899000
+            generation = 3
+            tapsUs[2] = 899000
+            contacts[8] = 1
+        }
+        val encoder = LanWire.InputEncoder(LanWire.PacketMac(key), true, fields)
+        fun encode(now: Long) {
+            encoder.encode(7, 9, 2, PhoneSnapshot(producedUs=899000, steeringUs=900000),
+                now, true, false, false, true, 0, false)
+        }
+        encoder.bytes.fill(0x55)
+        encode(900000)
+        assertEquals("445243310501430007000000000000000900000000000000a0bb0d0000000000a0bb0d0000000000020000000000000000000000000000000000000000000000e8030000000000000001e80303000000ffffffffe803ffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000284730d5de07e234fd77dd7db51cd92b", encoder.bytes.joinToString("") { "%02x".format(it.toInt() and 255) })
+        fields.contacts[8] = 2
+        assertThrows(IllegalArgumentException::class.java) { encode(901000) }
+        fields.contacts[8] = 3
+        encode(949000)
+        val b = ByteBuffer.wrap(encoder.bytes).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(0, b.getShort(72).toInt())
+        assertEquals(-1, b.getShort(74).toInt())
+        assertTrue((80 until 108).all { encoder.bytes[it].toInt() == -1 })
+        assertTrue(LanWire.authentic(encoder.bytes, 164, key))
+    }
+
     @Test fun independentGoldenVector() {
         val snapshot=PhoneSnapshot(Controls(-16384f/32767f,1f,32768f/65535f),899000,900000,0,false,true)
         val bytes=LanWire.input(7,9,2,key,snapshot,900000,true,false)
