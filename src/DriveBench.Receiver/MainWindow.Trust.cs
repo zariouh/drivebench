@@ -86,15 +86,6 @@ public partial class MainWindow
         await SaveTrustAsync(store => store.ForgetPhone(phone.Revision, phone.Id), "1 saved phone removed");
     }
 
-    private async void OnForgetTrusted(object sender, RoutedEventArgs args)
-    {
-        if (!CanManage) return;
-        var review = _trust!.ReviewPhones();
-        if (!Confirm("Forget all saved phones?", "Every phone, including the most recent one, will need a new code to reconnect.",
-                "Forget all phones", destructive: true)) return;
-        await SaveTrustAsync(store => store.ForgetAllPhones(review.Revision), Removed(review.Phones.Length));
-    }
-
     private static string Removed(int count) => count == 1 ? "1 saved phone removed" : $"{count} saved phones removed";
 
     private async void OnReviewPhones(object sender, RoutedEventArgs args)
@@ -105,7 +96,7 @@ public partial class MainWindow
         content.Children.Add(new TextBlock
         {
             Text = review.ProtectedId != null
-                ? "The most recently connected phone is protected here. Leave any other phones you want to keep unchecked."
+                ? "Select all includes the most recently connected phone. Uncheck any phones you want to keep."
                 : "Select phones to remove. Leave the phones you want to keep unchecked. Different phones can share a name.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12)
         });
@@ -113,16 +104,16 @@ public partial class MainWindow
         content.Children.Add(all);
         var choices = new StackPanel();
         content.Children.Add(new ScrollViewer { MaxHeight = 230, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = choices });
-        var dialog = new ReceiverConfirmation(this, "Review saved phones", content);
+        var dialog = new ReceiverConfirmation(this, "Manage saved phones", content);
         var remove = new Button { Content = "Review removal", IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Left,
             Margin = new Thickness(0, 14, 0, 0) };
         remove.Click += (_, _) => dialog.Choose();
         var rows = review.Phones.Select((phone, index) =>
         {
             bool keep = phone.Id == review.ProtectedId;
-            var label = new TextBlock { Text = $"{index + 1}. {phone.Nickname ?? phone.Name}" + (keep ? " · Protected" : ""),
+            var label = new TextBlock { Text = $"{index + 1}. {phone.Nickname ?? phone.Name}" + (keep ? " · Most recently connected" : ""),
                 TextWrapping = TextWrapping.Wrap };
-            var check = new CheckBox { Content = label, IsEnabled = !keep, Margin = new Thickness(0, 6, 0, 6) };
+            var check = new CheckBox { Content = label, Margin = new Thickness(0, 6, 0, 6) };
             AutomationProperties.SetName(check, label.Text);
             choices.Children.Add(check);
             return (phone.Id, Check: check);
@@ -154,9 +145,13 @@ public partial class MainWindow
         content.Children.Add(remove);
         if (!ShowReceiverDialog(dialog) || _closing) return;
         var selected = rows.Where(row => row.Check.IsChecked == true).Select(row => row.Id).ToArray();
-        if (selected.Length == 0 || !Confirm("Forget selected phones?",
-                $"Remove {selected.Length} of {rows.Length} saved phones? Each removed phone will need a new pairing code. Unchecked phones stay paired.",
+        bool every = selected.Length == rows.Length;
+        bool recent = review.ProtectedId is { } id && selected.Contains(id);
+        if (selected.Length == 0 || !Confirm(every ? "Forget all saved phones?" : "Forget selected phones?",
+                $"Remove {selected.Length} of {rows.Length} saved phones? Each removed phone will need a new pairing code. Unchecked phones stay paired." +
+                (recent ? " This includes your most recently connected phone." : ""),
                 "Forget selected", destructive: true)) return;
-        await SaveTrustAsync(store => store.ForgetSelected(review.Revision, selected), Removed(selected.Length));
+        await SaveTrustAsync(store => every ? store.ForgetAllPhones(review.Revision) :
+            store.ForgetSelected(review.Revision, selected, includeRecent: recent), Removed(selected.Length));
     }
 }

@@ -39,7 +39,7 @@ public partial class MainWindow
     private Button EmptyPair = null!;
     private Button ReviewPhonesButton = null!;
     private TextBlock DiagnosticsOperation = null!;
-    private Button ForgetTrustedButton = null!;
+    private Border ManagePhonesSection = null!;
     private TextBlock TrustStatus = null!;
     private Border HealthPhoneBadge = null!;
     private TextBlock HealthPhoneValue = null!;
@@ -120,9 +120,8 @@ public partial class MainWindow
                 EmptyPair = ConnectPageElement<Button>(content, nameof(EmptyPair));
                 ReviewPhonesButton = ConnectPageElement<Button>(content, nameof(ReviewPhonesButton));
                 ReviewPhonesButton.IsEnabled = false;
-                ForgetTrustedButton = ConnectPageElement<Button>(content, nameof(ForgetTrustedButton));
+                ManagePhonesSection = ConnectPageElement<Border>(content, nameof(ManagePhonesSection));
                 TrustStatus = ConnectPageElement<TextBlock>(content, nameof(TrustStatus));
-                ForgetTrustedButton.IsEnabled = false;
                 break;
             case nameof(HelpPanel):
                 HealthPhoneBadge = ConnectPageElement<Border>(content, nameof(HealthPhoneBadge));

@@ -68,8 +68,8 @@ public sealed partial class TrustedDeviceStore
         }
     }
 
-    public bool ForgetSelected(long revision, IReadOnlyCollection<string> ids) =>
-        Remove(revision, ids, protectRecent: true);
+    public bool ForgetSelected(long revision, IReadOnlyCollection<string> ids, bool includeRecent = false) =>
+        Remove(revision, ids, protectRecent: !includeRecent);
 
     private bool Remove(long revision, IReadOnlyCollection<string> ids, bool protectRecent)
     {

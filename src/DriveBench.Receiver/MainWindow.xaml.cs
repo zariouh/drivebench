@@ -369,7 +369,7 @@ public partial class MainWindow : Window
         SetVisible(SavedPairButton, !readable || phones.Length > 0);
         SetVisible(TrustWarning, _trustedWasConnected == true);
         SavedPairButton.IsEnabled = EmptyPair.IsEnabled = !_closing && _trustedWasConnected != true;
-        ForgetTrustedButton.IsEnabled = canEdit && phones.Length > 0;
+        SetVisible(ManagePhonesSection, phones.Length > 1);
     }
 
     private async void OnPairFromSaved(object sender, RoutedEventArgs e)

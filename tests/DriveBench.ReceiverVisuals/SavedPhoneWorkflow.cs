@@ -67,7 +67,7 @@ internal static class SavedPhoneWorkflow
                     catch (Exception error) { result.TrySetException(error); dialog?.Close(); }
                 }, DispatcherPriority.ApplicationIdle);
             }
-            Next("Review saved phones", review =>
+            Next("Manage saved phones", review =>
             {
                 var boxes = Descendants<CheckBox>(review).ToArray();
                 if (boxes.Length != 21) throw new InvalidOperationException($"Expected Select all and 20 rows, got {boxes.Length}");
@@ -119,6 +119,7 @@ internal static class SavedPhoneWorkflow
         await Bulk();
         Check(store.ReviewPhones().Phones.Single().Id == phones[19].Id && Element<ItemsControl>("TrustedPhones").Items.Count == 1 &&
             Element<StackPanel>("SavedPhonePages").Visibility == Visibility.Collapsed &&
+            !Element<Border>("ManagePhonesSection").IsVisible &&
             Element<TextBlock>("ToastTitle").Text == "19 saved phones removed" && Element<FrameworkElement>("ToastOverlay").IsVisible,
             "19 revoked via real WPF controls, one retained card, no pagination and exact success toast");
         await Close(window);
@@ -166,8 +167,14 @@ internal static class SavedPhoneWorkflow
         PersistentTrustChecks.Seed(store, "Phone A");
         PersistentTrustChecks.Seed(store, "Phone B");
         Invoke(window, "PopulateTrusted");
-        DialogAction(d => Click((Button)d.FindName("Accept")));
-        Click(Element<Button>("ForgetTrustedButton"));
+        await Saved();
+        DialogAction(d =>
+        {
+            Toggle(Descendants<CheckBox>(d).First());
+            DialogAction(confirm => Click((Button)confirm.FindName("Accept")));
+            Click(Descendants<Button>(d).Single(b => b.Content as string == "Review removal (2)"));
+        });
+        Click(Element<Button>("ReviewPhonesButton"));
         await Saved();
         await Close(window);
         using var final = PersistentTrustChecks.IsolatedStore(directory);

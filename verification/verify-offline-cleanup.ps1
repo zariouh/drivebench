@@ -64,7 +64,7 @@ try {
         if ($remove) {
             $null = Control '1 / 10' $true
             Invoke-Element (Control 'ReviewPhonesButton')
-            $window = Dialog 'Review saved phones'
+            $window = Dialog 'Manage saved phones'
             Toggle-Check 'Select all'
             $null = Control 'Review removal (20)' $true
             Toggle-Check '1. Keep this phone'

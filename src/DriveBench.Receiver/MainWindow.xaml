@@ -200,7 +200,7 @@
                         </Button>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource Panel}" Padding="18,16">
+                <Border x:Name="ManagePhonesSection" Visibility="Collapsed" Style="{StaticResource Panel}" Padding="18,16">
                     <StackPanel>
                         <DockPanel>
                             <local:ReceiverIcon Content="{StaticResource KeyRoundIcon}" Width="23" Height="23" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left" Margin="0,3,14,0" VerticalAlignment="Top"/>
@@ -212,21 +212,10 @@
                         <StackPanel Margin="0,22,0,0">
                             <Border Padding="0,9" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
                                 <DockPanel>
-                                    <Button DockPanel.Dock="Right" Content="Review saved phones" x:Name="ReviewPhonesButton"
+                                    <Button DockPanel.Dock="Right" Content="Manage saved phones" x:Name="ReviewPhonesButton"
                                             Click="OnReviewPhones" Margin="20,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="Select saved phones to remove. Unchecked phones stay paired."
                                                Style="{StaticResource Supporting}" MaxWidth="490" HorizontalAlignment="Left"/>
-                                </DockPanel>
-                            </Border>
-                            <Border Padding="0,9" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
-                                <DockPanel>
-                                    <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
-                                        <Button Content="Forget all phones" x:Name="ForgetTrustedButton" Click="OnForgetTrusted"/>
-                                    </StackPanel>
-                                    <StackPanel>
-                                        <TextBlock Text="Remove saved phones" Style="{StaticResource StrongText}"/>
-                                        <TextBlock Text="All saved phones will need to pair again. This PC’s pairing identity stays the same." Style="{StaticResource Supporting}" Margin="0,5,0,0" MaxWidth="490" HorizontalAlignment="Left"/>
-                                    </StackPanel>
                                 </DockPanel>
                             </Border>
                         </StackPanel>
