@@ -20,7 +20,7 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args is ["--empty-runner-seed"])
+        if (args is ["--empty-runner-seed"] or ["--startup-matrix", _])
         {
             var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench");
             if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
@@ -33,6 +33,11 @@ internal static class Program
                 TrustedDeviceStore.ReadUserPhones().Length != 20) throw new InvalidOperationException("Seed failed");
             ReceiverPreferences? persisted = null;
             new ReceiverPreferences(ReceiverTheme.System, new(true, "missing-test-usb", null, true)).SaveIfChanged(ref persisted);
+            if (args.Length == 2)
+            {
+                store.Dispose();
+                SavedPhoneWorkflow.RunMatrix(args[1]);
+            }
             return;
         }
         if (args is ["--inspect-retained"])

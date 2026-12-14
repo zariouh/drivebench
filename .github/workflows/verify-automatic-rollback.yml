@@ -1,0 +1,38 @@
+name: Verify startup matrix on an empty hosted profile
+on:
+  push:
+    branches: [verification/auto-startup-rollback]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  matrix:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          run-id: 49273747912
+          github-token: ${{ github.token }}
+          pattern: DriveBench-Windows-Receiver-*.zip
+          path: packages
+          merge-multiple: true
+          skip-decompress: true
+          digest-mismatch: error
+      - run: dotnet build tests/DriveBench.ReceiverVisuals -c Release
+      - shell: pwsh
+        run: |
+          Expand-Archive -LiteralPath (Get-Item 'packages/*0.3.59*.zip').FullName -DestinationPath extracted
+          $out = @(dotnet run --project tests/DriveBench.ReceiverVisuals -c Release --no-build -- --startup-matrix "$pwd/extracted/app/DriveBench.Host.exe" 2>&1)
+          if ($LASTEXITCODE) {
+            Write-Host "::error::$($out | Select-Object -Last 12 | Out-String -Stream | Join-String -Separator ' ')"
+            throw 'Startup checks failed'
+          }
+          foreach ($line in $out) { Write-Host "::notice::$line" }

@@ -11,6 +11,97 @@ using DriveBench.Transport;
 
 internal static class SavedPhoneWorkflow
 {
+    internal static void RunMatrix(string host)
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/DriveBench.Receiver;component/Themes/Controls.xaml", UriKind.Relative)
+        });
+        Exception? failure = null;
+        app.Startup += async (_, _) =>
+        {
+            try
+            {
+                await Matrix(Path.GetTempFileName(), true);
+                await Matrix(host, false);
+            }
+            catch (Exception error) { failure = error; }
+            finally { app.Shutdown(); }
+        };
+        app.Run();
+        if (failure != null) throw new InvalidOperationException("Matrix failed", failure);
+    }
+
+    private static async Task Matrix(string host, bool broken)
+    {
+        var w = new MainWindow(new(null, null, null), true, host);
+        w.Show();
+        await w.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+        object? Read(string name) => Field(name).GetValue(w);
+        Task Work(string name) => (Task)Read(name)!;
+        await Work("_openingTrust");
+        await Work("_controllerStartup").WaitAsync(TimeSpan.FromSeconds(12));
+        var store = (TrustedDeviceStore)Read("_trust")!;
+        if (Read("_receiver") != null || !((RadioButton)w.FindName("UsbChoice")).IsChecked.GetValueOrDefault())
+            throw new IOException("Expected an offline USB installation");
+        void Edits(string phase)
+        {
+            if (!(bool)typeof(MainWindow).GetProperty("CanManage", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(w)!)
+                throw new IOException("Management disabled at " + phase);
+            var ids = Enumerable.Range(1, 4).Select(i => PersistentTrustChecks.Seed(store, "Synthetic")).ToArray();
+            if (!store.RenamePhone(store.Revision, ids[0].Id, "Friendly") ||
+                !store.ForgetPhone(store.Revision, ids[1].Id) ||
+                !store.ForgetSelected(store.Revision, [ids[2].Id, ids[3].Id]) ||
+                !TrustedDeviceStore.ReadUserPhones().Any(p => p.Id == ids[0].Id && p.Nickname == "Friendly") ||
+                !store.ForgetAllPhones(store.Revision) || TrustedDeviceStore.ReadUserPhones().Length != 0)
+                throw new IOException("Persistence failed at " + phase);
+            Console.WriteLine("Verified edits and disk state during " + phase);
+        }
+        if (broken)
+        {
+            if (Read("_host") != null) throw new IOException("Invalid Host unexpectedly started");
+            Edits("controller failure");
+            await Close(w);
+            return;
+        }
+        if (Read("_host") is not HostConnection { CanArm: true } original || !original.Status.Report.IsNeutral)
+            throw new IOException("No automatic neutral Host");
+        Edits("automatic offline startup");
+        var loop = new ReceiverAdapter("fixture", IPAddress.Loopback, "Loopback", null);
+        Task Listen() => (Task)Invoke(w, "QueueConnection", loop, false, false)!;
+        var fence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Field("_openingTrust").SetValue(w, fence.Task);
+        var starting = Listen();
+        if (starting.IsCompleted) throw new IOException("Start did not wait for trust");
+        Edits("listener startup");
+        fence.SetResult();
+        await starting;
+        if (Read("_receiver") is not RemoteReceiver { ListeningEndpoint: not null }) throw new IOException("No listener");
+        Edits("listening");
+        var gate = (SemaphoreSlim)Read("_controllerGate")!;
+        async Task During(Func<Task> action, string phase)
+        {
+            await gate.WaitAsync();
+            var work = action();
+            try
+            {
+                if (work.IsCompleted) throw new IOException("Did not overlap " + phase);
+                Edits(phase);
+            }
+            finally { gate.Release(); }
+            await work;
+        }
+        await During(() => (Task)Invoke(w, "RetireLanForChangeAsync", false)!, "rebinding");
+        await Listen();
+        if (!ReferenceEquals(original, Read("_host")) || !original.Status.Report.IsNeutral ||
+            Read("_receiver") is not RemoteReceiver { ListeningEndpoint: not null }) throw new IOException("Rebind lost Host");
+        await During(() => (Task)Invoke(w, "StopByRequestAsync")!, "stop");
+        if (Read("_host") != null || Read("_receiver") != null) throw new IOException("Stop incomplete");
+        Edits("stopped");
+        await Close(w);
+    }
+
     public static void Run(string directory, string host)
     {
         if (Directory.Exists(directory)) throw new IOException("Expected a fresh isolated test directory.");
