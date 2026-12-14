@@ -160,6 +160,13 @@ public partial class MainWindow
             (_startup == null ? "" : "\n\n" + _startup.Report(_recording.ActiveDirectory != null));
     }
 
+    internal void SetExportBusy(bool busy)
+    {
+        DiagnosticsButton.IsEnabled = !busy;
+        DiagnosticsOperation.Visibility = busy ? Visibility.Visible : Visibility.Hidden;
+        DiagnosticsSubtitle.Visibility = busy ? Visibility.Hidden : Visibility.Visible;
+    }
+
     private async void OnExportDiagnostics(object sender, RoutedEventArgs e)
     {
         if (!_diagnosticsExport.IsCompleted || _closing) return;
@@ -170,8 +177,7 @@ public partial class MainWindow
         };
         if (picker.ShowDialog(this) != true) return;
         EnsurePage(HelpPanel);
-        DiagnosticsButton.IsEnabled = false;
-        SetText(DiagnosticsOperation, "Preparing Windows diagnostics…");
+        SetExportBusy(true);
         var journal = _flightJournal;
         string summary = WindowsSummary();
         try
@@ -196,7 +202,7 @@ public partial class MainWindow
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         { ShowToast(ToastTone.Error, "Couldn’t save Windows diagnostics", "Choose a writable folder."); }
-        finally { if (!_closing) { DiagnosticsButton.IsEnabled = true; SetText(DiagnosticsOperation, ""); } }
+        finally { if (!_closing) SetExportBusy(false); }
 
         void AddSummary(ZipArchive zip)
         {

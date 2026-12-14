@@ -351,7 +351,7 @@ public partial class MainWindow : Window
         var phones = review?.Phones ?? [];
         bool readable = review != null;
         SetText(TrustStatus, _trustFailed ? "Saved pairing could not be opened. Check your Windows account and folder access." :
-            !readable ? "Opening saved phones…" : _savingTrust ? "Saving changes…" : "");
+            !readable ? "Opening saved phones…" : "");
         var canEdit = readable && !_savingTrust && !_closing && _trustedWasConnected != true;
         int lastPage = Math.Max(0, (phones.Length - 1) / SavedPhonesPerPage);
         _savedPage = Math.Clamp(_savedPage, 0, lastPage);

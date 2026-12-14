@@ -381,10 +381,5 @@
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="CornerRadius" Value="13"/>
         <Setter Property="IsHitTestVisible" Value="False"/>
-        <Setter Property="Effect">
-            <Setter.Value>
-                <DropShadowEffect Color="#080F17" Opacity="0.25" BlurRadius="12" ShadowDepth="3" Direction="270"/>
-            </Setter.Value>
-        </Setter>
     </Style>
 </ResourceDictionary>

@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using System.Windows.Media.Imaging;
 using DriveBench.Receiver;
 
 internal static class ReceiverToastChecks
@@ -53,6 +54,29 @@ internal static class ReceiverToastChecks
             }
             Require(!moved && baseline.Equals(Geometry()), "underlying screen coordinates and scroll stay fixed");
         }
+        // Capture the first entrance before any other toast or theme change.
+        // Compare the actual rendered workspace below the notification too.
+        byte[] Body(string name)
+        {
+            var file = Path.Combine(output, name + ".png");
+            NativeCapture.Save(window, file);
+            using var stream = File.OpenRead(file);
+            var image = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+            int y = image.PixelHeight / 3;
+            var region = new Int32Rect(0, y, image.PixelWidth, image.PixelHeight - y);
+            int stride = (region.Width * image.Format.BitsPerPixel + 7) / 8;
+            var pixels = new byte[stride * region.Height];
+            image.CopyPixels(region, pixels, stride, 0);
+            return pixels;
+        }
+        var beforePixels = Body("before");
+        window.ShowToast(MainWindow.ToastTone.Information, "Connection information copied");
+        Require(beforePixels.SequenceEqual(Body("enter")), "first entrance changed workspace pixels");
+        Watch(170);
+        window.DismissToast();
+        Require(beforePixels.SequenceEqual(Body("exit")), "dismissal changed workspace pixels");
+        Watch(180);
+
         foreach (var theme in new[] { ReceiverTheme.Dark, ReceiverTheme.Light })
         {
             ReceiverAppearance.Apply(app.Resources, theme);
@@ -83,6 +107,23 @@ internal static class ReceiverToastChecks
         }
         Require(AutomationProperties.GetName(close) == "Dismiss notification" &&
             AutomationProperties.GetLiveSetting(title) == AutomationLiveSetting.Polite, "live region and close have accessibility metadata");
+        // Exercise the actual working/complete transitions, outside the file picker.
+        Element<RadioButton>("HelpButton").IsChecked = true;
+        PumpFor(250);
+        adapter = Element<FrameworkElement>("DiagnosticsButton");
+        status = Element<FrameworkElement>("HealthPhoneValue");
+        workspace.ScrollToVerticalOffset(Math.Min(64, workspace.ScrollableHeight));
+        PumpFor(150);
+        Require(workspace.VerticalOffset > 0, "expected a scrolled diagnostics page");
+        baseline = Geometry();
+        window.SetExportBusy(true);
+        Watch(100);
+        window.ShowToast(MainWindow.ToastTone.Success, "Diagnostics ready");
+        window.SetExportBusy(false);
+        Watch(220);
+        window.DismissToast();
+        Watch(200);
+        Console.WriteLine("PASS first entrance and exit pixel comparison, scrolled Diagnostics progress and completion");
         ReceiverAppearance.Apply(app.Resources, ReceiverTheme.System, highContrast: true);
         window.ShowToast(MainWindow.ToastTone.Warning, "Connection needs confirmation", "Check your selected network.");
         NativeCapture.Save(window, Path.Combine(output, "system-high-contrast.png"));
@@ -98,6 +139,7 @@ internal static class ReceiverToastChecks
         Require(clock.ElapsedMilliseconds >= 4000 && !overlay.IsVisible, "toast expired at its original deadline");
         window.ShowToast(MainWindow.ToastTone.Error, "Repeated failure", backgroundKey: "test-failure");
         Require(!overlay.IsVisible, "background refresh cannot reopen an expired toast");
+        ReceiverAppearance.Apply(app.Resources, ReceiverTheme.Light);
         PumpFor(1800);
         baseline = Geometry();
         window.ShowToast(MainWindow.ToastTone.Success, "Recovered", new string('W', 140));

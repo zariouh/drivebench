@@ -136,6 +136,7 @@
                         <TextBlock Text="Pair once. Reconnect when you are ready to drive." Style="{StaticResource Subtitle}"/>
                     </StackPanel>
                 </DockPanel>
+                <TextBlock x:Name="TrustStatus" Style="{StaticResource OptionalCaption}"/>
                 <Border Style="{StaticResource Panel}" Padding="20" x:Name="TrustWarning" Visibility="Collapsed" Margin="0,0,0,24">
                     <TextBlock Text="Disconnect before changing access. Saved pairing is kept when you disconnect." Style="{StaticResource Supporting}"/>
                 </Border>
@@ -219,7 +220,6 @@
                                 </DockPanel>
                             </Border>
                         </StackPanel>
-                        <TextBlock x:Name="TrustStatus" Style="{StaticResource OptionalCaption}"/>
                     </StackPanel>
                 </Border>
             </StackPanel>
@@ -228,8 +228,11 @@
             <StackPanel>
                 <StackPanel Margin="0,0,0,14">
                     <TextBlock Text="Diagnostics" Style="{StaticResource Headline}"/>
-                    <TextBlock Text="A clearer view of what each part is reporting." Style="{StaticResource Subtitle}"/>
-                    <TextBlock x:Name="DiagnosticsOperation" Style="{StaticResource OptionalCaption}"/>
+                    <!-- Both labels reserve the same slot, even when the pane is narrow. -->
+                    <Grid>
+                        <TextBlock x:Name="DiagnosticsSubtitle" Text="A clearer view of what each part is reporting." Style="{StaticResource Subtitle}"/>
+                        <TextBlock x:Name="DiagnosticsOperation" Text="Preparing Windows diagnostics…" Style="{StaticResource Subtitle}" Visibility="Hidden"/>
+                    </Grid>
                 </StackPanel>
                 <Border Style="{StaticResource Panel}" Padding="16,14,16,0">
                     <StackPanel>
@@ -759,9 +762,12 @@
             <!-- Canvas contributes zero desired size, including the first layout of long messages. -->
             <Canvas Grid.Column="1" Panel.ZIndex="1" ClipToBounds="True" x:Name="NotificationLayer">
               <Grid Width="{Binding ActualWidth, ElementName=NotificationLayer}">
-                <Grid x:Name="ToastOverlay" Visibility="Collapsed" HorizontalAlignment="Center"
+                <Grid x:Name="ToastOverlay" Visibility="Hidden" HorizontalAlignment="Center"
                       MaxWidth="456" Margin="16,12,16,0">
                 <Grid.RenderTransform><TranslateTransform x:Name="ToastOffset"/></Grid.RenderTransform>
+                <Border CornerRadius="13" Background="#18080F17" IsHitTestVisible="False">
+                    <Border.RenderTransform><TranslateTransform Y="2"/></Border.RenderTransform>
+                </Border>
                 <Border Style="{StaticResource ToastSurface}"/>
                 <Grid Margin="14,10,10,10">
                     <Grid.ColumnDefinitions>

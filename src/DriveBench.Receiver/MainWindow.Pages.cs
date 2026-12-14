@@ -38,6 +38,7 @@ public partial class MainWindow
     private Border EmptyPhones = null!;
     private Button EmptyPair = null!;
     private Button ReviewPhonesButton = null!;
+    private TextBlock DiagnosticsSubtitle = null!;
     private TextBlock DiagnosticsOperation = null!;
     private Border ManagePhonesSection = null!;
     private TextBlock TrustStatus = null!;
@@ -138,6 +139,7 @@ public partial class MainWindow
                 RecordingActions = ConnectPageElement<Grid>(content, nameof(RecordingActions));
                 RecordingButtons = ConnectPageElement<WrapPanel>(content, nameof(RecordingButtons));
                 RecordingButton = ConnectPageElement<Button>(content, nameof(RecordingButton));
+                DiagnosticsSubtitle = ConnectPageElement<TextBlock>(content, nameof(DiagnosticsSubtitle));
                 DiagnosticsOperation = ConnectPageElement<TextBlock>(content, nameof(DiagnosticsOperation));
                 DiagnosticsButton = ConnectPageElement<Button>(content, nameof(DiagnosticsButton));
                 RestartButton = ConnectPageElement<Button>(content, nameof(RestartButton));

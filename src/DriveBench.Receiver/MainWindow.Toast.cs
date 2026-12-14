@@ -59,17 +59,17 @@ public partial class MainWindow
         ToastOffset.BeginAnimation(TranslateTransform.YProperty, null);
         if (_closing || !SystemParameters.ClientAreaAnimation || SystemParameters.HighContrast)
         {
-            if (!show) ToastOverlay.Visibility = Visibility.Collapsed;
+            if (!show) ToastOverlay.Visibility = Visibility.Hidden;
             return;
         }
         var duration = new Duration(TimeSpan.FromMilliseconds(show ? 155 : 110));
         var fade = new DoubleAnimation(show ? 0 : 1, show ? 1 : 0, duration);
         if (!show) fade.Completed += (_, _) =>
         {
-            if (_toastGeneration == generation) ToastOverlay.Visibility = Visibility.Collapsed;
+            if (_toastGeneration == generation) ToastOverlay.Visibility = Visibility.Hidden;
         };
         ToastOffset.BeginAnimation(TranslateTransform.YProperty,
-            new DoubleAnimation(show ? -9 : 0, show ? 0 : -5, duration)
+            new DoubleAnimation(show ? -4 : 0, show ? 0 : -3, duration)
             { EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } });
         ToastOverlay.BeginAnimation(OpacityProperty, fade);
     }

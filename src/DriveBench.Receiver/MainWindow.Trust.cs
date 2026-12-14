@@ -38,7 +38,8 @@ public partial class MainWindow
     {
         if (_closing || _trust is not { } store || _savingTrust) return;
         _savingTrust = true;
-        PopulateTrusted();
+        // Keep the current containers and extent until the committed result is available.
+        TrustedPhones.IsEnabled = ReviewPhonesButton.IsEnabled = false;
         try
         {
             var write = Task.Run(() => edit(store));
@@ -58,7 +59,11 @@ public partial class MainWindow
         {
             _savingTrust = false;
             _trustWrite = Task.CompletedTask;
-            if (!_closing) PopulateTrusted();
+            if (!_closing)
+            {
+                TrustedPhones.IsEnabled = true;
+                PopulateTrusted();
+            }
         }
     }
 

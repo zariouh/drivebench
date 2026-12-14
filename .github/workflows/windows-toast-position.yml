@@ -1,0 +1,59 @@
+name: Verify Receiver notification placement
+on:
+  push:
+    branches: [development/stationary-notifications]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - shell: pwsh
+        run: |
+          git diff --exit-code 60f4753fa24873e1da5d0b6e8c56aaacb6c64023 HEAD -- android src/DriveBench.Transport src/DriveBench.Core src/DriveBench.Host
+          if ($LASTEXITCODE) { throw 'Out of scope changes' }
+          ./scripts/package-wifi.ps1 -StartupCandidates
+          $normal = (Get-Item artifacts/portable/*-Conventional-x64.zip).FullName
+          $r2r = (Get-Item artifacts/portable/*-ReadyToRun-Experiment-x64.zip).FullName
+          python scripts/check-startup-packages.py "$normal" --experiment "$r2r" --source $env:GITHUB_SHA --host-policy-b --receiver-version 0.3.61-preview --transport-version 0.3.31 --core-version 0.3.16
+          if ($LASTEXITCODE) { throw 'Package verification failed' }
+          $zip = $r2r.Replace('-ReadyToRun-Experiment-', '-ReadyToRun-')
+          Move-Item $r2r $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath extracted
+          if (!(Test-Path extracted/DriveBench.exe) -or (Get-ChildItem extracted -Recurse -Filter *.zip)) { throw 'Unexpected ZIP' }
+          Write-Host "::notice::SHA256 $((Get-FileHash $zip).Hash)"
+      - shell: pwsh
+        run: |
+          dotnet build tests/DriveBench.ReceiverVisuals -c Release
+          if ($LASTEXITCODE) { throw 'Fixture build failed' }
+          foreach ($check in 'toast-check','saved-workflow') {
+            $arguments = @("--$check")
+            if ($check -eq 'saved-workflow') { $arguments += "$env:RUNNER_TEMP/isolated-user-trust","$pwd/extracted/app/DriveBench.Host.exe" }
+            if ($check -eq 'toast-check') { $arguments += "$pwd/artifacts/native-toasts" }
+            $result = @(dotnet run --project tests/DriveBench.ReceiverVisuals -c Release --no-build -- @arguments 2>&1)
+            if ($LASTEXITCODE) {
+              Write-Host "::error title=${check}::$($result | Select-Object -Last 18 | Join-String -Separator ' ')"
+              throw "$check failed"
+            }
+            Write-Host "::notice title=${check}::$($result | Select-Object -Unique | Join-String -Separator ' ')"
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          archive: false
+          path: artifacts/portable/*ReadyToRun-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: notification-screens
+          path: artifacts/native-toasts
