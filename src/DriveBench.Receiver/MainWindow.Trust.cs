@@ -127,20 +127,30 @@ public partial class MainWindow
             choices.Children.Add(check);
             return (phone.Id, Check: check);
         }).ToArray();
-        void UpdateSelection()
+        // Automation can change IsChecked without raising Click. Reflect the
+        // aggregate selection without recursively applying it to the rows.
+        bool updating = false;
+        void SelectionChanged(object sender, RoutedEventArgs args)
         {
-            int count = rows.Count(row => row.Check.IsChecked == true);
-            all.IsChecked = count == rows.Count(row => row.Check.IsEnabled);
-            remove.IsEnabled = count > 0;
-            remove.Content = count > 0 ? $"Review removal ({count})" : "Review removal";
+            if (updating) return;
+            updating = true;
+            try
+            {
+                if (ReferenceEquals(sender, all))
+                    foreach (var row in rows)
+                        if (row.Check.IsEnabled) row.Check.IsChecked = all.IsChecked;
+                int count = rows.Count(row => row.Check.IsChecked == true);
+                all.IsChecked = count == rows.Count(row => row.Check.IsEnabled);
+                remove.IsEnabled = count > 0;
+                remove.Content = count > 0 ? $"Review removal ({count})" : "Review removal";
+            }
+            finally { updating = false; }
         }
-        all.Click += (_, _) =>
+        foreach (var box in rows.Select(row => row.Check).Prepend(all))
         {
-            foreach (var row in rows)
-                if (row.Check.IsEnabled) row.Check.IsChecked = all.IsChecked;
-            UpdateSelection();
-        };
-        foreach (var row in rows) row.Check.Click += (_, _) => UpdateSelection();
+            box.Checked += SelectionChanged;
+            box.Unchecked += SelectionChanged;
+        }
         content.Children.Add(remove);
         if (!ShowReceiverDialog(dialog) || _closing) return;
         var selected = rows.Where(row => row.Check.IsChecked == true).Select(row => row.Id).ToArray();

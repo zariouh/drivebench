@@ -20,6 +20,27 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is ["--empty-runner-seed"])
+        {
+            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench");
+            if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+                Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
+                Directory.Exists(root)) throw new InvalidOperationException("Disposable empty GitHub runner required");
+            using var store = TrustedDeviceStore.OpenUserStore();
+            var keep = PersistentTrustChecks.Seed(store, "RMX3370");
+            for (int i = 1; i < 20; ++i) PersistentTrustChecks.Seed(store, "RMX3370");
+            if (!store.RenamePhone(store.Revision, keep.Id, "Keep this phone") ||
+                TrustedDeviceStore.ReadUserPhones().Length != 20) throw new InvalidOperationException("Seed failed");
+            ReceiverPreferences? persisted = null;
+            new ReceiverPreferences(ReceiverTheme.System, new(true, "missing-test-usb", null, true)).SaveIfChanged(ref persisted);
+            return;
+        }
+        if (args is ["--inspect-retained"])
+        {
+            if (TrustedDeviceStore.ReadUserPhones() is not [{ Nickname: "Keep this phone" }])
+                throw new InvalidOperationException("Wrong retained credentials");
+            return;
+        }
         if (args is ["--lifecycle-sample", var sampleHost, var sampleDirectory]) { LifecycleSample.Run(sampleHost, sampleDirectory); return; }
         if (args is ["--drive", var host, var results]) { ReceiverUiWorkload.Run(host, results); return; }
         if (args is ["--toast-check", var screenshots]) { ReceiverToastChecks.Run(screenshots); return; }

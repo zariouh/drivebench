@@ -29,9 +29,9 @@ foreach ($leg in 'A1','B','A2') {
         throw 'Sample failed'
     }
     $lines | Set-Content "$out/sample.txt"
-    foreach ($line in $lines) { Write-Host "::notice title=Sample ${leg}::$line" }
+    Write-Host "::notice title=Sample ${leg}::$($lines -join ' | ')"
     $metrics = @(Get-Content -LiteralPath (Get-ChildItem "$out/*.csv").FullName |
         Where-Object { $_ -match '^metric,(HostRead,0|HostCompleted,[14]|Receiver,0),' })
-    foreach ($metric in $metrics) { Write-Host "::notice title=Compact ${leg}::$metric" }
+    Write-Host "::notice title=Compact ${leg}::$($metrics -join ' | ')"
     if ($metrics.Count -ne 4) { throw 'Incomplete matched recording' }
 }

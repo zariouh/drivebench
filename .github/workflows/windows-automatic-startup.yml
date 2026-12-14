@@ -183,3 +183,25 @@ jobs:
           name: lifecycle-comparison
           path: artifacts/samples
           if-no-files-found: ignore
+  rollback:
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: DriveBench-Windows-Receiver-*.zip
+          path: packages
+          merge-multiple: true
+          skip-decompress: true
+          digest-mismatch: error
+      - run: dotnet build tests/DriveBench.ReceiverVisuals -c Release
+      - shell: powershell
+        run: ./verification/verify-offline-cleanup.ps1
