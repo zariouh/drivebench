@@ -20,6 +20,7 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is ["--lifecycle-sample", var sampleHost, var sampleDirectory]) { LifecycleSample.Run(sampleHost, sampleDirectory); return; }
         if (args is ["--drive", var host, var results]) { ReceiverUiWorkload.Run(host, results); return; }
         if (args is ["--toast-check", var screenshots]) { ReceiverToastChecks.Run(screenshots); return; }
         if (args is ["--saved-workflow", var storePath, var hostPath]) { SavedPhoneWorkflow.Run(storePath, hostPath); return; }
