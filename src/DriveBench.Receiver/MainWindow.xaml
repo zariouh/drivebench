@@ -756,9 +756,12 @@
                     </Grid>
                 </Border>
             </ScrollViewer>
-            <Grid x:Name="ToastOverlay" Grid.Column="1" Grid.RowSpan="2" Panel.ZIndex="1"
-                  Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                  MaxWidth="456" Margin="16,0,16,15">
+            <!-- Canvas contributes zero desired size, including the first layout of long messages. -->
+            <Canvas Grid.Column="1" Panel.ZIndex="1" ClipToBounds="True" x:Name="NotificationLayer">
+              <Grid Width="{Binding ActualWidth, ElementName=NotificationLayer}">
+                <Grid x:Name="ToastOverlay" Visibility="Collapsed" HorizontalAlignment="Center"
+                      MaxWidth="456" Margin="16,12,16,0">
+                <Grid.RenderTransform><TranslateTransform x:Name="ToastOffset"/></Grid.RenderTransform>
                 <Border Style="{StaticResource ToastSurface}"/>
                 <Grid Margin="14,10,10,10">
                     <Grid.ColumnDefinitions>
@@ -778,7 +781,9 @@
                         <local:ReceiverIcon Content="{StaticResource XIcon}" Width="16" Height="16"/>
                     </Button>
                 </Grid>
-            </Grid>
+                </Grid>
+              </Grid>
+            </Canvas>
         </Grid>
         <Border x:Name="ModalShade" Grid.RowSpan="2" Style="{StaticResource ModalShade}" Visibility="Collapsed" Panel.ZIndex="2"/>
     </Grid>
