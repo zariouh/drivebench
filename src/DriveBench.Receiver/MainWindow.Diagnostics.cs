@@ -153,7 +153,7 @@ public partial class MainWindow
             $"Connection problem: {_connectionProblem ?? "none"}\n" +
             $"LAN discovery retirement pending: {LanDiscoveryDeferred}; Wi-Fi request deferred: {WifiRequestDeferred}\n" +
             $"Phone connected: {view?.Connected == true}\nControls active: {view?.Armed == true}\n" +
-            $"Windows output ready: {availability.Ready}\nWindows readback: {readback}\n" +
+            $"Windows output ready: {availability.Ready} · {availability.Reason}\nWindows readback: {readback}\n" +
             "The phone's saved TCP destination and pre-TLS failures are available in the Android report.\n" +
             "\nConnection history (up to 24 events)\n" + string.Join('\n', _connectionHistory) +
             "\n" + (receiver?.ConnectionEvents ?? "") + "\n\nController history\n" + string.Join('\n', _controllerHistory) +

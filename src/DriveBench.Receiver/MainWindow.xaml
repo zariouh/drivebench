@@ -307,7 +307,7 @@
                                     <local:ReceiverIcon Content="{StaticResource Gamepad2Icon}" Width="22" Height="22" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left" Margin="7,0,21,0"/>
                                     <StackPanel>
                                         <TextBlock Text="Windows controller" Style="{StaticResource StrongText}"/>
-                                        <TextBlock x:Name="HealthOutputDetail" Text="Start Receiver to prepare the controller." Style="{StaticResource CaptionText}" Margin="0,4,0,0"/>
+                                        <TextBlock x:Name="HealthOutputDetail" Text="The controller is prepared automatically." Style="{StaticResource CaptionText}" Margin="0,4,0,0"/>
                                     </StackPanel>
                                 </DockPanel>
                             </DockPanel>
@@ -537,7 +537,7 @@
                                     <Border Style="{StaticResource Badge}" x:Name="StatusBadge">
                                         <StackPanel Orientation="Horizontal">
                                             <local:ReceiverIcon x:Name="StatusBadgeIcon" Content="{StaticResource CircleIcon}" Width="16" Height="16" Foreground="{DynamicResource MutedBrush}" Margin="0,0,7,0"/>
-                                            <TextBlock x:Name="StatusBadgeText" Text="Controller not prepared" Style="{StaticResource BadgeText}"/>
+                                            <TextBlock x:Name="StatusBadgeText" Text="Preparing controller" Style="{StaticResource BadgeText}"/>
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
@@ -607,7 +607,7 @@
                                                 <local:ReceiverIcon Content="{StaticResource Gamepad2Icon}" Width="54" Height="54" Foreground="{DynamicResource MutedBrush}" Margin="0,16,0,16"/>
                                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                                     <local:ReceiverIcon Content="{StaticResource CircleIcon}" Width="20" Height="20" Foreground="{DynamicResource MutedBrush}" x:Name="SetupOutputIcon" Margin="0,0,8,0"/>
-                                                    <TextBlock x:Name="SetupOutput" Text="Controller not prepared" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="SetupOutput" Text="Preparing controller" VerticalAlignment="Center"/>
                                                 </StackPanel>
                                             </StackPanel>
                                         </Border>

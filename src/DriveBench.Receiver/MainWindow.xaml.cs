@@ -149,6 +149,49 @@ public partial class MainWindow : Window
             Dispatcher.InvokeAsync(() => { if (!_closing) _startup.Mark(StartupPoint.DispatcherInput); }, DispatcherPriority.Input);
     }
 
+    private bool _controllerRequested;
+    private Task _packageCheck = Task.CompletedTask;
+    private Task _controllerStartup = Task.CompletedTask;
+
+    private void BeginController()
+    {
+        if ((_controllerRequested && !_packageCheck.IsFaulted) || _closing || _explicitlyStopped || !_recovery.TryBeginManual()) return;
+        _controllerRequested = _startingOutput = true;
+        _timer.Start();
+        _controllerStartup = InitializeControllerAsync();
+    }
+
+    private async Task InitializeControllerAsync()
+    {
+        try
+        {
+            await ReplaceController(trigger: "startup", startup: _startup);
+            if (_receiver?.ListeningEndpoint != null && _output.Ready)
+                _startup?.Preparation("listener and controller ready");
+        }
+        catch (OperationCanceledException) when (_closing) { }
+        catch (Exception)
+        {
+            // Replacement reports the fault through the slot. The same bounded
+            // recovery policy applies with and without a listener.
+            if (_receiver?.ListeningEndpoint != null) _startup?.Preparation("listener ready; initial controller startup failed");
+        }
+        finally
+        {
+            _startingOutput = false;
+            _recovery.Complete();
+            if (!_closing && !_stopping) Refresh();
+        }
+    }
+
+    private static void CheckControllerPackage(string executable)
+    {
+        var oldApps = Process.GetProcessesByName("DriveBench.App");
+        foreach (var app in oldApps) app.Dispose();
+        if (oldApps.Length > 0) throw new IOException("Close the older DriveBench PC test application.");
+        if (!File.Exists(executable)) throw new IOException("Extract the full portable package.");
+    }
+
     private async Task ReplaceController(bool automatic = false, string trigger = "manual", ReceiverStartup? startup = null)
     {
         await _controllerGate.WaitAsync(_lifetime.Token);
@@ -169,21 +212,26 @@ public partial class MainWindow : Window
                 _receiver?.RecordOutputLifecycle($"Previous output retired {previous.Identity}");
             }
             _lifetime.Token.ThrowIfCancellationRequested();
+            _packageCheck = Task.Run(() => CheckControllerPackage(HostExecutable));
+            try { await _packageCheck; }
+            catch (IOException error) { startup?.Failure("package", error); throw; }
+            if (_closing || !_controllerRequested) return;
+            startup?.Mark(StartupPoint.PackageChecked);
             startup?.Mark(StartupPoint.HostPreparationStarted);
             var host = starting = new HostConnection(); _host = host;
             host.Interrupted += reason => _receiver?.OutputHostInterrupted(host, reason, host.WatchdogTiming ?? host.Identity);
             host.SourceLeaseExpired += deadline => _receiver?.OutputSourceExpired(deadline, host);
-            await host.StartAsync(HostExecutable, _testHostExecutable == null, _lifetime.Token,
+            await Task.Run(() => host.StartAsync(HostExecutable, _testHostExecutable == null, _lifetime.Token,
                 startupObserver: startup == null ? null : stage => startup.Mark(stage switch
                 {
                     HostStartupPoint.ProcessCreated => StartupPoint.HostCreated,
                     HostStartupPoint.IpcConnected => StartupPoint.IpcConnected,
                     _ => StartupPoint.ControllerReported
-                }));
+                })));
             if (_recording.ActiveDirectory != null) _recordingHostCount++;
             _lifetime.Token.ThrowIfCancellationRequested();
-            if (_stopping) return;
-            if (_receiver != null) _receiver.InstallOutput(host);
+            if (!_controllerRequested) return;
+            if (!_stopping && _receiver is { UsbLost: false } receiver) receiver.InstallOutput(host);
             else _output.Replace(host);
             startup?.Mark(StartupPoint.HostNeutralWaitStarted);
             await host.WaitForStartupNeutralAsync(() => _receiver?.View.Armed == true, _lifetime.Token);
@@ -193,7 +241,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             startup?.Failure("controller", ex);
-            string reason = "PC controller could not restart. " + ex.Message + " · Click Restart controller on PC";
+            string reason = "Controller unavailable. " + ex.Message + " · Retry in Diagnostics";
             if (_receiver is { } receiver)
                 receiver.TryPrepareOutputRecovery(() => _output.Replace(null, reason), allowArmed: true);
             else _output.Replace(null, reason);
@@ -213,7 +261,7 @@ public partial class MainWindow : Window
     }
     private async void OnRestartController(object sender, RoutedEventArgs e)
     {
-        if (_closing || _connectionBusy || _receiver == null || !_recovery.TryBeginManual()) return;
+        if (_closing || _connectionBusy || !_controllerRequested || !_recovery.TryBeginManual()) return;
         if (RestartButton != null) RestartButton.IsEnabled = false;
         try { await ReplaceController(); }
         catch (OperationCanceledException) when (_closing) { }
@@ -402,7 +450,13 @@ public partial class MainWindow : Window
 
     private (ReceiverView View, OutputAvailability Availability)? RunReceiverOperations()
     {
-        if (_receiver == null || _closing || _stopping) return null;
+        if (_closing || _stopping || _connectionNeedsCleanup) return null;
+        if (_receiver == null)
+        {
+            if (_controllerRequested && _recovery.TryBegin(MonoClock.Us, false, _output.Availability))
+                _ = RecoverAutomatically();
+            return null;
+        }
         if (!_reportedAdmissionIncident && _admissionTrace?.HasIncident == true)
         {
             _reportedAdmissionIncident = true;
@@ -435,11 +489,17 @@ public partial class MainWindow : Window
 
     private void Refresh((ReceiverView View, OutputAvailability Availability)? sample = null)
     {
-        if (_receiver == null || _closing || _connectionNeedsCleanup || WindowState == WindowState.Minimized) return;
+        if (_closing || _stopping || _connectionNeedsCleanup || WindowState == WindowState.Minimized) return;
+        if (_receiver == null)
+        {
+            RefreshOffline();
+            return;
+        }
         ReceiverView view;
         OutputAvailability availability;
         if (sample is { } current) (view, availability) = current;
         else view = _receiver.ReadView(out availability);
+        _offlineState = null;
         var identityHealth = _receiver.IdentityHealth;
         var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
         var presentation = ReceiverPresentation.From(view, availability, readback, _startingOutput,
@@ -488,6 +548,38 @@ public partial class MainWindow : Window
             }
         }
     }
+    private static readonly ReceiverView OfflineView = new("", false, false, false, 0, 0, 0, 0, false);
+    private (OutputAvailability Output, OutputReadback Readback, bool Starting, bool Recovering)? _offlineState;
+
+    private ReceiverPresentation OfflinePresentation(OutputAvailability availability, OutputReadback readback) =>
+        ReceiverPresentation.From(OfflineView, availability, readback, _startingOutput,
+            !_startingOutput && _recovery.InFlight, false, ReceiverIdentityHealth.Valid);
+
+    private void RefreshOffline()
+    {
+        if (TrustedPanel.IsVisible && !_savingTrust)
+        {
+            if (_trust != null && (_trustedWasConnected != false || _trust.Revision != _displayedRevision)) PopulateTrusted();
+            RenewIdentityButton.IsEnabled = false;
+        }
+        if (SettingsPanel.IsVisible)
+        {
+            UpdateStopAction(!_connectionBusy);
+            SetText(ConnectionSettingsStatus, _explicitlyStopped ? "Receiver stopped." : "Waiting for a local connection.");
+            SetText(DiscoveryStatus, "");
+        }
+        if (!_controllerRequested) return;
+        var availability = _output.Availability;
+        var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
+        if (RestartButton != null) RestartButton.IsEnabled = !availability.Ready && !_recovery.InFlight && !_connectionBusy;
+        var current = (availability, readback, _startingOutput, _recovery.InFlight);
+        if (_offlineState == current) return;
+        _offlineState = current;
+        var state = OfflinePresentation(availability, readback);
+        PresentHealth(OfflineView, state);
+        if (!_connectionBusy) UpdateSetup(state: state, readback: readback);
+    }
+
     private Task SaveReceiveTiming(string report) => Task.Run(() =>
     {
         try
@@ -553,6 +645,7 @@ public partial class MainWindow : Window
         }
         finally { _controllerGate.Release(); }
         await networkCleanup;
+        await _controllerStartup;
         await CleanupAsync(() => _identityDiscoveryCleanup, "Previous discovery announcement", errors);
         await CleanupAsync(async () =>
         {

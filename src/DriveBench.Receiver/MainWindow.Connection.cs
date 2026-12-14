@@ -38,6 +38,7 @@ public partial class MainWindow
         Loaded -= OnLoaded;
         FitWorkArea();
         _openingTrust = OpenTrustAsync();
+        BeginController();
         _ = ObserveLanNetworksAsync();
         // Only a validated preference from an earlier run can auto-start.
         _autoPreparePending = _preferences.Connection != null;
@@ -266,8 +267,13 @@ public partial class MainWindow
         SetText(SetupActionHint, stopped ? "Your saved phone can reconnect after startup." : available ?
             "Choose this PC in DriveBench on your phone." : usb ? "A charging-only cable cannot carry your controls." :
             "Check again after Windows shows the connection.");
-        var controllerText = state?.Controller ?? (stopped ? "Not running" :
-            _host?.Ready == true ? "Controller retained · waiting for local connection" : "Controller not prepared");
+        if (state == null && _controllerRequested)
+        {
+            var availability = _output.Availability;
+            readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
+            state = OfflinePresentation(availability, readback);
+        }
+        var controllerText = state?.Controller ?? (stopped ? "Not running" : "Preparing controller");
         SetText(SetupOutput, controllerText);
         bool verified = readback == OutputReadback.Matches && !stopped;
         SetText(StatusBadgeText, stopped ? "Stopped" : verified ? "Controller ready" : controllerText);
@@ -389,15 +395,7 @@ public partial class MainWindow
         {
             if (_receiver != null && (_boundAdapter != adapter || _receiver.UsbLost))
             {
-                if (_boundAdapter?.Lan != null && adapter.Lan != null)
-                {
-                    if (!await RetireLanForChangeAsync(onlyIdle: false)) return;
-                }
-                else if (!await RetireConnectionAsync()) return;
-            }
-            else if (_receiver == null && _host != null && adapter.Usb != null)
-            {
-                if (!await RetireConnectionAsync()) return;
+                if (!await RetireLanForChangeAsync(onlyIdle: false)) return;
             }
             if (_receiver == null) await StartReceiverAsync(adapter);
             if (_closing || _receiver == null) return;
@@ -429,24 +427,17 @@ public partial class MainWindow
         ++_connectionAttempt;
         RecordConnection("prepare", adapter);
         string stage = "package";
-        string previousStatus = Status.Text, previousHint = StatusHint.Text;
-        SetText(Status, "Preparing Receiver");
-        SetText(StatusHint, "Starting the selected connection and checking the virtual controller.");
-        bool reuseHost = adapter.Lan != null && _host?.Ready == true && _output.Ready;
-        _startingOutput = !reuseHost;
+        BeginController();
         try
         {
             _address = adapter.Address;
+            await _packageCheck;
+            if (_closing) return;
+            stage = "open-trust";
             await _openingTrust;
             if (_closing) return;
             var prepared = await Task.Run(() =>
             {
-                var oldApps = Process.GetProcessesByName("DriveBench.App");
-                foreach (var app in oldApps) app.Dispose();
-                if (oldApps.Length > 0) return null;
-                if (!File.Exists(HostExecutable)) throw new IOException("Extract the full portable package.");
-                startup?.Mark(StartupPoint.PackageChecked);
-                stage = "open-trust";
                 if (_testHostExecutable != null && _trust == null) return new RemoteReceiver(_output);
                 var trust = _trust ?? throw new IOException("Saved pairing could not be opened.");
                 stage = "prepare-certificate";
@@ -454,17 +445,6 @@ public partial class MainWindow
                 startup?.Mark(StartupPoint.CertificatePrepared);
                 return receiver;
             });
-            if (prepared == null)
-            {
-                startup?.Preparation("blocked by older DriveBench test application");
-                if (!_closing)
-                {
-                    SetText(Status, previousStatus);
-                    SetText(StatusHint, previousHint);
-                    SetText(SetupHint, "Close the older DriveBench PC test application, then try again.");
-                }
-                return;
-            }
             _receiver = prepared;
             if (_closing) return;
             stage = "bind-listener";
@@ -524,32 +504,16 @@ public partial class MainWindow
             _timer.Start();
             UpdateStopAction(true);
             Refresh();
-            if (reuseHost && _host?.Ready == true && _output.Ready)
-            {
-                RecordConnection("lan-host-retained", adapter);
-                return;
-            }
-            _recovery.TryBeginManual();
-            try
-            {
-                await ReplaceController(trigger: "startup", startup: startup);
-                if (startup?.Reached(StartupPoint.ControllerNeutralReady) == true)
-                    startup.Preparation("listener and controller ready");
-            }
-            catch (OperationCanceledException) when (_closing) { }
-            catch (Exception)
-            {
-                startup?.Preparation("listener ready; initial controller startup failed");
-                // Replacement retains the failure and the bounded policy can retry.
-            }
-            finally { _recovery.Complete(); }
+            if (startup != null) startup.Preparation(_output.Ready
+                ? "listener and controller ready" : "listener ready; awaiting controller");
+            await _controllerStartup;
         }
         catch (Exception ex)
         {
+            if (stage == "package") await _controllerStartup;
             startup?.Failure(stage, ex);
             startup?.Preparation("failed");
             RecordConnection($"failed/{stage}", adapter, error: ex);
-            _timer.Stop();
             var errors = new List<string>();
             _startupCleanup = StopNetworkAsync(errors);
             await _startupCleanup;
@@ -566,7 +530,7 @@ public partial class MainWindow
                     : "Open Diagnostics for troubleshooting.");
                 _connectionProblem = stage switch
                 {
-                    "package" => "Extract the full portable package, then reopen DriveBench.exe.",
+                    "package" => ex.Message,
                     "open-trust" or "prepare-certificate" => "Saved pairing could not be opened. Check the Windows user and close other Receiver instances.",
                     "bind-listener" => "Couldn’t listen on this address. Check that the selected connection is still available and close other Receiver instances.",
                     _ => "Connection preparation failed. Export details from Diagnostics."
@@ -578,8 +542,7 @@ public partial class MainWindow
         {
             if (_closing) startup?.Preparation("closed during preparation");
             startup?.Mark(StartupPoint.AutomaticPreparationFinished);
-            _startingOutput = false;
-            if (!_closing && RestartButton != null) RestartButton.IsEnabled = _receiver != null;
+            if (!_closing && RestartButton != null) RestartButton.IsEnabled = !_output.Ready && !_recovery.InFlight;
         }
     }
 
@@ -650,6 +613,7 @@ public partial class MainWindow
     private async Task<bool> RetireConnectionAsync()
     {
         _stopping = true;
+        _controllerRequested = false;
         _timer.Stop();
         _receiver?.CancelPairing(_qrUntil);
         if (PairPanel.IsVisible && _pairText != null)

@@ -521,7 +521,7 @@ public partial class MainWindow
             "Controller unavailable" or "Restoring controller" => ("Controller output is currently unavailable.", StatusTone.Warning),
             _ => ("Windows controller status is shown independently of the phone connection.", StatusTone.Neutral)
         };
-        SetText(HealthOutputDetail, detail);
+        SetText(HealthOutputDetail, _controllerSummary == "Controller unavailable" ? _output.Availability.Reason : detail);
         SetText(HelpControllerStatus, _controllerSummary);
         ApplyBadge(HealthOutputBadge, HealthOutputValue, tone);
     }

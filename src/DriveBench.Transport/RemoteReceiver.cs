@@ -1235,12 +1235,15 @@ public sealed class RemoteReceiver : IAsyncDisposable
     public ValueTask DisposeAsync() => StopAsync(intentional: false);
 
     /// <summary>Revokes this listener generation without relinquishing controller ownership.</summary>
-    public bool TryRetireLanBinding(bool onlyIdle, out Task retirement)
+    public bool TryRetireLanBinding(bool onlyIdle, out Task retirement) =>
+        TryRetireBinding(onlyIdle, out retirement, lanOnly: true);
+
+    public bool TryRetireBinding(bool onlyIdle, out Task retirement, bool lanOnly = false)
     {
         lock (_gate)
         {
             retirement = Task.CompletedTask;
-            if (_usb != null || onlyIdle && (_active != null || _bootstrap != null && MonoClock.Us < _pairUntil))
+            if (lanOnly && _usb != null || onlyIdle && (_active != null || _bootstrap != null && MonoClock.Us < _pairUntil))
                 return false;
             _bootstrap = null;
             _pairUntil = 0;

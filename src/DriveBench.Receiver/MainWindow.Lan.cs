@@ -192,12 +192,11 @@ public partial class MainWindow
 
     private async Task<bool> RetireLanForReasonAsync(bool onlyIdle, string cause)
     {
-        if (_receiver is not { } receiver || !receiver.TryRetireLanBinding(onlyIdle, out var retirement))
+        if (_receiver is not { } receiver || !receiver.TryRetireBinding(onlyIdle, out var retirement))
             return false;
         _preferLanAfterDisconnect = false;
         bool wasBusy = _connectionBusy;
         _connectionBusy = _stopping = true;
-        _timer.Stop();
         _previewTimer.Stop();
         SetSetupActions(false);
         ClearPairingVisual();
