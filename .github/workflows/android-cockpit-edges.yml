@@ -9,9 +9,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     env:
-      CANDIDATE_APK: DriveBench-Android-0.3.74-cockpit.apk
-      CANDIDATE_VERSION_CODE: '88'
-      CANDIDATE_VERSION_NAME: 0.3.74-cockpit
+      CANDIDATE_APK: DriveBench-Android-0.3.75-cockpit.apk
+      CANDIDATE_VERSION_CODE: '89'
+      CANDIDATE_VERSION_NAME: 0.3.75-cockpit
       COCKPIT_CHECKS: "true"
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd

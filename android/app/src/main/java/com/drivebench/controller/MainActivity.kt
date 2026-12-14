@@ -375,7 +375,11 @@ class MainActivity : Activity() {
         ViewCompat.setOnApplyWindowInsetsListener(cockpitHost) { _, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
                 WindowInsetsCompat.Type.systemGestures() or WindowInsetsCompat.Type.mandatorySystemGestures())
-            // Keep transient bars over the cockpit. Only inset the modal controls.
+            // Preserve the original pad bounds, shifting the top clearance below the pads.
+            // Transient status/navigation bars must not resize the driving surface.
+            val edges = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or
+                WindowInsetsCompat.Type.systemGestures() or WindowInsetsCompat.Type.mandatorySystemGestures())
+            root.setPadding(edges.left + sideGutter, 0, edges.right + sideGutter, edges.top + edges.bottom)
             controlCenter?.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             connectionHub?.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             insets
