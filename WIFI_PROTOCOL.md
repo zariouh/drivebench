@@ -1,5 +1,71 @@
 # Automatic controls and Start/Menu
 
+## Negotiated digital buttons (development contract A)
+
+TLS hello advertises `gameButton=2` and `digitalButtons=1`. A supporting Receiver
+confirms both plus `inputBytes=96` and `digitalInputBytes=180`. V4 remains legal
+throughout the session. Missing extension support keeps V4 or the existing V1
+fallback. Android milestone A only negotiates and provides the encoder. Live
+input continues to use its existing formats until the input owner is implemented.
+
+V5 is exactly 180 bytes, little-endian, with V4's bytes 0–71 except version 5.
+Offsets 72 and 74 are uint16 held mask and publication age in microseconds.
+76 is the uint32 global cancellation generation. 80–107 are fourteen uint16
+tap ages. 108–163 are fourteen uint32 contact generations. 164–179 are the
+existing 16-byte input HMAC over bytes 0–163. Feedback remains unchanged.
+Indexes are ascending XInput bit positions 0–9 and 12–15. Opposing D-pad
+directions, reserved bits, a simultaneous tap and hold on one key, or a Menu
+hold are invalid. Menu is tap index 4 and shares V4 deduplication and eligibility.
+Only Menu may pulse while released under the existing idle safety checks.
+
+Age 65535 means absent. Other tap ages must be below 40000 and publication
+ages below 50000. Subtract ages from the packet's original phone send time.
+Repeated taps carry the same reconstructed timestamp. Keep per-key timestamps
+monotonic across cancellation and profile boundaries. Taps are rate limited
+individually at 120 ms. Retransmission is bounded by freshness, with no delivery
+guarantee under complete loss. No acknowledgement or new socket is introduced.
+
+Contact serials start at zero. Each deliberate hold down advances to the next
+odd serial. Release/cancellation advances to the next even serial. Never reuse a
+press serial to resume an expired hold. A cancellation of a pending tap also
+advances its key serial and removes the tap. A global boundary clears all actions.
+Advance the global serial on global cancellation, epoch change and re-entry from
+Standard. The first fresh V4 following V5 withdraws extended state. Maintain all
+serials for the entire authenticated session, including while V4 is selected.
+Only forward unsigned deltas 1 through 2^31−1 advance a serial. Older or
+ambiguous serials cannot assert buttons. Packet ordering also applies across
+formats. A new authenticated session starts with cleared state and fresh gestures.
+Only genuine input-owner publications can renew held levels. Repeat sends of
+the same publication cannot extend its deadline.
+
+### Matched local Host
+
+`game-buttons-v3` accepts the legacy 40-byte frames plus 176-byte V5 frames.
+Legacy launch contracts reject V5. Read exactly 40 bytes first and then the
+136-byte extension only after checking the negotiated version and kind.
+Byte 6 is 3 for combined armed movement or 4 for digital-only (unarmed, zero
+axes). Only combined frames can enter movement admission. The normal header
+still carries the IPC sequence, frame selection time, deadline and output epoch.
+
+| Offset | Little-endian field |
+|---|---|
+| 40 | uint64 digital revision |
+| 48 | int64 absolute held deadline, Windows Stopwatch ticks |
+| 56, 58, 60, 62 | uint16 held, pulse, cancellation and fresh hold-down masks |
+| 64–175 | fourteen int64 absolute first-submission deadlines, zero when absent |
+
+The writer copies borrowed updates under its existing gate. Levels replace,
+cancellations clear the affected pending actions, then new edges merge.
+The sole writer encodes pending digital state at the pre-write commit point.
+No separate movement sequence is acknowledged for a digital-only update.
+Hold expiry, including expiry during a delayed IPC read, requires a new down
+edge. A cancellation and a new press may share a frame. The Host reports an
+up edge first if necessary. It rechecks pending deadlines at submission commit.
+The existing source lease, neutral barriers and watchdog remain independent.
+DBS1 and DBS4 retain their meanings. DBS5 stores the complete mixed Xbox mask
+at offsets 32–33 of the same 40-byte status. All buttons participate in neutral
+checks and exact XInput verification.
+
 ## USB transport, Android 0.3.59 and Receiver 0.3.35
 
 USB uses the same TLS control framing, pairing certificate and credentials, session keys, clock exchange, UDP input/feedback and output deadlines. USB QR invitations add `&link=usb`. The client sends `"link":"usb"` in the TLS hello. The USB Receiver requires it and replies with the same field in the challenge and welcome. The USB client requires confirmation. Wi-Fi invitations and optional-field handling remain compatible with older Wi-Fi builds.
