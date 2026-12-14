@@ -10,6 +10,15 @@ using DriveBench.Transport;
 // Same fixture in both revisions. No adapter enumeration or real driver in these measurements.
 internal static class LifecycleSample
 {
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
+    private static ulong Cycles(Process? process)
+    {
+        if (process == null) return 0;
+        if (!QueryProcessCycleTime(process.Handle, out ulong value)) throw new System.ComponentModel.Win32Exception();
+        return value;
+    }
+
     public static void Run(string host, string directory)
     {
         Directory.CreateDirectory(directory);
@@ -69,6 +78,8 @@ internal static class LifecycleSample
                 using var self = Process.GetCurrentProcess();
                 using var child = Field("_host") is HostConnection output ?
                     Process.GetProcessById((int)typeof(HostConnection).GetProperty("ProcessId", flags)!.GetValue(output)!) : null;
+                var selfCycles = Cycles(self);
+                var hostCycles = Cycles(child);
                 var cpu = self.TotalProcessorTime;
                 var childCpu = child?.TotalProcessorTime ?? default;
                 var before = phone?.SentInputSequence ?? 0;
@@ -80,7 +91,7 @@ internal static class LifecycleSample
                 var hz = ((phone?.SentInputSequence ?? 0) - before) / seconds;
                 self.Refresh();
                 child?.Refresh();
-                Console.WriteLine(FormattableString.Invariant($"{phase} seconds={seconds:F3} receiver-peer-B={bytes} receiver-peer-cpu-ms={(self.TotalProcessorTime - cpu).TotalMilliseconds:F2} host-cpu-ms={((child?.TotalProcessorTime ?? default) - childCpu).TotalMilliseconds:F2} offered-hz={hz:F2}"));
+                Console.WriteLine(FormattableString.Invariant($"{phase} seconds={seconds:F3} receiver-peer-B={bytes} receiver-peer-cpu-ms={(self.TotalProcessorTime - cpu).TotalMilliseconds:F2} host-cpu-ms={((child?.TotalProcessorTime ?? default) - childCpu).TotalMilliseconds:F2} offered-hz={hz:F2} receiver-cycles={Cycles(self)-selfCycles} host-cycles={Cycles(child)-hostCycles}"));
             }
         };
         app.Run();

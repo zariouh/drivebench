@@ -16,8 +16,8 @@ $entry = (Get-Content tests/DriveBench.ReceiverVisuals/Program.cs | Where-Object
 dotnet publish "$fixture/tests/DriveBench.ReceiverVisuals" -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.14 -o "$work/bin"
 if ($LASTEXITCODE) { throw 'Cannot build the shared WPF fixture' }
 $env:DRIVEBENCH_TEST_120HZ = '1'
-foreach ($leg in 'A1','B','A2') {
-    $archive = if ($leg -eq 'B') { $CandidateZip } else { $BaselineZip }
+foreach ($leg in 'B1','A','B2') {
+    $archive = if ($leg -ne 'A') { $CandidateZip } else { $BaselineZip }
     Expand-Archive -LiteralPath $archive -DestinationPath "$work/$leg"
     foreach ($part in 'Core','Transport','Receiver') {
         Copy-Item "$work/$leg/app/DriveBench.$part.dll" "$work/bin/" -Force
