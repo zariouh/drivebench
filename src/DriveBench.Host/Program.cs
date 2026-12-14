@@ -5,7 +5,7 @@ using DriveBench.Core;
 using DriveBench.Host;
 using Nefarius.ViGEm.Client.Exceptions;
 
-if (args.Length is not (2 or 3) || (args.Length == 3 && args[2] != "game-start-v2") || !args[0].StartsWith("DriveBench-", StringComparison.Ordinal) ||
+if (args.Length is not (2 or 3) || (args.Length == 3 && args[2] is not ("game-start-v2" or "game-buttons-v3")) || !args[0].StartsWith("DriveBench-", StringComparison.Ordinal) ||
     args[0].Length > 80 || args[1] is not ("dry-run" or "vigem")) return 2;
 string pipeName = args[0];
 var latency = new LatencyTrace("host");
@@ -48,9 +48,9 @@ try
         try
         {
             if (IpcExecution.DedicatedReader && OperatingSystem.IsWindows())
-                HostFrameReader.ReadDedicated(pipe, output, latency, pipeName, args.Length == 3, lifetime.Token, progress);
+                HostFrameReader.ReadDedicated(pipe, output, latency, pipeName, args.Length == 3, lifetime.Token, progress, args.Length == 3 && args[2] == "game-buttons-v3");
             else
-                await HostFrameReader.ReadAsync(pipe, output, latency, pipeName, args.Length == 3, lifetime.Token, progress);
+                await HostFrameReader.ReadAsync(pipe, output, latency, pipeName, args.Length == 3, lifetime.Token, progress, args.Length == 3 && args[2] == "game-buttons-v3");
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException or ObjectDisposedException)
         { output.Disconnect(); lifetime.Cancel(); }

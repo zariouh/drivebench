@@ -23,12 +23,11 @@ internal sealed class OutputLoop : IDisposable
     private readonly record struct MovementAdmission(ulong Sequence, long ReadAt, long AdmittedAt, long PendingSince);
     private Submission? _neutral;
     private readonly GameButtonPulse _gameButton = new(Stopwatch.Frequency);
-    private ulong _lastGameButtonCommand, _gameButtonRevision, _authority;
-    private bool _submittedGameButton;
+    private ulong _lastGameButtonCommand, _authority;
     private bool _selectedNeutral = true;
     private HostStatus _status;
 
-    private readonly record struct Submission(PadReport Report, ulong Sequence, uint Epoch, LeaseState State, long DeadlineTicks = 0, long GameButtonDeadline = 0);
+    private readonly record struct Submission(PadReport Report, ulong Sequence, uint Epoch, LeaseState State, long DeadlineTicks = 0);
 
     private enum ActionKind { Terminate, Wait, NeutralBarrier, ButtonTransition, FreshMovement, Probe }
     private readonly record struct Decision(ActionKind Kind, Submission Output = default, long Due = 0,
@@ -49,10 +48,7 @@ internal sealed class OutputLoop : IDisposable
             RequireNeutral(new(default, 0, _lease.Epoch, state));
         }
 
-        long buttonDeadline = _gameButton.Deadline(_submittedGameButton);
-        bool buttonPressed = now < buttonDeadline;
-        if (!buttonPressed) _gameButton.Clear();
-
+        ushort buttons = _gameButton.Current(now, out long buttonDeadline);
         bool fresh = armed && sequence != _lease.LastAppliedSequence;
         ActionKind kind;
         Submission output;
@@ -60,11 +56,10 @@ internal sealed class OutputLoop : IDisposable
         {
             kind = ActionKind.NeutralBarrier;
             output = neutral;
-            buttonPressed &= neutral.State == LeaseState.Armed;
         }
-        else if (buttonPressed != _submittedGameButton || now >= movementAt && (fresh || now >= probeAt))
+        else if (buttons != _gameButton.Submitted || now >= movementAt && (fresh || now >= probeAt))
         {
-            kind = buttonPressed != _submittedGameButton ? ActionKind.ButtonTransition :
+            kind = buttons != _gameButton.Submitted ? ActionKind.ButtonTransition :
                 fresh ? ActionKind.FreshMovement : ActionKind.Probe;
             output = new(report, sequence, _lease.Epoch, state, _lease.DeadlineTicks);
         }
@@ -73,7 +68,7 @@ internal sealed class OutputLoop : IDisposable
             long due = fresh ? Math.Min(movementAt, probeAt) : probeAt;
             var reason = fresh ? HostProgressTrace.WaitReason.MovementSpacing :
                 armed ? HostProgressTrace.WaitReason.ArmedProbe : HostProgressTrace.WaitReason.IdleProbe;
-            if (buttonPressed && buttonDeadline < due)
+            if (buttonDeadline < due)
             {
                 due = buttonDeadline;
                 reason = HostProgressTrace.WaitReason.ButtonDeadline;
@@ -86,7 +81,6 @@ internal sealed class OutputLoop : IDisposable
             return new(ActionKind.Wait, Due: due, WaitReason: reason);
         }
         _selectedNeutral = output.Report.IsNeutral;
-        if (buttonPressed) output = output with { Report = output.Report with { Start = true }, GameButtonDeadline = buttonDeadline };
         return new(kind, output);
     }
 
@@ -131,6 +125,24 @@ internal sealed class OutputLoop : IDisposable
         _preciseRequested ? "managed; precise unavailable (unsupported platform)" : "managed; comparison";
 
     public HostStatus Status { get { lock (_gate) return _status; } }
+
+    internal bool AcceptExtended(InputFrame frame, DigitalFrame digital, long readAt)
+    {
+        lock (_gate)
+        {
+            if (frame.Sequence <= _lastGameButtonCommand || frame.Epoch == 0 || frame.Epoch != _lease.Epoch ||
+                frame.SentTicks < 0 || frame.SentTicks > Timestamp()) return false;
+            _lastGameButtonCommand = frame.Sequence;
+            // Digital-only updates never call InputLease.Accept or publish movement admission.
+            bool movement = frame.Armed && Accept(frame, readAt);
+            long now = Timestamp();
+            bool valid = !frame.Armed || movement;
+            bool armed = valid && _lease.State == LeaseState.Armed && now < _lease.DeadlineTicks;
+            bool changed = _gameButton.Apply(digital, now, armed, !frame.Armed && _lease.State == LeaseState.Idle);
+            if (changed) _changed.Set();
+            return frame.Armed ? movement : changed;
+        }
+    }
 
     public bool Accept(InputFrame frame, long readAt = 0)
     {
@@ -178,11 +190,10 @@ internal sealed class OutputLoop : IDisposable
             frame.SentTicks > now || frame.SentTicks < 0 || frame.DeadlineTicks <= now ||
             frame.DeadlineTicks - frame.SentTicks > Stopwatch.Frequency / 10) return false;
         _lastGameButtonCommand = frame.Sequence;
-        if (frame.GameButtonCommand == GameButtonCommand.Cancel) _gameButton.Clear();
+        if (frame.GameButtonCommand == GameButtonCommand.Cancel) _gameButton.Clear(XboxButtons.Start);
         else if (_lease.State is not (LeaseState.Idle or LeaseState.Armed) ||
             (_lease.State == LeaseState.Armed && now >= _lease.DeadlineTicks) ||
-            _submittedGameButton || !_gameButton.Request(now, frame.DeadlineTicks)) return false;
-        _gameButtonRevision++;
+            (_gameButton.Submitted & XboxButtons.Start) != 0 || !_gameButton.Request(now, frame.DeadlineTicks)) return false;
         _changed.Set();
         return true;
     }
@@ -271,7 +282,7 @@ internal sealed class OutputLoop : IDisposable
                 lastIteration = iteration;
             }
             Decision decision;
-            ulong authority, buttonRevision;
+            ulong authority;
             long selectedAt;
             MovementAdmission admission;
             long gateEnter = !trace.Compact && trace.HasRoom ? Stopwatch.GetTimestamp() : 0;
@@ -291,7 +302,6 @@ internal sealed class OutputLoop : IDisposable
                 decision = Select(selectedAt, movementAt, probeAt);
                 if (_captureGaps) selectedAt = Timestamp();
                 authority = _authority;
-                buttonRevision = _gameButtonRevision;
                 admission = _admission;
             }
             progress?.Mark(HostProgressTrace.Point.IterationGateAcquired, selectedAt);
@@ -429,8 +439,9 @@ internal sealed class OutputLoop : IDisposable
                     checkpoint?.Mark(HostWorkerPhase.OutputSkippedExpired);
                     continue;
                 }
-                if (output.Report.Start && (buttonRevision != _gameButtonRevision || started >= output.GameButtonDeadline))
-                    output = output with { Report = output.Report with { Start = false } };
+                // Recompose from current per-key authority, including independent cancellations.
+                ushort mask = _gameButton.Commit(started, barrier && output.State != LeaseState.Armed);
+                if (mask != 0) output = output with { Report = output.Report.WithButtons(mask) };
                 if (barrier) _neutral = null;
                 if (_captureGaps && output.Sequence != 0) _committedSequence = output.Sequence;
             }
@@ -487,7 +498,6 @@ internal sealed class OutputLoop : IDisposable
             {
                 statusAcquired = _captureGaps ? Timestamp() : 0;
                 checkpoint?.Mark(HostWorkerPhase.StatusGateAcquired);
-                _submittedGameButton = output.Report.Start;
                 _lease.Submitted(output.Sequence);
                 _status = status = new(completed, _lease.LastAppliedSequence, output.Epoch, output.Report,
                     output.State, real, matched) { Verification = previousVerification };

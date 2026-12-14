@@ -8,42 +8,48 @@ namespace DriveBench.Host;
 internal static class HostFrameReader
 {
     internal static async Task ReadAsync(Stream pipe, OutputLoop output, LatencyTrace latency,
-        string pipeName, bool gameButtonSupported, CancellationToken token, HostProgressTrace? progress = null)
+        string pipeName, bool gameButtonSupported, CancellationToken token, HostProgressTrace? progress = null, bool digitalSupported = false)
     {
-        var bytes = new byte[InputFrame.Size];
+        var bytes = new byte[DigitalFrame.Size];
+        var digital = new DigitalFrame();
         while (!token.IsCancellationRequested)
         {
-            await pipe.ReadExactlyAsync(bytes, token);
+            await pipe.ReadExactlyAsync(bytes.AsMemory(0, InputFrame.Size), token);
+            bool extended = DigitalFrame.Extended(bytes.AsSpan(0, InputFrame.Size), gameButtonSupported && digitalSupported);
+            if (extended) await pipe.ReadExactlyAsync(bytes.AsMemory(InputFrame.Size), token);
             token.ThrowIfCancellationRequested();
-            Process(bytes, output, latency, pipeName, gameButtonSupported, progress);
+            Process(bytes, extended ? digital : null, output, latency, pipeName, gameButtonSupported, progress);
         }
     }
 
     [SupportedOSPlatform("windows")]
     internal static void ReadDedicated(PipeStream pipe, OutputLoop output, LatencyTrace latency,
-        string pipeName, bool gameButtonSupported, CancellationToken token, HostProgressTrace? progress = null)
+        string pipeName, bool gameButtonSupported, CancellationToken token, HostProgressTrace? progress = null, bool digitalSupported = false)
     {
         latency.RecordWorker("ipc-reader");
         using var reader = new NativePipeIo(pipe, token);
-        var bytes = new byte[InputFrame.Size];
+        var bytes = new byte[DigitalFrame.Size];
+        var digital = new DigitalFrame();
         while (!token.IsCancellationRequested)
         {
-            reader.ReadExactly(bytes);
+            reader.ReadExactly(bytes.AsSpan(0, InputFrame.Size));
+            bool extended = DigitalFrame.Extended(bytes.AsSpan(0, InputFrame.Size), gameButtonSupported && digitalSupported);
+            if (extended) reader.ReadExactly(bytes.AsSpan(InputFrame.Size));
             token.ThrowIfCancellationRequested();
-            Process(bytes, output, latency, pipeName, gameButtonSupported, progress);
+            Process(bytes, extended ? digital : null, output, latency, pipeName, gameButtonSupported, progress);
         }
     }
 
-    private static void Process(byte[] bytes, OutputLoop output, LatencyTrace latency,
+    private static void Process(byte[] bytes, DigitalFrame? digital, OutputLoop output, LatencyTrace latency,
         string pipeName, bool gameButtonSupported, HostProgressTrace? progress)
     {
         long frameAt = progress != null || latency.Compact ? Stopwatch.GetTimestamp() : 0;
         progress?.Mark(HostProgressTrace.Point.FrameRead, frameAt);
         long receivedUs = latency.Compact ? LatencyTrace.ToUs(frameAt) : latency.HasRoom ? LatencyTrace.NowUs : 0;
-        var frame = InputFrame.Decode(bytes);
+        var frame = digital == null ? InputFrame.Decode(bytes.AsSpan(0, InputFrame.Size)) : digital.Decode(bytes);
         if (frame.GameButtonCommand != GameButtonCommand.None && !gameButtonSupported)
             throw new InvalidDataException("Xbox Start/Menu commands require a matching Receiver");
-        bool accepted = output.Accept(frame, frameAt);
+        bool accepted = digital == null ? output.Accept(frame, frameAt) : output.AcceptExtended(frame, digital, frameAt);
         if (progress != null)
         {
             long processedAt = Stopwatch.GetTimestamp();

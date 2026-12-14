@@ -73,7 +73,7 @@ internal sealed class VigemBackend : IBackend
         _pad.SetAxisValue(Xbox360Axis.LeftThumbX, report.Steering);
         _pad.SetSliderValue(Xbox360Slider.LeftTrigger, report.Brake);
         _pad.SetSliderValue(Xbox360Slider.RightTrigger, report.Throttle);
-        _pad.SetButtonState(Xbox360Button.Start, report.Start);
+        _pad.SetButtonsFull(report.ButtonMask);
         _pad.SubmitReport();
     }
     // ViGEm.NET 1.21.256 assigns UserIndex from this same callback. Reading the
