@@ -45,9 +45,10 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
     public static bool TryDecode(ReadOnlySpan<byte> b, byte[] key, out InputPacket p)
     {
         p = default;
-        if (b.Length is not (Size or ButtonSize)) return false;
-        bool buttons = b.Length == ButtonSize;
-        if (!b[..4].SequenceEqual("DRC1"u8) || b[4] != (buttons ? ButtonVersion : 1) || b[5] != 1 ||
+        if (b.Length is not (Size or ButtonSize or DigitalPacket.Size)) return false;
+        bool digital = b.Length == DigitalPacket.Size;
+        bool buttons = digital || b.Length == ButtonSize;
+        if (!b[..4].SequenceEqual("DRC1"u8) || b[4] != (digital ? 5 : buttons ? ButtonVersion : 1) || b[5] != 1 ||
             !Wire.Authentic(b, key, b.Length - 16)) return false;
         ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(b[6..]);
         if ((flags & ~(buttons ? 255 : 191)) != 0 || b[44..48].IndexOfAnyExcept((byte)0) >= 0 ||
@@ -57,8 +58,9 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
             BinaryPrimitives.ReadUInt32LittleEndian(b[40..]), BinaryPrimitives.ReadInt16LittleEndian(b[48..]),
             BinaryPrimitives.ReadUInt16LittleEndian(b[56..]), BinaryPrimitives.ReadUInt16LittleEndian(b[58..]),
             BinaryPrimitives.ReadUInt32LittleEndian(b[60..]), BinaryPrimitives.ReadUInt32LittleEndian(b[64..]),
-            buttons, buttons ? BinaryPrimitives.ReadInt64LittleEndian(b[72..]) : 0);
-        return (!p.PostureProof || !p.Armed && !p.Stop && !p.Suspend && p.Gyro && p.Neutral && p.GameTapUs == 0) &&
+            buttons, buttons && !digital ? BinaryPrimitives.ReadInt64LittleEndian(b[72..]) : 0);
+        return (!digital || new DigitalPacket(b).Valid(p)) &&
+            (!p.PostureProof || !p.Armed && !p.Stop && !p.Suspend && p.Gyro && p.Neutral && p.GameTapUs == 0) &&
             p.Sequence > 0 && p.Sequence <= long.MaxValue && p.SentUs > 0 && p.SampleUs > 0 &&
             p.SampleUs <= p.SentUs && p.Steering != short.MinValue && p.GameTapUs >= 0 &&
             (p.GameTapUs == 0 || p.Interactive && !p.Stop && !p.Suspend && p.GameTapUs <= p.SentUs);
@@ -168,11 +170,11 @@ public sealed class ClockModel
         if(p.Gyro) source=Math.Min(source,p.SentUs-p.SensorAgeUs);
         return Valid(now) && source + _offset - Uncertainty(now) > pcUs;
     }
-    internal long FreshUntil(long sentUs, long now)
+    internal long FreshUntil(long sentUs, long now, int limitUs = 40_000)
     {
         if (!Valid(now) || sentUs <= 0) return 0;
         double earliest = sentUs + _offset - Uncertainty(now);
-        return earliest > now || now - earliest >= 40_000 ? 0 : (long)(earliest + 40_000);
+        return earliest > now || now - earliest >= limitUs ? 0 : (long)(earliest + limitUs);
     }
     public bool Deadline(InputPacket p, long now, out long deadline) => Deadline(p, now, out deadline, out _);
     public bool Deadline(InputPacket p, long now, out long deadline, out string rejection)

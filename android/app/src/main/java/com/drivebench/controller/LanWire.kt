@@ -50,6 +50,39 @@ data class PhoneSnapshot(val controls: Controls = Controls.NEUTRAL, val produced
 object LanWire {
     const val INPUT_SIZE = 88
     const val BUTTON_INPUT_SIZE = 96
+    const val DIGITAL_INPUT_SIZE = 180
+
+    // Sender-owned wire fields. The input owner supplies the original times.
+    internal class DigitalFields {
+        var held = 0
+        var publishedUs = 0L
+        var generation = 0
+        val tapsUs = LongArray(14)
+        val contacts = IntArray(14)
+
+        fun write(b: ByteBuffer, now: Long, armed: Boolean, enabled: Boolean) {
+            val age = now - publishedUs
+            val fresh = enabled && publishedUs > 0 && age in 0L until 50_000L
+            val levels = if (fresh && armed) held else 0
+            require(levels and 0xf3ef == levels)
+            b.putShort(levels.toShort())
+            b.putShort(if (fresh) age.toShort() else (-1).toShort())
+            b.putInt(generation)
+            var active = levels
+            for (i in tapsUs.indices) {
+                val elapsed = now - tapsUs[i]
+                val valid = fresh && (armed || i == 4) && tapsUs[i] > 0 && elapsed in 0L until 40_000L
+                if (valid) {
+                    val bit = 1 shl (if (i < 10) i else i + 2)
+                    require(levels and bit == 0)
+                    active = active or bit
+                }
+                b.putShort(if (valid) elapsed.toShort() else (-1).toShort())
+            }
+            require(active and 3 != 3 && active and 12 != 12)
+            for (contact in contacts) b.putInt(contact)
+        }
+    }
     fun certificateMatches(encoded: ByteArray, pin: String): Boolean {
         if (!pin.matches(Regex("[0-9a-fA-F]{64}"))) return false
         val expected=pin.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -112,8 +145,10 @@ object LanWire {
             encode(session, sequence, epoch, snapshot, now, armed, stop, suspend, interactive, gameTapUs, postureProof)
         }.bytes
 
-    internal class InputEncoder(private val mac: PacketMac, private val buttonProtocol: Boolean) {
-        val bytes = ByteArray(if (buttonProtocol) BUTTON_INPUT_SIZE else INPUT_SIZE)
+    internal class InputEncoder(private val mac: PacketMac, private val buttonProtocol: Boolean,
+                                private val digital: DigitalFields? = null) {
+        init { require(digital == null || buttonProtocol) }
+        val bytes = ByteArray(if (digital != null) DIGITAL_INPUT_SIZE else if (buttonProtocol) BUTTON_INPUT_SIZE else INPUT_SIZE)
         private val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
 
         fun encode(session: Long, sequence: Long, epoch: Long, snapshot: PhoneSnapshot,
@@ -131,7 +166,7 @@ object LanWire {
             if (postureProof) flags = flags or 128
             val output = if (armed && !stop && !suspend) snapshot.controls else Controls.NEUTRAL
             b.clear()
-            b.putInt(0x31435244); b.put(if (buttonProtocol) 4 else 1); b.put(1); b.putShort(flags.toShort())
+            b.putInt(0x31435244); b.put(if (digital != null) 5 else if (buttonProtocol) 4 else 1); b.put(1); b.putShort(flags.toShort())
             b.putLong(session); b.putLong(sequence); b.putLong(now)
             b.putLong(if (snapshot.steeringUs in 1..now) snapshot.steeringUs else 1L)
             b.putInt(epoch.toInt()); b.putInt(0)
@@ -139,7 +174,10 @@ object LanWire {
             b.putShort(pedal(output.brake)); b.putShort(pedal(output.throttle))
             b.putInt(sensorAge.coerceAtMost(0xffff_ffffL).toInt()); b.putInt(uiAge.coerceAtMost(0xffff_ffffL).toInt())
             b.putInt(0)
-            if (buttonProtocol) b.putLong(if (interactive && !stop && !suspend) gameTapUs else 0L)
+            if (digital != null) {
+                require(gameTapUs == 0L) // V5 Menu is tap slot 4.
+                digital.write(b, now, armed, interactive && !stop && !suspend && !postureProof)
+            } else if (buttonProtocol) b.putLong(if (interactive && !stop && !suspend) gameTapUs else 0L)
             mac.sign(bytes, b.position())
         }
 

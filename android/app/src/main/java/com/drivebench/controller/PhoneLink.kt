@@ -137,6 +137,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         }
         @Volatile var disconnectRequested = false
         @Volatile var buttonProtocol = false
+        @Volatile var digitalProtocol = false
         var id = 0L
         val sender = Executors.newSingleThreadExecutor()
         fun close() { alive=false; state.close(SystemClock.elapsedRealtimeNanos() / 1000); sender.shutdownNow(); try { udp?.close() } catch (_: Exception) {}; try { raw?.close() } catch (_: Exception) {} }
@@ -513,7 +514,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             tls.startHandshake()
             val frames = ControlFrames(DataInputStream(tls.inputStream), DataOutputStream(tls.outputStream))
             step(s,ConnectionStep.PAIR_SEND)
-            val hello = JSONObject().put("v", 1).put("recovery", 4).put("automaticControls", 1).put("gameButton", 2).put("posture", 1)
+            val hello = JSONObject().put("v", 1).put("recovery", 4).put("automaticControls", 1).put("gameButton", 2).put("digitalButtons", 1).put("posture", 1)
                 .put("token", s.request.invitationToken).put("resume", s.request.resume).put("name", Build.MODEL)
                 .put("auth", 2).put("device", s.request.saved?.device.orEmpty())
             if (s.request.transport == ConnectionTransport.USB) hello.put("link", "usb")
@@ -545,6 +546,8 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             }
             step(s,ConnectionStep.SESSION_SETUP)
             s.buttonProtocol = welcome.optInt("gameButton", 0) == 2
+            s.digitalProtocol = s.buttonProtocol && welcome.optInt("digitalButtons", 0) == 1 &&
+                welcome.optInt("digitalInputBytes", 0) == LanWire.DIGITAL_INPUT_SIZE
             val expectedInputBytes = if (s.buttonProtocol) LanWire.BUTTON_INPUT_SIZE else LanWire.INPUT_SIZE
             if (welcome.optString("type") != "welcome" || welcome.optInt("v") != 1 ||
                 !s.request.transport.acceptsPeer(welcome.optString("link")) ||

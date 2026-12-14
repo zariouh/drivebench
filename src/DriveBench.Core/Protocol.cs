@@ -4,7 +4,11 @@ namespace DriveBench.Core;
 
 public readonly record struct PadReport(short Steering, byte Brake, byte Throttle, bool Start = false)
 {
-    public ushort ButtonMask => Start ? (ushort)0x0010 : (ushort)0; // XINPUT_GAMEPAD_START
+    private ushort OtherButtons { get; init; }
+    public ushort ButtonMask => (ushort)(OtherButtons | (Start ? XboxButtons.Start : 0));
+    public PadReport WithButtons(ushort mask) => XboxButtons.Valid(mask)
+        ? this with { Start = (mask & XboxButtons.Start) != 0, OtherButtons = (ushort)(mask & ~XboxButtons.Start) }
+        : throw new InvalidDataException("Invalid Xbox buttons");
     public static PadReport Neutral => default;
     public bool IsNeutral => this == Neutral;
     public static PadReport FromPercent(double steer, double brake, double throttle)
@@ -34,7 +38,7 @@ public readonly record struct InputFrame(ulong Sequence, long SentTicks, long De
     public void Encode(Span<byte> bytes)
     {
         if (bytes.Length != Size) throw new ArgumentException("Invalid local frame buffer size", nameof(bytes));
-        if (Report.Start) throw new InvalidDataException("Xbox Start/Menu is sent as a separate output command");
+        if (Report.ButtonMask != 0) throw new InvalidDataException("Xbox Start/Menu is sent as a separate output command");
         BinaryPrimitives.WriteUInt32LittleEndian(bytes, Magic);
         bytes[4] = GameButtonCommand == GameButtonCommand.None ? (byte)1 : (byte)4;
         bytes[5] = Armed ? (byte)1 : (byte)0;
@@ -86,7 +90,7 @@ public sealed class InputLease(long frequency)
     {
         // Expire BEFORE accepting another frame: a new heartbeat cannot mask a stale lease.
         Sample(now);
-        if (frame.GameButtonCommand != GameButtonCommand.None || frame.Report.Start || State == LeaseState.Disconnected || frame.Sequence <= _sequence || frame.Epoch == 0 ||
+        if (frame.GameButtonCommand != GameButtonCommand.None || frame.Report.ButtonMask != 0 || State == LeaseState.Disconnected || frame.Sequence <= _sequence || frame.Epoch == 0 ||
             frame.SentTicks < 0 || frame.SentTicks > now || frame.DeadlineTicks <= now ||
             frame.DeadlineTicks <= frame.SentTicks || frame.DeadlineTicks - frame.SentTicks > _duration ||
             frame.Report.Steering == short.MinValue) return false;
@@ -125,8 +129,10 @@ public readonly record struct HostStatus(long CompletedTicks, ulong AppliedSeque
     {
         if (b.Length != Size) throw new ArgumentException("Invalid host status buffer", nameof(b));
         b.Clear();
-        BinaryPrimitives.WriteUInt32LittleEndian(b, Report.Start ? 0x34534244u : 0x31534244u); // DBS4 carries Xbox Start/Menu.
-        b[32] = Report.Start ? (byte)1 : (byte)0;
+        bool extended = (Report.ButtonMask & ~XboxButtons.Start) != 0;
+        BinaryPrimitives.WriteUInt32LittleEndian(b, extended ? 0x35534244u : Report.Start ? 0x34534244u : 0x31534244u); // DBS4 carries Xbox Start/Menu.
+        if (extended) BinaryPrimitives.WriteUInt16LittleEndian(b[32..], Report.ButtonMask);
+        else b[32] = Report.Start ? (byte)1 : (byte)0;
         b[4] = (byte)State; b[5] = RealDriver ? (byte)1 : (byte)0; b[6] = ReadbackMatches ? (byte)1 : (byte)0;
         BinaryPrimitives.WriteInt64LittleEndian(b[8..], CompletedTicks);
         BinaryPrimitives.WriteUInt64LittleEndian(b[16..], AppliedSequence);
@@ -137,11 +143,15 @@ public readonly record struct HostStatus(long CompletedTicks, ulong AppliedSeque
     {
         if (b.Length != Size) throw new InvalidDataException("Invalid host status");
         uint magic = BinaryPrimitives.ReadUInt32LittleEndian(b);
-        if (magic is not (0x31534244 or 0x34534244) || b[32] != (magic == 0x34534244 ? 1 : 0) ||
-            b[4] > 3 || b[5] > 1 || b[6] > 1 || b[7] != 0 || b[33..].IndexOfAnyExcept((byte)0) >= 0)
+        bool extended = magic == 0x35534244;
+        ushort mask = extended ? BinaryPrimitives.ReadUInt16LittleEndian(b[32..]) :
+            magic == 0x34534244 ? XboxButtons.Start : (ushort)0;
+        if ((extended ? !XboxButtons.Valid(mask) || (mask & ~XboxButtons.Start) == 0 :
+            magic is not (0x31534244 or 0x34534244) || b[32] != (magic == 0x34534244 ? 1 : 0)) ||
+            b[4] > 3 || b[5] > 1 || b[6] > 1 || b[7] != 0 || b[(extended ? 34 : 33)..].IndexOfAnyExcept((byte)0) >= 0)
             throw new InvalidDataException("Invalid host status");
         return new(BinaryPrimitives.ReadInt64LittleEndian(b[8..]), BinaryPrimitives.ReadUInt64LittleEndian(b[16..]),
-            BinaryPrimitives.ReadUInt32LittleEndian(b[24..]), new(BinaryPrimitives.ReadInt16LittleEndian(b[28..]), b[30], b[31], b[32] == 1),
+            BinaryPrimitives.ReadUInt32LittleEndian(b[24..]), new PadReport(BinaryPrimitives.ReadInt16LittleEndian(b[28..]), b[30], b[31]).WithButtons(mask),
             (LeaseState)b[4], b[5] != 0, b[6] != 0);
     }
 }

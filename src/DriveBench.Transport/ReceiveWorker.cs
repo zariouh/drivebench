@@ -11,7 +11,7 @@ internal sealed class ReceiveWorker
     internal const int Capacity = 16;
     private sealed class Slot
     {
-        internal readonly byte[] Bytes = new byte[InputPacket.ButtonSize];
+        internal readonly byte[] Bytes = new byte[DigitalPacket.Size];
         internal int Length;
         internal DatagramSource Endpoint;
         internal long ReceivedUs;
@@ -115,7 +115,7 @@ internal sealed class ReceiveWorker
                 }
                 long at = MonoClock.Us;
                 Interlocked.Exchange(ref _lastReceiveUs, at); Interlocked.Increment(ref _received);
-                if (count is not (InputPacket.Size or InputPacket.ButtonSize) || !DatagramSource.TryRead(address, out var endpoint))
+                if (count is not (InputPacket.Size or InputPacket.ButtonSize or DigitalPacket.Size) || !DatagramSource.TryRead(address, out var endpoint))
                 {
                     trace?.Reader(FlightKind.ADMISSION_SOCKET_READ, default, -1, _head, Volatile.Read(ref _tail), at,
                         flags: count, timeUs: at);
@@ -162,6 +162,7 @@ internal sealed class ReceiveWorker
         _latency?.RecordWorker("udp-admission");
         byte[] legacy = new byte[InputPacket.Size];
         byte[] buttons = new byte[InputPacket.ButtonSize];
+        byte[] digital = new byte[DigitalPacket.Size];
         var trace = _trace;
         try
         {
@@ -180,7 +181,7 @@ internal sealed class ReceiveWorker
                     continue;
                 }
                 var slot = _ring[(int)(tail % Capacity)];
-                byte[] buffer = slot.Length == InputPacket.Size ? legacy : buttons;
+                byte[] buffer = slot.Length == InputPacket.Size ? legacy : slot.Length == DigitalPacket.Size ? digital : buttons;
                 slot.Bytes.AsSpan(0, slot.Length).CopyTo(buffer);
                 trace?.BeginConsume(buffer, tail, head, slot.ReceivedUs);
                 var endpoint = slot.Endpoint; long at = slot.ReceivedUs;
