@@ -37,6 +37,7 @@ public partial class MainWindow
     {
         Loaded -= OnLoaded;
         FitWorkArea();
+        _openingTrust = OpenTrustAsync();
         _ = ObserveLanNetworksAsync();
         // Only a validated preference from an earlier run can auto-start.
         _autoPreparePending = _preferences.Connection != null;
@@ -436,6 +437,8 @@ public partial class MainWindow
         try
         {
             _address = adapter.Address;
+            await _openingTrust;
+            if (_closing) return;
             var prepared = await Task.Run(() =>
             {
                 var oldApps = Process.GetProcessesByName("DriveBench.App");
@@ -444,17 +447,12 @@ public partial class MainWindow
                 if (!File.Exists(HostExecutable)) throw new IOException("Extract the full portable package.");
                 startup?.Mark(StartupPoint.PackageChecked);
                 stage = "open-trust";
-                if (_testHostExecutable != null) return new RemoteReceiver(_output);
-                var trust = TrustedDeviceStore.OpenUserStore();
-                startup?.Mark(StartupPoint.TrustStoreOpened);
+                if (_testHostExecutable != null && _trust == null) return new RemoteReceiver(_output);
+                var trust = _trust ?? throw new IOException("Saved pairing could not be opened.");
                 stage = "prepare-certificate";
-                try
-                {
-                    var receiver = new RemoteReceiver(_output, trust, _admissionTrace);
-                    startup?.Mark(StartupPoint.CertificatePrepared);
-                    return receiver;
-                }
-                catch { trust.Dispose(); throw; }
+                var receiver = trust.CreateListener(_output, _admissionTrace);
+                startup?.Mark(StartupPoint.CertificatePrepared);
+                return receiver;
             });
             if (prepared == null)
             {

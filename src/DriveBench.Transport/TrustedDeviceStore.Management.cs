@@ -67,7 +67,6 @@ public sealed partial class TrustedDeviceStore
         lock (Gate)
         {
             if (!CanEdit(revision) || !RevokeSelected(protectRecent ? _recent : null, ids)) return false;
-            _attached?.InvalidateInvitation();
             return true;
         }
     }

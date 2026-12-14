@@ -214,7 +214,7 @@
                                 <DockPanel>
                                     <Button DockPanel.Dock="Right" Content="Review saved phones" x:Name="ReviewPhonesButton"
                                             Click="OnReviewPhones" Margin="20,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock Text="Connect and disconnect the phone you want to keep, then select old entries to remove."
+                                    <TextBlock Text="Select saved phones to remove. Unchecked phones stay paired."
                                                Style="{StaticResource Supporting}" MaxWidth="490" HorizontalAlignment="Left"/>
                                 </DockPanel>
                             </Border>

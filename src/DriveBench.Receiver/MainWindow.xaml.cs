@@ -291,10 +291,9 @@ public partial class MainWindow : Window
     private void OnTrustedDevices(object sender, RoutedEventArgs e)
     {
         ShowPage(TrustedPanel);
-        TrustStatus.Text = _receiver == null ? "Start receiver to manage saved phones." : "";
         PopulateTrusted();
     }
-    private sealed record SavedPhone(string Id, string Name, string ProfileDetail, string? Nickname, bool CanEdit);
+    private sealed record SavedPhone(string Id, string Name, string ProfileDetail, string? Nickname, bool CanEdit, long Revision);
     private int _savedPage;
     private const int SavedPhonesPerPage = 2;
     private void OnPreviousPhones(object sender, RoutedEventArgs e) { _savedPage--; PopulateTrusted(); }
@@ -302,25 +301,22 @@ public partial class MainWindow : Window
 
     private void PopulateTrusted()
     {
-        _trustedWasConnected = _receiver?.View.Connected;
-        TrustedDeviceStore.Phone[] phones;
-        bool readable = true;
-        try { phones = _receiver?.TrustedPhones ?? (_tracksConnection ? TrustedDeviceStore.ReadUserPhones() : []); }
-        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-        {
-            phones = [];
-            readable = false;
-            SetText(TrustStatus, "Saved phones could not be read. Check the current Windows user and try again.");
-        }
-        var canEdit = !_closing && _receiver != null && _trustedWasConnected == false;
+        var review = _trust?.ReviewPhones();
+        _trustedWasConnected = review?.Connected;
+        _displayedRevision = review?.Revision ?? 0;
+        var phones = review?.Phones ?? [];
+        bool readable = review != null;
+        SetText(TrustStatus, _trustFailed ? "Saved pairing could not be opened. Check your Windows account and folder access." :
+            !readable ? "Opening saved phones…" : _savingTrust ? "Saving changes…" : "");
+        var canEdit = readable && !_savingTrust && !_closing && _trustedWasConnected != true;
         int lastPage = Math.Max(0, (phones.Length - 1) / SavedPhonesPerPage);
         _savedPage = Math.Clamp(_savedPage, 0, lastPage);
-        var lastPhone = _receiver?.LastAuthenticatedPhone;
+        var lastPhone = review?.ProtectedId;
         TrustedPhones.ItemsSource = phones.Skip(_savedPage * SavedPhonesPerPage).Take(SavedPhonesPerPage)
             .Select(p => new SavedPhone(p.Id, p.Nickname ?? p.Name,
                 p.Id == lastPhone ? "Most recently connected" : p.Nickname == null ? "Saved on this PC" : p.Name,
-                p.Nickname, canEdit)).ToArray();
-        ReviewPhonesButton.IsEnabled = canEdit && phones.Length > 1 && phones.Any(p => p.Id == lastPhone);
+                p.Nickname, canEdit, _displayedRevision)).ToArray();
+        ReviewPhonesButton.IsEnabled = canEdit && phones.Length > 1;
         SetVisible(SavedPhonePages, lastPage > 0);
         PreviousPhones.IsEnabled = _savedPage > 0;
         NextPhones.IsEnabled = _savedPage < lastPage;
@@ -330,7 +326,7 @@ public partial class MainWindow : Window
         SetVisible(TrustWarning, _trustedWasConnected == true);
         SavedPairButton.IsEnabled = EmptyPair.IsEnabled = !_closing && _trustedWasConnected != true;
         ForgetTrustedButton.IsEnabled = canEdit && phones.Length > 0;
-        RenewIdentityButton.IsEnabled = canEdit && _identityDiscoveryCleanup.IsCompleted;
+        RenewIdentityButton.IsEnabled = canEdit && _receiver != null && _identityDiscoveryCleanup.IsCompleted;
     }
 
     private async void OnPairFromSaved(object sender, RoutedEventArgs e)
@@ -344,23 +340,6 @@ public partial class MainWindow : Window
         await LoadAdaptersAsync();
     }
 
-    private void OnForgetPhone(object sender, RoutedEventArgs e)
-    {
-        if (_receiver?.View.Connected != false || sender is not FrameworkElement { DataContext: SavedPhone phone } ||
-            !Confirm("Forget this phone?", "This phone will need a new pairing code before it can reconnect.", "Forget phone", destructive: true)) return;
-        try { TrustStatus.Text = _receiver?.RevokeTrustedPhone(phone.Id) == true ? "Trust revoked. This phone needs a new QR invitation." : "Disconnect the active phone before revoking trust."; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
-        { TrustStatus.Text = "Could not save revocation. Existing trust was retained."; }
-        PopulateTrusted();
-    }
-    private void OnForgetTrusted(object sender, RoutedEventArgs e)
-    {
-        if (!Confirm("Forget all saved phones?", "Each saved phone will need to pair with a new code before it can reconnect.", "Forget all phones", destructive: true)) return;
-        try { TrustStatus.Text = _receiver?.ForgetTrustedPhones() == true ? "All phone credentials revoked." : "Disconnect the active phone first."; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
-        { TrustStatus.Text = "Could not save revocation. Existing trust was retained."; }
-        PopulateTrusted();
-    }
     private async void OnRenewIdentity(object sender, RoutedEventArgs e)
     {
         if (_closing || _connectionBusy || _receiver is not { } receiver || _address is not { } address ||
@@ -369,7 +348,7 @@ public partial class MainWindow : Window
             "Renew identity", destructive: true)) return;
         try
         {
-            if (_connectionBusy || !ReferenceEquals(_receiver, receiver) || !receiver.RenewIdentity())
+            if (_closing || _savingTrust || _connectionBusy || !ReferenceEquals(_receiver, receiver) || !receiver.RenewIdentity())
             {
                 TrustStatus.Text = "Disconnect the active phone before renewing the pairing identity.";
                 return;
@@ -474,9 +453,9 @@ public partial class MainWindow : Window
         SetVisible(RecoveryStatus, RecoveryStatus.Text.Length != 0);
         if (TrustedPanel.IsVisible)
         {
-            if (_trustedWasConnected != view.Connected) PopulateTrusted();
+            if (!_savingTrust && (_trustedWasConnected != view.Connected || _trust?.Revision != _displayedRevision)) PopulateTrusted();
             SetText(IdentityStatus, $"Pairing identity expires {_receiver.IdentityExpires.LocalDateTime:d}.");
-            RenewIdentityButton.IsEnabled = !view.Connected && _identityDiscoveryCleanup.IsCompleted;
+            RenewIdentityButton.IsEnabled = !_savingTrust && !view.Connected && _identityDiscoveryCleanup.IsCompleted;
         }
         if (SettingsPanel.IsVisible)
         {
@@ -597,6 +576,10 @@ public partial class MainWindow : Window
             _closing = false;
             return;
         }
+        await _openingTrust;
+        await CleanupAsync(() => _trustWrite, "Saving phones", errors);
+        _trust?.Dispose();
+        _trust = null;
         if (_recordingRestart && !await RestartAfterCleanup(errors.Count != 0))
         {
             SetText(Status, "Receiver stopped");
