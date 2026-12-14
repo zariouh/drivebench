@@ -70,7 +70,9 @@ public sealed class DigitalFrame
         Cancel = BinaryPrimitives.ReadUInt16LittleEndian(bytes[60..]);
         Begins = BinaryPrimitives.ReadUInt16LittleEndian(bytes[62..]);
         if (Revision == 0 || frame.Sequence == 0 || frame.Epoch == 0 || frame.SentTicks < 0 ||
-            !frame.Armed && !frame.Report.IsNeutral || !XboxButtons.Valid(Held | Pulses) ||
+            frame.DeadlineTicks <= frame.SentTicks || frame.Report.Steering == short.MinValue ||
+            !frame.Armed && (!frame.Report.IsNeutral || frame.DeadlineTicks - frame.SentTicks > Stopwatch.Frequency / 10) ||
+            !XboxButtons.Valid(Held | Pulses) ||
             (Cancel & ~XboxButtons.All) != 0 || (Begins & ~Held) != 0 || (Held & (Pulses | XboxButtons.Start)) != 0 ||
             (Held == 0 ? HoldUntil != 0 : HoldUntil <= 0 || HoldUntil - frame.SentTicks > Stopwatch.Frequency / 20))
             throw new InvalidDataException("Invalid digital state");

@@ -12,7 +12,7 @@ internal sealed class DigitalAdmission
     private uint _epoch, _generation;
     private ushort _held;
     private long _expiry, _publication;
-    private bool _extended, _initialized;
+    private bool _extended, _initialized, _inactive;
     internal static bool Newer(uint value, uint previous) => unchecked(value - previous) is > 0 and < 0x80000000u;
 
     internal DigitalFrame? Observe(InputPacket p, ReadOnlySpan<byte> bytes, ClockModel clock, long now,
@@ -50,7 +50,7 @@ internal sealed class DigitalAdmission
         _initialized = _extended = true;
         _epoch = p.Epoch;
         _generation = input.Generation;
-        if (global || !p.Interactive || p.Stop || p.Suspend || p.PostureProof)
+        if (global)
         {
             result.Cancel = XboxButtons.All;
             _held = 0;
@@ -65,12 +65,13 @@ internal sealed class DigitalAdmission
         _publication = Math.Max(_publication, publication);
         _expiry = expiry;
         bool enabled = expiry > now && p.Interactive && !p.Stop && !p.Suspend && !p.PostureProof;
-        if (!enabled) result.Cancel = XboxButtons.All;
+        if (!enabled && !_inactive) result.Cancel = XboxButtons.All;
         for (int i = 0; i < _contacts.Length; i++)
         {
             ushort bit = XboxButtons.Bit(i);
             uint contact = input.Contact(i);
-            bool edge = first ? contact != 0 : contact != _contacts[i];
+            // A hold begins on an odd serial. Even serials retire the interaction.
+            bool edge = (contact & 1) != 0 && (first || contact != _contacts[i]);
             if (contact != _contacts[i]) result.Cancel |= bit;
             _contacts[i] = contact;
             if (enabled && driving && (input.Held & bit) != 0 &&
@@ -102,6 +103,9 @@ internal sealed class DigitalAdmission
         result.Cancel |= (ushort)(_held & ~result.Held);
         _held = result.Held;
         if (_held != 0) result.HoldUntil = MonoClock.Ticks(expiry);
+        // No repeated release writes during an unchanged suspended interval.
+        if (!enabled && _inactive && !global && command == GameButtonCommand.None) result.Cancel = 0;
+        _inactive = !enabled;
         return (result.Cancel | result.Pulses | result.Held) == 0 ? null : result;
     }
 }

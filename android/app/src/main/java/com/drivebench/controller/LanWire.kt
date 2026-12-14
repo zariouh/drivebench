@@ -70,10 +70,11 @@ object LanWire {
             b.putInt(generation)
             var active = levels
             for (i in tapsUs.indices) {
+                val bit = 1 shl (if (i < 10) i else i + 2)
+                require(levels and bit == 0 || contacts[i] and 1 != 0)
                 val elapsed = now - tapsUs[i]
                 val valid = fresh && (armed || i == 4) && tapsUs[i] > 0 && elapsed in 0L until 40_000L
                 if (valid) {
-                    val bit = 1 shl (if (i < 10) i else i + 2)
                     require(levels and bit == 0)
                     active = active or bit
                 }

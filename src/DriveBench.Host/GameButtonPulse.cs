@@ -8,7 +8,7 @@ internal sealed class GameButtonPulse(long frequency)
     private readonly long _duration = frequency * 72 / 1000;
     private readonly long[] _until = new long[XboxButtons.Count];
     private ushort _held, _pulses, _first, _releaseFirst;
-    private long _holdUntil;
+    private long _holdUntil, _menuRelease;
     private ulong _revision;
     public ushort Submitted { get; private set; }
 
@@ -25,6 +25,7 @@ internal sealed class GameButtonPulse(long frequency)
         ushort bit = XboxButtons.Bit(index);
         if (now >= firstSubmitBy || ((_held | _pulses) & bit) != 0 ||
             !XboxButtons.Valid(_held | _pulses | bit)) return false;
+        if (bit == XboxButtons.Start) _menuRelease = now + _duration;
         _first |= bit;
         _pulses |= bit;
         _until[index] = firstSubmitBy;
@@ -77,7 +78,8 @@ internal sealed class GameButtonPulse(long frequency)
         ushort mask = neutralBarrier ? (ushort)0 : Current(now, out _);
         if ((_first & mask) != 0)
             for (int i = 0; i < XboxButtons.Count; i++)
-                if ((_first & mask & XboxButtons.Bit(i)) != 0) _until[i] = now + _duration;
+                if ((_first & mask & XboxButtons.Bit(i)) != 0)
+                    _until[i] = i == 4 ? _menuRelease : now + _duration;
         _first &= (ushort)~mask;
         _releaseFirst = 0;
         Submitted = mask;
