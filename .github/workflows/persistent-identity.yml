@@ -1,0 +1,131 @@
+name: Verify Receiver persistent identity candidate
+on:
+  push:
+    branches: [development/persistent-identity]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  identity:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - shell: pwsh
+        run: |
+          $env:DRIVEBENCH_PUBLIC_VECTORS = "$pwd/vectors"
+          $result = @(dotnet run --project tests/DriveBench.NetworkTests -c Release -- --persistent-trust 2>&1)
+          if ($LASTEXITCODE) {
+            Write-Host "::error::$($result | Select-Object -Last 10 | Join-String -Separator ' ')"
+            throw 'Windows continuity failed'
+          }
+          $result | Where-Object { $_ -match 'original pin|current TLS|maintenance|revocation remains' } | ForEach-Object { Write-Host "::notice::$_" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: public-certificates
+          path: vectors/*.der
+          if-no-files-found: error
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    needs: identity
+    env:
+      CANDIDATE_APK: DriveBench-Android-0.3.72-persistent-identity.apk
+      CANDIDATE_VERSION_CODE: '86'
+      CANDIDATE_VERSION_NAME: 0.3.72-persistent-identity
+      DRIVEBENCH_PUBLIC_VECTORS: ${{ github.workspace }}/vectors
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: public-certificates
+          path: vectors
+      - name: Verify continuity with Windows certificates and sign one preview APK
+        env:
+          DRIVEBENCH_PREVIEW_KEYSTORE_B64: ${{ secrets.DRIVEBENCH_PREVIEW_KEYSTORE_B64 }}
+          DRIVEBENCH_PREVIEW_STORE_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_STORE_PASSWORD }}
+          DRIVEBENCH_PREVIEW_KEY_ALIAS: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_ALIAS }}
+          DRIVEBENCH_PREVIEW_KEY_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/android-build.log"
+          if ! bash verification/build-identity-apk.sh 2>&1 | tee "$log"; then
+            while IFS= read -r line; do
+              printf '::error title=Signed Android build::%s\n' "$line"
+            done < <(grep -E 'FAILED|Exception|AssertionError|^e:|^FAILURE:|^> Task .*FAILED|^Execution failed|^DriveBench APK verification failed' "$log" | tail -12)
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          archive: false
+          path: ${{ runner.temp }}/candidate/*.apk
+          if-no-files-found: error
+          retention-days: 30
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - shell: pwsh
+        run: |
+          git diff --exit-code ea65bc1b24e1efc38cde861575972b4d9f050335 HEAD -- src/DriveBench.Core src/DriveBench.Host
+          if ($LASTEXITCODE) { throw 'Out of scope changes' }
+          ./scripts/package-wifi.ps1 -StartupCandidates
+          $normal = (Get-Item artifacts/portable/*-Conventional-x64.zip).FullName
+          $r2r = (Get-Item artifacts/portable/*-ReadyToRun-Experiment-x64.zip).FullName
+          python scripts/check-startup-packages.py "$normal" --experiment "$r2r" --source $env:GITHUB_SHA --host-policy-b --receiver-version 0.3.60-preview --transport-version 0.3.31 --core-version 0.3.16
+          if ($LASTEXITCODE) { throw 'Package verification failed' }
+          $zip = $r2r.Replace('-ReadyToRun-Experiment-', '-ReadyToRun-')
+          Move-Item $r2r $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath extracted
+          if (!(Test-Path extracted/DriveBench.exe) -or (Get-ChildItem extracted -Recurse -Filter *.zip)) { throw 'Unexpected ZIP' }
+          Write-Host "::notice::SHA256 $((Get-FileHash $zip).Hash)"
+      - shell: pwsh
+        run: |
+          dotnet build tests/DriveBench.ReceiverVisuals -c Release
+          if ($LASTEXITCODE) { throw 'Fixture build failed' }
+          foreach ($check in 'lan-selection','preferences','saved-workflow','toast-check') {
+            $arguments = @("--$check")
+            if ($check -eq 'saved-workflow') { $arguments += "$env:RUNNER_TEMP/isolated-user-trust","$pwd/extracted/app/DriveBench.Host.exe" }
+            if ($check -eq 'toast-check') { $arguments += "$pwd/artifacts/native-toasts" }
+            $result = @(dotnet run --project tests/DriveBench.ReceiverVisuals -c Release --no-build -- @arguments 2>&1)
+            if ($LASTEXITCODE) {
+              Write-Host "::error title=${check}::$($result | Select-Object -Last 18 | Join-String -Separator ' ')"
+              throw "$check failed"
+            }
+            Write-Host "::notice title=${check}::$($result | Select-Object -Unique | Join-String -Separator ' ')"
+          }
+      - shell: powershell
+        run: |
+          try { ./verification/check-published-phase11-setup.ps1 -Candidate (Get-Item artifacts/portable/*ReadyToRun-x64.zip).FullName }
+          catch { Write-Host "::error::$($_.Exception.Message)"; throw }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          archive: false
+          path: artifacts/portable/*ReadyToRun-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: notification-screens
+          path: artifacts/native-toasts

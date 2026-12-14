@@ -25,7 +25,7 @@ For the wired baseline, disable Wi-Fi on the controller phone and gaming PC and 
 
 Open **DriveBench.exe** and select **Wi-Fi / local network** on the Receiver. On Android, select **Wi-Fi** in the connection panel.
 
-1. Put the phone and PC on the same network or hotspot. The PC can use Ethernet. If asked, select the Windows adapter connected to that network. Allow access on Private networks if Windows prompts.
+1. Put the phone and PC on the same network or hotspot. The PC can use Ethernet. If asked, select the Windows adapter connected to that network. DriveBench prepares a single eligible interface on Public, Private and Domain profiles. Windows firewall and enterprise rules still apply.
 2. Choose **Pair a phone** on Windows. Tap **Connect** on the phone and scan the time-limited QR. On later launches, Receiver prepares a valid remembered connection automatically. Select the saved PC on the phone to reconnect.
 3. Keep controls neutral while both sides synchronize. In Gyro mode, center the phone if prompted. Driving becomes available automatically after the Receiver confirms readiness and fresh neutral input.
 4. In the game, bind steering and pedals using its controller settings. Tap the cockpit's two-bar icon when assigning Xbox Start/Menu. Use the game's Pause binding if it exposes one for controllers.
@@ -33,7 +33,7 @@ Open **DriveBench.exe** and select **Wi-Fi / local network** on the Receiver. On
 
 Use Touch steering if motion input is unavailable. With brake priority enabled, bring throttle back to its starting dot or lift and retouch after braking. In games that expose the Xbox controller through a combined DirectInput trigger axis, both pedals share that axis.
 
-For connection problems, check the selected PC address, shared Wi-Fi, and Windows Private-network permission. Guest networks can isolate devices. Default ports are TCP 49174 and UDP 49173. Use **Connect → Connection details** to inspect the failure and Wi-Fi lock request.
+For connection problems, check the selected PC address, shared Wi-Fi, and Windows firewall access on that local subnet. Guest networks can isolate devices. Default ports are TCP 49174 and UDP 49173. Use **Connect → Connection details** to inspect the failure and Wi-Fi lock request.
 
 ## Renew the Receiver pairing identity
 

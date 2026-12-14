@@ -1,7 +1,7 @@
 DriveBench for Windows x64
 
 Extract the complete ZIP into a separate folder. Keep its folders
-together and double-click DriveBench.exe. Keep Android 0.3.71 and your
+together and double-click DriveBench.exe. Update to Android 0.3.72 and retain your
 existing pairing.
 
 Open docs/WIFI-GETTING-STARTED.md for Wi-Fi, USB and driver setup.
