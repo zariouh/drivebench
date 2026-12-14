@@ -24,6 +24,12 @@ public interface IOutputOwner
         => Publish(report, absoluteDeadlineUs, networkSequence);
     void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession, long acceptedUs)
         => Publish(report, absoluteDeadlineUs, networkSequence, diagnosticSession);
+    bool SupportsDigital => false;
+    // The update is borrowed. Implementations copy it before returning.
+    void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
+    {
+        if (sequence != 0) Publish(report, deadline, sequence, session, admitted);
+    }
     void PulseGameButton(long untilUs) { }
     void CancelGameButton() { }
     void Disarm();
@@ -104,6 +110,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     public string? WatchdogTiming { get; private set; }
     public string Identity => $"output-instance={_pipeName ?? "unassigned"} output-pid={_processId?.ToString() ?? "none"} completion-source={(_sharedStatusObserved ? "shared-report" : "pipe")}";
     private PadReport _report;
+    private readonly PendingDigital _digital = new();
     private GameButtonCommand _gameButtonCommand;
     private long _gameButtonUntilUs;
     private HostStatus _status;
@@ -186,7 +193,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
 #endif
         if (managedAssembly != null) start.ArgumentList.Add(managedAssembly);
         start.ArgumentList.Add(name); start.ArgumentList.Add(real ? "vigem" : "dry-run");
-        start.ArgumentList.Add("game-start-v2"); // Older Hosts reject the new launch contract before opening output.
+        start.ArgumentList.Add("game-buttons-v3"); // Older Hosts reject the new launch contract before opening output.
         TestHostStartup?.Invoke(start);
         _host = Process.Start(start) ?? throw new IOException("Could not start output host");
         _processId = _host.Id;
@@ -282,6 +289,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         if (_epoch == uint.MaxValue) { _fault = true; return; }
         _epoch++; _report = default; _deadlineUs = 0; _netSequence = _applied = 0; _mapping.Clear(); _mappedSequences.Clear();
         _gameButtonCommand = GameButtonCommand.None;
+        _digital.Clear();
     }
     public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence)
         => Publish(report, absoluteDeadlineUs, networkSequence, 0);
@@ -293,6 +301,29 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         {
             if (!_ready || _fault || absoluteDeadlineUs <= MonoClock.Us || _status.Epoch!=_epoch || _status.State is not (LeaseState.Idle or LeaseState.Armed)) return;
             _report = report; _deadlineUs = absoluteDeadlineUs; _netSequence = networkSequence; _diagnosticSession = diagnosticSession; _diagnosticAcceptedUs = acceptedUs;
+        }
+        Wake();
+    }
+    public bool SupportsDigital => true;
+    public void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
+    {
+        lock (_gate)
+        {
+            if (!_ready || _fault || _closing || _status.Epoch != _epoch ||
+                _status.State is not (LeaseState.Idle or LeaseState.Armed)) return;
+            if (sequence != 0 && deadline > MonoClock.Us)
+            {
+                _report = report; _deadlineUs = deadline; _netSequence = sequence;
+                _diagnosticSession = session; _diagnosticAcceptedUs = admitted;
+            }
+            else if (sequence != 0)
+            {
+                _digital.CancelAll();
+                Wake();
+                return;
+            }
+            if ((update.Cancel & XboxButtons.Start) != 0) _gameButtonCommand = GameButtonCommand.None;
+            _digital.Merge(update);
         }
         Wake();
     }
@@ -361,11 +392,13 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 _ = IpcWriterPrepared.Value;
             }
             byte[] bytes = new byte[InputFrame.Size];
+            byte[] extended = new byte[DigitalFrame.Size];
             using var native = dedicated && OperatingSystem.IsWindows()
                 ? new NativePipeIo((PipeStream)_pipe!, _stop.Token) : null;
             ulong sentNetwork = 0; uint sentEpoch = 0; long nextNeutralUs = 0;
             while (!_stop.IsCancellationRequested)
             {
+                bool neutralFrame = false;
                 InputFrame? frame = null; long expiredDeadline=0; long waitUntil;
                 ulong traceSession = 0, traceNetwork = 0;
                 long traceAcceptedUs = 0;
@@ -385,6 +418,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     if (sentEpoch != _epoch || (armed ? sentNetwork != _netSequence : !neutralAcknowledged && nowUs >= nextNeutralUs))
                     {
                         long deadline = armed ? Math.Min(MonoClock.Ticks(_deadlineUs), now + InputTiming.SourceHoldTicks(Stopwatch.Frequency)) : now + Stopwatch.Frequency / 10;
+                        neutralFrame = !armed;
                         frame = new(++_sequence, now, deadline, _epoch, armed, armed ? _report : default);
                         sentEpoch = _epoch; sentNetwork = _netSequence; nextNeutralUs = nowUs + 16_000;
                         if (armed)
@@ -398,6 +432,8 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                             traceAcceptedUs = _diagnosticAcceptedUs;
                         }
                     }
+                    if (frame == null && _digital.Pending)
+                        frame = new(++_sequence, now, now + Stopwatch.Frequency / 10, _epoch, false, default);
                     if (frame == null && _gameButtonCommand != GameButtonCommand.None)
                     {
                         var command = _gameButtonCommand;
@@ -419,15 +455,24 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                         value.Epoch, traceNetwork, a: (long)value.Sequence, b: _processId ?? 0,
                         flags: value.Armed ? 1 : 0);
                     BeforeIpcWriteForTest?.Invoke(value);
+                    byte[] message = bytes;
                     // A preempted pump may resume with a revoked or expired private copy.
                     lock (_gate)
                     {
                         if (_stop.IsCancellationRequested || _fault || value.Epoch != _epoch ||
                             value.DeadlineTicks <= Stopwatch.GetTimestamp()) continue;
+                        if (value.GameButtonCommand == GameButtonCommand.Pulse &&
+                            (_gameButtonCommand == GameButtonCommand.Cancel || _digital.CancelsMenu)) continue;
+                        // Consume only at commit, so cancellations during preparation win.
+                        if (_digital.Pending && !neutralFrame && value.GameButtonCommand == GameButtonCommand.None)
+                        {
+                            _digital.Encode(extended, value);
+                            message = extended;
+                        }
                     }
                     long writeUs = traceFrame ? MonoClock.Us : 0;
-                    if (native != null && OperatingSystem.IsWindows()) native.Write(bytes);
-                    else await _pipe!.WriteAsync(bytes, _stop.Token);
+                    if (native != null && OperatingSystem.IsWindows()) native.Write(message);
+                    else await _pipe!.WriteAsync(message, _stop.Token);
                     AfterIpcWriteForTest?.Invoke(value);
                     if (traceFrame)
                         RemoteReceiver.Latency.Add(new(LatencyTrace.Stage.Bridge, traceSession, traceNetwork,

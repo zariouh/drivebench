@@ -4,8 +4,10 @@ using DriveBench.Core;
 namespace DriveBench.Transport;
 
 // Borrowed only during synchronous admission, after the full packet HMAC has been verified.
-internal readonly ref struct DigitalPacket(ReadOnlySpan<byte> bytes)
+internal readonly ref struct DigitalPacket
 {
+    private readonly ReadOnlySpan<byte> bytes;
+    internal DigitalPacket(ReadOnlySpan<byte> source) => bytes = source;
     internal const int Size = 180;
     internal ushort Held => BinaryPrimitives.ReadUInt16LittleEndian(bytes[72..]);
     internal ushort Age => BinaryPrimitives.ReadUInt16LittleEndian(bytes[74..]);

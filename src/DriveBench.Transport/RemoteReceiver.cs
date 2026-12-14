@@ -65,6 +65,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         public int Samples;
         public long LastCommand;
         public bool ButtonProtocol;
+        public DigitalAdmission? Digital;
         public bool AutomaticControls;
         public bool PostureProtocol;
         public bool DisconnectRequested;
@@ -654,6 +655,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
             }
             bool buttons = hello.TryGetProperty("gameButton", out var buttonVersion) &&
                 buttonVersion.ValueKind == JsonValueKind.Number && buttonVersion.TryGetInt32(out int version) && version == 2;
+            bool digital = buttons && _output.SupportsDigital && hello.TryGetProperty("digitalButtons", out var capability) &&
+                capability.ValueKind == JsonValueKind.Number && capability.TryGetInt32(out int extended) && extended == 1;
             bool automatic = hello.TryGetProperty("automaticControls", out var controlsVersion) &&
                 controlsVersion.ValueKind == JsonValueKind.Number && controlsVersion.TryGetInt32(out int controls) && controls == 1;
             bool posture = automatic && hello.TryGetProperty("posture", out var postureVersion) &&
@@ -707,7 +710,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 // A valid invitation grants one session. Check and consume it before releasing the gate.
                 _bootstrap = null; _pairUntil = 0;
                 if (!persistent) _credential = credential;
-                session = new Session(_stop.Token, address) { PhoneName = string.IsNullOrWhiteSpace(phoneName) ? null : TrustedDeviceStore.FriendlyName(phoneName), ButtonProtocol = buttons, AutomaticControls = automatic, PostureProtocol = posture, Resuming = resume }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
+                session = new Session(_stop.Token, address) { PhoneName = string.IsNullOrWhiteSpace(phoneName) ? null : TrustedDeviceStore.FriendlyName(phoneName), ButtonProtocol = buttons, Digital = digital ? new() : null, AutomaticControls = automatic, PostureProtocol = posture, Resuming = resume }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
                 _active = session; _output.Disarm();
                 FreezeReceive((resume ? "Phone reconnected" : "Phone paired") + (_usb == null ? "" : " over USB"));
                 FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch,
@@ -717,7 +720,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             await ControlFraming.WriteAsync(tls, new { type = "welcome", v = 1, session = session.Id, inputPort = InputPort,
                 inputKey = Convert.ToBase64String(session.InKey), statusKey = Convert.ToBase64String(session.OutKey), credential,
                 auth = persistent ? 2 : 1, device = deviceId,
-                receiverVersion = Version, link = _usb != null ? "usb" : "wifi", recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, automaticControls = automatic ? 1 : 0, posture = posture ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
+                receiverVersion = Version, link = _usb != null ? "usb" : "wifi", recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, digitalButtons = digital ? 1 : 0, digitalInputBytes = digital ? DigitalPacket.Size : 0, automaticControls = automatic ? 1 : 0, posture = posture ? 1 : 0, statusBytes = 80, inputHz = 60, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
             lock (_gate)
             {
                 session.WelcomeSent = true;
@@ -865,7 +868,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             _ingress.Stage("auth");
             if (s != null && !s.DisconnectRequested && !(s.AutomaticControls && s.Input.Faulted) &&
                 (endpoint with { Port = 0 }) == s.PeerAddress &&
-                (s.Endpoint == null || s.Endpoint.Value.Port == endpoint.Port) && InputPacket.TryDecode(buffer, s.InKey, out var packet) && packet.ButtonProtocol == s.ButtonProtocol && (!packet.PostureProof || s.PostureProtocol))
+                (s.Endpoint == null || s.Endpoint.Value.Port == endpoint.Port) && (buffer.Length != DigitalPacket.Size || s.Digital != null) && InputPacket.TryDecode(buffer, s.InKey, out var packet) && packet.ButtonProtocol == s.ButtonProtocol && (!packet.PostureProof || s.PostureProtocol))
             {
                 decoded = MonoClock.Us;
                 _ingress.Stage("admission");
@@ -906,36 +909,56 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 s.Diagnostics.Observe(now,accepted,s.Input.LastRejection);
                 _ingress.Stage("output");
                 bool tracePacket = packet.Session == s.Id && Latency.HasRoom;
-                if (accepted)
-                {
-                    s.AcceptedSequence = packet.Sequence;
-                    if (s.Endpoint == null && !packet.Armed && packet.Neutral) s.PinEndpoint(endpoint.Port);
-                    if (s.Endpoint != null && packet.Armed && s.Input.Armed)
-                    {
-                        if (Latency.Compact) _output.Publish(packet.Report, deadline, packet.Sequence, s.Id, admitted);
-                        else _output.Publish(packet.Report, deadline, packet.Sequence, s.Id);
-                    }
-                    published = MonoClock.Us;
-                }
+                DigitalFrame? update = null;
                 if (s.ButtonProtocol && packet.Session == s.Id && packet.Epoch == s.Input.Epoch)
                 {
                     // A fresh foreground tap while idle never needs a gyro sample or a driving lease.
                     bool idleProof = !s.Input.PostureSuspended && !packet.PostureProof && !s.Input.Armed && !packet.Armed && packet.Neutral &&
                         (packet.Flags & 2) != 0 && packet.UiAgeUs <= 50_000 &&
                         now >= receivedUs && now - receivedUs < 40_000;
-                    bool ready = packet.GameTapUs > 0 && s.Samples >= 8 && before == s.Input.Epoch && !wasRecovering && !s.Input.Recovering &&
+                    bool ready = (packet.GameTapUs > 0 || buffer.Length == DigitalPacket.Size) &&
+                        s.Samples >= 8 && before == s.Input.Epoch && !wasRecovering && !s.Input.Recovering &&
                         !s.Input.Faulted && (s.Input.Armed ? accepted && _output.Ready : idleProof && _output.CanArm);
-                    switch (s.GameButton.Observe(packet, s.Input.Clock, now, ready, out long gameButtonDeadline))
+                    if (s.Digital != null)
                     {
-                        case GameButtonCommand.Pulse:
+                        update = s.Digital.Observe(packet, buffer, s.Input.Clock, now,
+                            ready && s.Input.Armed && packet.Armed && s.Endpoint != null, ready, s.GameButton);
+                        if (update?.Pulses > 0) s.PinEndpoint(endpoint.Port);
+                    }
+                    if (buffer.Length != DigitalPacket.Size)
+                    {
+                        var command = s.GameButton.Observe(packet, s.Input.Clock, now, ready, out long gameButtonDeadline);
+                        if (command == GameButtonCommand.Pulse)
+                        {
                             s.PinEndpoint(endpoint.Port);
-                            _output.PulseGameButton(gameButtonDeadline);
-                            break;
-                        case GameButtonCommand.Cancel:
-                            _output.CancelGameButton();
-                            break;
+                            if (update == null) _output.PulseGameButton(gameButtonDeadline);
+                            else
+                            {
+                                // Retire Truck and deliver a new Standard Menu press atomically.
+                                update.Pulses = XboxButtons.Start;
+                                update.Until[4] = MonoClock.Ticks(gameButtonDeadline);
+                            }
+                        }
+                        else if (command == GameButtonCommand.Cancel) _output.CancelGameButton();
                     }
                 }
+                if (accepted)
+                {
+                    s.AcceptedSequence = packet.Sequence;
+                    if (s.Endpoint == null && !packet.Armed && packet.Neutral) s.PinEndpoint(endpoint.Port);
+                    if (s.Endpoint != null && packet.Armed && s.Input.Armed)
+                    {
+                        if (update != null)
+                        {
+                            _output.PublishDigital(update, packet.Report, deadline, packet.Sequence, s.Id, Latency.Compact ? admitted : 0);
+                            update = null;
+                        }
+                        else if (Latency.Compact) _output.Publish(packet.Report, deadline, packet.Sequence, s.Id, admitted);
+                        else _output.Publish(packet.Report, deadline, packet.Sequence, s.Id);
+                    }
+                    published = MonoClock.Us;
+                }
+                if (update != null) _output.PublishDigital(update, default, 0, 0, 0, 0);
                 if (tracePacket)
                 {
                     long lower = 0, upper = 0;
