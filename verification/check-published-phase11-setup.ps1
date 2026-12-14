@@ -60,11 +60,11 @@ try {
         $Element.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     }
 
-    $usb = Wait-For { Element 'UsbChoice' } 'the visible Direct USB radio button'
+    $usb = Wait-For { Element 'UsbChoice' $false $true } 'the visible Direct USB radio button'
     $null = Wait-For { Element 'LocalChoice' } 'the visible Wi-Fi / LAN radio button'
     Select-Element $usb
     $null = Wait-For { Element 'USB CONNECTION' $true } 'the selected USB setup'
-    Select-Element (Wait-For { Element 'LocalChoice' } 'the LAN selector')
+    Select-Element (Wait-For { Element 'LocalChoice' $false $true } 'the LAN selector')
     $null = Wait-For { Element 'LOCAL CONNECTION' $true } 'the selected LAN setup'
     Write-Host '::notice::Normal packaged launcher and visible Windows transport selection passed.'
 
@@ -73,6 +73,7 @@ try {
         $pairButton = Element 'ExplicitPairButton' $false $true
         $choose = Element 'ChooseAdapterButton' $false $true
         $missing = (Element 'No network connection found' $true) -or (Element 'Waiting for a local network' $true)
+        if (Element 'NewQrButton' $false $true) { return @{ Ready = $true } }
         if ($pairButton) { return @{ Pair = $pairButton } }
         if ($startButton) { return @{ Start = $startButton } }
         if ($choose) { return @{ Choose = $choose } }
@@ -97,9 +98,11 @@ try {
             if (!$adapter) { throw 'Adapter picker did not expose an eligible LAN choice' }
             Invoke-Element $adapter
         }
-        if ($pair.Start) { Invoke-Element $pair.Start }
+        if ($pair.Ready) { Invoke-Element (Wait-For { Element 'NewQrButton' $false $true } 'automatic listener') }
+        elseif ($pair.Start) { Invoke-Element $pair.Start }
         else {
             $setup = Wait-For {
+                if (Element 'NewQrButton' $false $true) { return @{ Pair = (Element 'NewQrButton' $false $true) } }
                 $pairButton = Element 'ExplicitPairButton' $false $true
                 if ($pairButton) { return @{ Pair = $pairButton } }
                 $startButton = Element 'StartButton' $false $true

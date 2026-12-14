@@ -22,6 +22,7 @@ internal static class Program
     {
         if (args is ["--drive", var host, var results]) { ReceiverUiWorkload.Run(host, results); return; }
         if (args is ["--toast-check", var screenshots]) { ReceiverToastChecks.Run(screenshots); return; }
+        if (args is ["--saved-workflow", var storePath, var hostPath]) { SavedPhoneWorkflow.Run(storePath, hostPath); return; }
         if (args is ["--preferences"]) { ReceiverPreferenceChecks.Run(); return; }
         if (args is ["--lan-rebind-wpf", var lanHost]) { ReceiverUiCorrections.Run(lanHost, lanRebind: true); return; }
         if (args is ["--lan-selection"]) { ReceiverLanChecks.Run(); return; }
