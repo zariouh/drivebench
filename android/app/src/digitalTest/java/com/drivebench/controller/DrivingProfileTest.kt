@@ -1,0 +1,201 @@
+package com.drivebench.controller
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import androidx.core.view.descendants
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w864dp-h390dp-land-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class DrivingProfileTest {
+    private fun ViewGroup.named(name: String) =
+        descendants.first { it.contentDescription?.toString() == name }
+
+    private fun View.layoutAt(w: Int, h: Int) {
+        measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+        layout(0, 0, w, h)
+    }
+
+    private fun View.bounds() = Rect(left, top, right, bottom)
+
+    // Detached native view hierarchy. SurfaceView normally paints to a separate layer.
+    private fun capture(host: ViewGroup, name: String) {
+        val dir = System.getenv("DRIVEBENCH_PROFILE_SHOTS") ?: return
+        // Single-line TextViews resolve their scroll offsets in the window pre-draw pass.
+        host.descendants.forEach { it.viewTreeObserver.dispatchOnPreDraw() }
+        val bitmap = Bitmap.createBitmap(host.width, host.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val root = host.getChildAt(0) as ViewGroup
+        root.draw(canvas)
+        val pad = root.descendants.filterIsInstance<ControllerView>().single()
+        pad.publishRenderState()
+        val state = ControllerView::class.java.getDeclaredField("renderState").apply { isAccessible = true }
+        canvas.save()
+        canvas.translate(pad.left.toFloat(), pad.top.toFloat())
+        canvas.clipRect(0, 0, pad.width, pad.height)
+        ControllerView::class.java.getDeclaredMethod("drawPad", Canvas::class.java, ControlRenderState::class.java)
+            .apply { isAccessible = true }.invoke(pad, canvas, state.get(pad))
+        canvas.restore()
+        for (i in 1 until host.childCount) {
+            val overlay = host.getChildAt(i) as ViewGroup
+            overlay.descendants.forEach { it.clearAnimation() }
+            overlay.draw(canvas)
+        }
+        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun cockpitAndProfileCards() {
+        // Supply the hardware capability so gyro guidance and recenter are rendered.
+        val manager = RuntimeEnvironment.getApplication().getSystemService(android.hardware.SensorManager::class.java)
+        org.robolectric.Shadows.shadowOf(manager).addSensor(org.robolectric.shadows.ShadowSensor.newInstance(
+            android.hardware.Sensor.TYPE_GAME_ROTATION_VECTOR))
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        val activity = controller.get()
+        val prefs = activity.getSharedPreferences("controls", Context.MODE_PRIVATE)
+        val host = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+        // A detached hierarchy has no decor parent to resolve relative drawable positions.
+        host.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        fun layout() = host.layoutAt(1728, 780)
+        layout()
+        val pad = host.descendants.filterIsInstance<ControllerView>().single()
+        val connect = host.descendants.filterIsInstance<Button>().first { it.text.toString() == "Connect" }
+        assertNotNull(connect.compoundDrawables[0])
+        assertEquals(DrivingProfile.STANDARD, DrivingProfile.load(prefs))
+        assertEquals(Rect(12, 100, 1716, 736), pad.bounds())
+        capture(host, "standard")
+        host.named("Control Center").performClick()
+        layout()
+        val panel = host.descendants.filterIsInstance<ControlCenterPanel>().single()
+        val nav = panel.descendants.filterIsInstance<Button>().mapNotNull { it.contentDescription?.toString() }.toList()
+        assertEquals(listOf("Controls", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics"), nav)
+        panel.named("Driving profiles").performClick()
+        layout()
+        val truck = panel.descendants.first { it.contentDescription?.startsWith("Truck Simulator.") == true }
+        truck.performClick()
+        layout()
+        assertTrue(truck.isSelected)
+        assertEquals(DrivingProfile.TRUCK, DrivingProfile.load(prefs))
+        capture(host, "profiles")
+        panel.dismiss()
+        layout()
+        val strip = host.descendants.filterIsInstance<TruckStrip>().single()
+        strip.update(LinkView(), false, true)
+        assertEquals(124, strip.height)
+        val original = pad.bounds()
+        assertEquals(Rect(12, 100, 1716, 648), original)
+        capture(host, "primary")
+        strip.named("More truck controls").performClick()
+        layout()
+        assertEquals(original, pad.bounds())
+        capture(host, "secondary")
+        strip.named("Back to primary controls").performClick()
+        layout()
+        assertEquals(original, pad.bounds())
+        activity.javaClass.getDeclaredMethod("changeMode", DrivingMode::class.java)
+            .apply { isAccessible = true }.invoke(activity, DrivingMode.GYRO)
+        strip.update(LinkView(), false, true)
+        layout()
+        assertEquals(original, pad.bounds())
+        capture(host, "gyro")
+        assertEquals(DrivingProfile.TRUCK, DrivingProfile.load(prefs))
+        controller.destroy()
+    }
+
+    @Test @Config(qualifiers = "w640dp-h300dp-land-mdpi")
+    fun compactRestorationAndOlderReceiver() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("controls", Context.MODE_PRIVATE)
+        prefs.edit().putFloat("travel", 97f).apply()
+        DrivingProfile.TRUCK.save(prefs)
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        val host = controller.get().findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+        host.layoutAt(640, 300)
+        val strip = host.descendants.filterIsInstance<TruckStrip>().single()
+        assertEquals(54, strip.height)
+        strip.update(LinkView(connected = true), false, true)
+        assertFalse(strip.named("Horn").isEnabled)
+        assertEquals(View.VISIBLE, strip.getChildAt(2).visibility)
+        strip.update(LinkView(), false, true)
+        assertTrue(strip.named("Horn").isEnabled)
+        assertEquals(97f, prefs.getFloat("travel", 0f))
+        controller.destroy()
+    }
+
+    @Test @Config(qualifiers = "w700dp-h320dp-land-mdpi")
+    fun navigationRetiresHornWithoutDroppingDrivingContacts() {
+        val context = RuntimeEnvironment.getApplication()
+        lateinit var state: SessionCoordinator
+        var t = 0L
+        val engine = ControlEngine()
+        val pad = ControllerView(context, engine, { true })
+        val strip = TruckStrip(context, true,
+            { key, gesture -> DigitalTouchTarget(key, gesture) { state } },
+            { state.cancelDigital(t) })
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            isMotionEventSplittingEnabled = true
+            addView(pad, LinearLayout.LayoutParams(-1, 266))
+            addView(strip, LinearLayout.LayoutParams(-1, 54))
+        }
+        // Attach to a window so Android posts and executes the navigation click on UP.
+        val window = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        window.get().setContentView(root)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        root.layoutAt(700, 320)
+        // Start the digital lease after window setup and its simulated clock advancement.
+        t = SystemClock.elapsedRealtimeNanos() / 1000
+        state = drivingDigital(t)
+        strip.update(state.view, true, true)
+        val start = SystemClock.uptimeMillis()
+        val xs = floatArrayOf(100f, 550f, 150f, 650f)
+        fun send(action: Int, count: Int) {
+            val properties = Array(count) { MotionEvent.PointerProperties().apply {
+                id = it
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            } }
+            val coords = Array(count) { MotionEvent.PointerCoords().apply {
+                x = xs[it]
+                y = if (it < 2) 100f else 290f
+            } }
+            val event = MotionEvent.obtain(start, start, action, count, properties, coords,
+                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try { assertTrue(root.dispatchTouchEvent(event)) } finally { event.recycle() }
+        }
+        send(MotionEvent.ACTION_DOWN, 1)
+        for (i in 1..2) send(MotionEvent.ACTION_POINTER_DOWN or (i shl 8), i + 1)
+        val prepared = state.plan(state.drivingSample(t), t, t)!!
+        assertEquals(XboxKey.LB.bit, prepared.digitalStorage.held)
+        send(MotionEvent.ACTION_POINTER_DOWN or (3 shl 8), 4)
+        send(MotionEvent.ACTION_POINTER_UP or (3 shl 8), 4)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(View.VISIBLE, strip.getChildAt(1).visibility)
+        assertFalse(state.sending(2, prepared, t))
+        assertTrue(prepared.reencode && !prepared.extended && prepared.armed)
+        send(MotionEvent.ACTION_POINTER_UP or (2 shl 8), 3)
+        assertEquals(listOf(Role.STEER, Role.PEDALS), engine.contacts.map { it.role })
+        state.publishDigital(state.drivingSample(t + 1))
+        val after = state.plan(state.drivingSample(t + 1), t + 1, t + 1)!!
+        assertTrue(after.extended)
+        assertEquals(0, after.digitalStorage.held)
+        assertTrue(after.digitalStorage.tapsUs.all { it == 0L })
+        send(MotionEvent.ACTION_CANCEL, 2)
+        window.pause().stop().destroy()
+    }
+}

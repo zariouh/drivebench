@@ -112,6 +112,7 @@ dependencies {
 
 // Opt-in framework dispatch fixture. Ordinary JVM tests and app builds require no Robolectric.
 if (providers.gradleProperty("digitalTouchFixture").isPresent) {
+    android.testOptions.unitTests.isIncludeAndroidResources = true
     android.sourceSets.getByName("test").java.srcDir("src/digitalTest/java")
     dependencies { testImplementation("org.robolectric:robolectric:4.14.1") }
     tasks.withType<Test>().configureEach {
