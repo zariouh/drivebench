@@ -403,6 +403,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     internal fun canSendGameButton(): Boolean = current?.let {
         it.alive && it.buttonProtocol && !it.disconnectRequested && it.state.canTapGameButton()
     } == true
+    internal val supportsDigitalButtons get() = current?.digitalProtocol == true
     internal val supportsGameButton get() = current?.buttonProtocol == true
 
     internal fun tapGameButton(owner: Any): Boolean = synchronized(connectionGate) {

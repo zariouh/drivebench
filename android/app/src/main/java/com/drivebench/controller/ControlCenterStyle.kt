@@ -41,8 +41,8 @@ internal object ControlCenterStyle {
     val muted = 0xFFABB9C6.toInt()
     val accent = 0xFF6CDEC9.toInt()
     val amber = 0xFFDEB481.toInt()
-    private val selected = 0xFF1B3739.toInt()
-    private val selectedEdge = 0xFF4A8179.toInt()
+    internal val selected = 0xFF1B3739.toInt()
+    internal val selectedEdge = 0xFF4A8179.toInt()
     private val disabled = 0xFF95A3AF.toInt()
 
     const val WORKSPACE_RADIUS = 12

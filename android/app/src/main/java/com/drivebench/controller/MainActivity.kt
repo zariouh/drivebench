@@ -72,6 +72,8 @@ class MainActivity : Activity() {
     private var stoppedLatency: AndroidLatencyTrace.Run? = null
     private lateinit var link: PhoneLink
     private var controlCenter: ControlCenterPanel? = null
+    private var profile = DrivingProfile.STANDARD
+    private var truckStrip: TruckStrip? = null
     private lateinit var cockpitRoot: LinearLayout
     private lateinit var cockpitHost: FrameLayout
     private var settingsBackCallback: OnBackInvokedCallback? = null
@@ -372,6 +374,7 @@ class MainActivity : Activity() {
             bottomMargin = dp(22) // Reserve the former readout row outside the touch surface.
         })
         cockpitRoot = root
+        setProfile(DrivingProfile.load(prefs))
         cockpitHost = FrameLayout(this).apply { addView(root, FrameLayout.LayoutParams(-1, -1)) }
         ViewCompat.setOnApplyWindowInsetsListener(cockpitHost) { _, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
@@ -387,6 +390,28 @@ class MainActivity : Activity() {
         }
         setContentView(cockpitHost)
         refreshReadout()
+    }
+
+    private fun setProfile(next: DrivingProfile) {
+        if (profile == next) return
+        truckStrip?.let {
+            it.cancelTouches()
+            cockpitRoot.removeView(it)
+        }
+        truckStrip = null
+        profile = next
+        val compact = resources.configuration.run { screenWidthDp < 720 || screenHeightDp < 330 }
+        val gap = if (compact) 3 else 4
+        pad.layoutParams = (pad.layoutParams as LinearLayout.LayoutParams).apply {
+            bottomMargin = dp(if (next == DrivingProfile.TRUCK) gap else 22)
+        }
+        if (next == DrivingProfile.TRUCK) {
+            truckStrip = TruckStrip(this, compact, { key, gesture -> link.digitalTarget(this, key, gesture) },
+                { link.cancelDigital(this) }).also {
+                cockpitRoot.addView(it, LinearLayout.LayoutParams(-1, dp(if (compact) 54 else 62)))
+            }
+        }
+        if (resumed) link.useDigital(this, truckStrip != null)
     }
 
     private fun changeMode(mode: DrivingMode) {
@@ -545,6 +570,7 @@ class MainActivity : Activity() {
         val gyroReady = !gyroMode || gyro.calibrated
         updateGameButton(connection)
         val visible = controlCenter == null && connectionHub == null
+        truckStrip?.update(connection, link.supportsDigitalButtons, visible && inputAvailable && !status.disconnecting)
         val notice = cockpitHud.select(connection, presentation, status.pauseReason,
             gyroMode, sensorAvailable, gyro.calibrated, engine.throttleNeedsNeutral(),
             SystemClock.uptimeMillis(), cockpitVisible = visible, activationBlock = status.activationBlock(), gyroNeedsUpright = gyro.needsUpright)
@@ -1026,9 +1052,19 @@ class MainActivity : Activity() {
             about.addView(settingsNote(R.string.control_center_about_description))
         }
 
+        fun buildProfiles(parent: LinearLayout) = sequence<Unit> {
+            settingsGroup(parent, R.string.driving_profiles).addProfiles(profile) { next ->
+                setProfile(next)
+                next.save(prefs)
+                refreshReadout()
+            }
+        }
+
         val panel = ControlCenterPanel(this, listOf(
             ControlCenterPanel.Section(R.string.control_center_controls, R.string.control_center_controls,
                 R.drawable.ic_settings_controls, ::buildControls),
+            ControlCenterPanel.Section(R.string.driving_profiles, R.string.driving_profiles,
+                R.drawable.ic_drive_truck, ::buildProfiles),
             ControlCenterPanel.Section(R.string.control_center_pedals, R.string.control_center_pedals,
                 R.drawable.ic_settings_pedals, ::buildPedals),
             ControlCenterPanel.Section(R.string.control_center_connection, R.string.control_center_connection,
@@ -1114,6 +1150,7 @@ class MainActivity : Activity() {
         inputAvailableSinceNs = if (available) SystemClock.elapsedRealtimeNanos() else Long.MAX_VALUE
         link.setInteractive(this, available)
         if (!available) {
+            truckStrip?.cancelTouches()
             pad.clearInteractiveInput()
             latency.clearTouch()
             if (link.view.connected) engine.setPaused(true)
@@ -1326,6 +1363,7 @@ class MainActivity : Activity() {
         super.onResume(); resumed=true
         inputBoundary(InputBoundary.ACTIVITY, 1)
         link.attachUi(this, ::requestStatusRefresh)
+        if (truckStrip != null) link.useDigital(this, true)
         getSystemService(DisplayManager::class.java).registerDisplayListener(gyroDisplayListener, inputHandler)
         updateGyroDisplay()
         onInteractionChanged()
