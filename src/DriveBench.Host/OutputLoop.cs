@@ -31,7 +31,7 @@ internal sealed class OutputLoop : IDisposable
 
     private enum ActionKind { Terminate, Wait, NeutralBarrier, ButtonTransition, FreshMovement, Probe }
     private readonly record struct Decision(ActionKind Kind, Submission Output = default, long Due = 0,
-        HostProgressTrace.WaitReason WaitReason = default);
+        HostProgressTrace.WaitReason WaitReason = default, bool FreshMovement = false);
 
     // Select under the state gate. A barrier remains pending until execution commits it.
     private Decision Select(long now, long movementAt, long probeAt)
@@ -81,7 +81,7 @@ internal sealed class OutputLoop : IDisposable
             return new(ActionKind.Wait, Due: due, WaitReason: reason);
         }
         _selectedNeutral = output.Report.IsNeutral;
-        return new(kind, output);
+        return new(kind, output, FreshMovement: fresh && kind != ActionKind.NeutralBarrier);
     }
 
     public OutputLoop(bool preciseMovementWait = true, bool captureGaps = false
@@ -485,7 +485,10 @@ internal sealed class OutputLoop : IDisposable
             long previousCompletion = probeAt == 0 ? 0 : probeAt - ProbeInterval;
             // Rate-limit ordinary movement from submission start. Safety barriers and button edges bypass the floor.
             long movementEligibleAt = barrier ? 0 : movementAt;
-            movementAt = started + MovementInterval;
+            // A button edge can carry fresh movement or repeat the applied sequence.
+            // Only the repeat leaves the existing movement deadline untouched.
+            if (decision.Kind != ActionKind.ButtonTransition || decision.FreshMovement)
+                movementAt = started + MovementInterval;
             probeAt = completed + ProbeInterval;
             HostStatus status;
             checkpoint?.Mark(HostWorkerPhase.StatusGateEnter);
@@ -531,7 +534,9 @@ internal sealed class OutputLoop : IDisposable
                 long freshRead = previousCompletion != 0 && ToUs(completed - previousCompletion) >= 50_000
                     ? trace.LastHostRead(ToUs(previousCompletion), ToUs(selectedAt)) : 0;
                 bool matching = output.Sequence != 0 && admission.Sequence == output.Sequence;
-                long eligibleAt = matching && decision.Kind == ActionKind.FreshMovement
+                // Include combined submissions once ordinary movement was eligible.
+                // Early edges bypass spacing and have no ordinary eligibility interval.
+                long eligibleAt = matching && decision.FreshMovement && selectedAt >= movementEligibleAt
                     ? Math.Max(admission.PendingSince, movementEligibleAt) : 0;
                 if (exceptional)
                 {
