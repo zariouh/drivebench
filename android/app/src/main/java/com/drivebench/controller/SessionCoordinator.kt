@@ -26,6 +26,10 @@ class SendPlan(epoch: Long, armed: Boolean, stop: Boolean,
         private set
     var gameTapUs = gameTapUs
         private set
+    internal val digitalStorage = LanWire.DigitalFields()
+    internal var digitalRevision = 0L
+    internal var extended = false
+    internal var reencode = false
     internal var freshness: FreshnessDecision? = null
     internal var physicalNeutralEligible = true
     internal var postureProof = false
@@ -44,6 +48,8 @@ class SendPlan(epoch: Long, armed: Boolean, stop: Boolean,
         this.withoutInput = withoutInput
         this.buttonInteractive = buttonInteractive
         this.gameTapUs = gameTapUs
+        extended = false
+        reencode = false
         freshness = null
         physicalNeutralEligible = true
         postureProof = false
@@ -72,6 +78,39 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private var closed=false
     private var interactive = true
     private val gameTap = GameButtonTap()
+    private var digital: DigitalInput? = null
+
+    private fun cancelButtons(now: Long) {
+        gameTap.cancel()
+        digital?.cancelAll(now)
+    }
+
+    internal fun useDigital(enabled: Boolean, now: Long) = synchronized(gate) {
+        if (enabled && digital == null) digital = DigitalInput()
+        digital?.enable(enabled, now)
+    }
+
+    internal fun cancelDigital(now: Long, key: XboxKey? = null) = synchronized(gate) {
+        if (key == null) digital?.cancelAll(now) else digital?.withdraw(key)
+    }
+
+    private fun digitalEligible() = !closed && terminalReason == null && !disconnecting &&
+        view.phase == DrivePhase.DRIVING && view.armed && gameButtonEligible()
+
+    internal fun publishDigital(snapshot: PhoneSnapshot) = synchronized(gate) {
+        if (digitalEligible() && snapshot.enabled && snapshot.armGeneration == view.armGeneration &&
+            snapshot.recoveryEpoch == view.epoch) digital?.publish(snapshot.producedUs)
+        else digital?.cancelAll(snapshot.producedUs)
+    }
+
+    internal fun digitalDown(key: XboxKey, gesture: DigitalGesture, eventUs: Long, now: Long): Long =
+        synchronized(gate) {
+            if (digitalEligible()) digital?.down(key, gesture, eventUs, now) ?: 0L else 0L
+        }
+
+    internal fun digitalFinish(key: XboxKey, ticket: Long, eventUs: Long, now: Long, completed: Boolean) =
+        synchronized(gate) { digital?.finish(key, ticket, eventUs, now, completed && digitalEligible()) }
+
     private fun gameButtonEligible() = interactive && view.connected && view.ready && view.sync && !posture &&
         (view.phase == DrivePhase.DRIVING && view.armed || view.phase == DrivePhase.PAUSED && view.releaseConfirmed)
 
@@ -296,12 +335,21 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             if(pausedProofExpirations==0L) "" else
                 " (last at ${lastProofExpiryUs/1000} ms, proof age ${lastExpiredProofAgeUs/1000} ms)"
     }
-    fun sending(sequence: Long, plan: SendPlan, sentUs: Long)=synchronized(gate) {
+    fun sending(sequence: Long, plan: SendPlan, sentUs: Long, commitUs: Long = sentUs)=synchronized(gate) {
+        plan.reencode = false
         if (!closed && terminalReason == null && (interactive || !plan.armed && !plan.buttonInteractive) &&
             (!disconnecting || !plan.armed && !plan.buttonInteractive) &&
             (plan.gameTapUs == 0L || plan.gameTapUs == gameTap.current(sentUs, plan.epoch)) &&
             (!plan.postureProof || posture && plan.postureBoundary == postureLostAt) &&
             plan.epoch == view.epoch && (plan.phase == null || plan.phase == view.phase)) {
+            if (plan.extended) {
+                val input = digital ?: return@synchronized false
+                if (!input.validate(plan, commitUs)) {
+                    plan.reencode = true
+                    return@synchronized false
+                }
+                input.committed(plan)
+            }
             sentPlans.register(sequence, plan, sentUs)
             true
         } else false
@@ -358,7 +406,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             command = LinkCommand(command.id + 1, "posture-arm", gyro = true)
             requestedEpoch = view.epoch
             pendingSince = now
-            gameTap.cancel()
+            cancelButtons(now)
             timing.beginArm()
             pauses.transient("Posture reacquisition requested", now)
             publish(view.copy(phase = DrivePhase.ARM_PENDING, releaseConfirmed = false,
@@ -370,7 +418,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             snapshot.activationInputBlock(now, view.epoch) != ResumeBlock.NONE ||
             gameTap.current(now, view.epoch) != 0L ||
             !ConnectionPolicy.canArm(view, feedbackFresh(now, feedbackReceivedUs))) return
-        gameTap.cancel()
+        cancelButtons(now)
         command = LinkCommand(command.id + 1, "arm", snapshot.gyro)
         requestedEpoch = view.epoch
         pendingSince = now
@@ -387,7 +435,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         activationAfter = now
         if (available) interactiveSince = now
         else {
-            gameTap.cancel()
+            cancelButtons(now)
             if (posture || view.phase == DrivePhase.DRIVING || view.phase == DrivePhase.ARM_PENDING)
                 releaseLocked("Interactive controls suspended", now)
         }
@@ -403,7 +451,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     }
 
     private fun releaseLocked(reason: String, now: Long, postureStop: Boolean = false) {
-        gameTap.cancel()
+        cancelButtons(now)
         activationAfter = now
         val cancelPosture = posture && !postureStop
         if (!postureStop) clearPosture(now, reason)
@@ -423,7 +471,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         val failure = "${reason.substringBefore(';').trimEnd('.', ' ')} · Reconnect"
         clearPosture(now, reason)
         terminalReason = failure
-        gameTap.cancel()
+        cancelButtons(now)
         capture(reason, now)
         return failure
     }
@@ -434,7 +482,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                               snapshot: PhoneSnapshot): FreshnessDecision? {
         if(closed || view.phase!=DrivePhase.DRIVING) return null
         clearPosture(now, cause.message)
-        gameTap.cancel()
+        cancelButtons(now)
         val detectedAt = freshnessClock?.invoke() ?: 0
         val before = view
         recoverySince=now;recoveryBaseEpoch=view.epoch;challengeObserved=0;pcRecovering=false
@@ -558,7 +606,9 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             DrivePhase.RECOVERING -> "Recovering · output neutral"
             else -> ack.reason
         }
-        if (ack.epoch != view.epoch || phase == DrivePhase.RECOVERING) gameTap.cancel()
+        if (ack.epoch != view.epoch || phase == DrivePhase.RECOVERING) cancelButtons(now)
+        else if (!ack.ready || !ack.sync || phase != DrivePhase.DRIVING || generation != view.armGeneration)
+            digital?.cancelAll(now)
         val next=LinkView(true,ack.armed,ack.ready,ack.sync,ack.epoch,generation,reason,ack.real,
             if(phase==DrivePhase.DRIVING) LinkStage.DRIVING else if(ack.ready && ack.sync) LinkStage.READY else LinkStage.SYNCHRONIZING,
             phase,confirmed,neutralConfirmed(ack.armed,ack.epoch,now),view.feedbackDelayed)
@@ -653,9 +703,10 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         val active=view.phase==DrivePhase.DRIVING && view.armed
         val buttonInteractive = interactive && !disconnecting && (active || view.phase == DrivePhase.PAUSED && view.releaseConfirmed) &&
             snapshot.producedUs > interactiveSince && now - snapshot.producedUs in 0..50_000
-        if (!buttonInteractive || !gameButtonEligible()) gameTap.cancel()
+        if (!buttonInteractive || !gameButtonEligible()) cancelButtons(now)
         destination.reset(view.epoch,active,false,phase=view.phase,
             buttonInteractive = buttonInteractive, gameTapUs = gameTap.current(now, view.epoch)).also {
+            if (active && buttonInteractive) digital?.capture(it, now, snapshot.producedUs)
             it.physicalNeutralEligible = view.phase == DrivePhase.PAUSED &&
                 snapshot.activationInputBlock(now, view.epoch) == ResumeBlock.NONE
         }
@@ -663,7 +714,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     fun close(now: Long = 0)=synchronized(gate) {
         clearPosture(now, "session retired")
         closed=true;sentPlans.clear();pcRecovering=false
-        gameTap.cancel()
+        cancelButtons(now)
         publish(view.copy(connected=false,armed=false,phase=DrivePhase.PAUSED,releaseConfirmed=false,neutralConfirmed=false),
             HudEvent.SESSION_CLOSE, now)
     }
