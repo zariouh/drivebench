@@ -33,12 +33,15 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     val view get() = current?.state?.view ?: connectionView
     @Volatile var snapshot = PhoneSnapshot()
     @Volatile internal var udpRate = UdpRate.BASELINE
-    private class Ui(val owner: Any, val refresh: () -> Unit)
+    private class Ui(val owner: Any, val refresh: () -> Unit) {
+        @Volatile var digital = false
+    }
     @Volatile private var ui: Ui? = null
     private var interactive = false
 
     internal fun attachUi(owner: Any, refresh: () -> Unit) = synchronized(connectionGate) {
         ui?.takeIf { it.owner !== owner }?.let { setInteractive(it.owner, false) }
+        current?.state?.useDigital(false, now())
         ui = Ui(owner, refresh)
     }
 
@@ -176,7 +179,12 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     }
     fun publish(value: PhoneSnapshot) = publish(value, false)
 
-    internal fun publish(value: PhoneSnapshot, record: Boolean) {
+    internal fun publish(value: PhoneSnapshot, record: Boolean, inputOwner: Any? = null) {
+        if (inputOwner != null && ui?.digital == true) synchronized(connectionGate) {
+            val session = current
+            if (ui?.owner === inputOwner && session?.digitalProtocol == true)
+                session.state.publishDigital(value)
+        }
         if (record) value.diagnosticPublicationUs = now()
         val run = latency.active
         snapshot = if (BuildConfig.MINIMAL_DIAGNOSTICS || run == null || !run.hasRoom || !value.enabled) value
@@ -370,6 +378,28 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             remembered = rest
         }
     }
+    // Opt-in by the attached cockpit only. A legacy peer always stays on its negotiated format.
+    internal fun useDigital(owner: Any, enabled: Boolean) = synchronized(connectionGate) {
+        val attached = ui ?: return@synchronized
+        if (attached.owner !== owner) return@synchronized
+        attached.digital = enabled
+        current?.let { it.state.useDigital(enabled && it.digitalProtocol, now()) }
+    }
+
+    internal fun cancelDigital(owner: Any, key: XboxKey? = null) = synchronized(connectionGate) {
+        if (ui?.owner === owner) current?.state?.cancelDigital(now(), key)
+    }
+
+    internal fun digitalTarget(owner: Any, key: XboxKey, gesture: DigitalGesture) =
+        DigitalTouchTarget(key, gesture) {
+            synchronized(connectionGate) {
+                val session = current
+                if (ui?.owner === owner && ui?.digital == true && interactive && session != null &&
+                    session.digitalProtocol && session.alive && !session.disconnectRequested) session.state
+                else null
+            }
+        }
+
     internal fun canSendGameButton(): Boolean = current?.let {
         it.alive && it.buttonProtocol && !it.disconnectRequested && it.state.canTapGameButton()
     } == true
@@ -613,6 +643,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 if (s.usb != null)
                     transportReport += "; TCP and UDP pinned; Receiver confirmed USB"
                 s.state.connected(now(), welcome.optInt("posture") == 1)
+                s.state.useDigital(s.digitalProtocol && ui?.digital == true, now())
             }
             tls.soTimeout=2500
             step(s,ConnectionStep.INPUT_CHANNEL)
@@ -683,12 +714,14 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     private fun startDatagrams(s: Session, inputMac: LanWire.PacketMac, feedbackMac: LanWire.PacketMac) {
         val encoder = LanWire.InputEncoder(inputMac, s.buttonProtocol)
         val planBuffer = SendPlan(0, false, false)
+        val extended = if (s.digitalProtocol) LanWire.InputEncoder(inputMac, true, planBuffer.digitalStorage) else null
         var sequence=0L
         var previousRun: AndroidLatencyTrace.Run? = null
         var previousWake = 0L
         var lastDiagnosticWake = 0L
         s.sender.execute {
             val datagram = DatagramPacket(encoder.bytes, encoder.bytes.size)
+            val digitalDatagram = extended?.let { DatagramPacket(it.bytes, it.bytes.size) }
             var lastArtPublication = 0L
             try {
                 runPacedUdpSender({ udpRate }) send@{ startedNs, dueNs ->
@@ -728,11 +761,20 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         val encodeStarted = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
                         val wireSnapshot = if (plan.withoutInput) noInteractiveInput else p
                         val artEncode = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
-                        encoder.encode(s.id, ++sequence, plan.epoch, wireSnapshot, time,
-                            plan.armed, plan.stop, plan.suspend, plan.buttonInteractive, plan.gameTapUs, plan.postureProof)
-                        if (BuildConfig.ART_ENGINEERING) art?.elapsed(ArtLabTrace.Stage.PACKET_ENCODING, artEncode)
-                        val encoded = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
-                        if (!s.state.sending(sequence, plan, time)) return@send true
+                        ++sequence
+                        var encoded: Long
+                        // A concurrent cancellation only prunes actions. Each retry removes at
+                        // least one key or drops the extension. Never resample movement or time.
+                        while (true) {
+                            val packet = if (plan.extended) checkNotNull(extended) else encoder
+                            packet.encode(s.id, sequence, plan.epoch, wireSnapshot, time,
+                                plan.armed, plan.stop, plan.suspend, plan.buttonInteractive,
+                                if (plan.extended) 0L else plan.gameTapUs, plan.postureProof)
+                            if (BuildConfig.ART_ENGINEERING) art?.elapsed(ArtLabTrace.Stage.PACKET_ENCODING, artEncode)
+                            encoded = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
+                            if (s.state.sending(sequence, plan, time, if (plan.extended) now() else time)) break
+                            if (!plan.reencode) return@send true
+                        }
                         if (!s.alive || current !== s) return@send false
                         val start = now()
                         val planFlags=if (BuildConfig.FLIGHT_RECORDER)
@@ -747,7 +789,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         if (suspendDecision != null)
                             suspendDecision.socket = FreshnessSocket(sequence, plan.epoch, now())
                         val artSend = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
-                        s.udp!!.send(datagram)
+                        s.udp!!.send(if (plan.extended) checkNotNull(digitalDatagram) else datagram)
                         val submitted = now()
                         if (BuildConfig.ART_ENGINEERING && art != null) {
                             art.add(ArtLabTrace.Stage.SOCKET_SEND, submitted, submitted - artSend)

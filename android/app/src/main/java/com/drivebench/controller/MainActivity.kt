@@ -224,7 +224,7 @@ class MainActivity : Activity() {
                         visible.diagnosticSensorConsumedUs = lastGyroEvaluationNs / 1000
                     recordedSnapshot = visible
                 }
-                link.publish(visible, diagnostics != null)
+                link.publish(visible, diagnostics != null, if (neutralControls) null else this)
                 if (BuildConfig.ART_ENGINEERING && source == PublicationSource.GYRO && sample != null)
                     ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.GYRO_SAMPLE_TO_PUBLICATION, sample.timestamp / 1_000)
                 history?.mark(FreshnessMark.PUBLISH_VISIBLE, inputTimeUs(), publicationId, snapshot.producedUs,
@@ -290,6 +290,7 @@ class MainActivity : Activity() {
     private fun buildInterface() {
         val sideGutter = dp(6)
         val root = LinearLayout(this).apply {
+            isMotionEventSplittingEnabled = true
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.rgb(16,25,34))
             setPadding(sideGutter, 0, sideGutter, 0)
@@ -1078,6 +1079,7 @@ class MainActivity : Activity() {
     }
 
     private fun releaseTouchesForSettings() {
+        link.cancelDigital(this)
         pad.cancelNeutralHaptics()
         if (link.view.posturePending) link.prepareControls(PauseCause.SETTINGS)
         engine.releaseAll("Control Center opened")

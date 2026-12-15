@@ -5,8 +5,21 @@
 TLS hello advertises `gameButton=2` and `digitalButtons=1`. A supporting Receiver
 confirms both plus `inputBytes=96` and `digitalInputBytes=180`. V4 remains legal
 throughout the session. Missing extension support keeps V4 or the existing V1
-fallback. Android milestone A only negotiates and provides the encoder. Live
-input continues to use its existing formats until the input owner is implemented.
+fallback. Android's attached cockpit must also opt in to digital input. Standard
+continues to send V4 or V1. The Milestone B touch targets are internal only.
+
+The Android input owner publishes the digital heartbeat alongside eligible
+driving snapshots. A 50 ms gap retires contacts even if the sender also stalled.
+A tap commits on a valid pointer up. A hold entirely between send commits can
+pulse at its original down timestamp on ordinary release. Cancel never pulses.
+The first D-pad direction owns its axis through contact and the tap rate gate.
+A denied opposite contact must lift and press again. The other axis is independent.
+
+The sender captures digital fields into private scratch. At sent-history registration
+it checks cancellation under the coordinator lock. An invalidated key is stripped
+and the original movement is re-signed without consuming any replacement down.
+Global retirement falls back to V4. Already committed UDP cannot be recalled.
+The next packet carries release or retirement, backed by independent expiry.
 
 V5 is exactly 180 bytes, little-endian, with V4's bytes 0–71 except version 5.
 Offsets 72 and 74 are uint16 held mask and publication age in microseconds.
