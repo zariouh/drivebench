@@ -9,6 +9,11 @@ using System.Reflection;
 using DriveBench.Core;
 using DriveBench.Transport;
 
+if (args is ["--digital-replay", var replayHost])
+{
+    await DigitalReplay.Run(replayHost);
+    return;
+}
 if (args is ["--digital-native"])
 {
     if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
@@ -987,6 +992,7 @@ sealed class TestPhone : IAsyncDisposable
     public string Credential { get; private set; } = "";
     public bool Buttons { get; private set; }
     public volatile bool UseDigital;
+    public Func<long, byte[], bool>? ReplayDigital;
     public bool Digital { get; private set; }
     public volatile bool Interactive = true;
     private long _gameTapUs, _queuedTapAgeUs = -1;
@@ -1205,6 +1211,16 @@ sealed class TestPhone : IAsyncDisposable
             sent, sent - SourceAgeUs, epoch, armed ? Steering : (short)0, 0,
             armed ? Throttle : (ushort)0, Gyro ? SourceAgeUs : 0, SourceAgeUs,
             Buttons, foreground ? _gameTapUs : 0);
+        if (armed && ReplayDigital is { } replay)
+        {
+            var frame = new byte[DigitalPacket.Size];
+            packet.Encode(_inputKey).AsSpan(0, 72).CopyTo(frame);
+            frame[4] = 5;
+            frame.AsSpan(80, 28).Fill(255);
+            if (!replay(sent, frame)) return packet.Encode(_inputKey);
+            Wire.Sign(frame, _inputKey, 164);
+            return frame;
+        }
         if (!UseDigital || !armed) return packet.Encode(_inputKey);
         var bytes = new byte[DigitalPacket.Size];
         packet.Encode(_inputKey).AsSpan(0, 72).CopyTo(bytes);
