@@ -25,7 +25,9 @@ GRADLE
 mkdir -p "$RUNNER_TEMP/candidate"
 (
   cd android
-  if [[ ${COCKPIT_CHECKS:-false} == true ]]; then
+  if [[ ${DIGITAL_DELIVERY:-false} == true ]]; then
+    sh ./gradlew --no-daemon "${flags[@]}" assemblePreviewRelease
+  elif [[ ${COCKPIT_CHECKS:-false} == true ]]; then
     sh ./gradlew --no-daemon -I "$RUNNER_TEMP/reconnect-test.gradle" "${flags[@]}" \
       testPreviewReleaseUnitTest --tests '*CockpitGuidanceTest' --tests '*CockpitReadoutScheduleTest' \
       --tests '*HubLayoutGeometryTest' assemblePreviewRelease

@@ -1,4 +1,4 @@
-param([string] $Destination = 'artifacts/portable', [switch] $StartupCandidates, [switch] $SkipReadyToRun)
+param([string] $Destination = 'artifacts/portable', [switch] $StartupCandidates, [switch] $SkipReadyToRun, [switch] $ReceiverReadyToRunOnly)
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
@@ -95,8 +95,9 @@ try {
     }
 
     $stem = "DriveBench-Windows-Receiver-$($versions.Receiver)-Host-$($versions.Host)"
-    if ($StartupCandidates) {
-        Write-PortableZip "$stem-Conventional-x64.zip"
+    if ($StartupCandidates -or $ReceiverReadyToRunOnly) {
+        if ($ReceiverReadyToRunOnly -and $SkipReadyToRun) { throw 'Conflicting ReadyToRun options' }
+        if (!$ReceiverReadyToRunOnly) { Write-PortableZip "$stem-Conventional-x64.zip" }
         if ($SkipReadyToRun) {
             $revision | Set-Content -Encoding ascii (Join-Path $releaseRoot 'WINDOWS_SOURCE_COMMIT.txt')
             return
@@ -117,7 +118,8 @@ try {
             }
         }
         Copy-Item -LiteralPath (Join-Path $experiment 'DriveBench.Receiver.dll') -Destination $app -Force
-        Write-PortableZip "$stem-Receiver-ReadyToRun-Experiment-x64.zip"
+        if ($ReceiverReadyToRunOnly) { Write-PortableZip "$stem-Receiver-ReadyToRun-x64.zip" }
+        else { Write-PortableZip "$stem-Receiver-ReadyToRun-Experiment-x64.zip" }
     } else {
         Write-PortableZip "$stem-x64.zip"
     }
