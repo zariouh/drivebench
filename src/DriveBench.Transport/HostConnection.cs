@@ -399,6 +399,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             while (!_stop.IsCancellationRequested)
             {
                 bool neutralFrame = false;
+                bool expectDigital;
                 InputFrame? frame = null; long expiredDeadline=0; long waitUntil;
                 ulong traceSession = 0, traceNetwork = 0;
                 long traceAcceptedUs = 0;
@@ -432,7 +433,8 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                             traceAcceptedUs = _diagnosticAcceptedUs;
                         }
                     }
-                    if (frame == null && _digital.Pending)
+                    expectDigital = _digital.Pending && !neutralFrame;
+                    if (frame == null && expectDigital)
                         frame = new(++_sequence, now, now + Stopwatch.Frequency / 10, _epoch, false, default);
                     if (frame == null && _gameButtonCommand != GameButtonCommand.None)
                     {
@@ -450,7 +452,9 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 {
                     bool traceFrame = traceSession != 0 && _pipeName != null && RemoteReceiver.Latency.HasRoom;
                     // Pump is the sole writer and awaits each write before reusing the frame.
-                    value.Encode(bytes);
+                    // Extended encoding writes its own header. Avoid preparing a discarded
+                    // plain frame when digital work is already pending at selection.
+                    if (!expectDigital) value.Encode(bytes);
                     FlightRecording.Record(FlightKind.HOST_BRIDGE, FlightRecorder.NowUs, traceSession,
                         value.Epoch, traceNetwork, a: (long)value.Sequence, b: _processId ?? 0,
                         flags: value.Armed ? 1 : 0);
@@ -469,6 +473,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                             _digital.Encode(extended, value);
                             message = extended;
                         }
+                        else if (expectDigital) value.Encode(bytes); // Never send stale scratch bytes.
                     }
                     long writeUs = traceFrame ? MonoClock.Us : 0;
                     if (native != null && OperatingSystem.IsWindows()) native.Write(message);
