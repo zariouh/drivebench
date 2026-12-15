@@ -20,6 +20,7 @@ if (args is ["--digital-native"])
     await DigitalChecks.Native();
     return;
 }
+if (args is ["--digital-ipc"]) { await DigitalChecks.CheckIpc(); return; }
 if (args is ["--digital-lease"]) { DigitalChecks.LeaseIsolation(); return; }
 if (args is ["--digital-contract"]) { await DigitalChecks.Run(); return; }
 if (args is ["--menu-contract"]) { await GameButtonChecks.Run(); return; }

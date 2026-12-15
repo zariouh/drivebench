@@ -139,7 +139,9 @@ internal sealed class OutputLoop : IDisposable
             bool valid = !frame.Armed || movement;
             bool armed = valid && _lease.State == LeaseState.Armed && now < _lease.DeadlineTicks;
             bool changed = _gameButton.Apply(digital, now, armed, !frame.Armed && _lease.State == LeaseState.Idle);
-            if (changed) _changed.Set();
+            // Accept already signalled accepted movement. Selection cannot observe
+            // the wake before this gate also publishes the combined button state.
+            if (changed && !movement) _changed.Set();
             return frame.Armed ? movement : changed;
         }
     }

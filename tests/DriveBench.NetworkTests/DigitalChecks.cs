@@ -205,6 +205,24 @@ internal static class DigitalChecks
         throw new Exception("dedicated reader missed terminal invalid frame");
     }
 
+    internal static async Task CheckIpc()
+    {
+        using var loop = new OutputLoop(false);
+        var wake = (AutoResetEvent)typeof(OutputLoop).GetField("_changed",
+            BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(loop)!;
+        long now = Stopwatch.GetTimestamp();
+        long end = now + Stopwatch.Frequency / 10;
+        Check(loop.Accept(new(1, now, end, 1, false, default)) && wake.WaitOne(0), "neutral wake");
+        var edge = new DigitalFrame { Revision = 1, Held = 256, Begins = 256, HoldUntil = now + Stopwatch.Frequency / 20 };
+        Check(loop.AcceptExtended(new(2, now, end, 1, true, new(1,0,0)), edge, now)
+            && wake.WaitOne(0), "combined wake");
+        Check(loop.AcceptExtended(new(3, now, end, 1, false, default),
+            new() { Revision = 2, Cancel = 256 }, now) && wake.WaitOne(0), "independent release wake");
+        await Readers();
+        await Writer();
+        Console.WriteLine("PASS combined and independent wakes, fragmented IPC and writer cancellation");
+    }
+
     internal static void LeaseIsolation()
     {
         using var loop = new OutputLoop(false);
