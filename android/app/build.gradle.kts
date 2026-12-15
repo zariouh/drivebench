@@ -42,8 +42,8 @@ android {
         applicationId = "com.drivebench.controller"
         minSdk = 26
         targetSdk = 35
-        versionCode = if (phaseTen) 89 else if (postureReacquisition) 76 else if (feedbackPrecision) 74 else if (gravityFeedback) 72 else if (gyroInput) 70 else if (inputDiagnostics) 68 else if (usbCorrection) 66 else if (phaseSix) 64 else 63
-        versionName = if (phaseTen) "0.3.75-cockpit" else if (postureReacquisition) "0.3.67-posture-reacquisition" else if (feedbackPrecision) "0.3.66-feedback-precision" else if (gravityFeedback) "0.3.65-gravity-feedback" else if (gyroInput) "0.3.64-gyro-input" else if (inputDiagnostics) "0.3.63-input-diagnostics" else if (usbCorrection) "0.3.62-usb" else if (phaseSix) "0.3.61-phase6" else if (minimalDiagnostics) "0.3.60-minimal" else "0.3.60"
+        versionCode = if (phaseTen) 90 else if (postureReacquisition) 76 else if (feedbackPrecision) 74 else if (gravityFeedback) 72 else if (gyroInput) 70 else if (inputDiagnostics) 68 else if (usbCorrection) 66 else if (phaseSix) 64 else 63
+        versionName = if (phaseTen) "0.3.76-driving-profiles" else if (postureReacquisition) "0.3.67-posture-reacquisition" else if (feedbackPrecision) "0.3.66-feedback-precision" else if (gravityFeedback) "0.3.65-gravity-feedback" else if (gyroInput) "0.3.64-gyro-input" else if (inputDiagnostics) "0.3.63-input-diagnostics" else if (usbCorrection) "0.3.62-usb" else if (phaseSix) "0.3.61-phase6" else if (minimalDiagnostics) "0.3.60-minimal" else "0.3.60"
         testInstrumentationRunner = if (artEngineering) "com.drivebench.controller.ArtRuntimeTrial"
             else "com.drivebench.controller.ConnectionLifecycleSmoke"
         buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")
@@ -95,7 +95,7 @@ android {
             isDebuggable = false
             signingConfig = signingConfigs.getByName("debug")
             manifestPlaceholders["appLabel"] = "DriveBench Preview"
-            val label = if (phaseTen) "Automatic saved reconnect" else if (postureReacquisition) "Phase 8B · Gyro posture reacquisition" else if (feedbackPrecision) "Phase 7B.4 · Feedback precision" else if (gravityFeedback) "Phase 7B.3 · Gravity steering" else if (gyroInput) "Phase 7B.2 · Gyro input" else if (inputDiagnostics) "Phase 7B.1 · Input diagnostics" else "Phase 6 · Minimal diagnostics"
+            val label = if (phaseTen) "Driving profiles" else if (postureReacquisition) "Phase 8B · Gyro posture reacquisition" else if (feedbackPrecision) "Phase 7B.4 · Feedback precision" else if (gravityFeedback) "Phase 7B.3 · Gravity steering" else if (gyroInput) "Phase 7B.2 · Gyro input" else if (inputDiagnostics) "Phase 7B.1 · Input diagnostics" else "Phase 6 · Minimal diagnostics"
             buildConfigField("String", "CANDIDATE_LABEL", "\"$label\"")
         }
     }
