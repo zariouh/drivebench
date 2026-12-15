@@ -109,3 +109,12 @@ dependencies {
     implementation("com.google.zxing:core:3.5.4")
     testImplementation("junit:junit:4.13.2")
 }
+
+// Opt-in framework dispatch fixture. Ordinary JVM tests and app builds require no Robolectric.
+if (providers.gradleProperty("digitalTouchFixture").isPresent) {
+    android.sourceSets.getByName("test").java.srcDir("src/digitalTest/java")
+    dependencies { testImplementation("org.robolectric:robolectric:4.14.1") }
+    tasks.withType<Test>().configureEach {
+        systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    }
+}
