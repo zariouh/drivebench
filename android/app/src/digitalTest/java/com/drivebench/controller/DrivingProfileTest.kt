@@ -62,6 +62,83 @@ class DrivingProfileTest {
         File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun openingYieldsAndDismissalRetiresOnlyTheOldPanel() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        val activity = controller.get()
+        val main = android.os.Looper.getMainLooper()
+        val queue = org.robolectric.Shadows.shadowOf(main)
+        val host = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+        fun open(): ControlCenterPanel {
+            host.named("Control Center").performClick()
+            return host.descendants.filterIsInstance<ControlCenterPanel>().single()
+        }
+        val first = open()
+        host.layoutAt(1728, 780)
+        assertTrue(first.isClickable)
+        assertEquals(0, first.childCount)
+        // Queue a dismissal behind the first opening step, before navigation completes.
+        android.os.Handler(main).post { first.goBack() }
+        queue.idle()
+        assertNull(first.parent)
+        assertEquals(0, first.childCount)
+        val second = open()
+        queue.idle()
+        host.layoutAt(1728, 780)
+        assertEquals(2, second.descendants.filterIsInstance<android.widget.SeekBar>().count())
+        val travel = second.named("Travel distance") as android.widget.SeekBar
+        travel.progress = 32
+        second.named("Pedals").performClick()
+        second.named("Controls").performClick()
+        queue.idle()
+        assertSame(travel, second.named("Travel distance"))
+        second.dismiss()
+        val third = open()
+        queue.idle()
+        host.layoutAt(1728, 780)
+        assertEquals(32, (third.named("Travel distance") as android.widget.SeekBar).progress)
+        assertEquals(72f, activity.getSharedPreferences("controls", Context.MODE_PRIVATE).getFloat("travel", 0f))
+        third.descendants.filterIsInstance<android.widget.RadioButton>().single { it.text == "Gyro steering" }.performClick()
+        third.named("Pedals").performClick()
+        queue.idle()
+        assertEquals(1, third.descendants.count { it.contentDescription == "Travel distance" })
+        third.named("Controls").performClick()
+        third.descendants.filterIsInstance<android.widget.RadioButton>().single { it.text == "Touch steering" }.performClick()
+        third.dismiss()
+        controller.destroy()
+    }
+
+    @Test fun entryReleasesMovementBeforeWorkAndHubOrPauseRetiresOpening() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        val activity = controller.get()
+        val host = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+        val engine = activity.javaClass.getDeclaredField("engine").apply { isAccessible = true }
+            .get(activity) as ControlEngine
+        engine.setMode(DrivingMode.TOUCH)
+        engine.setPaused(false)
+        assertTrue(engine.down(1, Role.STEER, 0f, 0f))
+        assertTrue(engine.down(2, Role.PEDALS, 0f, 80f))
+        engine.move(1, 40f, 0f)
+        engine.move(2, 0f, 0f)
+        assertTrue(engine.output().let { it.steering > 0 && it.throttle > 0 })
+        host.named("Control Center").performClick()
+        val panel = host.descendants.filterIsInstance<ControlCenterPanel>().single()
+        assertTrue(engine.contacts.isEmpty())
+        assertEquals(Controls.NEUTRAL, engine.output())
+        activity.onWindowFocusChanged(false)
+        activity.reconnectSavedPc()
+        val hub = host.descendants.filterIsInstance<ConnectionHub>().single()
+        assertNull(panel.parent)
+        hub.dismiss()
+        host.named("Control Center").performClick()
+        val reopening = host.descendants.filterIsInstance<ControlCenterPanel>().single()
+        controller.pause()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertNull(reopening.parent)
+        assertEquals(0, reopening.childCount)
+        assertTrue(engine.contacts.isEmpty())
+        controller.stop().destroy()
+    }
+
     @Test fun cockpitAndProfileCards() {
         // Supply the hardware capability so gyro guidance and recenter are rendered.
         val manager = RuntimeEnvironment.getApplication().getSystemService(android.hardware.SensorManager::class.java)
@@ -82,9 +159,11 @@ class DrivingProfileTest {
         assertEquals(Rect(12, 100, 1716, 736), pad.bounds())
         capture(host, "standard")
         host.named("Control Center").performClick()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         layout()
         val panel = host.descendants.filterIsInstance<ControlCenterPanel>().single()
-        val nav = panel.descendants.filterIsInstance<Button>().mapNotNull { it.contentDescription?.toString() }.toList()
+        val rail = panel.named("Controls").parent as ViewGroup
+        val nav = (0 until rail.childCount).map { rail.getChildAt(it).contentDescription.toString() }
         assertEquals(listOf("Controls", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics"), nav)
         panel.named("Driving profiles").performClick()
         layout()

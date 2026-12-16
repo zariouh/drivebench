@@ -25,12 +25,12 @@ internal data class ControlCenterLayout(val panelDp: Int, val railDp: Int?) {
     }
 }
 
-/** A first small group makes a page usable immediately. Remaining groups run one per frame. */
+/** A first small group makes a page usable immediately. Post each remaining group separately so due input can run before more construction. */
 internal class ControlCenterPageWork(
     count: Int,
     private val create: (Int) -> Iterator<Unit>,
-    private val postFrame: (Runnable) -> Unit,
-    private val removeFrame: (Runnable) -> Unit
+    private val postNext: (Runnable) -> Unit,
+    private val removeNext: (Runnable) -> Unit
 ) {
     private val built = BooleanArray(count)
     private val stages = arrayOfNulls<Iterator<Unit>>(count)
@@ -46,12 +46,12 @@ internal class ControlCenterPageWork(
             built[index] = true
             advance()
         } else if (stages[index] != null) {
-            postFrame(next)
+            postNext(next)
         }
     }
 
     fun pause() {
-        removeFrame(next)
+        removeNext(next)
         active = -1
     }
 
@@ -61,7 +61,7 @@ internal class ControlCenterPageWork(
         val work = stages[index] ?: return
         if (work.hasNext()) {
             work.next()
-            if (active == index) postFrame(next)
+            if (active == index) postNext(next)
         } else {
             stages[index] = null
         }

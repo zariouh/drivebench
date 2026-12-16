@@ -839,6 +839,8 @@ class MainActivity : Activity() {
                 addReset { travel.value.reset() }
             }
             placeTravel()
+            yield(Unit)
+
             val gyroTuning = settingsGroup(controls, R.string.control_center_gyro_tuning)
             val fullTurn = settingSlider("Gyro full turn", 15, 60, gyro.fullTurnDegrees.toInt(), "°", DEFAULT_GYRO_ANGLE) {
                 gyro.fullTurnDegrees = it.toDouble()
@@ -904,6 +906,8 @@ class MainActivity : Activity() {
                 engine.pedalSettings=engine.pedalSettings.copy(travelDp=it.toFloat())
             }
             pedalCalibration.addView(pedalTravel)
+            yield(Unit)
+
             pedalCalibration.addView(ControlCenterStyle.divider(context), LinearLayout.LayoutParams(-1, dp(1)))
             val brakeCrossover = settingSlider("Brake crossover",15,65,engine.pedalSettings.crossoverDp.toInt()," dp", defaults.crossoverDp.toInt()) {
                 engine.pedalSettings=engine.pedalSettings.copy(crossoverDp=it.toFloat())
@@ -1060,7 +1064,7 @@ class MainActivity : Activity() {
             }
         }
 
-        val panel = ControlCenterPanel(this, listOf(
+        val panel = ControlCenterPanel(this, inputHandler, listOf(
             ControlCenterPanel.Section(R.string.control_center_controls, R.string.control_center_controls,
                 R.drawable.ic_settings_controls, ::buildControls),
             ControlCenterPanel.Section(R.string.driving_profiles, R.string.driving_profiles,

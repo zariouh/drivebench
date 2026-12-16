@@ -2,12 +2,14 @@ package com.drivebench.controller
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Handler
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.animation.AnimationUtils
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -17,7 +19,7 @@ import androidx.core.view.ViewCompat
 
 /** In-window modal workspace. The scrim consumes touches outside the workspace. */
 @SuppressLint("ViewConstructor")
-internal class ControlCenterPanel(context: Context, private val sections: List<Section>) : FrameLayout(context) {
+internal class ControlCenterPanel(context: Context, private val ui: Handler, private val sections: List<Section>) : FrameLayout(context) {
     class Section(val title: Int, val compactTitle: Int, val icon: Int, val build: (LinearLayout) -> Sequence<Unit>)
 
     private val workspace = LinearLayout(context).apply {
@@ -25,8 +27,8 @@ internal class ControlCenterPanel(context: Context, private val sections: List<S
             ControlCenterStyle.WORKSPACE_RADIUS, ControlCenterStyle.line)
         clipToOutline = true
     }
-    private val title = ControlCenterStyle.heading(context, "", ControlCenterStyle.CATEGORY_SP)
-    private val closeSettings = ControlCenterStyle.close(context) { dismiss() }
+    private lateinit var title: TextView
+    private lateinit var closeSettings: View
     private val navigation = LinearLayout(context)
     private val rail = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -50,28 +52,40 @@ internal class ControlCenterPanel(context: Context, private val sections: List<S
         addView(compactScroll, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
     private val pages = FrameLayout(context)
-    private val detail = LinearLayout(context).apply {
+    private val detail = LinearLayout(context)
+
+    private fun prepareHeader() = detail.apply {
+        title = ControlCenterStyle.heading(context, "", ControlCenterStyle.CATEGORY_SP)
+        closeSettings = ControlCenterStyle.close(context) { dismiss() }
         orientation = LinearLayout.VERTICAL
         addView(header(title, closeSettings))
         addView(ControlCenterStyle.divider(context), LinearLayout.LayoutParams(MATCH_PARENT, dp(1)))
         addView(pages, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
     }
-    private val buttons = sections.mapIndexed { index, section ->
-        ControlCenterStyle.button(context, context.getString(section.title), navigation = true) { select(index) }.apply {
+    private val buttons = ArrayList<Button>(sections.size)
+    private val iconColors = android.content.res.ColorStateList(
+        arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf()),
+        intArrayOf(ControlCenterStyle.accent, ControlCenterStyle.muted)
+    )
+
+    private fun addNavigationButton(index: Int) {
+        val section = sections[index]
+        val button = ControlCenterStyle.button(context, context.getString(section.title), navigation = true) {
+            select(index)
+        }.apply {
             val icon = requireNotNull(context.getDrawable(section.icon)).mutate()
-            icon.setTintList(android.content.res.ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf()),
-                intArrayOf(ControlCenterStyle.accent, ControlCenterStyle.muted)
-            ))
+            icon.setTintList(iconColors)
             icon.setBounds(0, 0, dp(15), dp(15))
             compoundDrawablePadding = dp(8)
             setCompoundDrawablesRelative(icon, null, null, null)
-            contentDescription = context.getString(section.title)
-            navigation.addView(this)
+            contentDescription = text
         }
+        buttons.add(button)
+        navigation.addView(button)
     }
+
     private val sectionViews = arrayOfNulls<ScrollView>(sections.size)
-    private val builder = ControlCenterPageWork(sections.size, ::createPage, ::postOnAnimation) { removeCallbacks(it) }
+    private val builder = ControlCenterPageWork(sections.size, ::createPage, { ui.post(it) }, ui::removeCallbacks)
     private var current = -1
     private var geometry: ControlCenterLayout? = null
     private var report: LinearLayout? = null
@@ -85,16 +99,39 @@ internal class ControlCenterPanel(context: Context, private val sections: List<S
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         workspace.addView(navigationFrame)
         workspace.addView(detail)
-        addView(workspace, LayoutParams(WRAP_CONTENT, MATCH_PARENT, Gravity.END))
     }
 
+    // The attached scrim owns input immediately. Build the navigation off-tree, yielding
+    // to due main-queue work between icons. Never expose a partially built navigation rail.
+    private val opening = Runnable { advanceOpening() }
+
     fun enter() {
+        ui.post(opening)
+    }
+
+    private fun advanceOpening() {
+        if (dismissed) return
+        if (!::title.isInitialized) {
+            prepareHeader()
+            ui.post(opening)
+            return
+        }
+        if (buttons.size < sections.size) {
+            addNavigationButton(buttons.size)
+            ui.post(opening)
+            return
+        }
+        addView(workspace, LayoutParams(WRAP_CONTENT, MATCH_PARENT, Gravity.END))
         select(0)
         workspace.startAnimation(AnimationUtils.loadAnimation(context, R.anim.control_center_enter))
         closeSettings.requestFocus()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (workspace.parent == null) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            return
+        }
         val available = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
         val next = ControlCenterLayout.fit(
             (available / resources.displayMetrics.density).toInt(), resources.configuration.fontScale
@@ -119,7 +156,8 @@ internal class ControlCenterPanel(context: Context, private val sections: List<S
             detail.layoutParams = if (wide) LinearLayout.LayoutParams(0, MATCH_PARENT, 1f)
                 else LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
             buttons.forEachIndexed { i, button ->
-                button.setText(if (wide) sections[i].title else sections[i].compactTitle)
+                val label = context.getString(if (wide) sections[i].title else sections[i].compactTitle)
+                if (button.text != label) button.text = label
                 button.layoutParams = LinearLayout.LayoutParams(if (wide) MATCH_PARENT else WRAP_CONTENT, WRAP_CONTENT).apply {
                     if (!wide && i != 0) marginStart = dp(2)
                 }
@@ -207,6 +245,7 @@ internal class ControlCenterPanel(context: Context, private val sections: List<S
     fun dismiss() {
         if (dismissed) return
         dismissed = true
+        ui.removeCallbacks(opening)
         builder.pause()
         val callback = onDismiss
         onDismiss = null
@@ -214,6 +253,7 @@ internal class ControlCenterPanel(context: Context, private val sections: List<S
     }
 
     override fun onDetachedFromWindow() {
+        ui.removeCallbacks(opening)
         builder.pause()
         super.onDetachedFromWindow()
     }
