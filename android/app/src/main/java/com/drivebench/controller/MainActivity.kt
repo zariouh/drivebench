@@ -363,6 +363,7 @@ class MainActivity : Activity() {
             },
             link::suspendStaleTouch, latency,
             freshness = if (BuildConfig.MINIMAL_DIAGNOSTICS) null else link.freshness.touch,
+            surfaceAvailabilityChanged = ::surfaceAvailabilityChanged,
             onInputChanged = {
                 if (inputAvailable && link.view.connected) publishInput(PublicationSource.TOUCH, render = false) else null
             }).apply {
@@ -1147,8 +1148,27 @@ class MainActivity : Activity() {
         updateInputAvailability()
     }
 
+    private fun surfaceAvailabilityChanged(ready: Boolean) {
+        if (ready) {
+            updateInputAvailability()
+            return
+        }
+        if (!inputAvailable) {
+            pad.clearInteractiveInput()
+            return
+        }
+        // Retire prepared packets first, then use the normal focus/stop path.
+        link.withdrawForModal(this)
+        updateInputAvailability()
+        // A real owner publication, disabled and ineligible for activation.
+        // No new touch or sensor sample is implied by losing the surface.
+        engine.inputForSession(link.view, inputTimeUs(), 0, 0, false, ++nextPublicationId)
+            ?.let { link.publish(it) }
+        pad.publishRenderState()
+    }
+
     private fun updateInputAvailability() {
-        val available = interactiveWindow() && !touchCancelPending
+        val available = pad.surfaceReady && interactiveWindow() && !touchCancelPending
         if (inputAvailable == available) return
         inputAvailable = available
         inputAvailableSinceNs = if (available) SystemClock.elapsedRealtimeNanos() else Long.MAX_VALUE

@@ -18,6 +18,7 @@ class ControllerView internal constructor(
     private val onDelayedInput: () -> Unit = {},
     private val latency: AndroidLatencyTrace? = null,
     private val freshness: FreshnessLane? = null,
+    private val surfaceAvailabilityChanged: ((Boolean) -> Unit)? = null,
     private val onInputChanged: () -> Controls? = { null }
 ) : SurfaceView(context), SurfaceHolder.Callback {
     private val dispatchProgress=InputDispatchProgress()
@@ -49,6 +50,11 @@ class ControllerView internal constructor(
     @Volatile private var renderState=ControlRenderState()
     @Volatile private var rendering=false
     @Volatile private var surfaceGeneration=0L
+    // Only the renderer holds this during a frame. The UI fences an unfinished
+    // frame after withdrawing input and requesting shutdown, never during input.
+    private val surfaceAccess = Any()
+    internal val surfaceReady get() = rendering
+    private var restoredAtMs = Long.MIN_VALUE
     private var renderThread: HandlerThread?=null
     private var renderHandler: Handler?=null
     private val touchInput=TouchInputDispatcher(engine) { x,y ->
@@ -107,31 +113,30 @@ class ControllerView internal constructor(
         super.onWindowFocusChanged(hasWindowFocus)
         if(!hasWindowFocus) cancelNeutralHaptics() else neutralHaptics?.refresh()
     }
-    private fun drawFrame(generation: Long)=object : Runnable {
+    private fun drawFrame(generation: Long, target: SurfaceHolder)=object : Runnable {
         override fun run() {
-            if(!rendering || generation!=surfaceGeneration) return
-            val state=renderState
-            if(holder.surface.isValid && state.width>0 && state.height>0) {
-                var canvas: Canvas?=null
-                Trace.beginSection("DriveBench.render")
-                try {
-                    canvas=holder.lockCanvas()
-                    if(canvas!=null) drawPad(canvas,state)
-                } catch(error: RuntimeException) {
-                    if(error !is IllegalArgumentException && error !is IllegalStateException) throw error
-                    displayUnavailable(generation)
-                } finally {
-                    try {
-                        try { if(canvas!=null) holder.unlockCanvasAndPost(canvas) }
-                        catch(error: RuntimeException) {
-                            if(error !is IllegalArgumentException && error !is IllegalStateException) throw error
-                            displayUnavailable(generation)
-                        }
-                    } finally { Trace.endSection() }
-                }
+            val unavailable = synchronized(surfaceAccess) {
+                if (!rendering || generation != surfaceGeneration) return
+                drawCurrentFrame(target)
             }
+            if (unavailable) displayUnavailable(generation)
             if(rendering && generation==surfaceGeneration) renderHandler?.postDelayed(this,33)
         }
+    }
+
+    private fun drawCurrentFrame(target: SurfaceHolder): Boolean {
+        val state = renderState
+        if (!target.surface.isValid || state.width <= 0 || state.height <= 0) return false
+        Trace.beginSection("DriveBench.render")
+        try {
+            val canvas = target.lockCanvas() ?: return false
+            try { drawPad(canvas, state) }
+            finally { target.unlockCanvasAndPost(canvas) }
+        } catch (error: RuntimeException) {
+            if (error !is IllegalArgumentException && error !is IllegalStateException) throw error
+            return true
+        } finally { Trace.endSection() }
+        return false
     }
     private fun displayUnavailable(generation: Long) {
         // Surface teardown can race lock/unlock. A current-surface failure is an explicit input-owner cancellation.
@@ -149,17 +154,35 @@ class ControllerView internal constructor(
         }
     }
     override fun surfaceCreated(holder: SurfaceHolder) {
+        if (surfaceGeneration != 0L) restoredAtMs = SystemClock.uptimeMillis()
         renderThread=HandlerThread("DriveBenchRender").also { it.start() }
         renderHandler=Handler(renderThread!!.looper);rendering=true
-        renderHandler!!.post(drawFrame(++surfaceGeneration))
+        val generation = ++surfaceGeneration
+        surfaceAvailabilityChanged?.invoke(true)
+        renderHandler!!.post(drawFrame(generation,holder))
     }
     override fun surfaceChanged(holder: SurfaceHolder,format: Int,width: Int,height: Int) { publishRenderState() }
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        cancelNeutralHaptics()
-        rendering=false;surfaceGeneration++;renderHandler?.removeCallbacksAndMessages(null)
-        renderThread?.quitSafely();renderThread?.join(250)
-        renderHandler=null;renderThread=null
-        engine.releaseAll("surface destroyed");onCancel(PauseCause.TOUCH_CANCELLED)
+        rendering = false
+        surfaceGeneration++
+        val worker = renderThread
+        try {
+            if (surfaceAvailabilityChanged != null) surfaceAvailabilityChanged.invoke(false)
+            else {
+                clearInteractiveInput()
+                onCancel(PauseCause.TOUCH_CANCELLED)
+            }
+        } finally {
+            renderHandler?.removeCallbacksAndMessages(null)
+            worker?.quitSafely()
+            renderHandler = null
+            renderThread = null
+            try { worker?.join(250) }
+            catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+            // A timeout or interruption is not proof of exit. Drain only a
+            // frame already inside the holder. Later entries fail the generation check.
+            if (worker?.isAlive == true) synchronized(surfaceAccess) { }
+        }
     }
     override fun onSizeChanged(w: Int,h: Int,oldw: Int,oldh: Int) {
         super.onSizeChanged(w,h,oldw,oldh)
@@ -252,6 +275,7 @@ class ControllerView internal constructor(
         canvas.drawText(value,x,y,paint)
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if ((!rendering && surfaceGeneration != 0L) || event.eventTime < restoredAtMs) return true
         val artStart = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
         val run = latency?.active
         val csv = run?.hasRoom == true

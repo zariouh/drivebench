@@ -139,10 +139,9 @@ class DrivingProfileTest {
         controller.stop().destroy()
     }
 
-    @Test fun connectedModalEntryRetiresPreparedMovementBeforeNeutralPublication() {
+    private fun withDrivingSession(check: (MainActivity, PhoneLink, ControlEngine, SessionCoordinator) -> Unit) {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
         val activity = controller.get()
-        val root = activity.findViewById<ViewGroup>(android.R.id.content)
         fun Any.field(name: String) = javaClass.getDeclaredField(name).apply { isAccessible = true }
         val link = activity.field("link").get(activity) as PhoneLink
         val engine = activity.field("engine").get(activity) as ControlEngine
@@ -169,6 +168,17 @@ class DrivingProfileTest {
             state.ack(ControlAck(true,true,true,2,1,"Driving",true),now-8000)
             engine.setMode(DrivingMode.TOUCH)
             engine.bindConnection(state.view)
+            check(activity,link,engine,state)
+        } finally {
+            field.set(link,null)
+            session.javaClass.getDeclaredMethod("close").apply { isAccessible = true }.invoke(session)
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun connectedModalEntryRetiresPreparedMovementBeforeNeutralPublication() =
+        withDrivingSession { activity, link, engine, state ->
+            val root = activity.findViewById<ViewGroup>(android.R.id.content)
             var seq = 1L
             for (truck in listOf(false,true)) for (settings in listOf(false,true)) {
                 org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(2))
@@ -207,12 +217,74 @@ class DrivingProfileTest {
                 }
                 root.descendants.filterIsInstance<ConnectionHub>().single().dismiss()
             }
-        } finally {
-            field.set(link,null)
-            session.javaClass.getDeclaredMethod("close").apply { isAccessible = true }.invoke(session)
-            controller.pause().stop().destroy()
+        }
+
+    @Test fun surfaceLossWithdrawsBeforeRendererQuitEvenWhenSenderAndRendererStall() {
+        for (truck in listOf(false,true)) withDrivingSession { activity, link, engine, state ->
+            val pad = activity.findViewById<ViewGroup>(android.R.id.content)
+                .descendants.filterIsInstance<ControllerView>().single()
+            val at = SystemClock.elapsedRealtimeNanos()/1000
+            assertTrue(engine.down(1,Role.STEER,0f,0f))
+            assertTrue(engine.down(2,Role.PEDALS,400f,200f))
+            engine.move(1,40f,0f)
+            engine.move(2,if (truck) 400f else 280f,80f)
+            val old = engine.inputForSession(link.view,at-2,at-2,0,true)!!
+            assertTrue(old.controls.steering > 0 && (if (truck) old.controls.throttle else old.controls.brake) > 0)
+            link.publish(old)
+            if (truck) {
+                state.useDigital(true,at-3)
+                state.publishDigital(old)
+                for (key in listOf(XboxKey.LB,XboxKey.RB))
+                    assertNotEquals(0L,state.digitalDown(key,DigitalGesture.HOLD,at-1,at-1))
+            }
+            val plan = state.plan(old,at,at)!!
+            assertEquals(truck,plan.extended)
+            if (truck) assertEquals(768,plan.digitalStorage.held)
+            val encoder = LanWire.InputEncoder(LanWire.PacketMac(ByteArray(32)),true,
+                if (truck) plan.digitalStorage else null)
+            encoder.encode(1,2,plan.epoch,old,at,true,false,false,true,0,false)
+            val release = java.util.concurrent.CountDownLatch(1)
+            val worker = object : android.os.HandlerThread("blocked") {
+                override fun run() { release.await() }
+                override fun quitSafely(): Boolean {
+                    assertTrue(isAlive && engine.contacts.isEmpty())
+                    assertEquals("stop",state.command().name)
+                    assertTrue(link.view.connected && !link.snapshot.enabled && link.snapshot.producedUs >= at)
+                    assertEquals(Controls.NEUTRAL,link.snapshot.controls)
+                    assertNotSame(old.movementAuthority,link.snapshot.movementAuthority)
+                    assertFalse(state.sending(2,plan,at,at+51000))
+                    assertFalse(plan.reencode)
+                    if (truck) Thread.currentThread().interrupt()
+                    return true
+                }
+            }
+            pad.javaClass.getDeclaredField("renderThread").apply { isAccessible=true }.set(pad,worker)
+            worker.start()
+            try {
+                pad.surfaceDestroyed(pad.holder)
+                assertEquals(truck, Thread.interrupted())
+                assertTrue(worker.isAlive)
+                val stop = state.command()
+                activity.onWindowFocusChanged(false)
+                pad.surfaceDestroyed(pad.holder)
+                assertEquals(stop,state.command())
+                assertFalse(state.sending(2,plan,at,at+52000))
+            } finally { Thread.interrupted(); release.countDown(); worker.join() }
         }
     }
+
+    @Test fun focusBeforeSurfaceDoesNotRepeatStop() =
+        withDrivingSession { activity, link, engine, state ->
+            val pad = activity.findViewById<ViewGroup>(android.R.id.content)
+                .descendants.filterIsInstance<ControllerView>().single()
+            engine.down(1,Role.STEER,0f,0f)
+            activity.onWindowFocusChanged(false)
+            val stop = state.command()
+            assertEquals("stop",stop.name)
+            pad.surfaceDestroyed(pad.holder)
+            assertTrue(engine.contacts.isEmpty() && link.view.connected)
+            assertEquals(stop,state.command())
+        }
 
     @Test fun cockpitAndProfileCards() {
         // Supply the hardware capability so gyro guidance and recenter are rendered.
