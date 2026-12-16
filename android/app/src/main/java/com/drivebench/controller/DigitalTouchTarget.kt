@@ -15,6 +15,12 @@ internal class DigitalTouchTarget(
     private var pointer = -1
     private var ticket = 0L
 
+    private var pageBoundaryMs = -1L
+
+    fun enterPage(visible: Boolean, uptimeMs: Long) {
+        pageBoundaryMs = if (visible) uptimeMs else Long.MAX_VALUE
+    }
+
     fun bind(view: View) {
         view.setOnTouchListener(this)
         view.addOnAttachStateChangeListener(this)
@@ -33,15 +39,20 @@ internal class DigitalTouchTarget(
     override fun onViewAttachedToWindow(v: View) = Unit
 
     override fun onTouch(v: View, e: MotionEvent): Boolean {
+        // No gesture can transfer across rows, including a delayed DOWN, UP or
+        // CANCEL from an earlier visit. Same-millisecond ordering is ambiguous.
+        if (e.eventTime <= pageBoundaryMs) return true
         val now = SystemClock.elapsedRealtimeNanos() / 1000
         val stamp = InputEventTime.positiveElapsedUs(e.eventTime, SystemClock.uptimeMillis(), now)
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                // A retired finger can still be routed to this child after a round trip.
+                if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && owner != null) return true
                 if (owner != null) finish(v, 0, now, false)
                 val current = session() ?: return true
                 ticket = current.digitalDown(key, gesture, stamp, now)
                 if (ticket != 0L) {
-                    pointer = e.getPointerId(0)
+                    pointer = e.getPointerId(e.actionIndex)
                     owner = current
                     v.isPressed = true
                 }

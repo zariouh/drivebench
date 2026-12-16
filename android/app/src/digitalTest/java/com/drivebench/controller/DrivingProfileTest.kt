@@ -453,12 +453,12 @@ class DrivingProfileTest {
     fun navigationRetiresHornWithoutDroppingDrivingContacts() {
         val context = RuntimeEnvironment.getApplication()
         lateinit var state: SessionCoordinator
-        var t = 0L
+        fun now() = SystemClock.elapsedRealtimeNanos() / 1000
         val engine = ControlEngine()
         val pad = ControllerView(context, engine, { true })
         val strip = TruckStrip(context, true,
             { key, gesture -> DigitalTouchTarget(key, gesture) { state } },
-            { state.cancelDigital(t) })
+            { state.changeTruckPage(now()) })
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             isMotionEventSplittingEnabled = true
@@ -471,11 +471,12 @@ class DrivingProfileTest {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         root.layoutAt(700, 320)
         // Start the digital lease after window setup and its simulated clock advancement.
-        t = SystemClock.elapsedRealtimeNanos() / 1000
+        val t = now()
         state = drivingDigital(t)
         strip.update(state.view, true, true)
         val start = SystemClock.uptimeMillis()
         val xs = floatArrayOf(100f, 550f, 150f, 650f)
+        val ys = floatArrayOf(100f, 200f, 290f, 290f)
         fun send(action: Int, count: Int) {
             val properties = Array(count) { MotionEvent.PointerProperties().apply {
                 id = it
@@ -483,30 +484,88 @@ class DrivingProfileTest {
             } }
             val coords = Array(count) { MotionEvent.PointerCoords().apply {
                 x = xs[it]
-                y = if (it < 2) 100f else 290f
+                y = ys[it]
             } }
-            val event = MotionEvent.obtain(start, start, action, count, properties, coords,
+            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, count, properties, coords,
                 0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
             try { assertTrue(root.dispatchTouchEvent(event)) } finally { event.recycle() }
         }
         send(MotionEvent.ACTION_DOWN, 1)
-        for (i in 1..2) send(MotionEvent.ACTION_POINTER_DOWN or (i shl 8), i + 1)
+        send(MotionEvent.ACTION_POINTER_DOWN or (1 shl 8), 2)
+        xs[0] = 200f
+        ys[1] = 50f
+        send(MotionEvent.ACTION_MOVE, 2)
+        val driving = engine.output()
+        assertTrue(driving.steering > 0 && driving.throttle > 0)
+        send(MotionEvent.ACTION_POINTER_DOWN or (2 shl 8), 3)
         val prepared = state.plan(state.drivingSample(t), t, t)!!
         assertEquals(XboxKey.LB.bit, prepared.digitalStorage.held)
         send(MotionEvent.ACTION_POINTER_DOWN or (3 shl 8), 4)
         send(MotionEvent.ACTION_POINTER_UP or (3 shl 8), 4)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertEquals(View.VISIBLE, strip.getChildAt(1).visibility)
-        assertFalse(state.sending(2, prepared, t))
-        assertTrue(prepared.reencode && !prepared.extended && prepared.armed)
+        xs[3] = 130f
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(5))
+        send(MotionEvent.ACTION_POINTER_DOWN or (3 shl 8), 4)
+        assertTrue((strip.getChildAt(1) as ViewGroup).getChildAt(1).isPressed)
+        send(MotionEvent.ACTION_POINTER_UP or (3 shl 8), 4)
         send(MotionEvent.ACTION_POINTER_UP or (2 shl 8), 3)
         assertEquals(listOf(Role.STEER, Role.PEDALS), engine.contacts.map { it.role })
-        state.publishDigital(state.drivingSample(t + 1))
-        val after = state.plan(state.drivingSample(t + 1), t + 1, t + 1)!!
-        assertTrue(after.extended)
+        assertEquals(driving, engine.output())
+        assertFalse(state.sending(2, prepared, t, now()))
+        assertTrue(!prepared.reencode && prepared.extended && prepared.armed)
+        val after = state.plan(state.drivingSample(t), now(), now())!!
+        assertTrue(after.extended && after.armed)
+        assertEquals(t, after.digitalStorage.publishedUs)
         assertEquals(0, after.digitalStorage.held)
-        assertTrue(after.digitalStorage.tapsUs.all { it == 0L })
+        assertEquals(listOf(XboxKey.X.ordinal), after.digitalStorage.tapsUs.indices.filter {
+            after.digitalStorage.tapsUs[it] > 0
+        })
+        assertTrue(state.sending(3, after, now()))
         send(MotionEvent.ACTION_CANCEL, 2)
         window.pause().stop().destroy()
+    }
+
+    @Test fun firstNewPageContactUsesExistingOwnerAndStrictPageTime() {
+        fun now() = SystemClock.elapsedRealtimeNanos() / 1000
+        fun advance(ms: Long) = org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(ms))
+        for (rate in UdpRate.entries) for (back in listOf(false, true)) {
+            val cadence = InputPublicationCadence().apply { useRate(rate) }
+            for (ms in listOf(-1L, 0L, 1L, 5L, 10L, 20L)) {
+                val state = drivingDigital(now())
+                val strip = TruckStrip(RuntimeEnvironment.getApplication(), true,
+                    { key, gesture -> DigitalTouchTarget(key, gesture) { state } },
+                    { state.changeTruckPage(now()) })
+                strip.update(state.view, true, true)
+                strip.layoutAt(700, 54)
+                fun row(i: Int) = strip.getChildAt(i) as ViewGroup
+                if (back) row(0).getChildAt(6).performClick()
+                advance(3)
+                val start = now()
+                state.publishDigital(state.drivingSample(start))
+                if (back) row(1).getChildAt(0).performClick() else row(0).getChildAt(6).performClick()
+                val incoming = row(if (back) 0 else 1)
+                assertEquals(View.VISIBLE, incoming.visibility)
+                val button = incoming.getChildAt(1)
+                val boundary = SystemClock.uptimeMillis()
+                advance(maxOf(1, ms))
+                if (ms >= cadence.intervalMs) state.publishDigital(state.drivingSample(start + cadence.intervalMs * 1000))
+                fun event(action: Int, at: Long) {
+                    val event = MotionEvent.obtain(at, at, action, 1f, 1f, 0)
+                    try { assertTrue(button.dispatchTouchEvent(event)) } finally { event.recycle() }
+                }
+                event(MotionEvent.ACTION_DOWN, boundary + ms)
+                event(MotionEvent.ACTION_UP, boundary - 1)
+                event(MotionEvent.ACTION_CANCEL, boundary - 1)
+                event(MotionEvent.ACTION_MOVE, SystemClock.uptimeMillis())
+                assertEquals("rate=$rate back=$back ms=$ms", ms > 0, button.isPressed)
+                if (!back) event(MotionEvent.ACTION_UP, SystemClock.uptimeMillis())
+                val plan = state.plan(state.drivingSample(start), now(), now())!!
+                assertTrue(plan.extended)
+                assertEquals(if (ms > 0 && back) 256 else 0, plan.digitalStorage.held)
+                assertEquals(ms > 0 && !back, plan.digitalStorage.tapsUs[XboxKey.X.ordinal] > 0)
+                if (back) event(MotionEvent.ACTION_UP, SystemClock.uptimeMillis())
+            }
+        }
     }
 }

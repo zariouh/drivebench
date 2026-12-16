@@ -43,7 +43,7 @@ private val secondary = listOf(
 /** Two pre-sized sibling rows. Flipping visibility never changes the pad's layout parameters. */
 internal class TruckStrip(context: Context, compact: Boolean,
                           target: (XboxKey, DigitalGesture) -> DigitalTouchTarget,
-                          private val withdraw: () -> Unit) : FrameLayout(context) {
+                          private val retirePage: () -> Unit) : FrameLayout(context) {
     private enum class State { PRACTICE, WAITING, LIVE, UNSUPPORTED }
     private var state: State? = null
     private var page = 0
@@ -117,10 +117,14 @@ internal class TruckStrip(context: Context, compact: Boolean,
     }
 
     private fun changePage() {
+        retirePage()
         cancelTouches()
-        withdraw()
         rows[page].visibility = INVISIBLE
         page = 1 - page
+        // Compare event uptime directly. The elapsed-time conversion deliberately
+        // rounds down for freshness and cannot resolve the first distinct tick.
+        val boundary = android.os.SystemClock.uptimeMillis()
+        for ((view, target) in targets) target.enterPage(view.parent === rows[page], boundary)
         rows[page].visibility = VISIBLE
     }
 

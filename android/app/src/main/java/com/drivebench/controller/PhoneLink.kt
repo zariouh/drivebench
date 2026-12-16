@@ -390,8 +390,8 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         if (ui?.owner === owner) current?.state?.withdrawForModal(now())
     }
 
-    internal fun cancelDigital(owner: Any, key: XboxKey? = null) = synchronized(connectionGate) {
-        if (ui?.owner === owner) current?.state?.cancelDigital(now(), key)
+    internal fun changeTruckPage(owner: Any) = synchronized(connectionGate) {
+        if (ui?.owner === owner) current?.state?.changeTruckPage(now())
     }
 
     internal fun digitalTarget(owner: Any, key: XboxKey, gesture: DigitalGesture) =

@@ -408,7 +408,7 @@ class MainActivity : Activity() {
         }
         if (next == DrivingProfile.TRUCK) {
             truckStrip = TruckStrip(this, compact, { key, gesture -> link.digitalTarget(this, key, gesture) },
-                { link.cancelDigital(this) }).also {
+                { link.changeTruckPage(this) }).also {
                 cockpitRoot.addView(it, LinearLayout.LayoutParams(-1, dp(if (compact) 54 else 62)))
             }
         }

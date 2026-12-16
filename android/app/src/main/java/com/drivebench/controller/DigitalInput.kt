@@ -32,9 +32,19 @@ internal class DigitalInput {
         boundaryUs = maxOf(boundaryUs, now)
         if (!active) return
         active = false
+        fields.publishedUs = 0
+        retireContacts()
+    }
+
+    // A page is a new contact generation within the same input-owner lifetime.
+    // Never renew the publication or reopen a suspended/expired owner.
+    fun changePage(now: Long) {
+        if (fresh(now)) retireContacts()
+    }
+
+    private fun retireContacts() {
         revision++
         fields.generation++
-        fields.publishedUs = 0
         fields.held = 0
         committed = 0
         tickets.fill(0)

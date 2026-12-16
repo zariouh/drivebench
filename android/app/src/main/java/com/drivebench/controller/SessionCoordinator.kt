@@ -101,6 +101,10 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         digital?.cancelAll(now)
     }
 
+    internal fun changeTruckPage(now: Long) = synchronized(gate) {
+        if (digitalEligible()) digital?.changePage(now) else digital?.cancelAll(now)
+    }
+
     internal fun cancelDigital(now: Long, key: XboxKey? = null) = synchronized(gate) {
         if (key == null) digital?.cancelAll(now) else digital?.withdraw(key)
     }

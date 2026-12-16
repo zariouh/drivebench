@@ -159,4 +159,46 @@ class DigitalPlanOwnershipTest {
             assertTrue(s.sending(3,next,t+7))
         }
     }
+
+    @Test fun navigationCannotRenewOrReopenWithdrawnInput() {
+        for (reason in listOf("expired", "focus", "modal", "posture", "session")) {
+            val s = drivingDigital(t)
+            hold(s, t+1)
+            when (reason) {
+                "focus" -> s.setInteractive(false, t+2)
+                "modal" -> s.withdrawForModal(t+2)
+                "posture" -> s.suspendGyroPosture(t+2)
+                "session" -> s.close(t+2)
+            }
+            val at = if (reason == "expired") t+50_000 else t+3
+            s.changeTruckPage(at)
+            assertEquals(reason, 0L, s.digitalDown(XboxKey.X, DigitalGesture.TAP, at+1, at+1))
+        }
+    }
+
+    @Test fun pageGenerationRejectsOldPlanWithoutWithdrawingNewTapsOrMovement() {
+        val s = drivingDigital(t)
+        val sample = s.drivingSample(t)
+        hold(s, t+1)
+        val old = s.plan(sample, t+2, t)!!
+        val before = encode(old, sample, t+2, 2)
+        repeat(3) { s.changeTruckPage(t+3+it) }
+        for (key in listOf(XboxKey.X, XboxKey.A)) {
+            val ticket = s.digitalDown(key, DigitalGesture.TAP, t+5000, t+5000)
+            assertNotEquals(0L, ticket)
+            s.digitalFinish(key, ticket, t+6000, t+6000, true)
+        }
+        assertFalse(s.sending(2, old, t+2, t+7000))
+        assertFalse(old.reencode)
+        val next = s.plan(sample, t+8000, t)!!
+        val packet = encode(next, sample, t+8000, 3)
+        assertEquals(5, packet[4].toInt())
+        assertEquals(before.getInt(76)+3, packet.getInt(76))
+        assertEquals(0, packet.getShort(72).toInt())
+        assertEquals(8000, packet.getShort(74).toInt())
+        assertEquals(2000, packet.getShort(104).toInt())
+        assertEquals(2000, packet.getShort(100).toInt())
+        assertTrue(next.armed && packet.getShort(58).toInt() != 0)
+        assertTrue(s.sending(3, next, t+8000))
+    }
 }

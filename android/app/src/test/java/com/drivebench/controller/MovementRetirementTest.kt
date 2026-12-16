@@ -206,4 +206,32 @@ class MovementRetirementTest {
             assertFalse(s.sending(2,p,t))
         }
     }
+    @Test fun truckPagesKeepRealBrakingAndGyroAuthority() {
+        for (gyro in listOf(false, true)) {
+            val s = driving(true, gyro)
+            val engine = ControlEngine()
+            engine.setMode(if (gyro) DrivingMode.GYRO else DrivingMode.TOUCH)
+            engine.bindConnection(s.view)
+            if (gyro) {
+                engine.gyroReady = true
+                engine.gyroSteering = .5f
+            } else {
+                assertTrue(engine.down(1, Role.STEER, 0f, 0f))
+                engine.move(1, 40f, 0f)
+            }
+            assertTrue(engine.down(2, if (gyro) Role.BRAKE else Role.PEDALS, 400f, 200f))
+            engine.move(2, 280f, 80f)
+            val sample = engine.inputForSession(s.view, t, t, t, true)!!
+            horn(s, sample)
+            repeat(2) { s.changeTruckPage(t+2+it) }
+            val plan = s.plan(sample, t+4, t)!!
+            val bytes = encode(sample, plan, 2, t+4)
+            assertEquals(sample.controls, engine.output())
+            assertSame(sample.movementAuthority, s.view.movementAuthority)
+            assertTrue(bytes.getShort(48) > 0 && bytes.getShort(56).toInt() != 0)
+            assertEquals(0, bytes.getShort(58).toInt())
+            assertTrue(plan.extended && plan.digitalStorage.held == 0)
+            assertTrue(s.sending(2, plan, t+4))
+        }
+    }
 }
