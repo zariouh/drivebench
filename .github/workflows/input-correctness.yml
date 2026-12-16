@@ -1,0 +1,194 @@
+name: Input correctness verification and private candidates
+on:
+  push:
+    branches: [candidate/input-correctness]
+    paths: ['.github/workflows/input-correctness.yml']
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 0.3.78-input-correctness
+            code: 93
+          - name: 0.3.77-control-center
+            code: 94
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - name: Sign and verify preview identity and compact diagnostics
+        env:
+          DIGITAL_DELIVERY: 'true'
+          CANDIDATE_VERSION_NAME: ${{ matrix.name }}
+          CANDIDATE_VERSION_CODE: ${{ matrix.code }}
+          DRIVEBENCH_PREVIEW_KEYSTORE_B64: ${{ secrets.DRIVEBENCH_PREVIEW_KEYSTORE_B64 }}
+          DRIVEBENCH_PREVIEW_STORE_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_STORE_PASSWORD }}
+          DRIVEBENCH_PREVIEW_KEY_ALIAS: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_ALIAS }}
+          DRIVEBENCH_PREVIEW_KEY_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_PASSWORD }}
+        run: |
+          set -eu
+          script="$PWD/verification/build-identity-apk.sh"
+          export CANDIDATE_APK=DriveBench-Android-0.3.78.apk
+          if [[ $CANDIDATE_VERSION_CODE == 94 ]]; then
+            baseline=b2f4319f8e6b846c3b6d2b5a1ec21ffe3215e714
+            git restore --source="$baseline" --worktree -- android
+            git diff --exit-code "$baseline" -- android
+            sed -i 's/if (phaseTen) 92/if (phaseTen) 94/' android/app/build.gradle.kts
+            export GITHUB_SHA="$baseline"
+            export CANDIDATE_APK=DriveBench-Restore-0.3.77.apk
+          fi
+          bash "$script"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          archive: false
+          path: ${{ runner.temp }}/candidate/*.apk
+          retention-days: 30
+          if-no-files-found: error
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - shell: pwsh
+        run: |
+          ./scripts/package-wifi.ps1 -ReceiverReadyToRunOnly
+          $zip = (Get-Item artifacts/portable/*ReadyToRun-x64.zip).FullName
+          Expand-Archive -LiteralPath $zip -DestinationPath extracted
+          if (!(Test-Path extracted/DriveBench.exe) -or (Get-ChildItem extracted -Recurse -Filter *.zip)) { throw 'Invalid ZIP layout' }
+          foreach ($pair in 'Receiver=0.3.64','Host=0.3.38','Core=0.3.17','Transport=0.3.34') {
+            $name,$version = $pair.Split('=')
+            $file = Get-Item "extracted/app/DriveBench.$name.dll"
+            if ([Reflection.AssemblyName]::GetAssemblyName($file.FullName).Version.ToString(3) -ne $version -or $file.VersionInfo.ProductVersion -notlike "*+$env:GITHUB_SHA") { throw "Mismatch $name" }
+            Write-Host "$name $($file.VersionInfo.ProductVersion)"
+          }
+          Write-Host "::notice::SHA256 $((Get-FileHash $zip).Hash)"
+      - shell: python
+        run: |
+          import os, glob, runpy
+          p = runpy.run_path('scripts/check-startup-packages.py')
+          info = p['inspect'](glob.glob('artifacts/portable/*.zip')[0])
+          assert info['source'] == os.environ['GITHUB_SHA']
+          assert {n for n in info['r2r'] if n.startswith('app/DriveBench.')} == {p['RECEIVER']}
+          assert {'DriveBench.exe','app/coreclr.dll','app/hostfxr.dll','app/hostpolicy.dll','app/DriveBench.Host.exe','app/Nefarius.ViGEm.Client.dll'} <= info['inventory'].keys()
+          assert not any(n.lower().endswith(('ucrtbased.dll','vcruntime140d.dll','.zip')) for n in info['inventory'])
+          cfg = info['runtime']
+          tier = 'System.Runtime.TieredCompilation'
+          assert cfg['Receiver']['configProperties'][tier] is False
+          assert cfg['Host']['configProperties'][tier] is True
+          assert cfg['Host']['configProperties'][tier+'.QuickJitForLoops'] is False
+          print('Verified manifest and runtime policies', cfg)
+          assert '10.0.14' in str(cfg['Host'])
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          archive: false
+          path: artifacts/portable/*ReadyToRun-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+      - name: Native ownership, IPC and commitment checks
+        shell: pwsh
+        run: |
+          dotnet build tests/DriveBench.NetworkTests -c Release
+          if ($LASTEXITCODE) { throw 'Fixture compilation failed' }
+          $bin = "tests/DriveBench.NetworkTests/bin/Release/net10.0"
+          Copy-Item extracted/app/DriveBench.Core.dll,extracted/app/DriveBench.Transport.dll $bin -Force
+          foreach ($case in 'digital-native','db03','db06 pipe','db06 barrier','db06 order','candidate-ownership') {
+            $params = ("--$case").Split(' ')
+            if ($case -eq 'candidate-ownership') { $params += "$pwd/extracted/app/DriveBench.Host.exe" }
+            $lines = @(dotnet "$bin/DriveBench.NetworkTests.dll" @params 2>&1)
+            Write-Host "::notice title=${case}::$($lines -join ' | ')"
+            if ($LASTEXITCODE) { throw "Failed $case" }
+          }
+      - name: Single authenticated 120 Hz replay
+        shell: pwsh
+        run: |
+          $env:DRIVEBENCH_TEST_120HZ='1'
+          $env:DRIVEBENCH_LATENCY_TRACE_DIR="$pwd/compact"
+          New-Item compact -ItemType Directory -Force | Out-Null
+          $lines = @(dotnet tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll --digital-replay "$pwd/extracted/app/DriveBench.Host.exe" 2>&1)
+          $result = $LASTEXITCODE
+          $lines | Set-Content compact/replay.txt
+          Write-Host "::notice title=Replay::$($lines -join ' | ')"
+          Get-ChildItem compact/*.csv | ForEach-Object {
+            $metrics = @(Get-Content $_ | Where-Object { $_ -match '^(coverage|category|ipc_mode|host_runtime|unavailable|metric,(HostCompleted|HostRead|Receiver|Bridge)|sample,IngressTotals|ingress|transport)' })
+            Write-Host "::notice title=Compact::$($metrics -join ' | ')"
+          }
+          if ($result) { throw 'Inspect replay' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: replay-evidence
+          path: compact/
+          retention-days: 30
+          if-no-files-found: ignore
+  rollback:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Retrieve original and verify physical Windows reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16886477270/zip" > previous.zip
+          echo 'fd25abdd37f23829728407565e47644edbef7cc3dbe9794f3937da2fe3b32ec2  previous.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import runpy,json,zipfile
+          p=runpy.run_path('scripts/check-startup-packages.py')
+          x=p['inspect']('previous.zip')
+          assert x['source']=='81c0070c729db7209dccdfc7929a05f4b7518eb9'
+          assert {n for n in x['r2r'] if n.startswith('app/DriveBench.')}=={p['RECEIVER']}
+          assert 'DriveBench.exe' in x['inventory'] and not any(n.endswith('.zip') for n in x['inventory'])
+          for v in ['Receiver/0.3.63-preview','Transport/0.3.33','Core/0.3.17']:
+              assert 'DriveBench.'+v in x['versions'], v
+          with zipfile.ZipFile('previous.zip') as z:
+              assert 'DriveBench.Host/0.3.37' in json.loads(z.read('app/DriveBench.Host.deps.json'))['libraries']
+          assert '10.0.14' in str(x['runtime']['Host'])
+          print('::notice::Verified original Windows archive digest, file manifest, layout, revision, runtime, R2R and versions')
+          PY
+  integrity:
+    needs: [android, windows]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Download stored distributions and compare actual bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | select(.name|startswith("DriveBench-")) | [.id,.name,.digest] | @tsv' > artifacts.tsv
+          test "$(wc -l < artifacts.tsv)" = 3
+          while read -r id name digest; do
+            gh api "$api/artifacts/$id/zip" > stored.bin
+            echo "${digest#sha256:}  stored.bin" | sha256sum -c -
+            unzip -tq stored.bin
+            if [[ $name == *.apk ]]; then
+              "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs stored.bin | grep -F 'certificate SHA-256 digest: dc53ee70c0f322e8417a77c34e0dae4dcaf72806c34fa607e7742d30120f2c6c'
+            else
+              unzip -Z1 stored.bin | grep -Fx 'DriveBench.exe'
+            fi
+            echo "::notice::Stored $name $digest verified"
+          done < artifacts.tsv

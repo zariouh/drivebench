@@ -8,7 +8,7 @@ internal static class DigitalReplay
 {
     internal static async Task Run(string host)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
         await using var bridge = new HostConnection();
         await bridge.StartAsync(host, false, timeout.Token);
         while (!bridge.CanArm) await Task.Delay(5, timeout.Token);
@@ -36,6 +36,14 @@ internal static class DigitalReplay
             bytes[76] = ms >= 23000 ? (byte)2 : ms >= 14000 ? (byte)1 : (byte)0;
             bytes[140] = ms switch { < 5000 => 0, < 9000 => 1, < 12000 => 2, < 14000 => 3, _ => 4 };
             if ((bytes[140] & 1) != 0) bytes[73] = 1;
+            // Cancel an independent held contact while LB remains down.
+            if (ms >= 7300) bytes[144] = ms < 8100 ? (byte)1 : (byte)2;
+            if (bytes[144] == 1) bytes[73] |= 2;
+            if (ms is >= 15500 and < 18000)
+            {
+                BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(56), 32000);
+                BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(58), 0);
+            }
             if (ms >= 6500)
             {
                 if (simultaneous == 0) simultaneous = stamp;
@@ -53,11 +61,12 @@ internal static class DigitalReplay
             }
             return true;
         };
+        bool sawBrake = false;
         var transitions = new List<int>();
         int interruptions = 0, hornChanges = 0, previousSteering = 0;
         ulong last = 0;
         long lastAdvance = 0, longest = 0;
-        while (watch.ElapsedMilliseconds < 32000)
+        while (watch.ElapsedMilliseconds < 48000)
         {
             long ms = watch.ElapsedMilliseconds;
             phone.Steering = (short)(4500 + ms % 1000 * 4);
@@ -68,7 +77,9 @@ internal static class DigitalReplay
                 transitions.Add(buttons);
                 Console.WriteLine($"edge ms={ms} mask={buttons:x4} steer={report.Steering} throttle={report.Throttle}");
             }
-            if (!phone.Armed || !bridge.Ready || report.Throttle == 0 || report.Steering == 0) interruptions++;
+            if (report.Brake > 0 && report.Throttle == 0) sawBrake = true;
+            if (!phone.Armed || !bridge.Ready || (report.Throttle == 0) == (report.Brake == 0) ||
+                report.Steering == 0) interruptions++;
             if ((buttons & 256) != 0 && report.Steering != previousSteering) hornChanges++;
             previousSteering = report.Steering;
             ulong applied = bridge.AppliedNetworkSequence;
@@ -83,13 +94,21 @@ internal static class DigitalReplay
         var end = receiver.View;
         Console.WriteLine($"replay ms={watch.ElapsedMilliseconds} sent={phone.SentInputSequence-first} acceptedThrough={end.AcceptedSequence} appliedThrough={end.AppliedSequence} interruptedSamples={interruptions} steeringChangesDuringHorn={hornChanges} maxObservedProgressGapMs={longest}");
         Console.WriteLine(receiver.ReceiveTimingReport);
+        // Keep the controlled loss outside the steady replay interval population.
+        phone.SendInput = false;
+        await phone.Wait(() => receiver.View.Recovering && bridge.Status.Report.IsNeutral, "challenge");
+        phone.SendInput = true;
+        await phone.Wait(() => receiver.View.Armed && phone.Armed && bridge.Status.Report.Throttle > 0, "resume");
+        Console.WriteLine(receiver.ReceiveTimingReport);
+        Console.WriteLine("PASS controlled interruption, neutral and fresh challenge recovery");
         phone.AutoActivate = false;
         phone.Stop();
-        await phone.Wait(() => !phone.Armed && bridge.Status.Report.IsNeutral, "neutral");
+        await phone.Wait(() => !phone.Armed && bridge.Status.Report.IsNeutral && bridge.CanArm, "neutral");
         receiver.SaveCompactTiming();
-        if (!transitions.SequenceEqual(new[] {0,256,0x8104,256,0,256,0,16,0}) ||
-            interruptions != 0 || hornChanges < 2 || !end.Armed || end.AppliedSequence <= first)
+        if (!transitions.SequenceEqual(new[] {0,256,0x8104,256,768,256,0,256,0,16,0}) ||
+            !sawBrake || interruptions != 0 || hornChanges < 2 || !end.Armed || end.AppliedSequence <= first)
             throw new Exception("Inspect replay evidence");
+        if (!bridge.Identity.Contains("shared-report") || !bridge.CanArm) throw new Exception("Missing neutral acknowledgement");
         Console.WriteLine("PASS replay including neutral");
     }
 }

@@ -245,6 +245,71 @@ internal static class SafetyFirstChecks
         finally { resume.Set(); finish.Set(); }
     }
 
+    // Exercise both discovery outcomes with the actual portable Host and a dry-run controller.
+    internal static async Task Packaged(string executable)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = limit.Token;
+        var slot = new OutputSlot();
+        long PipeReports(HostConnection owner) => (long)typeof(HostConnection)
+            .GetField("_pipeStatusReceived", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(owner)!;
+        await using (var owner = new HostConnection())
+        {
+            await owner.StartAsync(executable, false, token);
+            await owner.WaitForStartupNeutralAsync(() => false, token);
+            slot.Replace(owner);
+            await owner.WaitForStartupNeutralAsync(() => false, token);
+            Check(owner.CanArm && owner.Identity.Contains("shared-report"), "named status startup");
+            await using var f = new ArmedSession(slot);
+            f.Input.RecoveryEnabled = true;
+            slot.Publish(new(10,0,1), f.Input.DeadlineUs, 1, 7);
+            while (owner.AppliedNetworkSequence != 1) await Task.Delay(2, token);
+            while (!owner.HasSourceExpiry || !owner.CanArm) await Task.Delay(2, token);
+            Check(owner.Status.Report.IsNeutral && PipeReports(owner)==0, "shared-only expiry acknowledgement");
+            f.Watch();
+            f.Watch();
+            Check(f.Input.Recovering && !owner.HasSourceExpiry && f.Input.SuspensionCount==1 &&
+                f.Receiver.ReceiveFaultNumber == 1, "source evidence");
+            long at = f.Input.ChallengeUs + 3000;
+            var fresh = new InputPacket(3,7,2,at,at,f.Input.Epoch,22,0,1,0,0);
+            Check(!f.Input.Accept(fresh,7,at,out _,false) &&
+                f.Input.Accept(fresh with { Sequence=3 },7,at,out _,slot.CanArm), "neutral gated recovery");
+            slot.Publish(new(22,0,1),f.Input.DeadlineUs,3,7);
+            while (owner.AppliedNetworkSequence != 3) await Task.Delay(2, token);
+            f.Watch();
+            Check(f.Input.Armed && f.Input.RecoveryCount==1 && PipeReports(owner)==0, "duplicate or fallback");
+            slot.Replace(null);
+            Console.WriteLine("PASS named-map initial neutral, applied movement, expiry, shared-only neutral, one recovery");
+        }
+
+        // An independent launch without creating the named map forces the production pipe fallback.
+        string name = "DriveBench-" + Guid.NewGuid().ToString("N");
+        var start = new ProcessStartInfo(executable) { UseShellExecute=false };
+        start.ArgumentList.Add(name);
+        start.ArgumentList.Add("dry-run");
+        start.ArgumentList.Add("game-buttons-v3");
+        using var process = Process.Start(start)!;
+        await using (var next = new HostConnection())
+        {
+            var pipe = new System.IO.Pipes.NamedPipeClientStream(".", name, System.IO.Pipes.PipeDirection.InOut,
+                System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
+            await pipe.ConnectAsync(10000,token);
+            await next.AttachAsync(pipe,token,name);
+            await next.WaitForStartupNeutralAsync(() => false, token);
+            slot.Replace(next);
+            await next.WaitForStartupNeutralAsync(() => false, token);
+            Check(next.CanArm && !next.HasSourceExpiry && next.AppliedNetworkSequence==0 &&
+                PipeReports(next)>0 && next.Status.Report.IsNeutral, "replacement isolation");
+            long first = next.Status.CompletedTicks;
+            while (next.Status.CompletedTicks <= first) await Task.Delay(2,token);
+            slot.Replace(null);
+        }
+        await process.WaitForExitAsync(token);
+        Check(process.ExitCode==0, "fallback shutdown");
+        Console.WriteLine("PASS replacement neutral, real reverse pipe progress and pipe interruption shutdown");
+    }
+
     private static async Task Expiry(CancellationToken token)
     {
         using var map = MemoryMappedFile.CreateNew(null, HostStatusMailbox.Size);
