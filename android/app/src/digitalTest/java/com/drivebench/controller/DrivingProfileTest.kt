@@ -139,7 +139,8 @@ class DrivingProfileTest {
         controller.stop().destroy()
     }
 
-    private fun withDrivingSession(check: (MainActivity, PhoneLink, ControlEngine, SessionCoordinator) -> Unit) {
+    private fun withDrivingSession(beforePause: ((ControlEngine, SessionCoordinator) -> Unit)? = null,
+                                   check: (MainActivity, PhoneLink, ControlEngine, SessionCoordinator) -> Unit) {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
         val activity = controller.get()
         fun Any.field(name: String) = javaClass.getDeclaredField(name).apply { isAccessible = true }
@@ -168,11 +169,16 @@ class DrivingProfileTest {
             state.ack(ControlAck(true,true,true,2,1,"Driving",true),now-8000)
             engine.setMode(DrivingMode.TOUCH)
             engine.bindConnection(state.view)
+            if (beforePause != null) {
+                beforePause(engine,state)
+                controller.pause()
+            }
             check(activity,link,engine,state)
         } finally {
             field.set(link,null)
             session.javaClass.getDeclaredMethod("close").apply { isAccessible = true }.invoke(session)
-            controller.pause().stop().destroy()
+            if (beforePause == null) controller.pause()
+            controller.stop().destroy()
         }
     }
 
@@ -285,6 +291,85 @@ class DrivingProfileTest {
             assertTrue(engine.contacts.isEmpty() && link.view.connected)
             assertEquals(stop,state.command())
         }
+
+    @Test fun pauseBeforeSurfaceRetiresPreparedHornAndGyroContactsOnce() {
+        val at = SystemClock.elapsedRealtimeNanos()/1000
+        lateinit var plan: SendPlan
+        withDrivingSession(beforePause = { engine,state ->
+            engine.setMode(DrivingMode.GYRO)
+            engine.gyroReady = true
+            engine.gyroSteering = .5f
+            assertTrue(engine.down(1,Role.THROTTLE,400f,200f))
+            engine.move(1,400f,100f)
+            val input = engine.inputForSession(state.view,at,0,at,true)!!
+            assertTrue(input.controls.throttle>0 && input.controls.steering>0)
+            state.useDigital(true,at-1)
+            state.publishDigital(input)
+            assertNotEquals(0L,state.digitalDown(XboxKey.LB,DigitalGesture.HOLD,at+1,at+1))
+            plan = state.plan(input,at+2,at+2)!!
+            assertTrue(plan.extended && plan.armed)
+        }) { activity,link,engine,state ->
+            val stop = state.command()
+            assertEquals("stop",stop.name)
+            val pad = activity.findViewById<ViewGroup>(android.R.id.content)
+                .descendants.filterIsInstance<ControllerView>().single()
+            pad.surfaceDestroyed(pad.holder)
+            assertEquals(stop,state.command())
+            assertTrue(link.view.connected && !engine.hasContacts && !engine.gyroReady)
+            assertEquals(Controls.NEUTRAL,engine.output())
+            assertFalse(state.sending(2,plan,at+2))
+        }
+    }
+
+    @Test fun delayedPlanCannotAffectFreshHornAfterSurfaceOrSettingsRestoration() {
+        for (surface in listOf(true,false)) withDrivingSession { activity,link,engine,state ->
+            val root = activity.findViewById<ViewGroup>(android.R.id.content)
+            val pad = root.descendants.filterIsInstance<ControllerView>().single()
+            fun now() = SystemClock.elapsedRealtimeNanos()/1000
+            fun advance(ms: Long) = org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(ms))
+            val first = now()
+            state.useDigital(true,first-4)
+            engine.down(1,Role.STEER,0f,0f)
+            engine.move(1,50f,0f)
+            val old = engine.inputForSession(state.view,first-2,first-2,0,true)!!
+            state.publishDigital(old)
+            val ticket = state.digitalDown(XboxKey.LB,DigitalGesture.HOLD,first-1,first-1)
+            val prepared = state.plan(old,first,first)!!
+            assertEquals(256,prepared.digitalStorage.held)
+            if (surface) pad.surfaceDestroyed(pad.holder)
+            else root.named("Control Center").performClick()
+            advance(60)
+            if (surface) {
+                assertEquals("stop",state.command().name)
+                state.ack(ControlAck(false,true,true,3,2,"Ready",true),now())
+                pad.surfaceCreated(pad.holder)
+                link.setInteractive(activity,true) // Simulate restored focus in the detached window.
+                advance(2)
+                fun publish() = engine.inputForSession(link.view,now(),now(),0,true)!!
+                val proof = state.plan(publish(),now(),now())!!
+                assertTrue(!proof.armed && state.sending(3,proof,now()))
+                state.feedback(3,0,now())
+                advance(2)
+                state.plan(publish(),now(),now())
+                assertEquals(LinkCommand(3,"arm"),state.command())
+                state.ack(ControlAck(true,true,true,4,3,"Driving",true),now())
+            } else root.descendants.filterIsInstance<ControlCenterPanel>().single().dismiss()
+            advance(2)
+            val fresh = engine.inputForSession(link.view,now(),now(),0,true)!!
+            assertEquals(Controls.NEUTRAL,fresh.controls)
+            state.publishDigital(fresh)
+            advance(1)
+            val replacement = state.digitalDown(XboxKey.LB,DigitalGesture.HOLD,now(),now())
+            assertTrue(replacement != 0L && replacement != ticket)
+            state.digitalFinish(XboxKey.LB,ticket,now(),now(),true)
+            assertFalse(state.sending(2,prepared,first))
+            assertFalse(prepared.reencode)
+            val next = state.plan(fresh,now(),now())!!
+            assertTrue(next.armed && next.extended && next.digitalStorage.held == 256)
+            assertTrue(state.sending(4,next,now()))
+            if (surface) pad.surfaceDestroyed(pad.holder)
+        }
+    }
 
     @Test fun cockpitAndProfileCards() {
         // Supply the hardware capability so gyro guidance and recenter are rendered.
