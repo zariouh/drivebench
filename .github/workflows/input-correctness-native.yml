@@ -18,15 +18,19 @@ jobs:
         with:
           global-json-file: global.json
       - name: Verify exact stored candidate without repackaging
-        shell: bash
+        shell: python
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17055757861/zip" > candidate.zip
-          echo 'b405491e747f589726372542cdab12b127fa59d04d62b9dcc6ec5b167c294f3b  candidate.zip' | sha256sum -c -
-          unzip -q candidate.zip -d extracted
-          grep -Fq e2381372ff5617b439701243db30cf2d253b4042 extracted/docs/SOURCE_COMMIT.txt
+          import hashlib, os, subprocess, zipfile
+          with open('candidate.zip','wb') as out:
+              subprocess.run(['gh','api','repos/'+os.environ['GITHUB_REPOSITORY']+'/actions/artifacts/17055757861/zip'],stdout=out,check=True)
+          with open('candidate.zip','rb') as data:
+              assert hashlib.sha256(data.read()).hexdigest()=='b405491e747f589726372542cdab12b127fa59d04d62b9dcc6ec5b167c294f3b'
+          with zipfile.ZipFile('candidate.zip') as z:
+              assert z.read('docs/SOURCE_COMMIT.txt').decode().strip()=='e2381372ff5617b439701243db30cf2d253b4042'
+              z.extractall('extracted')
+          print('::notice::Stored Windows package SHA256 and source verified')
       - name: Native ownership, IPC and commitment checks
         shell: pwsh
         run: |
