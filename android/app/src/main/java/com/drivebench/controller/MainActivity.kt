@@ -1119,7 +1119,7 @@ class MainActivity : Activity() {
     }
 
     private fun releaseTouchesForSettings() {
-        link.cancelDigital(this)
+        link.withdrawForModal(this)
         pad.cancelNeutralHaptics()
         if (link.view.posturePending) link.prepareControls(PauseCause.SETTINGS)
         engine.releaseAll("Control Center opened")

@@ -386,6 +386,10 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         current?.let { it.state.useDigital(enabled && it.digitalProtocol, now()) }
     }
 
+    internal fun withdrawForModal(owner: Any) = synchronized(connectionGate) {
+        if (ui?.owner === owner) current?.state?.withdrawForModal(now())
+    }
+
     internal fun cancelDigital(owner: Any, key: XboxKey? = null) = synchronized(connectionGate) {
         if (ui?.owner === owner) current?.state?.cancelDigital(now(), key)
     }
@@ -643,7 +647,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 if(current!==s || !s.alive) throw IOException("Cancelled")
                 if (s.usb != null)
                     transportReport += "; TCP and UDP pinned; Receiver confirmed USB"
-                s.state.connected(now(), welcome.optInt("posture") == 1)
+                s.state.connected(now(), welcome.optInt("posture") == 1, movementAuthority = Any())
                 s.state.useDigital(s.digitalProtocol && ui?.digital == true, now())
             }
             tls.soTimeout=2500
@@ -714,6 +718,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     private val noInteractiveInput = PhoneSnapshot()
     private fun startDatagrams(s: Session, inputMac: LanWire.PacketMac, feedbackMac: LanWire.PacketMac) {
         val encoder = LanWire.InputEncoder(inputMac, s.buttonProtocol)
+        val latestInput = { snapshot }
         val planBuffer = SendPlan(0, false, false)
         val extended = if (s.digitalProtocol) LanWire.InputEncoder(inputMac, true, planBuffer.digitalStorage) else null
         var sequence=0L
@@ -754,7 +759,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         previousRun = run
                         previousWake = time
                         val artPlan = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
-                        val plan = s.state.planInto(planBuffer, p, time, s.state.lastFeedbackUs)
+                        val plan = s.state.planInto(planBuffer, p, time, s.state.lastFeedbackUs, latestInput)
                         if (BuildConfig.ART_ENGINEERING) art?.elapsed(ArtLabTrace.Stage.SENDER_PLAN, artPlan)
                         incident = s.state.senderFreshness
                         if (plan == null) return@send true

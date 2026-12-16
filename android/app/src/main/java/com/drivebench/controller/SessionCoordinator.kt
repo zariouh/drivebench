@@ -27,6 +27,7 @@ class SendPlan(epoch: Long, armed: Boolean, stop: Boolean,
     var gameTapUs = gameTapUs
         private set
     internal val digitalStorage = LanWire.DigitalFields()
+    internal var movementAuthority: Any? = null
     internal var digitalRevision = 0L
     internal var extended = false
     internal var reencode = false
@@ -48,6 +49,7 @@ class SendPlan(epoch: Long, armed: Boolean, stop: Boolean,
         this.withoutInput = withoutInput
         this.buttonInteractive = buttonInteractive
         this.gameTapUs = gameTapUs
+        movementAuthority = null
         extended = false
         reencode = false
         freshness = null
@@ -88,6 +90,14 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     internal fun useDigital(enabled: Boolean, now: Long) = synchronized(gate) {
         if (enabled && digital == null) digital = DigitalInput()
         digital?.enable(enabled, now)
+    }
+
+    // The input owner retires movement and Truck controls in the same critical
+    // section as send commitment. Identity cannot wrap or alias a live old plan.
+    internal fun withdrawForModal(now: Long) = synchronized(gate) {
+        val current = publication
+        publication = current.copy(view = current.view.copy(movementAuthority = Any()))
+        digital?.cancelAll(now)
     }
 
     internal fun cancelDigital(now: Long, key: XboxKey? = null) = synchronized(gate) {
@@ -226,11 +236,12 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     fun stage(stage: LinkStage, reason: String)=synchronized(gate) {
         if(!closed) publish(view.copy(stage=stage,reason=reason))
     }
-    fun connected(now: Long = 0, postureSupported: Boolean = false)=synchronized(gate) {
+    fun connected(now: Long = 0, postureSupported: Boolean = false, movementAuthority: Any? = null)=synchronized(gate) {
         if (!closed) {
             this.postureSupported = postureSupported
             activationAfter = now
-            publish(LinkView(connected=true,reason="Paired · preparing the controls…",stage=LinkStage.SYNCHRONIZING),
+            publish(LinkView(connected=true,reason="Paired · preparing the controls…",stage=LinkStage.SYNCHRONIZING,
+                movementAuthority = movementAuthority),
                 HudEvent.SESSION_OPEN, now)
         }
     }
@@ -337,11 +348,14 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     }
     fun sending(sequence: Long, plan: SendPlan, sentUs: Long, commitUs: Long = sentUs)=synchronized(gate) {
         plan.reencode = false
+        // Check every encoding attempt before digital validation can touch live input.
+        val current = view
+        if (plan.armed && plan.movementAuthority !== current.movementAuthority) return@synchronized false
         if (!closed && terminalReason == null && (interactive || !plan.armed && !plan.buttonInteractive) &&
             (!disconnecting || !plan.armed && !plan.buttonInteractive) &&
             (plan.gameTapUs == 0L || plan.gameTapUs == gameTap.current(sentUs, plan.epoch)) &&
             (!plan.postureProof || posture && plan.postureBoundary == postureLostAt) &&
-            plan.epoch == view.epoch && (plan.phase == null || plan.phase == view.phase)) {
+            plan.epoch == current.epoch && (plan.phase == null || plan.phase == current.phase)) {
             if (plan.extended) {
                 val input = digital ?: return@synchronized false
                 if (!input.validate(plan, commitUs)) {
@@ -350,6 +364,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                 }
                 input.committed(plan)
             }
+            // Irrevocable handoff to the single sender. Socket I/O stays outside gate.
             sentPlans.register(sequence, plan, sentUs)
             true
         } else false
@@ -611,7 +626,8 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             digital?.cancelAll(now)
         val next=LinkView(true,ack.armed,ack.ready,ack.sync,ack.epoch,generation,reason,ack.real,
             if(phase==DrivePhase.DRIVING) LinkStage.DRIVING else if(ack.ready && ack.sync) LinkStage.READY else LinkStage.SYNCHRONIZING,
-            phase,confirmed,neutralConfirmed(ack.armed,ack.epoch,now),view.feedbackDelayed)
+            phase,confirmed,neutralConfirmed(ack.armed,ack.epoch,now),view.feedbackDelayed,
+            movementAuthority = view.movementAuthority)
         lastRecoveries=ack.recoveries
         flight?.add(FlightKind.CONTROL, now, flightSession, ack.epoch, a=ack.command,
             b=phase.ordinal.toLong(), c=generation, d=ack.recoveries,
@@ -626,7 +642,8 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     fun plan(snapshot: PhoneSnapshot, now: Long, feedbackUs: Long): SendPlan? =
         planInto(SendPlan(0, false, false), snapshot, now, feedbackUs)
 
-    internal fun planInto(destination: SendPlan, snapshot: PhoneSnapshot, now: Long, feedbackUs: Long): SendPlan? = synchronized(gate) {
+    internal fun planInto(destination: SendPlan, snapshot: PhoneSnapshot, now: Long, feedbackUs: Long,
+                          latestInput: (() -> PhoneSnapshot)? = null): SendPlan? = synchronized(gate) {
         senderFreshness = null
         if(closed || !view.connected) return@synchronized null
         terminalReason?.let { return@synchronized destination.reset(view.epoch, false, false, disconnect = it) }
@@ -638,7 +655,11 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         refreshNeutral(now,delayed)
         if (posture && view.phase == DrivePhase.ARM_PENDING && !postureSample(snapshot, now))
             releaseLocked("Fresh gyro posture proof unavailable", now)
-        activateWhenReady(snapshot, now)
+        val retired = snapshot.movementAuthority !== view.movementAuthority
+        // A delayed sender may have sampled its clock after a new publication.
+        // Do not suspend that owner based on a superseded, retired sample.
+        if (retired && latestInput != null && latestInput() !== snapshot) return@synchronized null
+        if (!retired) activateWhenReady(snapshot, now)
         if (posture && (view.phase == DrivePhase.PAUSED || view.phase == DrivePhase.ARM_PENDING)) {
             val proof = postureSample(snapshot, now)
             return@synchronized destination.reset(view.epoch, false, false, phase = view.phase, withoutInput = !proof).also {
@@ -693,19 +714,25 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                 return@synchronized destination.reset(view.epoch, false, false, fail("Input recovery timed out", now))
             else {
                 // Only the input owner can publish the new epoch. Never relabel a cached snapshot here.
-                val fresh=pcRecovering && health==null && snapshot.armGeneration==view.armGeneration &&
+                val fresh=!retired && pcRecovering && health==null && snapshot.armGeneration==view.armGeneration &&
                     snapshot.recoveryEpoch==view.epoch && snapshot.producedUs>challengeObserved
                 return@synchronized destination.reset(view.epoch,fresh,false,suspend=!fresh,phase=view.phase).also {
+                    it.movementAuthority = snapshot.movementAuthority
                     if (!fresh) it.freshness = freshnessDecision?.takeIf { decision -> decision.command == command.id }
                 }
             }
         }
         val active=view.phase==DrivePhase.DRIVING && view.armed
+        // Preserve the normal freshness checks above even if the owner freezes
+        // between retirement and neutral publication. Never capture digital
+        // state for retired movement or allow it to acquire the newer identity.
+        if (active && retired) return@synchronized null
         val buttonInteractive = interactive && !disconnecting && (active || view.phase == DrivePhase.PAUSED && view.releaseConfirmed) &&
             snapshot.producedUs > interactiveSince && now - snapshot.producedUs in 0..50_000
         if (!buttonInteractive || !gameButtonEligible()) cancelButtons(now)
         destination.reset(view.epoch,active,false,phase=view.phase,
             buttonInteractive = buttonInteractive, gameTapUs = gameTap.current(now, view.epoch)).also {
+            it.movementAuthority = snapshot.movementAuthority
             if (active && buttonInteractive) digital?.capture(it, now, snapshot.producedUs)
             it.physicalNeutralEligible = view.phase == DrivePhase.PAUSED &&
                 snapshot.activationInputBlock(now, view.epoch) == ResumeBlock.NONE

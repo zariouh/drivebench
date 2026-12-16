@@ -7,7 +7,8 @@ data class LinkView(val connected: Boolean = false, val armed: Boolean = false, 
     val reason: String = "Tap Connect to pair with your PC", val real: Boolean = false,
     val stage: LinkStage = LinkStage.DISCONNECTED, val phase: DrivePhase = DrivePhase.PAUSED,
     val releaseConfirmed: Boolean = false, val neutralConfirmed: Boolean = false, val feedbackDelayed: Boolean = false,
-    val posturePending: Boolean = false, val postureGrant: Boolean = false) {
+    val posturePending: Boolean = false, val postureGrant: Boolean = false,
+    internal val movementAuthority: Any? = null) {
     val offlinePractice get() = !connected && phase == DrivePhase.PAUSED &&
         (stage == LinkStage.DISCONNECTED || stage == LinkStage.FAILED || stage == LinkStage.RECEIVER_CLOSED)
 }

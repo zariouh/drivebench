@@ -139,6 +139,81 @@ class DrivingProfileTest {
         controller.stop().destroy()
     }
 
+    @Test fun connectedModalEntryRetiresPreparedMovementBeforeNeutralPublication() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        val activity = controller.get()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        fun Any.field(name: String) = javaClass.getDeclaredField(name).apply { isAccessible = true }
+        val link = activity.field("link").get(activity) as PhoneLink
+        val engine = activity.field("engine").get(activity) as ControlEngine
+        // Attach a socket-free session to the real Activity. The detached test window has no focus.
+        val field = link.field("current")
+        val invitation = PairInfo.parse("drivebench://pair?v=1&host=192.168.1.8&port=49174&pin=" +
+            "d".repeat(64) + "&token=" + "F".repeat(43))
+        val request = PairingRequest.invitation(invitation, ConnectionTransport.WIFI, null)
+        val session = field.type.declaredConstructors.single().apply { isAccessible = true }
+            .newInstance(request, null, null, ConnectionTrace(), PauseHistory(), null)
+        val state = session.field("state").get(session) as SessionCoordinator
+        field.set(link,session)
+        try {
+            activity.field("inputAvailable").setBoolean(activity,true)
+            link.setInteractive(activity,true)
+            val now = SystemClock.elapsedRealtimeNanos()/1000
+            state.connected(movementAuthority = Any())
+            state.ack(ControlAck(false,true,true,1,0,"Ready",true),now-10000)
+            state.sending(1,SendPlan(1,false,false),now-10000)
+            state.feedback(1,0,now-10000)
+            state.plan(PhoneSnapshot(producedUs=now-9000,steeringUs=now-9000,recoveryEpoch=1,
+                disabledReason=DisabledReason.ENGINE_PAUSED,movementAuthority=state.view.movementAuthority),
+                now-9000,now-10000)
+            state.ack(ControlAck(true,true,true,2,1,"Driving",true),now-8000)
+            engine.setMode(DrivingMode.TOUCH)
+            engine.bindConnection(state.view)
+            var seq = 1L
+            for (truck in listOf(false,true)) for (settings in listOf(false,true)) {
+                org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(2))
+                val at = SystemClock.elapsedRealtimeNanos()/1000
+                assertTrue(engine.down(1,Role.STEER,0f,0f))
+                assertTrue(engine.down(2,Role.PEDALS,400f,200f))
+                engine.move(1,40f,0f)
+                engine.move(2,400f,80f)
+                val old = engine.inputForSession(link.view,at-2,at-2,0,true)!!
+                link.publish(old)
+                if (truck) {
+                    state.useDigital(true,at-3)
+                    state.publishDigital(old)
+                    assertNotEquals(0L,state.digitalDown(XboxKey.LB,DigitalGesture.HOLD,at-1,at-1))
+                }
+                val p = state.plan(link.snapshot,at,at)!!
+                assertTrue(p.armed && old.controls.throttle>0 && old.controls.steering>0)
+                assertEquals(truck,p.extended)
+                val key = ByteArray(32)
+                val encoder = LanWire.InputEncoder(LanWire.PacketMac(key),true,
+                    if (p.extended) p.digitalStorage else null)
+                encoder.encode(1,seq+1,p.epoch,old,at,p.armed,false,false,p.buttonInteractive,0,false)
+                assertTrue(LanWire.authentic(encoder.bytes,encoder.bytes.size-16,key))
+                if (settings) root.named("Control Center").performClick() else activity.reconnectSavedPc()
+                assertFalse(state.sending(++seq,p,at))
+                assertFalse(p.reencode)
+                val neutral = link.snapshot
+                assertNotSame(old.movementAuthority,neutral.movementAuthority)
+                assertEquals(Controls.NEUTRAL,neutral.controls)
+                assertTrue(engine.contacts.isEmpty() && neutral.producedUs >= at)
+                val next = state.plan(neutral,neutral.producedUs,at)!!
+                assertTrue(next.armed && !next.extended && state.sending(++seq,next,neutral.producedUs))
+                if (settings) {
+                    activity.reconnectSavedPc()
+                    assertNotSame(neutral.movementAuthority,link.snapshot.movementAuthority)
+                }
+                root.descendants.filterIsInstance<ConnectionHub>().single().dismiss()
+            }
+        } finally {
+            field.set(link,null)
+            session.javaClass.getDeclaredMethod("close").apply { isAccessible = true }.invoke(session)
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun cockpitAndProfileCards() {
         // Supply the hardware capability so gyro guidance and recenter are rendered.
         val manager = RuntimeEnvironment.getApplication().getSystemService(android.hardware.SensorManager::class.java)

@@ -16,7 +16,8 @@ internal fun ControlEngine.inputForSession(connection: LinkView, nowUs: Long, to
     }
     return PhoneSnapshot(output(), nowUs, if (gyro) sensorUs else touchUs, sensorUs,
         gyro, disabled == DisabledReason.NONE, connection.armGeneration, gyroReady,
-        disabled, connection.epoch, contactResets, publicationId = publicationId, gyroPoseNeutral = gyroPoseNeutral, gyroAngle = gyroAngle)
+        disabled, connection.epoch, contactResets, publicationId = publicationId, gyroPoseNeutral = gyroPoseNeutral, gyroAngle = gyroAngle,
+        movementAuthority = connection.movementAuthority)
 }
 
 /** Immutable, detached copies: the renderer never reads or mutates the control engine. */
