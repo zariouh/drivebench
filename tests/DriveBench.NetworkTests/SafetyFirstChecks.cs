@@ -185,8 +185,32 @@ internal static class SafetyFirstChecks
         var slot = new OutputSlot();
         slot.Replace(host);
         using var loop = new OutputLoop(false);
-        var initial = await pipe.Attach(host, token);
+        // Keep the simulated Host reporting real completions while the formatter
+        // is blocked. A single synthetic startup ack lets cold JIT or delayed
+        // continuations trip the genuine 150 ms watchdog before the second epoch.
+        using var map = MemoryMappedFile.CreateNew(null, HostStatusMailbox.Size);
+        using var writer = new HostStatusMailbox(map, ownsMap:false);
+        var attached = host.AttachAsync(pipe,token,statusMailbox:new HostStatusMailbox(map, ownsMap:false));
+        var initial = await pipe.NeutralAfter(0,token);
         Check(loop.Accept(initial), "Host startup neutral");
+        var output = loop.RunAsync(report => Check(report.IsNeutral, "nonneutral backend"),
+            _ => true, false, new LatencyTrace("test"), "test", token, completedStatus:writer);
+        try
+        {
+            await attached;
+            await host.WaitForStartupNeutralAsync(() => false,token);
+            await BlockFormatter(pipe,host,slot,loop,initial,token);
+        }
+        finally
+        {
+            loop.Disconnect();
+            await output;
+        }
+    }
+
+    private static async Task BlockFormatter(Pipe pipe, HostConnection host, OutputSlot slot,
+        OutputLoop loop, InputFrame initial, CancellationToken token)
+    {
         await using var fixture = new ArmedSession(slot);
         using var resume = new ManualResetEventSlim();
         using var finish = new ManualResetEventSlim();
@@ -217,24 +241,14 @@ internal static class SafetyFirstChecks
             var neutral = await pipe.NeutralAfter(initial.Epoch, token);
             Check(neutral.Epoch == initial.Epoch+1 && !disconnect.IsCompleted, "writer waited for formatting");
             Check(loop.Accept(neutral), "Host rejected barrier");
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-            bool submitted = false;
-            try
-            {
-                await loop.RunAsync(report =>
-                {
-                    Check(report.IsNeutral, "nonneutral backend");
-                    submitted = true;
-                    stop.Cancel();
-                }, _ => true, false, new LatencyTrace("test"), "test", stop.Token);
-            }
-            catch (OperationCanceledException) when (submitted) { }
-            Check(submitted && loop.Status.Epoch == neutral.Epoch, "missing simulated neutral submission");
+            await host.WaitForStartupNeutralAsync(() => false,token);
+            Check(!disconnect.IsCompleted && loop.Status.Epoch == neutral.Epoch &&
+                loop.Status.Report.IsNeutral && loop.Status.ReadbackMatches, "missing simulated neutral submission");
             finish.Set();
             await Task.WhenAll(disconnect, competing).WaitAsync(token);
             Check(fixture.Input.Reason.StartsWith("Disconnected on the PC"), "competing failure");
             var latest = await pipe.NeutralAfter(neutral.Epoch,token);
-            pipe.Ack(latest);
+            Check(loop.Accept(latest), "Host rejected second barrier");
             await host.WaitForStartupNeutralAsync(()=>false, token);
             host.BeforeIpcWriteForTest = null;
             host.Publish(new(200,0,2),MonoClock.Us+190000,3);
