@@ -44,9 +44,20 @@ internal sealed class PendingDigital
         }
         Pending = true;
     }
+    // An incompatible selection must leave the whole revision pending, including
+    // first-down bits. The wire limits also apply when the pump was preempted.
+    public bool Fits(long selected)
+    {
+        if (_state.HoldUntil > selected + System.Diagnostics.Stopwatch.Frequency / 20) return false;
+        if (_state.Pulses != 0)
+            for (int i = 0; i < _state.Until.Length; i++)
+                if (_state.Until[i] > selected + System.Diagnostics.Stopwatch.Frequency / 25) return false;
+        return true;
+    }
+
     public void Encode(Span<byte> bytes, InputFrame frame)
     {
-        // The motion envelope may have been selected before a more recent button update.
+        // Defensive cap even for an invalid deadline beyond the current envelope.
         // Never lengthen the deadline or change the historical frame selection timestamp.
         _state.HoldUntil = Math.Min(_state.HoldUntil, frame.SentTicks + System.Diagnostics.Stopwatch.Frequency / 20);
         if (_state.Pulses != 0)

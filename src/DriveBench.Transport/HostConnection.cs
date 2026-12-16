@@ -414,6 +414,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             using var native = dedicated && OperatingSystem.IsWindows()
                 ? new NativePipeIo((PipeStream)_pipe!, _stop.Token) : null;
             ulong sentNetwork = 0; uint sentEpoch = 0; long nextNeutralUs = 0;
+            bool splitDigital = false;
             while (!_stop.IsCancellationRequested)
             {
                 bool neutralFrame = false;
@@ -431,7 +432,11 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     bool armed = _ready && !_fault && _deadlineUs != 0;
                     // Only a completed neutral report for this Host's current epoch can stop retries.
                     bool neutralAcknowledged = NeutralAcknowledgedLocked;
-                    if (sentEpoch != _epoch || (armed ? sentNetwork != _netSequence : !neutralAcknowledged && nowUs >= nextNeutralUs))
+                    // A split reserves just one turn, behind all epoch barriers. Leave
+                    // the latest movement in its mailbox with its original admission time.
+                    if (sentEpoch == _epoch && splitDigital && _digital.Pending)
+                        frame = new(++_sequence, now, now + Stopwatch.Frequency / 10, _epoch, false, default);
+                    else if (sentEpoch != _epoch || (armed ? sentNetwork != _netSequence : !neutralAcknowledged && nowUs >= nextNeutralUs))
                     {
                         long deadline = armed ? Math.Min(MonoClock.Ticks(_deadlineUs), now + InputTiming.SourceHoldTicks(Stopwatch.Frequency)) : now + Stopwatch.Frequency / 10;
                         neutralFrame = !armed;
@@ -448,6 +453,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                             traceAcceptedUs = _diagnosticAcceptedUs;
                         }
                     }
+                    splitDigital = false;
                     expectDigital = _digital.Pending && !neutralFrame;
                     if (frame == null && expectDigital)
                         frame = new(++_sequence, now, now + Stopwatch.Frequency / 10, _epoch, false, default);
@@ -477,15 +483,33 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     // A preempted pump may resume with a revoked or expired private copy.
                     lock (_gate)
                     {
+                        long commit = Stopwatch.GetTimestamp();
                         if (_stop.IsCancellationRequested || _fault || value.Epoch != _epoch ||
-                            value.DeadlineTicks <= Stopwatch.GetTimestamp()) continue;
+                            value.DeadlineTicks <= commit) continue;
                         if (value.GameButtonCommand == GameButtonCommand.Pulse &&
                             (_gameButtonCommand == GameButtonCommand.Cancel || _digital.CancelsMenu)) continue;
                         // Consume only at commit, so cancellations during preparation win.
                         if (_digital.Pending && !neutralFrame && value.GameButtonCommand == GameButtonCommand.None)
                         {
-                            _digital.Encode(extended, value);
-                            message = extended;
+                            // Never re-date movement. Flush it unchanged, then serve the
+                            // still mutable digital mailbox before more movement can crowd it out.
+                            if (!_digital.Fits(value.SentTicks))
+                            {
+                                if (value.Armed) splitDigital = true;
+                                else
+                                {
+                                    // No movement or mapping in this envelope. Select current
+                                    // levels/edges at commit, retaining every source deadline.
+                                    value = new(value.Sequence, commit, commit + Stopwatch.Frequency / 10,
+                                        value.Epoch, false, default);
+                                }
+                            }
+                            if (!splitDigital)
+                            {
+                                _digital.Encode(extended, value);
+                                message = extended;
+                            }
+                            else if (expectDigital) value.Encode(bytes);
                         }
                         else if (expectDigital) value.Encode(bytes); // Never send stale scratch bytes.
                     }
