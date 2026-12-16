@@ -117,14 +117,19 @@ internal class DigitalInput {
         revision++
     }
 
-    fun capture(plan: SendPlan, now: Long, snapshotUs: Long) {
-        if (!fresh(now)) return
+    // A stale movement read must not suspend a newer publication. The caller
+    // also verifies the replacement movement snapshot before skipping the slot.
+    fun progressedSince(snapshotUs: Long, now: Long) =
+        active && fields.publishedUs > snapshotUs && now - fields.publishedUs < 50_000
+
+    // False drops only this sender slot. An inactive owner permits normal V4.
+    fun capture(plan: SendPlan, now: Long, snapshotUs: Long): Boolean {
+        if (!fresh(now)) return true
         // The main looper may have published again after the sender sampled its clock.
         // Use only genuine input-owner timestamps and never pre-announce a future edge.
-        val stamp = if (fields.publishedUs <= now) fields.publishedUs else snapshotUs
-        if (stamp < boundaryUs || now - stamp !in 0L until 50_000L) {
-            cancelAll(now)
-            return
+        val stamp = if (fields.publishedUs <= now) fields.publishedUs else {
+            if (snapshotUs <= boundaryUs || now - snapshotUs !in 0L until 50_000L) return false
+            snapshotUs
         }
         val out = plan.digitalStorage
         out.generation = fields.generation
@@ -141,20 +146,24 @@ internal class DigitalInput {
         out.tapsUs[XboxKey.MENU.ordinal] = plan.gameTapUs
         plan.digitalRevision = revision
         plan.extended = true
+        return true
     }
 
+    enum class Decision { COMMIT, REENCODE, DISCARD }
+
     // Only remove invalidated actions. Never import a newer gesture into an older movement sample.
-    fun validate(plan: SendPlan, now: Long): Boolean {
+    fun validate(plan: SendPlan, now: Long): Decision {
         val out = plan.digitalStorage
-        val live = fresh(now)
-        if (live && out.generation == fields.generation && now - out.publishedUs >= 50_000) {
-            cancelAll(now)
-        }
-        if (active && plan.digitalRevision == revision) return true
-        if (!active || out.generation != fields.generation) {
+        if (!fresh(now)) {
+            // Actual owner lapse or explicit withdrawal. Retire V5 at the peer.
             plan.extended = false
-            return false
+            return Decision.REENCODE
         }
+        // A new lifetime or a private deadline is not evidence of owner loss.
+        // A plain V4 here would also revoke valid extended state at the Receiver.
+        if (out.generation != fields.generation || now - out.publishedUs !in 0L until 50_000L)
+            return Decision.DISCARD
+        if (plan.digitalRevision == revision) return Decision.COMMIT
         plan.digitalRevision = revision
         var changed = false
         for (i in fields.contacts.indices) {
@@ -166,7 +175,7 @@ internal class DigitalInput {
             out.tapsUs[i] = 0
             changed = true
         }
-        return !changed
+        return if (changed) Decision.REENCODE else Decision.COMMIT
     }
 
     fun committed(plan: SendPlan) {

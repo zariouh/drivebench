@@ -131,7 +131,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         @Volatile var udp: DatagramSocket? = null
         val senderHistory = FreshnessLane(8)
         val timing=LinkTiming()
-        val state=SessionCoordinator(pauses,timing).apply {
+        val state=SessionCoordinator(pauses,timing) { SystemClock.elapsedRealtimeNanos() / 1000 }.apply {
             freshnessClock = { SystemClock.elapsedRealtimeNanos() / 1000 }
             activationAvailabilityChanged = availabilityChanged
             if (BuildConfig.FLIGHT_RECORDER) flight=AndroidFlight.recorder
@@ -778,7 +778,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                                 if (plan.extended) 0L else plan.gameTapUs, plan.postureProof)
                             if (BuildConfig.ART_ENGINEERING) art?.elapsed(ArtLabTrace.Stage.PACKET_ENCODING, artEncode)
                             encoded = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
-                            if (s.state.sending(sequence, plan, time, if (plan.extended) now() else time)) break
+                            if (s.state.sending(sequence, plan, time)) break
                             if (!plan.reencode) return@send true
                         }
                         if (!s.alive || current !== s) return@send false

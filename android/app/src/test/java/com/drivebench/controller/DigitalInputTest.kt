@@ -3,8 +3,9 @@ package com.drivebench.controller
 import org.junit.Assert.*
 import org.junit.Test
 
-internal fun drivingDigital(at: Long, enabled: Boolean = true): SessionCoordinator {
-    val state = SessionCoordinator(PauseHistory())
+internal fun drivingDigital(at: Long, enabled: Boolean = true,
+                            clock: java.util.function.LongSupplier? = null): SessionCoordinator {
+    val state = SessionCoordinator(PauseHistory(), digitalClock = clock)
     state.connected()
     state.ack(ControlAck(false, true, true, 1, 0, "Ready", true), at - 10_000)
     state.sending(1, SendPlan(1, false, false), at - 10_000)

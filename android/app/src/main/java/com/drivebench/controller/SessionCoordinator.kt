@@ -61,7 +61,8 @@ class SendPlan(epoch: Long, armed: Boolean, stop: Boolean,
 }
 
 /** Serializes intent and authenticated PC state. No socket/UI work under this lock. */
-class SessionCoordinator(private val pauses: PauseHistory, private val timing: LinkTiming = LinkTiming()) {
+class SessionCoordinator(private val pauses: PauseHistory, private val timing: LinkTiming = LinkTiming(),
+                         private val digitalClock: java.util.function.LongSupplier? = null) {
     companion object {
         const val SOURCE_HOLD_US=200_000L
         const val RECOVERY_WINDOW_US=1_000_000L
@@ -358,11 +359,17 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             plan.epoch == current.epoch && (plan.phase == null || plan.phase == current.phase)) {
             if (plan.extended) {
                 val input = digital ?: return@synchronized false
-                if (!input.validate(plan, commitUs)) {
-                    plan.reencode = true
-                    return@synchronized false
+                // Sample inside the commitment gate. Waiting to enter it must count
+                // toward the private plan's age. LongSupplier avoids boxed ticks.
+                val at = if (digitalClock != null) digitalClock.asLong else commitUs
+                when (input.validate(plan, at)) {
+                    DigitalInput.Decision.DISCARD -> return@synchronized false
+                    DigitalInput.Decision.REENCODE -> {
+                        plan.reencode = true
+                        return@synchronized false
+                    }
+                    DigitalInput.Decision.COMMIT -> input.committed(plan)
                 }
-                input.committed(plan)
             }
             // Irrevocable handoff to the single sender. Socket I/O stays outside gate.
             sentPlans.register(sequence, plan, sentUs)
@@ -686,6 +693,18 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                 return@synchronized destination.reset(view.epoch, false, false, fail("Input recovery timed out", now))
             else return@synchronized destination.reset(view.epoch, false, false, suspend = true, phase = view.phase, withoutInput = true)
         }
+        // A sender delayed between reading the mailbox and sampling its clock
+        // can otherwise suspend the live owner based on its private old read.
+        // Only skip when the actual movement mailbox has also advanced.
+        if (digital != null && (now - snapshot.producedUs > 50_000 || snapshot.producedUs <= interactiveSince) &&
+            view.phase == DrivePhase.DRIVING &&
+            digital?.progressedSince(snapshot.producedUs, now) == true) {
+            val newer = latestInput?.invoke()
+            if (newer != null && newer.producedUs > snapshot.producedUs &&
+                newer.movementAuthority === view.movementAuthority && newer.recoveryEpoch == view.epoch &&
+                newer.armGeneration == view.armGeneration && newer.enabled &&
+                now - newer.producedUs <= 50_000) return@synchronized null
+        }
         val health=SenderHealth.interruption(snapshot,now,feedbackUs)
         if(view.phase==DrivePhase.DRIVING || view.phase==DrivePhase.RECOVERING) {
             // Lifecycle disable takes precedence over stale UI/feedback classification.
@@ -733,7 +752,8 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         destination.reset(view.epoch,active,false,phase=view.phase,
             buttonInteractive = buttonInteractive, gameTapUs = gameTap.current(now, view.epoch)).also {
             it.movementAuthority = snapshot.movementAuthority
-            if (active && buttonInteractive) digital?.capture(it, now, snapshot.producedUs)
+            if (active && buttonInteractive && digital?.capture(it, now, snapshot.producedUs) == false)
+                return@synchronized null
             it.physicalNeutralEligible = view.phase == DrivePhase.PAUSED &&
                 snapshot.activationInputBlock(now, view.epoch) == ResumeBlock.NONE
         }
