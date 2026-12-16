@@ -38,7 +38,7 @@ internal static class ReceiveRetirementChecks
         {
             var address = i % 2 == 0 ? IPAddress.Loopback : IPAddress.IPv6Loopback;
             using var socket = Bind(address);
-            string? unexpectedFault = null;
+            Exception? unexpectedFault = null;
             var worker = new ReceiveWorker(socket, (_, _, _) => { }, fault => unexpectedFault = fault);
             worker.Start();
             // Include both immediate stop and a receiver that has already handled a
@@ -55,7 +55,7 @@ internal static class ReceiveRetirementChecks
             worker.Stop();
             await Retired(worker);
             maximumMs = Math.Max(maximumMs, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-            if (unexpectedFault != null) throw new IOException(unexpectedFault);
+            if (unexpectedFault != null) throw new IOException("Unexpected receive failure", unexpectedFault);
         }
         Console.WriteLine($"PASS UDP retirement cycles={rounds} IPv4={rounds/2} IPv6={rounds/2} elapsed_s={elapsed.Elapsed.TotalSeconds:F3} max_retirement_ms={maximumMs:F3}");
     }

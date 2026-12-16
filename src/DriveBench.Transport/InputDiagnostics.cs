@@ -16,6 +16,7 @@ internal sealed class InputDiagnostics
     {
         string Gap(long at) => at == 0 ? "none" : Math.Clamp((now - at) / 1000, 0, 60_000).ToString()+"ms";
         // Fits the existing phone's 120-character captured-PC-reason limit for ordinary values.
-        return $"{reason}; UDP {Gap(_seen)}, valid {Gap(_accepted)}, drop {_rejection}";
+        try { return $"{reason}; UDP {Gap(_seen)}, valid {Gap(_accepted)}, drop {_rejection}"; }
+        catch (FormatException) { return reason; }
     }
 }

@@ -127,7 +127,7 @@ internal static class AllocationChecks
         using var release = new ManualResetEventSlim();
         var observed = new (byte Id, DatagramSource Peer)[ReceiveWorker.Capacity + 2];
         int delivered = 0;
-        string? failure = null;
+        Exception? failure = null;
         var worker = new ReceiveWorker(socket, (bytes, peer, _) =>
         {
             int index = delivered;

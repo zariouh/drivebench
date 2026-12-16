@@ -19,7 +19,7 @@ internal sealed class ReceiveWorker
     private readonly Slot[] _ring = Enumerable.Range(0, Capacity).Select(_ => new Slot()).ToArray();
     private readonly Socket _socket;
     private readonly Action<byte[], DatagramSource, long> _process;
-    private readonly Action<string> _failed;
+    private readonly Action<Exception> _failed;
     private readonly AdmissionTrace? _trace;
     private readonly LatencyTrace? _latency;
     private readonly AutoResetEvent _available = new(false);
@@ -30,7 +30,7 @@ internal sealed class ReceiveWorker
     private string _stage = "idle";
     private int _running = 1, _remaining = 2;
     private Exception? _failure;
-    internal ReceiveWorker(Socket socket, Action<byte[], DatagramSource, long> process, Action<string> failed,
+    internal ReceiveWorker(Socket socket, Action<byte[], DatagramSource, long> process, Action<Exception> failed,
         AdmissionTrace? trace = null, LatencyTrace? latency = null)
     { _socket = socket; _process = process; _failed = failed; _trace = trace; _latency = latency; }
     internal Action? AfterWorkerCleanupForTest { get; set; }
@@ -78,14 +78,29 @@ internal sealed class ReceiveWorker
     internal void Stage(string stage) { Interlocked.Exchange(ref _stageAt, MonoClock.Us); Volatile.Write(ref _stage, stage); }
     internal void Stages(long gate, long decode, long admit, long output)
     { Max(ref _gateUs,gate); Max(ref _decodeUs,decode); Max(ref _admitUs,admit); Max(ref _outputUs,output); }
-    internal string Report()
+    internal readonly record struct Evidence(long Received, long Overflow, long Invalid, long Resets,
+        long Queued, long SocketAge, long Queue, long Work, long Gate, long Decode, long Admit,
+        long Output, string Stage, long StageAge, bool Reader, bool Consumer)
     {
-        long now = MonoClock.Us, last = Interlocked.Read(ref _lastReceiveUs);
-        return $"received={Received} overflow={Overflow} invalid-size={Invalid} peer-resets={Interlocked.Read(ref _peerResets)} queued={Math.Clamp(Interlocked.Read(ref _head)-Interlocked.Read(ref _tail),0,Capacity)}/{Capacity}; " +
-            $"last-socket-age-us={(last==0?-1:Math.Max(0,now-last))}; max-queue-us={Interlocked.Read(ref _maxQueueUs)} max-work-us={Interlocked.Read(ref _maxWorkUs)} " +
-            $"max-gate-us={Interlocked.Read(ref _gateUs)} max-auth-us={Interlocked.Read(ref _decodeUs)} max-admission-us={Interlocked.Read(ref _admitUs)} max-output-us={Interlocked.Read(ref _outputUs)}; " +
-            $"stage={Volatile.Read(ref _stage)} stage-age-us={Math.Max(0,now-Interlocked.Read(ref _stageAt))}; threads={ReaderAlive}/{ConsumerAlive}";
+        internal string Format() =>
+            $"received={Received} overflow={Overflow} invalid-size={Invalid} peer-resets={Resets} queued={Queued}/{Capacity}; " +
+            $"last-socket-age-us={SocketAge}; max-queue-us={Queue} max-work-us={Work} " +
+            $"max-gate-us={Gate} max-auth-us={Decode} max-admission-us={Admit} max-output-us={Output}; " +
+            $"stage={Stage} stage-age-us={StageAge}; threads={Reader}/{Consumer}";
     }
+
+    internal Evidence Capture(long now)
+    {
+        long last = Interlocked.Read(ref _lastReceiveUs);
+        return new(Received, Overflow, Invalid, Interlocked.Read(ref _peerResets),
+            Math.Clamp(Interlocked.Read(ref _head)-Interlocked.Read(ref _tail),0,Capacity),
+            last == 0 ? -1 : Math.Max(0,now-last), Interlocked.Read(ref _maxQueueUs),
+            Interlocked.Read(ref _maxWorkUs), Interlocked.Read(ref _gateUs), Interlocked.Read(ref _decodeUs),
+            Interlocked.Read(ref _admitUs), Interlocked.Read(ref _outputUs), Volatile.Read(ref _stage),
+            Math.Max(0,now-Interlocked.Read(ref _stageAt)), ReaderAlive, ConsumerAlive);
+    }
+    internal string Report() => Capture(MonoClock.Us).Format();
+
     private void Read()
     {
         _latency?.RecordWorker("udp-ingress");
@@ -197,15 +212,18 @@ internal sealed class ReceiveWorker
         catch (Exception ex) { Interlocked.CompareExchange(ref _failure,ex,null); }
         finally
         {
-            Interlocked.Exchange(ref _running,0); _socket.Dispose();
-            if (_failure != null)
+            Interlocked.Exchange(ref _running,0);
+            try
             {
-                string failure = _failure is SocketException socket ? socket.SocketErrorCode.ToString() : _failure.GetType().Name;
-                _failed($"Wi-Fi receive worker stopped ({failure}); reopen receiver");
+                if (_failure != null) _failed(_failure);
             }
-            trace?.Exit(reader: false);
-            Finished();
-            AfterWorkerCleanupForTest?.Invoke();
+            finally
+            {
+                _socket.Dispose();
+                trace?.Exit(reader: false);
+                Finished();
+                AfterWorkerCleanupForTest?.Invoke();
+            }
         }
     }
     private void Finished()

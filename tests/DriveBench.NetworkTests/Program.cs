@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Reflection;
 using DriveBench.Core;
 using DriveBench.Transport;
+if (args is ["--db06", var check]) { await SafetyFirstChecks.Run(check); return; }
 
 if (args is ["--digital-replay", var replayHost])
 {

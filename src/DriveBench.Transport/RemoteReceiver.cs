@@ -161,12 +161,35 @@ public sealed class RemoteReceiver : IAsyncDisposable
             $"\nCurrent session input sequence: accepted={_active?.AcceptedSequence ?? 0}, last submitted movement={_output.AppliedNetworkSequence}. Zero means no sequence recorded.\n" +
             $"Recovery lifetime: suspensions={_retiredSuspensions+(_active?.Input.SuspensionCount ?? 0)}, completed={_retiredRecoveries+(_active?.Input.RecoveryCount ?? 0)}; active-recovering={_active?.Input.Recovering ?? false}; window-us={Admission.RecoveryWindowUs}, policy={Admission.RecoveryPolicy}, source-hold-us={InputTiming.SourceHoldUs}\nGC collection counts: {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} (counts do not identify a pause cause)\n" + string.Join("\n",_receiveFaults); }
     }
-    private void FreezeReceive(string reason)
+    // Under _gate. Keep the evidence from the original epoch without invoking formatters.
+    private readonly record struct ReceiveEvidence(DateTimeOffset Utc, long Now, ulong Id, uint Epoch,
+        bool Armed, bool Recovering, long Remaining, int Completed, string? Rejection, ReceiveWorker.Evidence? Worker);
+
+    private ReceiveEvidence CaptureReceive()
     {
-        if(_receiveFaults.Count>=64) _receiveFaults.Dequeue();
-        long now=MonoClock.Us;
-        string state=_active is { } s ? $"session={s.Id} net-epoch={s.Input.Epoch} armed={s.Input.Armed} recovering={s.Input.Recovering} recovery-left-us={Math.Max(0,s.Input.RecoveryUntilUs-now)} completed={s.Input.RecoveryCount} drop={s.Input.LastRejection}; " : "no active session; ";
-        _receiveFaults.Enqueue($"{DateTimeOffset.UtcNow:O} pc-us={now} reason={reason}; " + state + (_ingress?.Report() ?? "not started"));
+        long now = MonoClock.Us;
+        var input = _active?.Input;
+        return new(DateTimeOffset.UtcNow, now, _active?.Id ?? 0, input?.Epoch ?? 0,
+            input?.Armed ?? false, input?.Recovering ?? false, Math.Max(0,(input?.RecoveryUntilUs ?? 0)-now),
+            input?.RecoveryCount ?? 0, input?.LastRejection, _ingress?.Capture(now));
+    }
+
+    private void FreezeReceive(string reason) => FreezeReceive(reason, CaptureReceive());
+
+    private void FreezeReceive(string reason, in ReceiveEvidence e)
+    {
+        string line;
+        try
+        {
+            string state = e.Id != 0 ? $"session={e.Id} net-epoch={e.Epoch} armed={e.Armed} recovering={e.Recovering} recovery-left-us={e.Remaining} completed={e.Completed} drop={e.Rejection}; " : "no active session; ";
+            line = $"{e.Utc:O} pc-us={e.Now} reason={reason}; " + state + (e.Worker?.Format() ?? "not started");
+        }
+        catch (FormatException)
+        {
+            line = FormattableString.Invariant($"{e.Utc:O} pc-us={e.Now} reason={reason}; session={e.Id} net-epoch={e.Epoch} armed={e.Armed}; timing unavailable");
+        }
+        if (_receiveFaults.Count >= 64) _receiveFaults.Dequeue();
+        _receiveFaults.Enqueue(line);
         Interlocked.Increment(ref _faultNumber);
     }
     private void Retire(Session s)
@@ -317,7 +340,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 _listener = listener;
                 _udp = udp;
                 _ingress = new ReceiveWorker(udp, ProcessDatagram,
-                    reason => StopInput(reason, includeTiming: true, terminal: true), _admissionTrace, Latency);
+                    ReceiveFailed, _admissionTrace, Latency);
                 _ingress.Start();
                 Task feedback = _dedicatedFeedback
                     ? Task.Factory.StartNew(FeedbackLoop, CancellationToken.None, TaskCreationOptions.LongRunning,
@@ -412,21 +435,35 @@ public sealed class RemoteReceiver : IAsyncDisposable
 
     public void StopInput(string reason, bool includeTiming = false, string? timingDetail = null, bool terminal = false)
     {
-        lock (_gate)
+        lock (_gate) StopInputLocked(reason, includeTiming, timingDetail, terminal);
+    }
+
+    private void ReceiveFailed(Exception failure)
+    {
+        lock (_gate) StopInputLocked("Wi-Fi receive worker stopped", true, null, true, failure);
+    }
+
+    private void StopInputLocked(string reason, bool includeTiming, string? timingDetail, bool terminal,
+        Exception? failure = null)
+    {
+        var session = _active;
+        bool first = session != null && !session.Input.Faulted;
+        bool freeze = timingDetail != null || first && (includeTiming || session!.Input.Armed);
+        var evidence = freeze ? CaptureReceive() : default;
+        if (first) session!.Input.Disarm(reason, terminal);
+        _output.Disarm();
+        if (first) Notify(session!);
+
+        // Keep the session gate for the final TLS reason. The signalled pump never needs it.
+        if (failure != null)
         {
-            if (timingDetail != null) FreezeReceive($"{reason} ({timingDetail})");
-            if (_active is { } s)
-            {
-                // A late output callback must not erase an earlier, more specific input fault.
-                if (!s.Input.Faulted)
-                {
-                    if(timingDetail == null && (includeTiming || s.Input.Armed)) FreezeReceive(reason);
-                    s.Input.Disarm(includeTiming ? s.Diagnostics.Explain(reason, MonoClock.Us) : reason, terminal);
-                    Notify(s);
-                }
-            }
-            _output.Disarm(); _message = reason;
+            string detail = failure is SocketException socket ? socket.SocketErrorCode.ToString() : failure.GetType().Name;
+            reason = $"{reason} ({detail}); reopen receiver";
         }
+        if (first || session == null) _message = reason;
+        if (freeze) FreezeReceive(timingDetail == null ? reason : $"{reason} ({timingDetail})", evidence);
+        if (first && includeTiming)
+            session!.Input.AnnotateInterruption(session.Diagnostics.Explain(reason, evidence.Now));
     }
     private bool AcceptOutputEvent(IOutputOwner owner, string kind)
     {
@@ -476,7 +513,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 s.Input.DeadlineUs>expiredDeadlineUs) return;
             if(s.Input.SuspendInput(MonoClock.Us,"PC source lease expired"))
             {
-                FreezeReceive(s.Input.Reason);_output.Disarm();Notify(s);
+                _output.Disarm();Notify(s);
+                FreezeReceive(s.Input.Reason);
             }
         }
     }
@@ -586,10 +624,10 @@ public sealed class RemoteReceiver : IAsyncDisposable
         {
             if (!_stop.IsCancellationRequested)
             {
-                RecordConnectionEvent("listener-accept", ex);
                 lock (_gate) { _controlListenerFailed = true; }
                 if (_usb != null) UsbInterfaceLost();
                 else StopInput("Control listener stopped; reopen receiver", terminal: true);
+                RecordConnectionEvent("listener-accept", ex);
             }
         }
     }
@@ -605,7 +643,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
     {
         Session? session = null;
         X509Certificate2? serverCertificate = null;
-        string endReason = "retired";
         int controlStage = 1;
         long invitationAttempt = 0;
         FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, a: controlStage, reason: FlightReason.START);
@@ -754,7 +791,14 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         !(session.AutomaticControls && session.Input.Faulted))
                     {
                         session.LastCommand = id;
-                        if (command == "stop") { if(session.Input.Armed) FreezeReceive("Phone requested neutral output over TLS"); session.Input.Disarm("Controls released"); _output.Disarm(); }
+                        if (command == "stop")
+                        {
+                            bool armed = session.Input.Armed;
+                            var evidence = armed ? CaptureReceive() : default;
+                            session.Input.Disarm("Controls released");
+                            _output.Disarm();
+                            if (armed) FreezeReceive("Phone requested neutral output over TLS", evidence);
+                        }
                         else if (session.PostureProtocol && command == "posture-stop")
                         {
                             if (!reply.TryGetProperty("epoch", out var expected) || !expected.TryGetUInt32(out uint epoch) ||
@@ -803,7 +847,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         }
         catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or InvalidDataException or JsonException or KeyNotFoundException or InvalidOperationException or TimeoutException or FormatException or CryptographicException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
-            endReason = ex.GetType().Name;
+            lock (_gate) EndControlSession(session, ex);
             if (controlStage <= 3 && !_stop.IsCancellationRequested)
             {
                 string detail = ex is InvalidDataException ? $": {ex.Message}" : "";
@@ -811,7 +855,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 {
                     if (_pairUntil != 0 && _pairUntil == invitationAttempt && _active == null)
                         _failedPairingInvitation = invitationAttempt;
-                    LastHandshakeFailure = $"Control stage {controlStage}: {endReason}{detail}";
+                    LastHandshakeFailure = $"Control stage {controlStage}: {ex.GetType().Name}{detail}";
                     FreezeReceive(LastHandshakeFailure);
                 }
             }
@@ -831,6 +875,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         {
             lock (_gate)
             {
+                EndControlSession(session, null);
                 if (serverCertificate != null)
                 {
                     if (_certificateUsers[serverCertificate] == 1)
@@ -840,21 +885,29 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     }
                     else _certificateUsers[serverCertificate]--;
                 }
-                if (session != null && ReferenceEquals(_active, session))
-                {
-                    if (session.WelcomeSent)
-                    {
-                        _previousPhoneEnded = true;
-                        _disconnectedOnPc = session.DisconnectedOnPc;
-                    }
-                    FreezeReceive("Phone control session ended (" + endReason + ")");
-                    FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch, reason: FlightReason.END);
-                    Retire(session); _active = null; _output.Disarm(); _message = "Phone disconnected · Reconnect on the phone";
-                }
             }
             if (session != null) { session.ControlEnded.TrySetResult(); session.Stop.Cancel(); session.Stop.Dispose(); session.Changed.Dispose(); CryptographicOperations.ZeroMemory(session.InKey); CryptographicOperations.ZeroMemory(session.OutKey); }
         }
     }
+    // Both exceptional and ordinary TLS exits. An old finally cannot disarm a successor.
+    private void EndControlSession(Session? session, Exception? error)
+    {
+        if (session == null || !ReferenceEquals(_active, session)) return;
+        var evidence = CaptureReceive();
+        if (session.WelcomeSent)
+        {
+            _previousPhoneEnded = true;
+            _disconnectedOnPc = session.DisconnectedOnPc;
+        }
+        _active = null;
+        _output.Disarm();
+        Retire(session);
+        _message = "Phone disconnected · Reconnect on the phone";
+        string endReason = error?.GetType().Name ?? "retired";
+        FreezeReceive("Phone control session ended (" + endReason + ")", evidence);
+        FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch, reason: FlightReason.END);
+    }
+
     private void ProcessDatagram(byte[] buffer, DatagramSource endpoint, long receivedUs)
     {
         bool wakeFeedback = false;
@@ -878,6 +931,12 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 bool firstPostureProof = packet.PostureProof && !s.Input.HasPostureProof;
                 bool accepted = s.Input.Accept(packet, s.Id, now, out long deadline, _output.CanArm);
                 admitted = MonoClock.Us;
+                bool changedEpoch = before != s.Input.Epoch;
+                if (changedEpoch)
+                {
+                    _output.Disarm();
+                    Notify(s);
+                }
                 if (accepted && firstPostureProof) Notify(s);
                 FlightRecording.Record(FlightKind.INPUT_ARRIVAL, receivedUs, s.Id, packet.Epoch, packet.Sequence,
                     a: packet.SentUs, b: packet.SampleUs, c: packet.UiAgeUs, d: packet.SensorAgeUs, flags: packet.Flags);
@@ -886,7 +945,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     flags: RejectionCode(s.Input.LastRejection),
                     reason: accepted ? FlightReason.ACCEPTED : FlightReason.REJECTED,
                     incident: admitted - receivedUs > 25_000);
-                if (before != s.Input.Epoch)
+                if (changedEpoch)
                 {
                     if (Latency.Compact)
                         Latency.Add(new(LatencyTrace.Stage.SafetyEvent, s.Id, packet.Sequence, null, admitted,
@@ -897,7 +956,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         incident: wasArmed && !packet.Stop);
                     if(wasArmed) FreezeReceive(s.Input.Reason + $" packet={packet.Sequence} socket-us={receivedUs}");
                     if(s.Input.Faulted) s.Input.AnnotateInterruption(s.Diagnostics.Explain(s.Input.Reason,now));
-                    _output.Disarm();Notify(s);
                 }
                 if(!wasArmed && s.Input.Armed) {
                     if (Latency.Compact)
@@ -1199,10 +1257,10 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private void ExpireInput(Session s,long now)
     {
         if(!s.Input.Expire(now)) return;
+        _output.Disarm();Notify(s);
         FlightRecording.Record(FlightKind.RECOVERY, now, s.Id, s.Input.Epoch, reason: FlightReason.EXPIRED, incident: true);
         FreezeReceive(s.Input.Reason);
         s.Input.AnnotateInterruption(s.Diagnostics.Explain(s.Input.Reason,now));
-        _output.Disarm();Notify(s);
     }
     private async Task WatchUsb(UsbReceiverBinding usb)
     {

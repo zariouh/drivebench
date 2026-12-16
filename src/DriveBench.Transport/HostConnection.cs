@@ -123,6 +123,10 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private readonly Queue<ulong> _mappedSequences = new(SequenceHistoryCapacity);
     public event Action<string>? Interrupted;
     public event Action<long>? SourceLeaseExpired;
+    // Owned by _gate. Only the pipe status reader calls observers, never the
+    // writer or watchdog. A newer disarm supersedes this epoch's notification.
+    private long _pendingExpiryUs;
+
     public OutputAvailability Availability
     {
         get { lock (_gate) return new(_ready && !_fault,
@@ -287,6 +291,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private void DisarmLocked()
     {
         if (_epoch == uint.MaxValue) { _fault = true; return; }
+        _pendingExpiryUs = 0;
         _epoch++; _report = default; _deadlineUs = 0; _netSequence = _applied = 0; _mapping.Clear(); _mappedSequences.Clear();
         _gameButtonCommand = GameButtonCommand.None;
         _digital.Clear();
@@ -400,7 +405,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             {
                 bool neutralFrame = false;
                 bool expectDigital;
-                InputFrame? frame = null; long expiredDeadline=0; long waitUntil;
+                InputFrame? frame = null; long waitUntil;
                 ulong traceSession = 0, traceNetwork = 0;
                 long traceAcceptedUs = 0;
                 lock (_gate)
@@ -410,8 +415,9 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     long nowUs = MonoClock.Us;
                     if (_deadlineUs != 0 && nowUs >= _deadlineUs)
                     {
-                        expiredDeadline = _deadlineUs;
+                        long expiredDeadline = _deadlineUs;
                         DisarmLocked();
+                        _pendingExpiryUs = expiredDeadline;
                     }
                     bool armed = _ready && !_fault && _deadlineUs != 0;
                     // Only a completed neutral report for this Host's current epoch can stop retries.
@@ -447,7 +453,6 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     // While armed, only NEW input can renew the source deadline. No timer resends.
                     waitUntil = neutralAcknowledged ? 0 : armed ? _deadlineUs : nextNeutralUs;
                 }
-                if (expiredDeadline != 0) SourceLeaseExpired?.Invoke(expiredDeadline);
                 if (frame is { } value)
                 {
                     bool traceFrame = traceSession != 0 && _pipeName != null && RemoteReceiver.Latency.HasRoom;
@@ -510,12 +515,22 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 await _pipe!.ReadExactlyAsync(bytes, _stop.Token);
                 long received = Stopwatch.GetTimestamp();
                 var status = HostStatus.Decode(bytes);
+                long expiredDeadline = 0;
                 lock (_gate)
                 {
+                    // An acknowledgement also proves the neutral passed the writer.
+                    // Consume even if the shared status mailbox observed it first.
+                    if (_pendingExpiryUs != 0 && !_closing && !_fault && status.Epoch == _epoch &&
+                        status.State == LeaseState.Idle && status.Report.IsNeutral)
+                    {
+                        expiredDeadline = _pendingExpiryUs;
+                        _pendingExpiryUs = 0;
+                    }
                     _pipeStatusReceived = received;
                     _pipeCompleted = Math.Max(_pipeCompleted, status.CompletedTicks);
                 }
                 ObserveStatus(status, received);
+                if (expiredDeadline != 0) NotifyExpiry(expiredDeadline);
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException or ObjectDisposedException)
@@ -542,7 +557,6 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     internal void ObserveStatus(HostStatus status, long received)
     {
         bool expired, lostNeutralAcknowledgment;
-        long expiredDeadline = 0;
         lock (_gate)
         {
             if (_fault || _closing || status.CompletedTicks <= _completed) return;
@@ -568,14 +582,27 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             expired = status.State == LeaseState.Expired && status.Epoch == _epoch;
             if (expired)
             {
-                expiredDeadline = _deadlineUs;
+                long expiredDeadline = _deadlineUs;
                 DisarmLocked(); // Validate and retire the same epoch under one lock.
+                _pendingExpiryUs = expiredDeadline;
             }
             lostNeutralAcknowledgment = neutralAcknowledged && !NeutralAcknowledgedLocked;
             if (_startupReadinessChanged != null) SignalStartupReadinessLocked();
         }
         if (expired || lostNeutralAcknowledgment) Wake();
-        if (expired) SourceLeaseExpired?.Invoke(expiredDeadline);
+    }
+
+    private void NotifyExpiry(long deadline)
+    {
+        var observers = SourceLeaseExpired;
+        if (observers == null) return;
+        foreach (Action<long> observer in observers.GetInvocationList())
+        {
+            // Isolate this external callback only. Its exception must never be
+            // classified as a pipe failure or stop delivery to the next observer.
+            try { observer(deadline); }
+            catch (Exception error) { Debug.WriteLine(error); }
+        }
     }
     private static string HostExitReason(int code) => code switch
     {
