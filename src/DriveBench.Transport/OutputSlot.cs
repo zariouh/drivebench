@@ -14,9 +14,11 @@ public sealed class OutputSlot : IOutputOwner
         {
             _current?.Disarm();
             next?.Disarm(); // Replacement always starts a fresh neutral handshake.
-            _current = next; _reason = reason;
+            Volatile.Write(ref _current, next); _reason = reason;
         }
     }
+    // Hint only. Replacement disarms the old owner under the slot gate.
+    internal HostConnection? ExpirySource => Volatile.Read(ref _current) as HostConnection;
     internal bool Owns(IOutputOwner owner) { lock (_gate) return ReferenceEquals(_current, owner); }
     public OutputAvailability Availability { get { lock (_gate) return _current?.Availability ?? new(false,false,_reason); } }
     public bool Ready { get { lock (_gate) return _current?.Ready == true; } }

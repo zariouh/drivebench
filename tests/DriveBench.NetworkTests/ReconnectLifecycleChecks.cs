@@ -54,13 +54,12 @@ internal static class ReconnectLifecycleChecks
             long now = Ms(10_000);
             host.ObserveStatus(new(now - Ms(151), 0, 1, default, LeaseState.Idle, false, false), now - Ms(150));
             host.Disarm();
-            int expiry = 0, faults = 0;
-            host.SourceLeaseExpired += _ => expiry++;
+            int faults = 0;
             host.Interrupted += _ => faults++;
             // An old epoch may complete after a new neutral epoch is issued.
             host.ObserveStatus(new(now - Ms(25), 0, 1, default, LeaseState.Expired, false, false), now - Ms(24));
             host.ObserveStatus(new(now - Ms(10), 0, 2, default, LeaseState.Idle, false, false), now - Ms(8));
-            Check(host.CanArm && expiry == 0, "old expiry disturbed the new neutral epoch");
+            Check(host.CanArm && !host.HasSourceExpiry, "old expiry disturbed the new neutral epoch");
             Check(!host.CheckWatchdog(now, now - Ms(500), now - Ms(25)), "new progress must prevent a stale trip");
             host.ObserveStatus(new(now - Ms(10), 0, 2, default, LeaseState.Idle, false, false), now + Ms(130));
             Check(!host.CheckWatchdog(now + Ms(140), now - Ms(500), now + Ms(115)), "150 ms boundary changed");
@@ -170,7 +169,6 @@ internal static class ReconnectLifecycleChecks
             await phone.Wait(() => current.Report.Throttle == 255, "fresh output");
             var epoch = receiver.View.Epoch;
             receiver.OutputHostInterrupted(retired, "stale host event", "test retired owner");
-            receiver.OutputSourceExpired(long.MaxValue, retired);
             Check(receiver.View.Armed && receiver.View.Epoch == epoch, "retired owner stopped new input");
             if (cycle % 15 == 0)
             {
@@ -197,8 +195,7 @@ internal static class ReconnectLifecycleChecks
             await TestPhone.WaitForReceiverControlWorkers(receiver);
         }
         Check(overlaps == 8, "overlapping reconnect cases not exercised");
-        Check(receiver.ReceiveTimingReport.Contains("Ignored interruption from non-current output") &&
-            receiver.ReceiveTimingReport.Contains("Ignored lease expiry from non-current output"),
+        Check(receiver.ReceiveTimingReport.Contains("Ignored interruption from non-current output"),
             "discarded output callbacks were not recorded");
         Console.WriteLine("PASS 120 real TLS/UDP connect–arm–close cycles, including 60 Stop-then-close and 8 concurrent reconnect rejects");
     }

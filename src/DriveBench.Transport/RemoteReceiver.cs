@@ -502,22 +502,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
         }
     }
 
-    // The Host reports the source deadline it actually expired. A late callback cannot cancel newer input.
-    public void OutputSourceExpired(long expiredDeadlineUs) => OutputSourceExpired(expiredDeadlineUs, null);
-    public void OutputSourceExpired(long expiredDeadlineUs, IOutputOwner? owner)
-    {
-        lock (_gate)
-        {
-            if (owner != null && !AcceptOutputEvent(owner, "lease expiry")) return;
-            if (_active is not { } s || !s.Input.Armed || expiredDeadlineUs<=0 ||
-                s.Input.DeadlineUs>expiredDeadlineUs) return;
-            if(s.Input.SuspendInput(MonoClock.Us,"PC source lease expired"))
-            {
-                _output.Disarm();Notify(s);
-                FreezeReceive(s.Input.Reason);
-            }
-        }
-    }
     // Re-check at the transition boundary: a TLS Arm may have won after the UI poll.
     public bool TryPrepareOutputRecovery(Action detach, bool allowArmed = false)
     {
@@ -1294,13 +1278,35 @@ public sealed class RemoteReceiver : IAsyncDisposable
         }
     }
 
+    // Called under the session gate. The HostConnection has already retired
+    // both input streams and established its neutral epoch. Do not reset an
+    // acknowledgement that may have arrived before this supervision tick.
+    private void WatchInput(Session s, long now)
+    {
+        if (s.Input.Armed)
+        {
+            var host = _output is OutputSlot slot ? slot.ExpirySource : _output as HostConnection;
+            if (host != null && host.HasSourceExpiry &&
+                host.TakeSourceExpiry(s.Id, s.Input.DeadlineUs) && s.Input.Clock.Valid(now))
+            {
+                if (s.Input.SuspendInput(now, "PC source lease expired"))
+                {
+                    Notify(s);
+                    FreezeReceive(s.Input.Reason);
+                }
+                return;
+            }
+        }
+        ExpireInput(s, now);
+    }
+
     private async Task WatchLoop()
     {
         try
         {
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
             while (await timer.WaitForNextTickAsync(_stop.Token))
-                lock (_gate) { if (_active is { } s) ExpireInput(s, MonoClock.Us); }
+                lock (_gate) { if (_active is { } s) WatchInput(s, MonoClock.Us); }
         }
         catch (OperationCanceledException) { }
     }

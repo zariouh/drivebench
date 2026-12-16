@@ -220,7 +220,6 @@ public partial class MainWindow : Window
             startup?.Mark(StartupPoint.HostPreparationStarted);
             var host = starting = new HostConnection(); _host = host;
             host.Interrupted += reason => _receiver?.OutputHostInterrupted(host, reason, host.WatchdogTiming ?? host.Identity);
-            host.SourceLeaseExpired += deadline => _receiver?.OutputSourceExpired(deadline, host);
             await Task.Run(() => host.StartAsync(HostExecutable, _testHostExecutable == null, _lifetime.Token,
                 startupObserver: startup == null ? null : stage => startup.Mark(stage switch
                 {

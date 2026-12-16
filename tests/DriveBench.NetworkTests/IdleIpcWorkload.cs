@@ -9,7 +9,6 @@ internal static partial class StatusDeliveryChecks
     {
         await using var fixture = await Fixture.Connect(false, pauseStatus: true);
         await using var receiver = new RemoteReceiver(fixture.Bridge);
-        fixture.Bridge.SourceLeaseExpired += deadline => receiver.OutputSourceExpired(deadline, fixture.Bridge);
         fixture.Bridge.Interrupted += reason => receiver.OutputHostInterrupted(fixture.Bridge, reason, fixture.Bridge.Identity);
         receiver.Start(IPAddress.Loopback, 0, 0);
         string token = receiver.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1];

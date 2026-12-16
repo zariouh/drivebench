@@ -1,3 +1,4 @@
+using System.IO.MemoryMappedFiles;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -22,6 +23,8 @@ internal static class SafetyFirstChecks
         {
             case "faults": await Faults(); break;
             case "barrier": await Barrier(limit.Token); break;
+            case "pipe": await PipeExpiry(limit.Token); break;
+            case "order": await Ordering(); break;
             case "expiry": await Expiry(limit.Token); break;
             case "worker": await WorkerFailure(limit.Token); break;
             case "session": await SessionExit(); break;
@@ -72,6 +75,11 @@ internal static class SafetyFirstChecks
                 Input.Arm(false,Now,true), "fixture neutral proof");
         }
 
+        internal void Watch()
+        {
+            lock (typeof(RemoteReceiver).GetField("_gate", Private)!.GetValue(Receiver)!)
+                typeof(RemoteReceiver).GetMethod("WatchInput", Private)!.Invoke(Receiver, [_session, MonoClock.Us]);
+        }
         internal void Expire(long age) =>
             typeof(RemoteReceiver).GetMethod("ExpireInput", Private)!.Invoke(Receiver, [_session, Now + age]);
         internal void ReceiveFailure() =>
@@ -138,7 +146,7 @@ internal static class SafetyFirstChecks
     {
         private readonly Channel<HostStatus> _statuses = Channel.CreateUnbounded<HostStatus>();
         internal readonly Channel<InputFrame> _frames = Channel.CreateUnbounded<InputFrame>();
-        public void Ack(InputFrame f) => _statuses.Writer.TryWrite(new(Stopwatch.GetTimestamp(),0,f.Epoch,default,LeaseState.Idle,false,true));
+        public void Ack(InputFrame f, long? at = null) => _statuses.Writer.TryWrite(new(at ?? Stopwatch.GetTimestamp(),0,f.Epoch,default,LeaseState.Idle,false,true));
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
         {
             var status = await _statuses.Reader.ReadAsync(token);
@@ -239,46 +247,118 @@ internal static class SafetyFirstChecks
 
     private static async Task Expiry(CancellationToken token)
     {
+        using var map = MemoryMappedFile.CreateNew(null, HostStatusMailbox.Size);
+        using var writer = new HostStatusMailbox(map, ownsMap:false);
+        using var pipe = new Pipe();
+        await using var host = new HostConnection();
+        var slot = new OutputSlot();
+        slot.Replace(host);
+        // No pipe status at all. Supervise must read the production mailbox.
+        var attached = host.AttachAsync(pipe, token, statusMailbox:new HostStatusMailbox(map, ownsMap:false));
+        var initial = await pipe.NeutralAfter(0, token);
+        writer.Publish(new(Stopwatch.GetTimestamp(),0,initial.Epoch,default,LeaseState.Idle,false,true));
+        await attached;
+        await using var f = new ArmedSession(slot);
+        f.Input.RecoveryEnabled = true;
+        slot.Publish(new(10,0,1),f.Input.DeadlineUs,1,7);
+        InputFrame movement;
+        do { movement = await pipe._frames.Reader.ReadAsync(token); } while (!movement.Armed);
+        // The Host can lose its lease before the latest Receiver deadline.
+        var loss = new HostStatus(Stopwatch.GetTimestamp(),movement.Sequence,initial.Epoch,default,LeaseState.Expired,false,true);
+        writer.Publish(loss);
+        var neutral = await pipe.NeutralAfter(initial.Epoch,token);
+        Check(!host.CanArm && host.HasSourceExpiry, "unacknowledged barrier");
+        writer.Publish(new(Stopwatch.GetTimestamp(),movement.Sequence,neutral.Epoch,default,LeaseState.Idle,false,true));
+        await host.WaitForStartupNeutralAsync(()=>false,token);
+        host.ObserveStatus(loss, Stopwatch.GetTimestamp());
+        Check(host.CanArm && host.HasSourceExpiry, "mailbox acknowledgement consumed evidence");
+        f.Watch();
+        f.Watch();
+        Check(f.Input.Recovering && f.Input.SuspensionCount == 1 && !host.HasSourceExpiry &&
+            host.CanArm && f.Receiver.ReceiveFaultNumber == 1, "mailbox expiry must retire exactly once");
+        long at = f.Input.ChallengeUs + 3000;
+        var fresh = new InputPacket(3,7,2,at,at,f.Input.Epoch,22,0,1,0,0);
+        Check(!f.Input.Accept(fresh,7,at,out _,false), "recovered before neutral");
+        Check(f.Input.Accept(fresh with { Sequence=3 },7,at,out _,slot.CanArm) &&
+            f.Input.RecoveryCount == 1, "fresh recovery failed");
+        f.Watch();
+        Check(f.Input.Armed, "duplicate interrupted recovery");
+        Console.WriteLine("PASS shared mailbox alone, expiry, neutral, challenge and recovery");
+    }
+
+    private static async Task PipeExpiry(CancellationToken token)
+    {
         using var pipe = new Pipe();
         await using var host = new HostConnection();
         var initial = await pipe.Attach(host,token);
+        await using var f = new ArmedSession(host);
         using var release = new ManualResetEventSlim();
-        var entered = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        host.SourceLeaseExpired += deadline =>
-        {
-            entered.TrySetResult(deadline);
-            release.Wait(token);
-            throw new IOException("observer only");
-        };
-        host.SourceLeaseExpired += _ => delivered.TrySetResult();
-        // Force expiry while the private movement frame is prepared.
-        var forced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        host.BeforeIpcWriteForTest = frame =>
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Advance the source to its expiry at a controlled writer boundary.
+        long end = f.Now - 1;
+        host.AfterIpcWriteForTest = frame =>
         {
             if (!frame.Armed) return;
-            typeof(HostConnection).GetField("_deadlineUs", BindingFlags.NonPublic|BindingFlags.Instance)!.SetValue(host, 1L);
-            forced.TrySetResult();
+            typeof(HostConnection).GetField("_deadlineUs", BindingFlags.NonPublic|BindingFlags.Instance)!.SetValue(host,end);
         };
-        host.Publish(new(10,0,1),MonoClock.Us+180000,1);
-        await forced.Task.WaitAsync(token);
+        host.Publish(new(10,0,1),f.Input.DeadlineUs,1,7);
+        InputFrame sent;
+        do { sent = await pipe._frames.Reader.ReadAsync(token); } while (!sent.Armed);
+        var neutral = await pipe.NeutralAfter(initial.Epoch,token);
+        typeof(Admission).GetProperty("DeadlineUs")!.SetValue(f.Input,end);
+        Check(host.HasSourceExpiry && !host.CanArm, "pump expiry before acknowledgement");
+        var blocked = Task.Run(() => FormatDuring(f.Watch, () =>
+        {
+            entered.TrySetResult();
+            release.Wait(token);
+        }));
         try
         {
-            InputFrame sent;
-            do { sent = await pipe._frames.Reader.ReadAsync(token); } while (!sent.Armed);
-            var neutral = await pipe.NeutralAfter(initial.Epoch,token);
-            Check(!entered.Task.IsCompleted, "expiry notified before neutral");
-            pipe.Ack(neutral);
-            Check(await entered.Task.WaitAsync(token) == 1, "lost deadline");
-            host.Disarm();
-            var next = await pipe.NeutralAfter(neutral.Epoch,token);
-            release.Set();
-            await delivered.Task.WaitAsync(token);
-            pipe.Ack(next);
+            await entered.Task.WaitAsync(token);
+            Check(!f.Input.Armed && !host.HasSourceExpiry && f.Input.Reason == "PC source lease expired",
+                "expiry processing required an acknowledgement");
+            long start = Stopwatch.GetTimestamp(), ms = Stopwatch.Frequency/1000;
+            pipe.Ack(neutral, start);
             await host.WaitForStartupNeutralAsync(()=>false,token);
-            Check(host.CanArm, "observer failure disabled IPC");
+            host.Disarm();
+            var later = await pipe.NeutralAfter(neutral.Epoch,token);
+            pipe.Ack(neutral, start);
+            pipe.Ack(later, start+140*ms);
+            await host.WaitForStartupNeutralAsync(()=>false,token);
+            Check(host.Status.CompletedTicks == start+140*ms && !blocked.IsCompleted &&
+                !host.CheckWatchdog(start+151*ms,start,start) && host.Ready, "false watchdog retirement");
+            Check(!host.CheckWatchdog(start+290*ms,start,start) &&
+                host.CheckWatchdog(start+291*ms,start,start) && !host.Ready, "genuine stall threshold");
         }
-        finally { release.Set(); }
+        finally { release.Set(); await blocked.WaitAsync(token); }
+        Console.WriteLine("PASS blocked Receiver, neutral and pipe progress at +140, watchdog +151/+290/+291");
+    }
+
+    private static async Task Ordering()
+    {
+        foreach (string order in new[]{"session","deadline","movement","disarm","replace","receiver-first","host-first"})
+        {
+            await using var host = new HostConnection();
+            var slot = new OutputSlot();
+            slot.Replace(host);
+            await using var f = new ArmedSession(slot);
+            long now = Stopwatch.GetTimestamp();
+            void Status(uint epoch, LeaseState state) => host.ObserveStatus(new(++now,0,epoch,default,state,false,true),now);
+            Status(2, LeaseState.Idle);
+            long deadline = f.Input.DeadlineUs;
+            slot.Publish(new(1,0,1),order=="deadline"?deadline-1:deadline,1,order=="session"?8UL:7UL);
+            if (order=="receiver-first") f.Expire(200001);
+            Status(2,LeaseState.Expired);
+            Status(3,LeaseState.Idle);
+            bool interruption = order is "receiver-first" or "host-first";
+            if (order=="movement") slot.Publish(new(2,0,2),deadline,2,7);
+            if (order=="disarm") host.Disarm();
+            if (order=="replace") slot.Replace(new FakeOutput());
+            f.Watch();
+            if (order=="host-first") f.Expire(200001);
+            Check(!host.HasSourceExpiry && f.Input.Armed != interruption &&
+                f.Receiver.ReceiveFaultNumber == (interruption ? 1 : 0),order);
+        }
     }
 
     private static async Task WorkerFailure(CancellationToken token)
@@ -330,7 +410,6 @@ internal static class SafetyFirstChecks
         reconnect.Arm();
         await reconnect.Wait(()=>reconnect.Armed && output.DeadlineUs!=0,"armed again");
         receiver.OutputHostInterrupted(new FakeOutput(), "old Host", "retired");
-        receiver.OutputSourceExpired(long.MaxValue, new FakeOutput());
         Check(receiver.View.Armed && output.DeadlineUs != 0, "obsolete output revoked successor");
         await receiver.CloseFromPcAsync();
         Check(output.DeadlineUs==0 && !receiver.View.Connected,"intentional shutdown");

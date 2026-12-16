@@ -55,7 +55,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private string _failureReason = "";
     private string _failureAvailabilityReason = " · Click Restart controller on PC";
     private uint _epoch = 1;
-    private ulong _sequence, _netSequence, _applied, _diagnosticSession;
+    private ulong _sequence, _netSequence, _applied, _sourceSession;
     private long _diagnosticAcceptedUs;
     private string? _pipeName;
     private int? _processId;
@@ -122,10 +122,23 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private readonly Dictionary<ulong, ulong> _mapping = new(SequenceHistoryCapacity);
     private readonly Queue<ulong> _mappedSequences = new(SequenceHistoryCapacity);
     public event Action<string>? Interrupted;
-    public event Action<long>? SourceLeaseExpired;
-    // Owned by _gate. Only the pipe status reader calls observers, never the
-    // writer or watchdog. A newer disarm supersedes this epoch's notification.
+    // One expiry per retired output epoch. DisarmLocked supersedes it. Only
+    // Receiver supervision consumes it, independently of either status channel.
     private long _pendingExpiryUs;
+    internal bool HasSourceExpiry => Volatile.Read(ref _pendingExpiryUs) != 0;
+
+    internal bool TakeSourceExpiry(ulong session, long deadlineUs)
+    {
+        lock (_gate)
+        {
+            long expired = _pendingExpiryUs;
+            Volatile.Write(ref _pendingExpiryUs, 0);
+            // Publish can win after neutral confirmation. Even a replacement
+            // with the same deadline is independent of the retired movement.
+            return expired > 0 && !_fault && !_closing && _deadlineUs == 0 &&
+                _sourceSession == session && expired == deadlineUs;
+        }
+    }
 
     public OutputAvailability Availability
     {
@@ -288,10 +301,10 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         }
         Wake();
     }
-    private void DisarmLocked()
+    private void DisarmLocked(bool expired = false)
     {
         if (_epoch == uint.MaxValue) { _fault = true; return; }
-        _pendingExpiryUs = 0;
+        Volatile.Write(ref _pendingExpiryUs, expired ? _deadlineUs : 0);
         _epoch++; _report = default; _deadlineUs = 0; _netSequence = _applied = 0; _mapping.Clear(); _mappedSequences.Clear();
         _gameButtonCommand = GameButtonCommand.None;
         _digital.Clear();
@@ -305,7 +318,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         lock (_gate)
         {
             if (!_ready || _fault || absoluteDeadlineUs <= MonoClock.Us || _status.Epoch!=_epoch || _status.State is not (LeaseState.Idle or LeaseState.Armed)) return;
-            _report = report; _deadlineUs = absoluteDeadlineUs; _netSequence = networkSequence; _diagnosticSession = diagnosticSession; _diagnosticAcceptedUs = acceptedUs;
+            _report = report; _deadlineUs = absoluteDeadlineUs; _netSequence = networkSequence; _sourceSession = diagnosticSession; _diagnosticAcceptedUs = acceptedUs;
         }
         Wake();
     }
@@ -319,7 +332,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             if (sequence != 0 && deadline > MonoClock.Us)
             {
                 _report = report; _deadlineUs = deadline; _netSequence = sequence;
-                _diagnosticSession = session; _diagnosticAcceptedUs = admitted;
+                _sourceSession = session; _diagnosticAcceptedUs = admitted;
             }
             else if (sequence != 0)
             {
@@ -414,11 +427,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     long now = Stopwatch.GetTimestamp();
                     long nowUs = MonoClock.Us;
                     if (_deadlineUs != 0 && nowUs >= _deadlineUs)
-                    {
-                        long expiredDeadline = _deadlineUs;
-                        DisarmLocked();
-                        _pendingExpiryUs = expiredDeadline;
-                    }
+                        DisarmLocked(expired: true);
                     bool armed = _ready && !_fault && _deadlineUs != 0;
                     // Only a completed neutral report for this Host's current epoch can stop retries.
                     bool neutralAcknowledged = NeutralAcknowledgedLocked;
@@ -434,7 +443,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                                 _mapping.Remove(_mappedSequences.Dequeue());
                             _mappedSequences.Enqueue(_sequence);
                             _mapping.Add(_sequence, _netSequence);
-                            traceSession = _diagnosticSession;
+                            traceSession = _sourceSession;
                             traceNetwork = _netSequence;
                             traceAcceptedUs = _diagnosticAcceptedUs;
                         }
@@ -515,22 +524,12 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 await _pipe!.ReadExactlyAsync(bytes, _stop.Token);
                 long received = Stopwatch.GetTimestamp();
                 var status = HostStatus.Decode(bytes);
-                long expiredDeadline = 0;
                 lock (_gate)
                 {
-                    // An acknowledgement also proves the neutral passed the writer.
-                    // Consume even if the shared status mailbox observed it first.
-                    if (_pendingExpiryUs != 0 && !_closing && !_fault && status.Epoch == _epoch &&
-                        status.State == LeaseState.Idle && status.Report.IsNeutral)
-                    {
-                        expiredDeadline = _pendingExpiryUs;
-                        _pendingExpiryUs = 0;
-                    }
                     _pipeStatusReceived = received;
                     _pipeCompleted = Math.Max(_pipeCompleted, status.CompletedTicks);
                 }
                 ObserveStatus(status, received);
-                if (expiredDeadline != 0) NotifyExpiry(expiredDeadline);
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException or ObjectDisposedException)
@@ -580,30 +579,13 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             _statusReceived = received;
             if (_mapping.TryGetValue(status.AppliedSequence, out var seq)) _applied = Math.Max(_applied, seq);
             expired = status.State == LeaseState.Expired && status.Epoch == _epoch;
-            if (expired)
-            {
-                long expiredDeadline = _deadlineUs;
-                DisarmLocked(); // Validate and retire the same epoch under one lock.
-                _pendingExpiryUs = expiredDeadline;
-            }
+            if (expired) DisarmLocked(expired: true);
             lostNeutralAcknowledgment = neutralAcknowledged && !NeutralAcknowledgedLocked;
             if (_startupReadinessChanged != null) SignalStartupReadinessLocked();
         }
         if (expired || lostNeutralAcknowledgment) Wake();
     }
 
-    private void NotifyExpiry(long deadline)
-    {
-        var observers = SourceLeaseExpired;
-        if (observers == null) return;
-        foreach (Action<long> observer in observers.GetInvocationList())
-        {
-            // Isolate this external callback only. Its exception must never be
-            // classified as a pipe failure or stop delivery to the next observer.
-            try { observer(deadline); }
-            catch (Exception error) { Debug.WriteLine(error); }
-        }
-    }
     private static string HostExitReason(int code) => code switch
     {
         3 => "Could not verify neutral controller output. Check host.log.",

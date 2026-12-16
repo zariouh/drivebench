@@ -649,7 +649,6 @@ Check(!clock.Deadline(Packet(sent:800_000),1_010_000,out _,out var timingReason)
 {
     await using var leaseHost=await LoopbackOutputHost.Connect();
     await using var leaseServer=new RemoteReceiver(leaseHost.Bridge);
-    leaseHost.Bridge.SourceLeaseExpired+=leaseServer.OutputSourceExpired;
     leaseHost.Bridge.Interrupted+=reason=>leaseServer.StopInput(reason, includeTiming:true, terminal:true);
     leaseServer.Start(IPAddress.Loopback,0,0);
     var pair=leaseServer.OpenPairing(IPAddress.Loopback)!.Value.Text;
@@ -677,8 +676,6 @@ Check(!clock.Deadline(Packet(sent:800_000),1_010_000,out _,out var timingReason)
     leasePhone.SendInput=true;
     await leasePhone.Wait(()=>leaseServer.View.Armed && leaseHost.Report.Throttle==255,"whole bridge automatic recovery");
     Check(leaseHost.Bridge.Status.Epoch>oldHostEpoch,"automatic recovery uses acknowledged NEW Host neutral epoch");
-    leaseServer.OutputSourceExpired(1); // a callback for a superseded source deadline
-    Check(leaseServer.View.Armed,"late source-expiry callback cannot erase newer admitted source input");
     leaseServer.StopInput("Explicit PC Stop");
     await leasePhone.Wait(()=>leaseHost.Report.IsNeutral && !leaseServer.View.Armed,"whole bridge explicit stop");
     await Task.Delay(120);
