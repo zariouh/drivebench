@@ -12,6 +12,9 @@ internal static class DigitalSpacingChecks
         {
             Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, directory.FullName);
             await Exercise(directory);
+            foreach (string scenario in new[] { "cancel", "pulseExpiry", "holdExpiry", "newer",
+                "survivor", "release", "barrier", "lease", "noEdge", "real", "due", "repress" })
+                await FinalEligibility(scenario);
         }
         finally
         {
@@ -90,5 +93,76 @@ internal static class DigitalSpacingChecks
         if (Count(0) != 19 || Count(1) != 10 || Count(4) != 8)
             throw new InvalidOperationException("Incorrect armed, fresh or eligible selection population");
 #endif
+    }
+
+    private static async Task FinalEligibility(string test)
+    {
+        long At(int us) => Stopwatch.Frequency + us * Stopwatch.Frequency / 1000000;
+        long now = At(-6000);
+        using var loop = new OutputLoop(false) { TestClock = () => now };
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        ulong n = 0;
+        void Feed(short? x, DigitalFrame? d = null, int expiry = 100000)
+        {
+            var f = new InputFrame(++n, now, At(expiry), 1, x != null, new(x ?? 0, 0, 0));
+            if (d != null) d.Revision = n;
+            if (!(d == null ? loop.Accept(f) : loop.AcceptExtended(f, d, now))) throw new Exception("input " + n);
+        }
+        var held = new DigitalFrame { Held = 256, Begins = 256, HoldUntil = At(test == "holdExpiry" ? 2500 : 45000) };
+        var pulse = new DigitalFrame { Pulses = 4 }; pulse.Until[2] = At(2500);
+        var actions = new Queue<(int, Action)>();
+        actions.Enqueue((0, () => Feed(1, test == "release" ? held : null)));
+        actions.Enqueue((2000, () => Feed(2, test switch
+        {
+            "noEdge" => null,
+            "release" => new() { Cancel = 256 },
+            "pulseExpiry" => pulse,
+            "survivor" => new() { Held = 768, Begins = 768, HoldUntil = At(40000) },
+            _ => held
+        }, test == "lease" ? 2500 : 100000)));
+        if (test is not ("barrier" or "lease"))
+        {
+            actions.Enqueue((6100, () => Feed(3)));
+            actions.Enqueue((7000, () => Feed(4)));
+        }
+        bool fired = false;
+        loop.TestBoundary = (phase, value) =>
+        {
+            if (phase == OutputLoop.Boundary.WaitPrepared)
+            {
+                if (actions.TryPeek(out var item) && At(item.Item1) <= value) { now = At(item.Item1); actions.Dequeue().Item2(); }
+                else now = value;
+            }
+            if (phase != OutputLoop.Boundary.SubmitPrepared || value != 2 || fired) return;
+            fired = true;
+            if (test is "cancel" or "survivor" or "newer") Feed(null, new() { Cancel = 256, Held = (ushort)(test == "survivor" ? 512 : 0), HoldUntil = test == "survivor" ? At(40000) : 0 });
+            if (test == "newer") Feed(9);
+            if (test == "due") { now = At(6000); Feed(null, new() { Cancel = 256 }); }
+            if (test == "repress") Feed(null, new() { Cancel = 256, Held = 256, Begins = 256, HoldUntil = At(45000) });
+            if (test == "barrier") Feed(null);
+            if (test is "pulseExpiry" or "holdExpiry" or "lease") now = At(2500);
+        };
+        Feed(null);
+        var results = new List<(long, int, int)>();
+        await loop.RunAsync(r =>
+        {
+            if (now >= At(0)) results.Add((LatencyTrace.ToUs(now - At(0)), r.Steering, r.ButtonMask));
+            if (r.Steering == 4 || now >= At(2000) && r.IsNeutral || now > At(19000)) stop.Cancel();
+        }, _ => true, false, new LatencyTrace("eligibility"), "eligibility", stop.Token);
+        int at = test switch
+        {
+            "barrier" or "real" or "release" or "survivor" or "repress" => 2000,
+            "lease" => 2500,
+            _ => 6000
+        };
+        int mask = test switch { "real" or "repress" => 256, "survivor" => 512, _ => 0 };
+        bool neutral = test is "barrier" or "lease";
+        var expected = new List<(long, int, int)> {
+            (0,1,test=="release"?256:0),
+            (at,neutral?0:test=="newer"?9:2,mask)
+        };
+        if (!neutral) expected.Add((at + 6000, 4, mask));
+        if (!results.SequenceEqual(expected))
+            throw new InvalidOperationException(test + " " + string.Join(" ", results));
     }
 }

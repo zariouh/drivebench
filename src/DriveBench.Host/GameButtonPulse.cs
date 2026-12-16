@@ -74,8 +74,10 @@ internal sealed class GameButtonPulse(long frequency)
 
     // Commit only after the final freshness check, immediately before backend submission.
     public ushort Commit(long now, bool neutralBarrier)
+        => CommitMask(now, neutralBarrier ? (ushort)0 : Current(now, out _));
+
+    public ushort CommitMask(long now, ushort mask)
     {
-        ushort mask = neutralBarrier ? (ushort)0 : Current(now, out _);
         if ((_first & mask) != 0)
             for (int i = 0; i < XboxButtons.Count; i++)
                 if ((_first & mask & XboxButtons.Bit(i)) != 0)

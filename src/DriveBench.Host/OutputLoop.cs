@@ -442,7 +442,13 @@ internal sealed class OutputLoop : IDisposable
                     continue;
                 }
                 // Recompose from current per-key authority, including independent cancellations.
-                ushort mask = _gameButton.Commit(started, barrier && output.State != LeaseState.Armed);
+                ushort mask = barrier && output.State != LeaseState.Armed
+                    ? (ushort)0 : _gameButton.Current(started, out _);
+                // Expiry or cancellation may have removed the sole reason to bypass
+                // spacing. Leave pulse starts and applied movement untouched on retry.
+                if (decision.Kind == ActionKind.ButtonTransition && mask == _gameButton.Submitted &&
+                    (started < movementAt || !decision.FreshMovement && started < probeAt)) continue;
+                _gameButton.CommitMask(started, mask);
                 if (mask != 0) output = output with { Report = output.Report.WithButtons(mask) };
                 if (barrier) _neutral = null;
                 if (_captureGaps && output.Sequence != 0) _committedSequence = output.Sequence;
