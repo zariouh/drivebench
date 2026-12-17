@@ -539,15 +539,17 @@ public sealed class RemoteReceiver : IAsyncDisposable
             return true;
         }
     }
-    private void ClearWaitingOutputProof(Session session)
+    private void ClearWaitingOutputProof(Session session, bool clockLoss = false)
     {
         // A released phone can keep its network epoch. The replacement has its own Host epoch,
         // and Arm still needs a new admitted neutral packet and a completed neutral Host report.
-        session.Input.InvalidateNeutral(MonoClock.Us);
+        long now = MonoClock.Us;
+        session.Input.InvalidateNeutral(now, clockLoss);
+        if (clockLoss && session.GameButton.Retire(now)) _output.Disarm();
         session.FeedbackGeneration++;
         int invalidated = session.FeedbackCadence.Invalidate(0, false);
         for (int i = 0; i < invalidated; i++) RecordScheduler(4, session.Id);
-        Notify(session);
+        if (!clockLoss) Notify(session);
     }
 
     public void InstallOutput(IOutputOwner owner)
@@ -789,8 +791,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 lock (_gate)
                 {
                     if (!ReferenceEquals(_active, session)) break;
-                    session.Input.Clock.Observe(pc1, reply.GetProperty("phone2").GetInt64(), reply.GetProperty("phone3").GetInt64(), pc4);
-                    session.Samples++;
+                    ObserveClock(session, pc1, reply.GetProperty("phone2").GetInt64(), reply.GetProperty("phone3").GetInt64(), pc4);
                     ExpireInput(session, MonoClock.Us);
                     if (id > session.LastCommand && !session.DisconnectRequested &&
                         !(session.AutomaticControls && session.Input.Faulted))
@@ -807,10 +808,16 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         else if (session.PostureProtocol && command == "posture-stop")
                         {
                             bool ready = _output.Ready;
-                            if (!reply.TryGetProperty("epoch", out var expected) || !expected.TryGetUInt32(out uint epoch) ||
-                                !session.Input.SuspendPosture(epoch, MonoClock.Us, ready))
-                                session.Input.Disarm("Posture suspension unavailable; controls released");
-                            _output.Disarm();
+                            long decision = MonoClock.Us;
+                            if ((session.Input.Armed || session.Input.Recovering) && !session.Input.Clock.Valid(decision))
+                                ExpireInput(session, decision);
+                            else
+                            {
+                                if (!reply.TryGetProperty("epoch", out var expected) || !expected.TryGetUInt32(out uint epoch) ||
+                                    !session.Input.SuspendPosture(epoch, decision, ready))
+                                    session.Input.Disarm("Posture suspension unavailable; controls released");
+                                _output.Disarm();
+                            }
                         }
                         else if (session.PostureProtocol && command == "posture-arm")
                         {
@@ -830,7 +837,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         {
                             bool expectedEpoch = !session.AutomaticControls ||
                                 (reply.TryGetProperty("epoch", out var requested) && requested.TryGetUInt32(out uint epoch) && epoch == session.Input.Epoch);
-                            if (expectedEpoch)
+                            if (expectedEpoch && !session.Input.Armed && !session.Input.Recovering)
                             {
                                 bool gyro = reply.GetProperty("gyro").GetBoolean();
                                 bool canArm = _output.CanArm;
@@ -840,9 +847,13 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         }
                         else if (command != "none" && command != "arm") throw new InvalidDataException("Unsupported command");
                     }
-                    terminal = session.DisconnectRequested || session.AutomaticControls && session.Input.Faulted;
-                    bool sync = session.Samples >= 8 && session.Input.Clock.Valid(pc4);
                     var availability = _output.Availability;
+                    bool real = _output.Status.RealDriver;
+                    long ackTime = MonoClock.Us;
+                    bool valid = session.Input.Clock.Valid(ackTime);
+                    if (!valid) ExpireInput(session, ackTime);
+                    terminal = session.DisconnectRequested || session.AutomaticControls && session.Input.Faulted;
+                    bool sync = session.Samples >= 8 && valid;
                     while(session.Changed.Wait(0)) { } // This ACK includes all transitions observed under the gate.
                     FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, session.Id, session.Input.Epoch,
                         a: id, b: pc4 - pc1, c: session.Input.RecoveryCount, d: session.LastCommand,
@@ -851,7 +862,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         reason: command switch { "arm" => FlightReason.ARM, "stop" => FlightReason.STOP,
                             "suspend" => FlightReason.SUSPEND, _ => FlightReason.NONE });
                     ack = new { type = "ack", epoch = session.Input.Epoch, armed = session.Input.Armed, recovering = session.Input.Recovering, recoveries = session.Input.RecoveryCount, postureSuspended = session.Input.PostureSuspended,
-                        sync, ready = availability.Ready && (session.Input.Armed || availability.CanArm), real = _output.Status.RealDriver, command = session.LastCommand,
+                        sync, ready = availability.Ready && (session.Input.Armed || availability.CanArm), real, command = session.LastCommand,
                         terminal, closeCause = session.ClosingOnPc ? "receiverClosing" : null, reason = ConnectionReason(session, sync, availability) };
                 }
                 controlStage = 5;
@@ -1271,8 +1282,25 @@ public sealed class RemoteReceiver : IAsyncDisposable
         if (expired) RecordScheduler(4, session.Id);
         return candidate;
     }
+    // Serialized with UDP admission and supervision. Continuity is decided at
+    // response receipt, not after waiting for the gate. Serve checks current
+    // validity again before commands, even when Observe rejects this reply.
+    private void ObserveClock(Session s, long pc1, long phone2, long phone3, long pc4)
+    {
+        if (s.Input.Clock.ExpiredAt(pc4)) ExpireInput(s, MonoClock.Us);
+        s.Input.Clock.Observe(pc1, phone2, phone3, pc4);
+        s.Samples++;
+    }
+
     private void ExpireInput(Session s,long now)
     {
+        if (!s.Input.Armed && !s.Input.Recovering && !s.Input.Faulted &&
+            (s.Input.LastNeutralUs != 0 || s.Input.PostureSuspended || s.GameButton.MayBeHeld) &&
+            !s.Input.Clock.Valid(now))
+        {
+            ClearWaitingOutputProof(s, clockLoss: true);
+            return;
+        }
         if(!s.Input.Expire(now)) return;
         _output.Disarm();Notify(s);
         FlightRecording.Record(FlightKind.RECOVERY, now, s.Id, s.Input.Epoch, reason: FlightReason.EXPIRED, incident: true);

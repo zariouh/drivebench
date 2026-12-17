@@ -131,6 +131,8 @@ public sealed class ClockModel
     private double _offset, _uncertainty;
     private long _at;
     public bool Valid(long now) => _at > 0 && now >= _at && now - _at <= 10_000_000 && Uncertainty(now) <= 10_000;
+    // An older response cannot expire a newer observation. No evidence at startup is not a loss.
+    internal bool ExpiredAt(long now) => _at > 0 && now >= _at && !Valid(now);
     public double Uncertainty(long now) => _uncertainty + Math.Max(0, now - _at) * .0005; // policy: 500 ppm, not a hardware measurement
     // Read-only diagnostic estimate of PC minus phone time at this PC observation.
     public bool TryGetDiagnosticOffset(long now, out long lowerUs, out long upperUs)
@@ -168,8 +170,10 @@ public sealed class ClockModel
     {
         long source = Math.Min(p.SampleUs,p.SentUs-p.UiAgeUs);
         if(p.Gyro) source=Math.Min(source,p.SentUs-p.SensorAgeUs);
-        return Valid(now) && source + _offset - Uncertainty(now) > pcUs;
+        return TimestampAfter(source, pcUs, now);
     }
+    internal bool TimestampAfter(long source, long pcUs, long now) =>
+        Valid(now) && source + _offset - Uncertainty(now) > pcUs;
     internal long FreshUntil(long sentUs, long now, int limitUs = 40_000)
     {
         if (!Valid(now) || sentUs <= 0) return 0;
@@ -250,11 +254,16 @@ public sealed class Admission
     public long DeadlineUs { get; private set; }
     public long LastNeutralUs { get; private set; }
     private long _neutralRequiredAfterUs;
-    internal void InvalidateNeutral(long now)
+    private bool _neutralAfterClockLoss;
+    internal void InvalidateNeutral(long now, bool clockLoss = false)
     {
         ClearPosture();
         LastNeutralUs = 0;
-        _neutralRequiredAfterUs = now;
+        if (now >= _neutralRequiredAfterUs)
+        {
+            _neutralRequiredAfterUs = now;
+            _neutralAfterClockLoss = clockLoss;
+        }
     }
     public long LastReceivedUs { get; private set; }
     public long EchoedUs { get; private set; }
@@ -293,11 +302,18 @@ public sealed class Admission
     }
     public bool Accept(InputPacket p, ulong session, long now, out long deadline, bool driverReady = true)
     {
-        deadline = 0; LastRejection = "None"; Expire(now);
+        deadline = 0; LastRejection = "None";
+        bool expired = Expire(now);
         if (p.Session != session) { LastRejection = "Session"; return false; }
         if (p.Sequence <= Sequence) { LastRejection = "Sequence"; return false; }
         // Authenticated Stop is safe to honor even when clock confidence has been lost.
-        if (p.Stop) { LastRejection = "Stop"; Sequence = p.Sequence; Disarm("Controls released"); return false; }
+        if (p.Stop)
+        {
+            LastRejection = "Stop"; Sequence = p.Sequence;
+            // A simultaneous hard loss already withdrew intent and advanced the epoch.
+            if (!expired || !Faulted) Disarm("Controls released");
+            return false;
+        }
         // A Stop from immediately before a recovery challenge still cancels intent; replayed sequences do not.
         if (p.Epoch != Epoch) { LastRejection = "Epoch"; return false; }
         if (PostureSuspended && !p.PostureProof)
@@ -334,7 +350,7 @@ public sealed class Admission
             if (Armed) { LastRejection = "Released"; Disarm("Controls released"); return false; }
             if (!p.Neutral) { LastRejection = "NotNeutral"; return false; }
             if (_neutralRequiredAfterUs != 0 && !Clock.ProducedAfter(p, _neutralRequiredAfterUs, now))
-            { LastRejection = "BeforeOutputReplacement"; return false; }
+            { LastRejection = _neutralAfterClockLoss ? "Clock" : "BeforeOutputReplacement"; return false; }
             _neutralRequiredAfterUs = 0;
             Gyro = p.Gyro; LastNeutralUs = now; return true;
         }

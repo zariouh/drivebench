@@ -255,6 +255,7 @@ if (args is ["--discovery"]) { await DiscoveryChecks.Run(); return; }
 if (args is ["--usb"]) { await PersistentTrustChecks.RunUsb(); return; }
 if (args is ["--host-policy-reconnect", var policyHost]) { await HostPolicyReconnectChecks.Run(policyHost); return; }
 if (args is ["--startup-readiness"]) { await HostStartupReadinessChecks.Run(); return; }
+if (args is ["--db19-confidence"]) { await SafetyFirstChecks.ClockContinuity(); return; }
 if (args is ["--posture"]) { await PostureChecks.Run(); return; }
 if (args is ["--persistent-trust"]) { await PersistentTrustChecks.Run(); return; }
 if (args is ["--receiver-lifecycle"]) { await ReceiverLifecycleChecks.Run(); return; }

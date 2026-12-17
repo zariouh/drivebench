@@ -9,7 +9,7 @@ using DriveBench.Core;
 using DriveBench.Host;
 using DriveBench.Transport;
 
-internal static class SafetyFirstChecks
+internal static partial class SafetyFirstChecks
 {
     private static void Check(bool value, string description)
     {
@@ -62,7 +62,8 @@ internal static class SafetyFirstChecks
         internal readonly Admission Input;
         internal readonly ReceiveWorker Worker;
         internal readonly long Now = MonoClock.Us;
-        internal ArmedSession(IOutputOwner output)
+        internal object Session => _session;
+        internal ArmedSession(IOutputOwner output, bool arm = true)
         {
             Receiver = new RemoteReceiver(output);
             Worker = new ReceiveWorker(_socket, (_,_,_) => { }, _ => { });
@@ -70,6 +71,7 @@ internal static class SafetyFirstChecks
             Active.FieldType.GetField("Id")!.SetValue(_session, 7UL);
             Active.SetValue(Receiver, _session);
             Ingress.SetValue(Receiver, Worker);
+            if (!arm) return;
             Check(Input.Clock.Observe(Now, Now, Now, Now) &&
                 Input.Accept(new(2,7,1,Now,Now,1,0,0,0,0,0),7,Now,out _) &&
                 Input.Arm(false,Now,true), "fixture neutral proof");
@@ -178,7 +180,7 @@ internal static class SafetyFirstChecks
         }
     }
 
-    private static async Task Barrier(CancellationToken token)
+    private static async Task Barrier(CancellationToken token, bool clockLoss = false)
     {
         using var pipe = new Pipe();
         await using var host = new HostConnection();
@@ -199,7 +201,7 @@ internal static class SafetyFirstChecks
         {
             await attached;
             await host.WaitForStartupNeutralAsync(() => false,token);
-            await BlockFormatter(pipe,host,slot,loop,initial,token);
+            await BlockFormatter(pipe,host,slot,loop,initial,token,clockLoss);
         }
         finally
         {
@@ -209,7 +211,7 @@ internal static class SafetyFirstChecks
     }
 
     private static async Task BlockFormatter(Pipe pipe, HostConnection host, OutputSlot slot,
-        OutputLoop loop, InputFrame initial, CancellationToken token)
+        OutputLoop loop, InputFrame initial, CancellationToken token, bool clockLoss)
     {
         await using var fixture = new ArmedSession(slot);
         using var resume = new ManualResetEventSlim();
@@ -227,7 +229,13 @@ internal static class SafetyFirstChecks
         digital.Until[2] = MonoClock.Ticks(now+40000);
         slot.PublishDigital(digital, new(100,0,20), now+190000, 2, 7, now);
         await prepared.Task.WaitAsync(token);
-        var disconnect = Task.Run(() => FormatDuring(() => fixture.Receiver.DisconnectPhone(), () =>
+        void Withdraw()
+        {
+            if (!clockLoss) fixture.Receiver.DisconnectPhone();
+            else lock (typeof(RemoteReceiver).GetField("_gate", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .GetValue(fixture.Receiver)!) fixture.Expire(10_000_001);
+        }
+        var disconnect = Task.Run(() => FormatDuring(Withdraw, () =>
         {
             formatting.TrySetResult();
             finish.Wait(token);
@@ -246,7 +254,7 @@ internal static class SafetyFirstChecks
                 loop.Status.Report.IsNeutral && loop.Status.ReadbackMatches, "missing simulated neutral submission");
             finish.Set();
             await Task.WhenAll(disconnect, competing).WaitAsync(token);
-            Check(fixture.Input.Reason.StartsWith("Disconnected on the PC"), "competing failure");
+            Check(fixture.Input.Reason.StartsWith(clockLoss ? "Input clock confidence lost" : "Disconnected on the PC"), "competing failure");
             var latest = await pipe.NeutralAfter(neutral.Epoch,token);
             Check(loop.Accept(latest), "Host rejected second barrier");
             await host.WaitForStartupNeutralAsync(()=>false, token);
