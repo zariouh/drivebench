@@ -125,12 +125,15 @@ internal static class AllocationChecks
         ushort firstPort = (ushort)((IPEndPoint)first.LocalEndPoint!).Port;
         ushort secondPort = (ushort)((IPEndPoint)second.LocalEndPoint!).Port;
         using var release = new ManualResetEventSlim();
+        int[] sizes = [InputPacket.Size, InputPacket.ButtonSize, DigitalPacket.Size];
         var observed = new (byte Id, DatagramSource Peer)[ReceiveWorker.Capacity + 2];
         int delivered = 0;
         Exception? failure = null;
         var worker = new ReceiveWorker(socket, (bytes, peer, _) =>
         {
             int index = delivered;
+            if (bytes.Length != sizes[bytes[0] % sizes.Length] || bytes[^1] != bytes[0])
+                throw new Exception("Mixed ingress payload or datagram size");
             observed[index] = (bytes[0], peer);
             Volatile.Write(ref delivered, index + 1);
             if (index == 0) release.Wait();
@@ -144,14 +147,16 @@ internal static class AllocationChecks
             await WaitUntil(() => Volatile.Read(ref delivered) == 1, deadline.Token);
             for (int i = 1; i <= ReceiveWorker.Capacity + 1; i++)
             {
-                datagram[0] = (byte)i;
+                datagram = new byte[sizes[i % sizes.Length]];
+                datagram[0] = datagram[^1] = (byte)i;
                 ((i & 1) == 0 ? first : second).Send(datagram);
             }
             await WaitUntil(() => worker.Overflow == 1, deadline.Token);
             release.Set();
             await WaitUntil(() => Volatile.Read(ref delivered) == ReceiveWorker.Capacity + 1, deadline.Token);
             first.Send(new byte[600]);
-            datagram[0] = 99;
+            datagram = new byte[InputPacket.Size];
+            datagram[0] = datagram[^1] = 99;
             second.Send(datagram);
             await WaitUntil(() => Volatile.Read(ref delivered) == observed.Length && worker.Invalid == 1, deadline.Token);
             var template = DatagramSource.ForAddress(loopback);

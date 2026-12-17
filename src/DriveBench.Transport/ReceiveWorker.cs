@@ -9,14 +9,17 @@ namespace DriveBench.Transport;
 internal sealed class ReceiveWorker
 {
     internal const int Capacity = 16;
+    // One producer scratch slot beyond the 16 publishable entries. Even at
+    // capacity head cannot alias a queued slot. A drop leaves head unchanged.
+    private const int Storage = Capacity + 1;
     private sealed class Slot
     {
-        internal readonly byte[] Bytes = new byte[DigitalPacket.Size];
+        internal readonly byte[] Bytes = new byte[256];
         internal int Length;
         internal DatagramSource Endpoint;
         internal long ReceivedUs;
     }
-    private readonly Slot[] _ring = Enumerable.Range(0, Capacity).Select(_ => new Slot()).ToArray();
+    private readonly Slot[] _ring = Enumerable.Range(0, Storage).Select(_ => new Slot()).ToArray();
     private readonly Socket _socket;
     private readonly Action<byte[], DatagramSource, long> _process;
     private readonly Action<Exception> _failed;
@@ -104,7 +107,6 @@ internal sealed class ReceiveWorker
     private void Read()
     {
         _latency?.RecordWorker("udp-ingress");
-        byte[] buffer = new byte[256];
         var trace = _trace;
         try
         {
@@ -113,6 +115,9 @@ internal sealed class ReceiveWorker
             int capacity = address.Size;
             while (Volatile.Read(ref _running) != 0)
             {
+                long head = _head;
+                var slot = _ring[(int)(head % Storage)];
+                byte[] buffer = slot.Bytes;
                 address.Size = capacity; // ReceiveFrom replaces Size with the returned sockaddr length.
                 int count;
                 try { count = _socket.ReceiveFrom(buffer, SocketFlags.None, address); }
@@ -138,7 +143,6 @@ internal sealed class ReceiveWorker
                     Interlocked.Increment(ref _invalid);
                     continue;
                 }
-                long head = _head;
                 long tail = Volatile.Read(ref _tail);
                 var packet = trace != null ? AdmissionTrace.Header.Read(buffer.AsSpan(0, count)) : default;
                 trace?.Reader(FlightKind.ADMISSION_SOCKET_READ, packet, -1, head, tail, at, flags: count, timeUs: at);
@@ -150,8 +154,7 @@ internal sealed class ReceiveWorker
                         reason: FlightReason.QUEUE, incident: true);
                     continue;
                 }
-                var slot = _ring[(int)(head % Capacity)];
-                buffer.AsSpan(0,count).CopyTo(slot.Bytes); slot.Endpoint = endpoint; slot.ReceivedUs = at; slot.Length = count;
+                slot.Endpoint = endpoint; slot.ReceivedUs = at; slot.Length = count;
                 Volatile.Write(ref _head,head+1);
                 trace?.Reader(FlightKind.ADMISSION_PUBLISHED, packet, head, head + 1, Volatile.Read(ref _tail), at);
                 trace?.Reader(FlightKind.ADMISSION_SET_ENTER, packet, head, head + 1, Volatile.Read(ref _tail), at);
@@ -195,7 +198,7 @@ internal sealed class ReceiveWorker
                     trace?.Ring(FlightKind.ADMISSION_WAIT_RETURN, Volatile.Read(ref _head), tail, woke ? 1 : 0);
                     continue;
                 }
-                var slot = _ring[(int)(tail % Capacity)];
+                var slot = _ring[(int)(tail % Storage)];
                 byte[] buffer = slot.Length == InputPacket.Size ? legacy : slot.Length == DigitalPacket.Size ? digital : buttons;
                 slot.Bytes.AsSpan(0, slot.Length).CopyTo(buffer);
                 trace?.BeginConsume(buffer, tail, head, slot.ReceivedUs);
