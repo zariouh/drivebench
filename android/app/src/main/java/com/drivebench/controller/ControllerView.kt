@@ -333,7 +333,15 @@ class ControllerView internal constructor(
             if (touchAt != 0L) latency?.touch(touchAt)
             onInputChanged()
         } else null
-        if(acquired) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        if (acquired) {
+            // A split child receives DOWN even if a Truck button owns another finger.
+            // Request only after publication. Android restores batching at stream end.
+            if (action == TouchAction.DOWN && publishedControls != null &&
+                event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
+                requestUnbufferedDispatch(event)
+            }
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
         when(action) {
             TouchAction.DOWN,TouchAction.POINTER_DOWN->parent?.requestDisallowInterceptTouchEvent(true)
             TouchAction.UP-> { parent?.requestDisallowInterceptTouchEvent(false);performClick() }

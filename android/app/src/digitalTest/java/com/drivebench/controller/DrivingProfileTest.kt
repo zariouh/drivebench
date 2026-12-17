@@ -516,7 +516,7 @@ class DrivingProfileTest {
         lateinit var state: SessionCoordinator
         fun now() = SystemClock.elapsedRealtimeNanos() / 1000
         val engine = ControlEngine()
-        val pad = ControllerView(context, engine, { true })
+        val pad = ControllerView(context, engine, { true }, onInputChanged = { engine.output() })
         val strip = TruckStrip(context, true,
             { key, gesture -> DigitalTouchTarget(key, gesture) { state } },
             { state.changeTruckPage(now()) })
@@ -551,11 +551,19 @@ class DrivingProfileTest {
                 0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
             try { assertTrue(root.dispatchTouchEvent(event)) } finally { event.recycle() }
         }
+        // Direct ViewGroup dispatch bypasses ViewRootImpl, so inspect and clear
+        // Android 14's per-event request bit as the window would between events.
+        val info = View::class.java.getDeclaredField("mAttachInfo").apply { isAccessible = true }.get(pad)!!
+        val requested = info.javaClass.getDeclaredField("mUnbufferedDispatchRequested").apply { isAccessible = true }
+        assertFalse(requested.getBoolean(info))
         send(MotionEvent.ACTION_DOWN, 1)
+        assertTrue(requested.getBoolean(info))
+        requested.setBoolean(info, false)
         send(MotionEvent.ACTION_POINTER_DOWN or (1 shl 8), 2)
         xs[0] = 200f
         ys[1] = 50f
         send(MotionEvent.ACTION_MOVE, 2)
+        assertFalse(requested.getBoolean(info))
         val driving = engine.output()
         assertTrue(driving.steering > 0 && driving.throttle > 0)
         send(MotionEvent.ACTION_POINTER_DOWN or (2 shl 8), 3)
