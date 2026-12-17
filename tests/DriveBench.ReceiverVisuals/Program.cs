@@ -134,6 +134,14 @@ internal static class Program
             Set("Details", "Wi-Fi / LAN · Gaming PC");
             Set("ConnectionFooter", "Paired to Gaming PC");
             Invoke("PresentControls", mixed, null);
+            Invoke("PresentControls", null, current);
+            if (!Find<TextBlock>("PreviewSource").Text.Contains("Last submitted report"))
+                throw new InvalidOperationException("Identical controls hid a verification change.");
+            Invoke("PresentControls", null, null);
+            Invoke("PresentControls", mixed, null);
+            if (Find<TextBlock>("PreviewSource").Text != "Observed controller output" ||
+                Find<FrameworkElement>("PreviewValues").Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Preview did not restore identical observed controls.");
             Capture(prefix + "active");
             CaptureApplicationDialog(prefix + "dialog-details", "OnConnectionDetails");
             Invoke("PresentControls", mixed with { Buttons = 0x0010 }, null);

@@ -525,31 +525,42 @@ public partial class MainWindow
         ApplyBadge(HealthOutputBadge, HealthOutputValue, tone);
     }
 
+    private enum PreviewKind { Unknown, Unavailable, Submitted, Observed }
+    private PreviewKind _previewKind;
     private PadReport? _lastPreview;
 
     private void PresentControls(ObservedController? observed, HostStatus? submitted = null)
     {
         bool observedOutput = observed != null;
         bool submittedOutput = submitted is { CompletedTicks: > 0 };
-        SetText(PreviewSource, observedOutput ? "Observed controller output" :
-            submittedOutput ? "Last submitted report · output not verified" : "Windows controller observation unavailable");
-        SetVisible(PreviewValues, observedOutput || submittedOutput);
-        SetVisible(MenuBadge, observedOutput || submittedOutput);
-        SetVisible(PreviewUnavailable, !observedOutput && !submittedOutput);
-        if (!observedOutput && !submittedOutput) return;
+        // A verification change must be visible even for identical axis values.
+        var kind = observedOutput ? PreviewKind.Observed :
+            submittedOutput ? PreviewKind.Submitted : PreviewKind.Unavailable;
+        if (kind != _previewKind)
+        {
+            SetText(PreviewSource, observedOutput ? "Observed controller output" :
+                submittedOutput ? "Last submitted report · output not verified" : "Windows controller observation unavailable");
+            SetVisible(PreviewValues, observedOutput || submittedOutput);
+            SetVisible(MenuBadge, observedOutput || submittedOutput);
+            SetVisible(PreviewUnavailable, !observedOutput && !submittedOutput);
+            _previewKind = kind;
+        }
+        if (kind == PreviewKind.Unavailable) return;
 
         var report = observed is { } readback
             ? new PadReport(readback.LeftX, readback.Brake, readback.Throttle, (readback.Buttons & 0x0010) != 0)
             : submitted!.Value.Report;
-        if (_lastPreview == report) return;
+        var previous = _lastPreview;
+        if (previous?.Steering != report.Steering)
+            UpdateMeter(SteeringPreview, SteeringText,
+                Math.Clamp(report.Steering * 100d / short.MaxValue, -100, 100), "+0;-0;0");
+        if (previous?.Throttle != report.Throttle)
+            UpdateMeter(ThrottlePreview, ThrottleText, report.Throttle * 100d / byte.MaxValue, "0");
+        if (previous?.Brake != report.Brake)
+            UpdateMeter(BrakePreview, BrakeText, report.Brake * 100d / byte.MaxValue, "0");
+        if (previous?.Start != report.Start)
+            SetText(MenuState, report.Start ? "Menu pressed" : "Menu released");
         _lastPreview = report;
-        double steering = Math.Clamp(report.Steering * 100d / short.MaxValue, -100, 100);
-        double throttle = report.Throttle * 100d / byte.MaxValue;
-        double brake = report.Brake * 100d / byte.MaxValue;
-        UpdateMeter(SteeringPreview, SteeringText, steering, "+0;-0;0");
-        UpdateMeter(ThrottlePreview, ThrottleText, throttle, "0");
-        UpdateMeter(BrakePreview, BrakeText, brake, "0");
-        SetText(MenuState, report.Start ? "Menu pressed" : "Menu released");
     }
     private static void UpdateMeter(System.Windows.Controls.Primitives.RangeBase meter, TextBlock label, double value,
         string format)
