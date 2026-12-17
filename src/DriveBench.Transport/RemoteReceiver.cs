@@ -202,6 +202,31 @@ public sealed class RemoteReceiver : IAsyncDisposable
         for (int i = 0; i < invalidated; i++) RecordScheduler(4, s.Id);
         s.Retired=true;_retiredSuspensions+=s.Input.SuspensionCount;_retiredRecoveries+=s.Input.RecoveryCount;
     }
+    // One sequential TLS pump owns these wire objects. Each write completes
+    // before the next mutation. Property names and order match the existing JSON.
+    private sealed class Tick
+    {
+        public string type => "tick";
+        public long pc1 { get; set; }
+    }
+
+    private sealed class Acknowledgement
+    {
+        public string type => "ack";
+        public uint epoch { get; set; }
+        public bool armed { get; set; }
+        public bool recovering { get; set; }
+        public int recoveries { get; set; }
+        public bool postureSuspended { get; set; }
+        public bool sync { get; set; }
+        public bool ready { get; set; }
+        public bool real { get; set; }
+        public long command { get; set; }
+        public bool terminal { get; set; }
+        public string? closeCause { get; set; }
+        public string reason { get; set; } = "";
+    }
+
     private static void Notify(Session s)
     {
         // A coalesced state-change notification, never a periodic input/lease renewal.
@@ -794,11 +819,14 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 }
             }
             using var controlWriter = new ControlFraming.EstablishedWriter();
+            var tick = new Tick();
+            var ack = new Acknowledgement();
             while (!session.Stop.IsCancellationRequested)
             {
                 using var step = CancellationTokenSource.CreateLinkedTokenSource(session.Stop.Token); step.CancelAfter(TimeSpan.FromSeconds(2));
                 long pc1 = MonoClock.Us;
-                await controlWriter.WriteAsync(tls, new { type = "tick", pc1 }, step.Token);
+                tick.pc1 = pc1;
+                await controlWriter.WriteAsync(tls, tick, step.Token);
                 controlStage = 4;
                 var reply = await controlReader.ReadAsync(tls, step.Token, timestamp: true);
                 // Preserve the recorder's historical post-parse boundary.
@@ -807,7 +835,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 string command = commandValue.ValueKind == JsonValueKind.String && commandValue.ValueEquals("none"u8)
                     ? "none" : commandValue.GetString() ?? "none";
                 long id = reply.GetProperty("request").GetInt64();
-                object ack;
                 bool terminal;
                 lock (_gate)
                 {
@@ -888,9 +915,18 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     // Even a fast replacement must expose the release before it can grant readiness.
                     bool released = session.OutputReleasePending;
                     session.OutputReleasePending = false;
-                    ack = new { type = "ack", epoch = session.Input.Epoch, armed = session.Input.Armed, recovering = session.Input.Recovering, recoveries = session.Input.RecoveryCount, postureSuspended = session.Input.PostureSuspended,
-                        sync, ready = !released && availability.Ready && (session.Input.Armed || availability.CanArm), real, command = session.LastCommand,
-                        terminal, closeCause = session.ClosingOnPc ? "receiverClosing" : null, reason = ConnectionReason(session, sync, availability) };
+                    ack.epoch = session.Input.Epoch;
+                    ack.armed = session.Input.Armed;
+                    ack.recovering = session.Input.Recovering;
+                    ack.recoveries = session.Input.RecoveryCount;
+                    ack.postureSuspended = session.Input.PostureSuspended;
+                    ack.sync = sync;
+                    ack.ready = !released && availability.Ready && (session.Input.Armed || availability.CanArm);
+                    ack.real = real;
+                    ack.command = session.LastCommand;
+                    ack.terminal = terminal;
+                    ack.closeCause = session.ClosingOnPc ? "receiverClosing" : null;
+                    ack.reason = ConnectionReason(session, sync, availability);
                 }
                 controlStage = 5;
                 await controlWriter.WriteAsync(tls, ack, step.Token);
