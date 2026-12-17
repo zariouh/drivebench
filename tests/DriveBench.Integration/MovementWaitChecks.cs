@@ -183,8 +183,8 @@ internal static class MovementWaitChecks
                         loop.MovementWaitProfile.Contains("arm failed (Win32 5)"), "arm failed or retried outside managed fallback");
                     break;
                 case "source deadline":
-                    Check(!nativeWake && managedTimeout && loop.PreciseMovementWait && reports.SequenceEqual(new short[] { 0, 0 }),
-                        "a source deadline used the movement timer or produced stale movement");
+                    Check(!nativeWake && managedTimeout && loop.MovementWaitProfile.Contains("arm failed (Win32 5)") && reports.SequenceEqual(new short[] { 0, 0 }),
+                        "source timer arm failure did not fall back safely");
                     break;
                 case "new input":
                     Check(interruptedByInput && reports.SequenceEqual(new short[] { 0, 12 }), "new input did not interrupt the native wait");

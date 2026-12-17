@@ -68,7 +68,7 @@ internal sealed class OutputLoop : IDisposable
             long due = fresh ? Math.Min(movementAt, probeAt) : probeAt;
             var reason = fresh ? HostProgressTrace.WaitReason.MovementSpacing :
                 armed ? HostProgressTrace.WaitReason.ArmedProbe : HostProgressTrace.WaitReason.IdleProbe;
-            if (buttonDeadline < due)
+            if (buttonDeadline <= due)
             {
                 due = buttonDeadline;
                 reason = HostProgressTrace.WaitReason.ButtonDeadline;
@@ -314,12 +314,14 @@ internal sealed class OutputLoop : IDisposable
                 long due = decision.Due;
                 var waitReason = decision.WaitReason;
                 bool movementSpacing = waitReason == HostProgressTrace.WaitReason.MovementSpacing && due == movementAt;
+                bool preciseDeadline = movementSpacing || waitReason is HostProgressTrace.WaitReason.SourceDeadline
+                    or HostProgressTrace.WaitReason.ButtonDeadline;
                 bool precise = false;
                 long waitStarted = Timestamp();
                 int waitMs = RemainingWaitMs(due, waitStarted);
                 if (waitMs != 0 && progress != null)
                 {
-                    progress.MarkWaitStart(waitStarted, waitReason, waitMs, movementSpacing && preciseSignals != null);
+                    progress.MarkWaitStart(waitStarted, waitReason, waitMs, preciseDeadline && preciseSignals != null);
                     progress.RecordOutput(FlightKind.HOST_WAIT_START, waitStarted,
                         a: (long)waitReason, b: waitMs * 1000L, c: ToUs(due));
                 }
@@ -331,7 +333,7 @@ internal sealed class OutputLoop : IDisposable
                 // managed path. A suspended worker must not sleep out its old relative timeout.
                 waitStarted = Timestamp();
                 waitMs = RemainingWaitMs(due, waitStarted);
-                if (waitMs != 0 && movementSpacing && preciseSignals != null)
+                if (waitMs != 0 && preciseDeadline && preciseSignals != null)
                 {
                     int error;
 #if DRIVEBENCH_OUTPUT_TEST

@@ -19,7 +19,7 @@ The existing ingress and admission workers, watchdog, compact status mailbox, wo
 
 Normal Windows binaries ignore historical IPC, feedback and Host tiering selectors. `DriveBenchExecutionLab=true` enables comparisons for those settings in a development build. Movement wait selection has no environment or build switch. The managed-only comparison is an explicit regression fixture. Packaging uses the standard build. Non-Windows tests retain managed pipe support.
 
-The Host creates a timer once on startup and arms it only when fresh movement is waiting for the movement deadline. Input notification and cancellation can interrupt the wait. Source expiry, Start/Menu and probe waits use the existing managed path. An unsupported or failed timer creation leaves managed waiting active. The first arming error switches the rest of that Host's lifetime to managed waiting. The Host owns and releases its handle. Startup logs distinguish a created timer from an unavailable timer. The Host log and compact export report any subsequent arming fallback on normal retirement.
+The Host creates a timer once on startup and arms it for movement spacing, source expiry or a button deadline. Input notification and cancellation can interrupt the wait. Probe-only waits use the existing managed path. An unsupported or failed timer creation leaves managed waiting active. The first arming error switches the rest of that Host's lifetime to managed waiting. The Host owns and releases its handle. Startup logs distinguish a created timer from an unavailable timer. The Host log and compact export report any subsequent arming fallback on normal retirement.
 
 ## Optional compact recording
 

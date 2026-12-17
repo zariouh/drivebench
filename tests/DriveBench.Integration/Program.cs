@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using DriveBench.Core;
 
+if (args is ["--movement-wait"]) { await MovementWaitChecks.Run(); return; }
 if (args is ["--digital-spacing"]) { await DigitalSpacingChecks.Run(); return; }
 if (args is ["--output-boundaries"]) { await OutputBoundaryChecks.Run(); return; }
 if (args is ["--output-loop"]) { await OutputLoopChecks.Run(); return; }

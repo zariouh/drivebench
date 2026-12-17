@@ -4,7 +4,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace DriveBench.Host;
 
-/// <summary>A one-shot Windows wakeup for the short movement spacing wait.</summary>
+/// <summary>A one-shot Windows wakeup for movement spacing, source expiry and button deadlines.</summary>
 internal sealed class MovementWakeTimer : IDisposable
 {
     private MovementWakeTimer(SafeWaitHandle handle) => Handle = new TimerHandle(handle);
