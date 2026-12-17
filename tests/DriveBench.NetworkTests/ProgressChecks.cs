@@ -27,6 +27,13 @@ internal static class ProgressChecks
                 !pipe.CheckWatchdog(start + limit, start, start) &&
                 pipe.CheckWatchdog(start + limit + 1, start, start), "progress boundary");
         }
+        await using (var delayed = new HostConnection())
+        {
+            delayed.ObserveStatus(Idle(start), start + limit + 1, pipe: true);
+            Require(!delayed.CanArm && !delayed.Ready, "already stale neutral granted startup");
+            delayed.ObserveStatus(Idle(start + 1), start + limit + 1, pipe: true);
+            Require(delayed.CanArm, "exact boundary neutral rejected");
+        }
         foreach (bool finishes in new[] { true, false })
         {
             using var map = MemoryMappedFile.CreateNew(null, HostStatusMailbox.Size);

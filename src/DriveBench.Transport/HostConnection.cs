@@ -106,6 +106,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private HostWorkerCheckpoint? _workerCheckpoint;
     private bool _sharedStatusObserved;
     private long _pipeStatusReceived, _pipeCompleted;
+    private static readonly long ProgressLimit = Stopwatch.Frequency * 150 / 1000;
     private long _deadlineUs, _progress, _completed, _statusReceived;
     private long _verificationSince;
     private readonly Queue<HostStatus> _verificationChanges = new(32);
@@ -599,7 +600,9 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 _pipeStatusReceived = received;
                 _pipeCompleted = Math.Max(_pipeCompleted, status.CompletedTicks);
             }
-            if (status.CompletedTicks <= _completed) return;
+            // Delayed reverse frames can include a matching but already obsolete neutral.
+            // Keep receipt diagnostics above, never promote that report to readiness.
+            if (status.CompletedTicks <= _completed || received - status.CompletedTicks > ProgressLimit) return;
             bool neutralAcknowledged = NeutralAcknowledgedLocked;
             var previous = _status.Verification;
             var observation = status.Verification;
@@ -700,14 +703,14 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         lock (_gate)
         {
             if (_fault || _closing) return false;
-            if (_ready ? now - _progress <= Stopwatch.Frequency * .150 : now - start <= Stopwatch.Frequency * 10)
+            if (_ready ? now - _progress <= ProgressLimit : now - start <= Stopwatch.Frequency * 10)
                 return false;
             // A busy copy may have committed while we waited for the decision gate.
             // One final bounded sample, never extend the deadline for an unstable copy.
             if (_statusMailbox != null)
             {
                 Sample(_statusMailbox);
-                if (_ready && now - _progress <= Stopwatch.Frequency * .150) return false;
+                if (_ready && now - _progress <= ProgressLimit) return false;
             }
             (ready, hasOutputLease, status) = (_ready, _deadlineUs != 0, _status);
             (progress, statusReceived, pipeStatusReceived, pipeCompleted) =
