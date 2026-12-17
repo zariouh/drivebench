@@ -620,6 +620,9 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             synchronized(connectionGate) {
                 if (!s.alive || current !== s) throw IOException("Cancelled")
                 val saved = s.request.remember(device, credential)
+                // The first record is the last-used PC. No vault update for an identical reconnect.
+                if (s.request.resume && !savedPairingUnreadable && remembered.firstOrNull() == saved)
+                    return@synchronized
                 val records = listOf(saved) + SavedPairing.without(remembered, saved.pin)
                 if (records.size > 16) throw IOException("Saved PC limit reached · forget a saved PC first")
                 try {

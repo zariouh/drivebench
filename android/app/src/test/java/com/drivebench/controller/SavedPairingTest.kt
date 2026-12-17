@@ -11,6 +11,18 @@ import org.junit.Test
 class SavedPairingTest {
     private val info = TrustedPc("d".repeat(64), "A".repeat(43), "B".repeat(43), PcEndpoint("192.168.1.8", 49174))
 
+    @Test fun unchangedReconnectMatchesOnlyTheSameCompleteRecord() {
+        fun reconnect(pc: TrustedPc, endpoint: PcEndpoint, transport: ConnectionTransport) =
+            PairingRequest.reconnect(pc, endpoint, transport).remember(pc.device, "")
+        val usb = PcEndpoint("fe80::1234", 49174)
+        val both = reconnect(info, usb, ConnectionTransport.USB)
+        assertNotEquals(info, both)
+        assertEquals(both, reconnect(both, usb, ConnectionTransport.USB))
+        assertEquals(both, reconnect(both, info.wifiEndpoint!!, ConnectionTransport.WIFI))
+        assertNotEquals(both, reconnect(both, usb.copy(port = 49175), ConnectionTransport.USB))
+        assertNotEquals(both, both.copy(credential = "Z".repeat(43)))
+    }
+
     @Test fun encryptedRecordSurvivesRecreationAndRejectsTamperingOrAnotherKey() {
         val key = SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
         val encrypted = SavedPairing.seal(info, key)
