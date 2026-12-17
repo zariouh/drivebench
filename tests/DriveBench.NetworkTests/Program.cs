@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Reflection;
 using DriveBench.Core;
 using DriveBench.Transport;
+if (args is ["--db20-progress"]) { await ProgressChecks.Run(); return; }
 // Run in a fresh process with DOTNET_JitDisasm=DriveBench.Transport.RemoteReceiver:ProcessDatagram
 // and Receiver tiering disabled. The preparation-only case never starts a socket.
 if (args is ["--db19-decision"]) { await DecisionTimeChecks.Run(); return; }

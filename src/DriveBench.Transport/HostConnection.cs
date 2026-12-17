@@ -548,12 +548,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 await _pipe!.ReadExactlyAsync(bytes, _stop.Token);
                 long received = Stopwatch.GetTimestamp();
                 var status = HostStatus.Decode(bytes);
-                lock (_gate)
-                {
-                    _pipeStatusReceived = received;
-                    _pipeCompleted = Math.Max(_pipeCompleted, status.CompletedTicks);
-                }
-                ObserveStatus(status, received);
+                ObserveStatus(status, received, pipe: true);
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException or ObjectDisposedException)
@@ -577,12 +572,18 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         }
         Fail(reason);
     }
-    internal void ObserveStatus(HostStatus status, long received)
+    internal void ObserveStatus(HostStatus status, long received, bool pipe = false)
     {
         bool expired, lostNeutralAcknowledgment;
         lock (_gate)
         {
-            if (_fault || _closing || status.CompletedTicks <= _completed) return;
+            if (_fault || _closing || status.CompletedTicks <= 0 || status.CompletedTicks > received) return;
+            if (pipe)
+            {
+                _pipeStatusReceived = received;
+                _pipeCompleted = Math.Max(_pipeCompleted, status.CompletedTicks);
+            }
+            if (status.CompletedTicks <= _completed) return;
             bool neutralAcknowledged = NeutralAcknowledgedLocked;
             var previous = _status.Verification;
             var observation = status.Verification;
@@ -660,7 +661,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         // A stuck pipe status continuation cannot hide an actual completed report.
         var mailboxOutcome = HostStatusMailbox.ReadOutcome.Unavailable;
         long mailboxTicks = 0, mailboxReadAt = 0;
-        if (_statusMailbox is { } mailbox)
+        void Sample(HostStatusMailbox mailbox)
         {
             bool stable = mailbox.TryRead(out var completed, out mailboxOutcome);
             if (stable)
@@ -675,6 +676,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 else mailboxOutcome = HostStatusMailbox.ReadOutcome.Invalid;
             }
         }
+        if (_statusMailbox != null) Sample(_statusMailbox);
         const string reason = "Output host stopped progressing; retiring its process";
         bool ready, hasOutputLease;
         HostStatus status;
@@ -684,6 +686,13 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             if (_fault || _closing) return false;
             if (_ready ? now - _progress <= Stopwatch.Frequency * .150 : now - start <= Stopwatch.Frequency * 10)
                 return false;
+            // A busy copy may have committed while we waited for the decision gate.
+            // One final bounded sample, never extend the deadline for an unstable copy.
+            if (_statusMailbox != null)
+            {
+                Sample(_statusMailbox);
+                if (_ready && now - _progress <= Stopwatch.Frequency * .150) return false;
+            }
             (ready, hasOutputLease, status) = (_ready, _deadlineUs != 0, _status);
             (progress, statusReceived, pipeStatusReceived, pipeCompleted) =
                 (_progress, _statusReceived, _pipeStatusReceived, _pipeCompleted);
