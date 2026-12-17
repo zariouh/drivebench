@@ -51,7 +51,7 @@ internal static class ProgressChecks
                 worker.Start();
                 Require(SpinWait.SpinUntil(() => (worker.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0,
                     TimeSpan.FromSeconds(3)), "watchdog did not reach decision");
-                if (finishes) writer.Publish(Idle(start + limit));
+                if (finishes) writer.Publish(Idle(Stopwatch.GetTimestamp()));
             }
             Require(worker.Join(3000) && retired != finishes, "final mailbox progress decision");
         }
