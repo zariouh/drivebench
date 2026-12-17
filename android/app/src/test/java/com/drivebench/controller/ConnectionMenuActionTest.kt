@@ -5,6 +5,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ConnectionMenuActionTest {
+    @Test fun refreshReusesOnlyTheActionsForTheCurrentState() {
+        val view = LinkView()
+        val first = ConnectionMenuAction.available(view, false)
+        org.junit.Assert.assertSame(first, ConnectionMenuAction.available(view.copy(reason = "Changed"), false))
+        org.junit.Assert.assertNotSame(first, ConnectionMenuAction.available(view, true))
+    }
+
     @Test fun offlineOptionsExposeOnlyAvailablePairingActions() {
         for (stage in listOf(LinkStage.DISCONNECTED, LinkStage.FAILED)) {
             val view = LinkView(stage = stage)

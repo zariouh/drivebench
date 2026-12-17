@@ -78,7 +78,7 @@ class MainActivity : Activity() {
     private lateinit var cockpitHost: FrameLayout
     private var settingsBackCallback: OnBackInvokedCallback? = null
     private var cancelingSettingsTouches = false
-    private var refreshPanelConnection: ((LinkView, Badge) -> Unit)? = null
+    private var refreshPanelConnection: ((LinkView, Badge, String) -> Unit)? = null
     private var resumed = false
     private var inputAvailable = false
     private var inputAvailableSinceNs = Long.MAX_VALUE
@@ -590,7 +590,7 @@ class MainActivity : Activity() {
             gyroMode, sensorAvailable, gyro.calibrated, engine.throttleNeedsNeutral(),
             SystemClock.uptimeMillis(), cockpitVisible = visible, activationBlock = status.activationBlock(), gyroNeedsUpright = gyro.needsUpright)
         val text = notice?.text.orEmpty()
-        refreshPanelConnection?.invoke(connection.copy(reason = notice?.text ?: presentation.message), presentation.badge)
+        refreshPanelConnection?.invoke(connection, presentation.badge, notice?.text ?: presentation.message)
         val textChanged = hudMessage.text != text
         if (textChanged) hudMessage.text = text
         val ink = if (notice?.warning == true) Color.rgb(243,196,128) else Color.rgb(239,246,252)
@@ -973,14 +973,14 @@ class MainActivity : Activity() {
             yield(Unit)
             val pairingPanel = settingsGroup(connection, R.string.control_center_pair_pc)
             val actionButtons = mutableMapOf<ConnectionMenuAction, Button>()
-            val refresh: (LinkView, Badge) -> Unit = { view, badge ->
+            val refresh: (LinkView, Badge, String) -> Unit = { view, badge, reason ->
                 val status = when (badge) {
                     Badge.OFFLINE -> getString(R.string.cockpit_offline_practice)
                     Badge.LINK_ISSUE -> getString(R.string.cockpit_offline_link_issue)
                     else -> connectionBadgeLabel(badge)
                 }
                 setIfChanged(connectionStatus, status)
-                setIfChanged(connectionReason, view.reason)
+                setIfChanged(connectionReason, reason)
                 nearby.available = view.offlinePractice
                 nearbyPanel.visibility = if (view.offlinePractice) View.VISIBLE else View.GONE
                 val available = ConnectionMenuAction.available(view, link.canReconnect)
@@ -993,7 +993,7 @@ class MainActivity : Activity() {
                 val status = link.cockpitConnection()
                 refresh(status.view, ConnectionPolicy.present(
                     status.view, status.feedbackFresh, status.disconnecting
-                ).badge)
+                ).badge, status.view.reason)
             }
             refreshPanelConnection = refresh
             refreshConnection()

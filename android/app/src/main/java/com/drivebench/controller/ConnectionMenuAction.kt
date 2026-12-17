@@ -11,21 +11,18 @@ internal enum class ConnectionMenuAction(val label: Int) {
     CANCEL(R.string.connection_cancel);
 
     companion object {
-        fun available(view: LinkView, canReconnect: Boolean): List<ConnectionMenuAction> = buildList {
-            if (view.offlinePractice) {
-                if (canReconnect) {
-                    add(RECONNECT)
-                    add(ADDRESS)
-                    add(FORGET)
-                }
-                add(SCAN)
-                add(PASTE)
-            }
-            add(DETAILS)
-            if (view.connected) {
-                add(DISCONNECT)
-            }
-            else if (!view.offlinePractice) add(CANCEL)
+        // Re-evaluate live eligibility on every refresh and click. Only the
+        // ordered action sets are constant, never the connection or credentials.
+        private val offline = listOf(SCAN, PASTE, DETAILS)
+        private val saved = listOf(RECONNECT, ADDRESS, FORGET, SCAN, PASTE, DETAILS)
+        private val active = listOf(DETAILS, DISCONNECT)
+        private val pending = listOf(DETAILS, CANCEL)
+
+        fun available(view: LinkView, canReconnect: Boolean): List<ConnectionMenuAction> = when {
+            view.connected -> active
+            !view.offlinePractice -> pending
+            canReconnect -> saved
+            else -> offline
         }
     }
 }
