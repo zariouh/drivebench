@@ -1396,7 +1396,6 @@ class MainActivity : Activity() {
             AndroidFlight.recorder.add(FlightKind.LIFECYCLE, AndroidFlight.now(), link.diagnosticSession,
                 link.view.epoch, reason=FlightReason.FOREGROUND)
         engine.bindConnection(link.view)
-        sensorThread = HandlerThread("DriveBenchMotion").also { it.start() }
         updateSensorSubscription()
         syncInputPulse()
         requestStatusRefresh()
@@ -1451,10 +1450,14 @@ class MainActivity : Activity() {
         lastGyroSample = null
         if (resumed && engine.mode == DrivingMode.GYRO) {
             sensor?.let {
+                val worker = sensorThread ?: HandlerThread("DriveBenchMotion").also {
+                    it.start()
+                    sensorThread = it
+                }
                 val listener = MotionInput()
                 describeSensor()
                 if (manager.registerListener(listener, it, link.udpRate.gyroRequestUs(it.minDelay), 0,
-                        Handler(sensorThread!!.looper))) {
+                        Handler(worker.looper))) {
                     motionInput = listener
                     inputBoundary(InputBoundary.SENSOR, 1, listener.diagnosticId)
                     link.freshness.gyro = listener.history
@@ -1463,6 +1466,10 @@ class MainActivity : Activity() {
                     inputBoundary(InputBoundary.SENSOR, -1, listener.diagnosticId)
                 }
             }
+        }
+        if (motionInput == null) {
+            sensorThread?.quitSafely()
+            sensorThread = null
         }
     }
 
@@ -1552,7 +1559,6 @@ class MainActivity : Activity() {
         engine.setPaused(true)
         syncInputPulse();readoutSchedule.stop()
         updateSensorSubscription()
-        sensorThread?.quitSafely(); sensorThread=null
         engine.releaseAll(); engine.gyroSteering=0f; engine.gyroReady=false
         if (BuildConfig.FLIGHT_RECORDER) AndroidFlight.persistOnPause()
         super.onPause()

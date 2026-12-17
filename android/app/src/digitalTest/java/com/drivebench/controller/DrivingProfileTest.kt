@@ -62,6 +62,32 @@ class DrivingProfileTest {
         File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun touchResumeDoesNotStartMotionWorker() {
+        val manager = RuntimeEnvironment.getApplication().getSystemService(android.hardware.SensorManager::class.java)
+        org.robolectric.Shadows.shadowOf(manager).addSensor(org.robolectric.shadows.ShadowSensor.newInstance(
+            android.hardware.Sensor.TYPE_GAME_ROTATION_VECTOR))
+        val old = PhoneConnection.mode
+        PhoneConnection.mode = DrivingMode.TOUCH
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        val field = MainActivity::class.java.getDeclaredField("sensorThread").apply { isAccessible = true }
+        try {
+            assertNull(field.get(controller.get()))
+            val change = MainActivity::class.java.getDeclaredMethod("changeMode", DrivingMode::class.java)
+                .apply { isAccessible = true }
+            change.invoke(controller.get(), DrivingMode.GYRO)
+            assertNotNull(field.get(controller.get()))
+            controller.pause()
+            assertNull(field.get(controller.get()))
+            controller.resume()
+            assertNotNull(field.get(controller.get()))
+            change.invoke(controller.get(), DrivingMode.TOUCH)
+            assertNull(field.get(controller.get()))
+        } finally {
+            controller.pause().stop().destroy()
+            PhoneConnection.mode = old
+        }
+    }
+
     @Test fun openingYieldsAndDismissalRetiresOnlyTheOldPanel() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
