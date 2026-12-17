@@ -3,6 +3,8 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -241,6 +243,24 @@ public sealed class RemoteReceiver : IAsyncDisposable
         }
     }
 
+    // Listener construction runs off the dispatcher, before binding or taking the trust gate.
+    // Prepare the Transport entry point once without invoking it or retaining a listener.
+    private static readonly Lazy<bool> DatagramHandlerPrepared = new(() =>
+    {
+        var handler = typeof(RemoteReceiver).GetMethod(nameof(ProcessDatagram),
+            BindingFlags.Instance | BindingFlags.NonPublic, [typeof(byte[]), typeof(DatagramSource), typeof(long)])
+            ?? throw new MissingMethodException(nameof(RemoteReceiver), nameof(ProcessDatagram));
+        try
+        {
+            RuntimeHelpers.PrepareMethod(handler.MethodHandle);
+            return true;
+        }
+        catch (NotSupportedException)
+        {
+            return false; // Runtime lacks explicit preparation. Keep normal first-use execution.
+        }
+    });
+
     public RemoteReceiver(IOutputOwner output) : this(output, null, null, null) { }
     public RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust) : this(output, null, trust, null) { }
     public RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust, AdmissionTrace? admissionTrace)
@@ -251,6 +271,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private RemoteReceiver(IOutputOwner output, Func<CancellationToken, Task>? beforeFeedbackSend,
         TrustedDeviceStore? trust, AdmissionTrace? admissionTrace)
     {
+        _ = DatagramHandlerPrepared.Value;
         _output = output; _beforeFeedbackSend=beforeFeedbackSend; _trust = trust;
         _admissionTrace = admissionTrace;
         _gate = trust?.Gate ?? new object();

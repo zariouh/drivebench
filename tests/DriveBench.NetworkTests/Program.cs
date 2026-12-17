@@ -8,6 +8,29 @@ using System.Diagnostics;
 using System.Reflection;
 using DriveBench.Core;
 using DriveBench.Transport;
+// Run in a fresh process with DOTNET_JitDisasm=DriveBench.Transport.RemoteReceiver:ProcessDatagram
+// and Receiver tiering disabled. The preparation-only case never starts a socket.
+if (args is ["--db16-prepare"])
+{
+    var preparationOutput = new FakeOutput();
+    await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
+    {
+        await using var listener = new RemoteReceiver(preparationOutput);
+        if (listener.View.Connected || listener.View.Armed || listener.ListeningEndpoint != null)
+            throw new InvalidOperationException("Preparation altered listener authority");
+    })));
+    var prepared = typeof(RemoteReceiver).GetField("DatagramHandlerPrepared", BindingFlags.Static | BindingFlags.NonPublic);
+    if (prepared?.GetValue(null) is not Lazy<bool> { IsValueCreated: true, Value: true })
+        throw new InvalidOperationException("Handler was not prepared during construction");
+    Console.WriteLine("PASS listener construction and retirement before bind");
+    return;
+}
+if (args is ["--db16-session"])
+{
+    await DigitalChecks.NegotiatedSession();
+    Console.WriteLine("PASS authenticated V4 neutral and activation, V5 hold and V4 retirement");
+    return;
+}
 if (args is ["--candidate-ownership", var hostPath]) { await SafetyFirstChecks.Packaged(hostPath); return; }
 if (args is ["--db03"]) { await DeadlineChecks.Writer(); return; }
 if (args is ["--db06", var check]) { await SafetyFirstChecks.Run(check); return; }

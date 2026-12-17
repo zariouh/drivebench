@@ -291,7 +291,7 @@ internal static class DigitalChecks
             decoded.Cancel == 256 && decoded.Held == 0 && decoded.Begins == 0, "pre-write cancellation and preserved pulse");
     }
 
-    private static async Task NegotiatedSession()
+    internal static async Task NegotiatedSession()
     {
         var output = new FakeOutput { SupportsDigital = true };
         await using var receiver = new RemoteReceiver(output);
