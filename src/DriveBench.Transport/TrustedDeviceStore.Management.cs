@@ -18,7 +18,8 @@ public sealed partial class TrustedDeviceStore
         {
             ObjectDisposedException.ThrowIf(!_lease.CanRead, this);
             if (_attached != null) throw new InvalidOperationException("Previous listener is still retiring.");
-            var certificate = LoadCertificate();
+            var certificate = _initialCertificate ?? LoadCertificate();
+            _initialCertificate = null;
             _attached = receiver;
             return certificate;
         }

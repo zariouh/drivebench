@@ -42,6 +42,8 @@ public sealed partial class TrustedDeviceStore : IDisposable
     private readonly Func<byte[], byte[]> _protect;
     private readonly FileStream _lease;
     private Saved _saved;
+    // Transfer the validated key handle to the first listener under Gate.
+    private X509Certificate2? _initialCertificate;
     private readonly List<Device> _devices;
 
     public static TrustedDeviceStore OpenUserStore() => OpenUserStore(UserDirectory);
@@ -74,12 +76,13 @@ public sealed partial class TrustedDeviceStore : IDisposable
             }
             _devices = [.. _saved.Devices];
             _saved = _saved with { Devices = [] }; // Do not retain a second, stale copy after revocation.
-            using var certificate = LoadCertificate();
-            if (!certificate.HasPrivateKey) throw new InvalidDataException();
+            _initialCertificate = LoadCertificate();
+            if (!_initialCertificate.HasPrivateKey) throw new InvalidDataException();
             if (creating) Save(_saved, overwrite: false);
         }
         catch
         {
+            _initialCertificate?.Dispose();
             if (_saved?.Certificate != null) CryptographicOperations.ZeroMemory(_saved.Certificate);
             _lease.Dispose();
             throw new IOException("Saved receiver identity could not be opened. Restore the original Windows user trust data.");
@@ -288,6 +291,8 @@ public sealed partial class TrustedDeviceStore : IDisposable
         {
             if (_attached != null) throw new InvalidOperationException("Retire the listener before closing saved trust.");
             CryptographicOperations.ZeroMemory(_saved.Certificate);
+            _initialCertificate?.Dispose();
+            _initialCertificate = null;
             _devices.Clear();
             _lease.Dispose();
         }
