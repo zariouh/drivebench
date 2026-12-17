@@ -71,6 +71,9 @@ class ControllerView internal constructor(
     private var renderHeight=0f
     fun publishRenderState(controls: Controls = engine.output()) {
         neutralPedalHaptics.synchronize(engine,hapticsAvailable())
+        captureRenderState(controls)
+    }
+    private fun captureRenderState(controls: Controls) {
         val previous = renderState
         val next = ControlRenderState.capture(engine, calibrated(), width, height, controls, previous)
         if (next !== previous) renderState = next
@@ -341,7 +344,8 @@ class ControllerView internal constructor(
         val output = publishedControls ?: engine.output()
         if(positionsAreFresh && (isPosition || action==TouchAction.POINTER_UP))
             neutralPedalHaptics.position(engine,output,hapticsAvailable(),SystemClock.elapsedRealtime())
-        publishRenderState(output)
+        else neutralPedalHaptics.synchronize(engine,hapticsAvailable())
+        captureRenderState(output)
         if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.TOUCH_DISPATCH, artStart)
         return true
     }
