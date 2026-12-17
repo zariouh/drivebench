@@ -10,7 +10,7 @@ internal static class ResourceEfficiencyChecks
         const string json = """{"type":"tick","pc1":19999999,"message":"escaped\n\u00E9"}""";
         byte[] frame = Frame(json);
         using var input = new MemoryStream(frame, writable: false);
-        using var output = new MemoryStream(512);
+        using var output = new CountingStream();
         var reader = new ControlFraming.Reader();
         using var writer = new ControlFraming.EstablishedWriter();
         var message = new { type = "tick", pc1 = 19999999, message = "escaped\né" };
@@ -27,7 +27,7 @@ internal static class ResourceEfficiencyChecks
 
         var original = Read();
         Write();
-        if (original.GetProperty("message").GetString() != message.message ||
+        if (output.Writes != 1 || original.GetProperty("message").GetString() != message.message ||
             !output.GetBuffer().AsSpan(0, checked((int)output.Length)).SequenceEqual(frame))
             throw new InvalidOperationException("Framing changed the control payload or its big-endian length.");
 
@@ -101,6 +101,16 @@ internal static class ResourceEfficiencyChecks
         long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
         Console.WriteLine($"{operation} calls={calls} B={bytes} B_per_call={bytes / (double)calls:F1}");
         if (requireZero && bytes != 0) throw new InvalidOperationException($"{operation} allocated on the calling thread.");
+    }
+
+    private sealed class CountingStream() : MemoryStream(512)
+    {
+        internal int Writes;
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken token = default)
+        {
+            Writes++;
+            return base.WriteAsync(data, token);
+        }
     }
 
     private sealed class FragmentedStream(byte[] data) : MemoryStream(data, writable: false)

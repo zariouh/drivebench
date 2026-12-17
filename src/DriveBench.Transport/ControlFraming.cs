@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -39,15 +40,6 @@ public static class ControlFraming
         }
     }
 
-    private static async ValueTask WritePayloadAsync(Stream stream, ReadOnlyMemory<byte> bytes, byte[] header, CancellationToken token)
-    {
-        if (bytes.Length > Maximum) throw new InvalidDataException("Control record too large");
-        BinaryPrimitives.WriteUInt16BigEndian(header, (ushort)bytes.Length);
-        await stream.WriteAsync(header, token);
-        await stream.WriteAsync(bytes, token);
-        await stream.FlushAsync(token);
-    }
-
     // Owned by one sequential TLS worker. Deserializing a JsonElement detaches
     // it from the supplied UTF-8, including while the next read reuses storage.
     internal sealed class Reader
@@ -75,26 +67,32 @@ public static class ControlFraming
 
     // Used for recurring tick and ACK messages only. Enrollment and key material
     // use the separate handshake encoder. The worker awaits TLS writes and flush
-    // before resetting either buffer.
+    // before reusing the frame.
     internal sealed class EstablishedWriter : IDisposable
     {
-        private readonly byte[] _header = new byte[2];
-        private readonly ArrayBufferWriter<byte> _payload = new(256);
+        private readonly ArrayBufferWriter<byte> _frame = new(258);
         private readonly Utf8JsonWriter _json;
 
-        internal EstablishedWriter() => _json = new Utf8JsonWriter(_payload);
+        internal EstablishedWriter() => _json = new Utf8JsonWriter(_frame);
 
         internal async ValueTask WriteAsync(Stream stream, object value, CancellationToken token)
         {
-            _json.Reset(_payload);
+            _frame.Advance(2); // reserve the length prefix in the same TLS write
+            _json.Reset(_frame);
             try
             {
                 JsonSerializer.Serialize(_json, value);
-                await WritePayloadAsync(stream, _payload.WrittenMemory, _header, token);
+                int length = _frame.WrittenCount - 2;
+                if (length > Maximum) throw new InvalidDataException("Control record too large");
+                // The writer exclusively owns this memory, including after JSON growth.
+                var frame = MemoryMarshal.AsMemory(_frame.WrittenMemory);
+                BinaryPrimitives.WriteUInt16BigEndian(frame.Span, (ushort)length);
+                await stream.WriteAsync(frame, token);
+                await stream.FlushAsync(token);
             }
             finally
             {
-                _payload.Clear();
+                _frame.Clear();
             }
         }
 
