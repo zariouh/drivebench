@@ -1396,6 +1396,13 @@ public sealed class RemoteReceiver : IAsyncDisposable
         }
         catch (OperationCanceledException) { }
     }
+    // Commit withdrawal before WPF waits on unrelated cleanup. CloseFromPcAsync
+    // joins this same shutdown and retains the normal worker retirement checks.
+    public void BeginCloseFromPc()
+    {
+        lock (_gate) _shutdown ??= ShutdownAsync(intentional: true);
+    }
+
     public ValueTask CloseFromPcAsync() => StopAsync(intentional: true);
     public ValueTask DisposeAsync() => StopAsync(intentional: false);
 

@@ -568,7 +568,9 @@ public partial class MainWindow : Window
     private async void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         if (_closed) return; e.Cancel = true; if (_closing) return;
-        _closing = true; StopToasts(); _recovery.Stop(); _timer.Stop(); _previewTimer.Stop(); _lifetime.Cancel();
+        _closing = true;
+        _receiver?.BeginCloseFromPc();
+        StopToasts(); _recovery.Stop(); _timer.Stop(); _previewTimer.Stop(); _lifetime.Cancel();
         StartButton.IsEnabled = NewQrButton.IsEnabled = false;
         if (RestartButton != null) RestartButton.IsEnabled = false;
         SetText(Status, "Closing Receiver");

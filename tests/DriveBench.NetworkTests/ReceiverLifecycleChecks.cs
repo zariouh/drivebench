@@ -109,8 +109,12 @@ internal static class ReceiverLifecycleChecks
             try
             {
                 await waiting.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                receiver.BeginCloseFromPc();
+                Require(noReply.Report.IsNeutral && !receiver.View.Armed, "disarm precedes dispatcher cleanup and peer wait");
+                uint released = receiver.View.Epoch;
+                receiver.BeginCloseFromPc();
                 var closing = receiver.CloseFromPcAsync();
-                Require(noReply.Report.IsNeutral, "disarm precedes any wait for the peer");
+                Require(receiver.View.Epoch == released, "joining shutdown cannot withdraw twice");
                 await closing.AsTask().WaitAsync(TimeSpan.FromSeconds(2));
                 Require(!phone.Terminal && !receiver.View.Connected, "unreachable peer cannot hold shutdown open");
             }
