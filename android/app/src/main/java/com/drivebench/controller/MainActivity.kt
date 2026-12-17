@@ -127,6 +127,20 @@ class MainActivity : Activity() {
     private fun needsInputPulse() = resumed && inputAvailable &&
         (link.view.connected || engine.mode == DrivingMode.GYRO && gyro.calibrated)
 
+    private fun enqueueInputPulse(): Boolean {
+        // Only the modal's neutral publication may pass a pending traversal barrier.
+        // Keep ordinary driving in order with synchronous touch and lifecycle work.
+        val message = Message.obtain(inputHandler, inputPulse)
+        message.isAsynchronous = controlCenter != null
+        return inputHandler.sendMessageAtTime(message, fallbackDueUptimeMs)
+    }
+
+    private fun requeueInputPulseForModalChange() {
+        if (!fallbackQueued) return
+        inputHandler.removeCallbacks(inputPulse)
+        fallbackQueued = enqueueInputPulse() // preserve the original due time
+    }
+
     private fun syncInputPulse(reschedule: Boolean = false) {
         val needed = needsInputPulse()
         if (fallbackQueued && (!needed || reschedule)) {
@@ -140,7 +154,7 @@ class MainActivity : Activity() {
         if (fallbackQueued) return
         val uptime = SystemClock.uptimeMillis()
         fallbackDueUptimeMs = uptime + inputCadence.fallbackDelayMs(uptime)
-        fallbackQueued = inputHandler.postAtTime(inputPulse, fallbackDueUptimeMs)
+        fallbackQueued = enqueueInputPulse()
         if (!BuildConfig.MINIMAL_DIAGNOSTICS)
             link.freshness.main.mark(FreshnessMark.FALLBACK_QUEUED, inputTimeUs(), fallbackDueUptimeMs)
     }
@@ -1081,6 +1095,7 @@ class MainActivity : Activity() {
         val previousAccessibility = cockpitRoot.importantForAccessibility
         val previousFocusability = cockpitRoot.descendantFocusability
         controlCenter = panel
+        requeueInputPulseForModalChange()
         inputBoundary(InputBoundary.OVERLAY, 2, 1)
         cockpitRoot.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         cockpitRoot.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -1101,6 +1116,7 @@ class MainActivity : Activity() {
                 .putFloat("adaptive_pedal_curve",engine.pedalSettings.exponent).apply()
             refreshPanelConnection = null
             controlCenter = null
+            requeueInputPulseForModalChange()
             inputBoundary(InputBoundary.OVERLAY, 2, 0)
             refreshReadout()
             pad.publishRenderState()

@@ -208,6 +208,39 @@ class DrivingProfileTest {
         }
     }
 
+    @Test fun modalNeutralPulseCrossesTraversalBarrierOnlyWhileOpen() =
+        withDrivingSession { activity, link, _, _ ->
+            val looper = android.os.Looper.getMainLooper()
+            val main = org.robolectric.Shadows.shadowOf(looper)
+            val queue = looper.queue
+            val post = queue.javaClass.getDeclaredMethod("postSyncBarrier").apply { isAccessible = true }
+            val remove = queue.javaClass.getDeclaredMethod("removeSyncBarrier", Integer.TYPE).apply { isAccessible = true }
+            val cadence = activity.javaClass.getDeclaredField("inputCadence").apply { isAccessible = true }
+                .get(activity) as InputPublicationCadence
+            cadence.useRate(UdpRate.EXPERIMENT_120)
+            val root = activity.findViewById<ViewGroup>(android.R.id.content)
+            root.named("Control Center").performClick()
+            val panel = root.descendants.filterIsInstance<ControlCenterPanel>().single()
+            val start = link.snapshot
+            val token = post.invoke(queue)
+            try {
+                main.idleFor(7, java.util.concurrent.TimeUnit.MILLISECONDS)
+                assertSame(start, link.snapshot)
+                main.idleFor(1, java.util.concurrent.TimeUnit.MILLISECONDS)
+                assertTrue("neutral publication blocked by traversal", link.snapshot.publicationId > start.publicationId)
+                assertEquals(Controls.NEUTRAL, link.snapshot.controls)
+                assertSame(start.movementAuthority, link.snapshot.movementAuthority)
+                val last = link.snapshot
+                panel.dismiss()
+                main.idleFor(9, java.util.concurrent.TimeUnit.MILLISECONDS)
+                assertSame("async pulse escaped the modal", last, link.snapshot)
+            } finally {
+                remove.invoke(queue, token)
+            }
+            main.idle()
+            assertTrue(link.snapshot.publicationId > start.publicationId + 1)
+        }
+
     @Test fun connectedModalEntryRetiresPreparedMovementBeforeNeutralPublication() =
         withDrivingSession { activity, link, engine, state ->
             val root = activity.findViewById<ViewGroup>(android.R.id.content)
