@@ -14,8 +14,30 @@ public static class ControlFraming
     public static Task<JsonElement> ReadAsync(Stream stream, CancellationToken token) =>
         new Reader().ReadAsync(stream, token).AsTask();
 
-    public static Task WriteAsync(Stream stream, object value, CancellationToken token) =>
-        WritePayloadAsync(stream, JsonSerializer.SerializeToUtf8Bytes(value), new byte[2], token).AsTask();
+    // Handshake only. Submit the prefix and payload together to SslStream.
+    public static async Task WriteAsync(Stream stream, object value, CancellationToken token)
+    {
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(value);
+        byte[]? frame = null;
+        try
+        {
+            if (payload.Length > Maximum) throw new InvalidDataException("Control record too large");
+            frame = ArrayPool<byte>.Shared.Rent(payload.Length + 2);
+            BinaryPrimitives.WriteUInt16BigEndian(frame, (ushort)payload.Length);
+            payload.CopyTo(frame, 2);
+            await stream.WriteAsync(frame.AsMemory(0, payload.Length + 2), token);
+            await stream.FlushAsync(token);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(payload);
+            if (frame != null)
+            {
+                CryptographicOperations.ZeroMemory(frame.AsSpan(0, payload.Length + 2));
+                ArrayPool<byte>.Shared.Return(frame);
+            }
+        }
+    }
 
     private static async ValueTask WritePayloadAsync(Stream stream, ReadOnlyMemory<byte> bytes, byte[] header, CancellationToken token)
     {

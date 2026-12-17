@@ -235,8 +235,30 @@ internal static class PersistentTrustChecks
         throw new Exception("Transport mismatch was accepted");
     }
 
+    private sealed class HandshakeStream : MemoryStream
+    {
+        public int Writes, Flushes;
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token = default)
+        {
+            Writes++;
+            return base.WriteAsync(buffer, token);
+        }
+        public override Task FlushAsync(CancellationToken token)
+        {
+            Flushes++;
+            return base.FlushAsync(token);
+        }
+    }
+
     public static async Task Run()
     {
+        using var wire = new HandshakeStream();
+        var hello = new { type = "hello", name = "clé" };
+        await ControlFraming.WriteAsync(wire, hello, default);
+        var json = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(hello);
+        Check(wire.Writes == 1 && wire.Flushes == 1 &&
+            System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(wire.GetBuffer()) == json.Length &&
+            wire.ToArray().AsSpan(2).SequenceEqual(json), "one byte-compatible handshake write and flush");
         string directory = Path.Combine(Path.GetTempPath(), "DriveBench-trust-" + Guid.NewGuid());
         byte[] userKey = RandomNumberGenerator.GetBytes(32);
         byte[] Protect(byte[] plain)
