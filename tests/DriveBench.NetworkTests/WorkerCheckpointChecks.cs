@@ -149,8 +149,9 @@ internal static class WorkerCheckpointChecks
 
     private static async Task CheckOutputExit()
     {
-        foreach (bool abort in new[] { false, true })
+        foreach (string failure in new[] { "none", "submit", "readback" })
         {
+            bool abort = failure != "none";
             using var map = MemoryMappedFile.CreateNew(null, Size);
             using var writer = new HostWorkerCheckpoint(map, writer: true);
             using var reader = new HostWorkerCheckpoint(map, writer: false);
@@ -159,9 +160,10 @@ internal static class WorkerCheckpointChecks
             using var probe = new ManualResetEventSlim();
             var run = output.RunAsync(_ =>
             {
-                if (abort) throw new InvalidOperationException("injected backend error");
+                if (failure == "submit") throw new InvalidOperationException("injected backend error");
                 probe.Set();
-            }, _ => false, false, new LatencyTrace("checkpoint-test"), "checkpoint-test", stop.Token,
+            }, _ => failure == "readback" ? throw new InvalidOperationException("injected backend error") : false,
+                false, new LatencyTrace("checkpoint-test"), "checkpoint-test", stop.Token,
                 checkpoint: writer);
             if (!abort)
             {
@@ -171,6 +173,7 @@ internal static class WorkerCheckpointChecks
             try { await run.WaitAsync(TimeSpan.FromSeconds(3)); }
             catch (InvalidOperationException ex) when (abort && ex.Message == "injected backend error") { }
             catch (OperationCanceledException) when (!abort) { }
+            if (abort) Check(output.Status.CompletedTicks == 0, "exception fabricated a completion");
             var expected = abort ? HostWorkerPhase.WorkerFaulted : HostWorkerPhase.WorkerStopped;
             Check(reader.Read(out var phase) == ReadResult.Stable && phase.Phase == expected,
                 "worker terminal path left a misleading pre-call phase");

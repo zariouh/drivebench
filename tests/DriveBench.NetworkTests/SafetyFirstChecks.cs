@@ -377,8 +377,9 @@ internal static partial class SafetyFirstChecks
     {
         using var pipe = new Pipe();
         await using var host = new HostConnection();
-        var initial = await pipe.Attach(host,token);
+        // Prepare the session before the first pipe completion starts the live watchdog.
         await using var f = new ArmedSession(host);
+        var initial = await pipe.Attach(host,token);
         using var release = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Advance the source to its expiry at a controlled writer boundary.
@@ -410,6 +411,8 @@ internal static partial class SafetyFirstChecks
             host.Disarm();
             var later = await pipe.NeutralAfter(neutral.Epoch,token);
             pipe.Ack(neutral, start);
+            // Anchor virtual +140 at a real completion. A pipe cannot report future QPC.
+            start = Stopwatch.GetTimestamp() - 140*ms;
             pipe.Ack(later, start+140*ms);
             await host.WaitForStartupNeutralAsync(()=>false,token);
             Check(host.Status.CompletedTicks == start+140*ms && !blocked.IsCompleted &&

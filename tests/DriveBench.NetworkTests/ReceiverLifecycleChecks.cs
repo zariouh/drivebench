@@ -193,10 +193,10 @@ internal static class ReceiverLifecycleChecks
             var report = state == LeaseState.Idle ? default : new PadReport(0, 0, 255);
             var read = ControllerVerification.Read(0, report, _ =>
                 (0, new ObservedController(0, 0, match ? report.Throttle : (byte)0, 0, 0, 0, 0, 0)));
-            host.ObserveStatus(new HostStatus(at + elapsed, 0, 2, report, state, true, match)
+            host.ObserveStatus(new HostStatus(at + elapsed, 0, 3, report, state, true, match)
                 { Verification = read }, at + elapsed);
         }
-        Complete(0, true, LeaseState.Idle); // Session creation disarmed epoch 1.
+        Complete(0, true, LeaseState.Idle); // Opening the invitation and creating the session each disarm.
         phone.AutoActivate = true;
         await phone.Wait(() => phone.Armed, "verified neutral grant");
         Complete(1, false, LeaseState.Armed);
