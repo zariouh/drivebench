@@ -129,6 +129,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         @Volatile var raw: Socket? = null
         @Volatile var tls: SSLSocket? = null
         @Volatile var udp: DatagramSocket? = null
+        val usbLookup = usb?.let { UsbInterface.Lookup(request.endpoint.host) }
         val senderHistory = FreshnessLane(8)
         val timing=LinkTiming()
         val state=SessionCoordinator(pauses,timing) { SystemClock.elapsedRealtimeNanos() / 1000 }.apply {
@@ -714,7 +715,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         }
     }
     private fun usbStillPresent(s: Session) = runCatching {
-        UsbInterface.find(s.request.endpoint.host, expected = s.usb) == s.usb &&
+        checkNotNull(s.usbLookup).find(expected = s.usb) == s.usb &&
             (s.network == null || s.usb?.let(connectivity::usbNetwork) == s.network)
     }.getOrDefault(false)
 

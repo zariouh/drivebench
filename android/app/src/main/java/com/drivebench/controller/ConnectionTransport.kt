@@ -49,12 +49,20 @@ internal fun usbLinkLocal(host: String): Inet6Address? {
 
 internal data class UsbInterface(val name: String, val index: Int, val prefix: Ipv4Prefix) {
     companion object {
-        private val tetherName = Regex("(rndis|ncm|usb)[0-9]+")
+        internal fun tetherName(name: String): Boolean {
+            val start = when {
+                name.startsWith("rndis") -> 5
+                name.startsWith("ncm") || name.startsWith("usb") -> 3
+                else -> return false
+            }
+            for (i in start until name.length) if (name[i] !in '0'..'9') return false
+            return name.length > start
+        }
 
         fun choose(interfaces: List<UsbInterface>, pc: String): UsbInterface? {
             val peer = usbLinkLocal(pc)
             return interfaces.distinct().singleOrNull {
-                tetherName.matches(it.name) && it.index > 0 && if (peer == null)
+                tetherName(it.name) && it.index > 0 && if (peer == null)
                     it.prefix.length in 1..30 && it.prefix.address != pc && it.prefix.matches(pc)
                 else usbLinkLocal(it.prefix.address)?.let { local -> local != peer } == true
             }
@@ -64,7 +72,7 @@ internal data class UsbInterface(val name: String, val index: Int, val prefix: I
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@buildList
             while (interfaces.hasMoreElements()) {
                 val iface = interfaces.nextElement()
-                if (!tetherName.matches(iface.name) || !iface.isUp || iface.index <= 0) continue
+                if (!tetherName(iface.name) || !iface.isUp || iface.index <= 0) continue
                 for (binding in iface.interfaceAddresses) {
                     val ip = binding.address
                     val length = binding.networkPrefixLength.toInt()
@@ -75,16 +83,23 @@ internal data class UsbInterface(val name: String, val index: Int, val prefix: I
             }
         }.distinct()
 
-        fun find(pc: String, discover: Boolean = false, expected: UsbInterface? = null): UsbInterface? {
+        fun find(pc: String, discover: Boolean = false, expected: UsbInterface? = null): UsbInterface? =
+            Lookup(pc).find(discover, expected)
+    }
+
+    // Only the numeric destination is stable. Recheck all live candidates for ambiguity.
+    class Lookup(private val pc: String) {
+        private val peer = usbLinkLocal(pc)
+
+        fun find(discover: Boolean = false, expected: UsbInterface? = null): UsbInterface? {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
-            val peer = usbLinkLocal(pc)
             var matched: UsbInterface? = null
             var ambiguous = false
             var fallback: UsbInterface? = null
             var fallbackAmbiguous = false
             while (interfaces.hasMoreElements()) {
                 val iface = interfaces.nextElement()
-                if (!tetherName.matches(iface.name) || !iface.isUp) continue
+                if (!tetherName(iface.name) || !iface.isUp) continue
                 for (binding in iface.interfaceAddresses) {
                     val ip = binding.address
                     val ipv6 = ip is Inet6Address && ip.isLinkLocalAddress

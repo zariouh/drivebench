@@ -20,6 +20,11 @@ class UsbTransportTest {
     private fun qr(host: String, link: String = "", receiver: String = pin): PairInfo =
         PairInfo.parse("drivebench://pair?v=1&host=$host&port=49174&pin=$receiver&token=${"F".repeat(43)}$link")
 
+    @Test fun tetherNamesStillRequireAnExactPrefixAndAsciiIndex() {
+        for (name in listOf("rndis0", "usb12", "ncm01", "usb", "rndis", "ncm-1", "usb１", "wlan0", "usb1a"))
+            assertEquals(name, Regex("(rndis|ncm|usb)[0-9]+").matches(name), UsbInterface.tetherName(name))
+    }
+
     @Test fun usbRequiresExactlyOneOnLinkTetherInterface() {
         val wifiInterface = tether.copy(name = "wlan0", index = 4)
         val vpn = tether.copy(name = "tun0", index = 9)
