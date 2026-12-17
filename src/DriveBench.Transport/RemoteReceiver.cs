@@ -800,7 +800,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 long pc1 = MonoClock.Us;
                 await controlWriter.WriteAsync(tls, new { type = "tick", pc1 }, step.Token);
                 controlStage = 4;
-                var reply = await controlReader.ReadAsync(tls, step.Token); long pc4 = MonoClock.Us;
+                var reply = await controlReader.ReadAsync(tls, step.Token, timestamp: true);
+                // Preserve the recorder's historical post-parse boundary.
+                long parsed = FlightRecording.Enabled ? MonoClock.Us : 0;
                 var commandValue = reply.GetProperty("command");
                 string command = commandValue.ValueKind == JsonValueKind.String && commandValue.ValueEquals("none"u8)
                     ? "none" : commandValue.GetString() ?? "none";
@@ -810,7 +812,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 lock (_gate)
                 {
                     if (!ReferenceEquals(_active, session)) break;
-                    ObserveClock(session, pc1, reply.GetProperty("phone2").GetInt64(), reply.GetProperty("phone3").GetInt64(), pc4);
+                    ObserveClock(session, pc1, reply.GetProperty("phone2").GetInt64(), reply.GetProperty("phone3").GetInt64(), controlReader.ReceivedUs);
                     ExpireInput(session, MonoClock.Us);
                     if (id > session.LastCommand && !session.DisconnectRequested &&
                         !(session.AutomaticControls && session.Input.Faulted))
@@ -878,7 +880,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     bool sync = session.Samples >= 8 && valid;
                     while(session.Changed.Wait(0)) { } // This ACK includes all transitions observed under the gate.
                     FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, session.Id, session.Input.Epoch,
-                        a: id, b: pc4 - pc1, c: session.Input.RecoveryCount, d: session.LastCommand,
+                        a: id, b: parsed - pc1, c: session.Input.RecoveryCount, d: session.LastCommand,
                         flags: (session.Input.Armed ? 1 : 0) | (session.Input.Recovering ? 2 : 0) |
                             (sync ? 4 : 0) | (availability.Ready ? 8 : 0),
                         reason: command switch { "arm" => FlightReason.ARM, "stop" => FlightReason.STOP,

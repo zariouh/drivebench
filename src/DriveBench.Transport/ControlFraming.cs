@@ -46,8 +46,9 @@ public static class ControlFraming
     {
         private readonly byte[] _header = new byte[2];
         private byte[] _payload = [];
+        internal long ReceivedUs { get; private set; }
 
-        internal async ValueTask<JsonElement> ReadAsync(Stream stream, CancellationToken token)
+        internal async ValueTask<JsonElement> ReadAsync(Stream stream, CancellationToken token, bool timestamp = false)
         {
             await stream.ReadExactlyAsync(_header, token);
             int length = BinaryPrimitives.ReadUInt16BigEndian(_header);
@@ -56,6 +57,8 @@ public static class ControlFraming
             try
             {
                 await stream.ReadExactlyAsync(_payload.AsMemory(0, length), token);
+                // Complete decrypted frame, before parsing and the caller's continuation.
+                if (timestamp) ReceivedUs = MonoClock.Us;
                 return JsonSerializer.Deserialize<JsonElement>(_payload.AsSpan(0, length), ReadOptions);
             }
             finally

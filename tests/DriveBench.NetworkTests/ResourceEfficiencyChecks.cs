@@ -32,7 +32,9 @@ internal static class ResourceEfficiencyChecks
             throw new InvalidOperationException("Framing changed the control payload or its big-endian length.");
 
         using var partial = new FragmentedStream(frame);
-        if ((await ControlFraming.ReadAsync(partial, default)).GetProperty("pc1").GetInt64() != message.pc1)
+        long start = MonoClock.Us;
+        if ((await reader.ReadAsync(partial, default, timestamp: true)).GetProperty("pc1").GetInt64() != message.pc1 ||
+            reader.ReceivedUs < start || reader.ReceivedUs > MonoClock.Us)
             throw new InvalidOperationException("Framing lost data on a partial asynchronous read.");
         await Reject<InvalidDataException>([0x10, 1]);
         await Reject<InvalidDataException>([0, 1, 0]);
