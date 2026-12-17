@@ -72,13 +72,13 @@ internal sealed class ReceiveWorker
         _socket.Dispose(); // Unblocks the synchronous receive on Windows and Linux.
         try { _available.Set(); } catch (ObjectDisposedException) { }
     }
+    // Only Process and its synchronous callback publish these six maxima
+    // and the current stage. Capture may read them concurrently.
     private static void Max(ref long target, long value)
     {
-        long old;
-        do { old = Interlocked.Read(ref target); if (value <= old) return; }
-        while (Interlocked.CompareExchange(ref target, value, old) != old);
+        if (value > Volatile.Read(ref target)) Volatile.Write(ref target, value);
     }
-    internal void Stage(string stage) { Interlocked.Exchange(ref _stageAt, MonoClock.Us); Volatile.Write(ref _stage, stage); }
+    internal void Stage(string stage) { Volatile.Write(ref _stageAt, MonoClock.Us); Volatile.Write(ref _stage, stage); }
     internal void Stages(long gate, long decode, long admit, long output)
     { Max(ref _gateUs,gate); Max(ref _decodeUs,decode); Max(ref _admitUs,admit); Max(ref _outputUs,output); }
     internal readonly record struct Evidence(long Received, long Overflow, long Invalid, long Resets,

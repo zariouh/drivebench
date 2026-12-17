@@ -230,7 +230,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private static void Notify(Session s)
     {
         // A coalesced state-change notification, never a periodic input/lease renewal.
-        try { s.Changed.Release(); } catch(SemaphoreFullException) { }
+        if (s.Changed.CurrentCount == 0)
+            try { s.Changed.Release(); } catch (SemaphoreFullException) { }
     }
     private Session? _active;
     private string? _bootstrap, _credential;

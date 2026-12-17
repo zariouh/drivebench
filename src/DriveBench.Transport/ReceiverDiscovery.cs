@@ -84,7 +84,7 @@ public sealed class ReceiverDiscovery
     }
     private void AddressChanged(object? sender, EventArgs e)
     {
-        try { _networkChanged.Release(); }
+        try { if (_networkChanged.CurrentCount == 0) _networkChanged.Release(); }
         catch (SemaphoreFullException) { }
         catch (ObjectDisposedException) { /* A queued notification can outlive subscription removal. */ }
     }
