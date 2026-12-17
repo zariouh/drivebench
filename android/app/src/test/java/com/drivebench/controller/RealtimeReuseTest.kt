@@ -140,10 +140,18 @@ class RealtimeReuseTest {
     @Test fun tlsFramesPreserveUtf8ExactLimitAndPartialReadFailures() {
         val text = """{"value":"clé 🔑 \"quoted\""}"""
         val exact = "{\"v\":\"" + "x".repeat(4088) + "\"}"
-        val out = ByteArrayOutputStream()
+        val out = object : ByteArrayOutputStream() {
+            var writes = 0
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                writes++
+                super.write(b, off, len)
+            }
+            override fun write(b: Int) = fail("unexpected separate prefix byte")
+        }
         val writer = ControlFrames(DataInputStream(ByteArrayInputStream(byteArrayOf())), DataOutputStream(out))
         writer.writeText(exact)
         writer.writeText(text)
+        assertEquals(2, out.writes)
         assertThrows(IllegalArgumentException::class.java) { writer.writeText(exact + "x") }
         val bytes = out.toByteArray()
         assertEquals(4096, ByteBuffer.wrap(bytes).getShort(0).toInt())
