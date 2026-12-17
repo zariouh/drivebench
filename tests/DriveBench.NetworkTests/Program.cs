@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Reflection;
 using DriveBench.Core;
 using DriveBench.Transport;
+if (args is ["--db20-replacement"]) { await StatusDeliveryChecks.Replacement(); return; }
 if (args is ["--db20-progress"]) { await ProgressChecks.Run(); return; }
 // Run in a fresh process with DOTNET_JitDisasm=DriveBench.Transport.RemoteReceiver:ProcessDatagram
 // and Receiver tiering disabled. The preparation-only case never starts a socket.
@@ -669,8 +670,10 @@ Check(!clock.Deadline(Packet(sent:800_000),1_010_000,out _,out var timingReason)
     waitingPhone.Throttle=32768;
     await waitingPhone.Wait(()=>recoveredHost.Report.Throttle==128,"recovered bridge receives controls");
     Check(waitingServer.View.Armed,"same paired phone can drive after neutral controller recovery");
+    waitingPhone.AutoActivate = false;
     waitingServer.OutputHostInterrupted(recoveredHost.Bridge, "Active output failed", "test failure");
-    await waitingPhone.Wait(()=>waitingPhone.Terminal && recoveredHost.Report.IsNeutral, "active output failure remains terminal");
+    await waitingPhone.Wait(()=>!waitingPhone.Armed && recoveredHost.Report.IsNeutral, "active output failure releases controls");
+    Check(!waitingPhone.Terminal && waitingServer.View.Connected, "replacement retains the authenticated session");
 }
 
 // Whole recovery bridge: real TLS/UDP, actual HostConnection pump, and independent200ms Core InputLease.

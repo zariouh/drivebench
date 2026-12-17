@@ -26,6 +26,52 @@ class SessionCoordinatorTest {
         assertTrue(state.activateAt(1_001_000))
         state.ack(ControlAck(true,true,true,2,1,"Driving",true),1_002_000)
     }
+    @Test fun backgroundReleaseDuringLostGrantStillWaitsForItsOwnStop() {
+        val (s, _) = ready()
+        assertTrue(s.activateAt(1_001_000))
+        s.release(PauseCause.FOCUS_LOST,1_002_000)
+        s.ack(ControlAck(false,false,true,3,1,"Controller unavailable",true),1_003_000)
+        assertEquals(DrivePhase.STOP_PENDING,s.view.phase)
+        assertFalse(s.view.releaseConfirmed)
+        s.ack(ControlAck(false,false,true,4,2,"Stopped",true),1_004_000)
+        assertNull(s.terminalFailure())
+        assertTrue(s.view.releaseConfirmed)
+        assertFalse(s.activateAt(1_005_000))
+    }
+
+    @Test fun controllerLossBetweenGrantAndAckNeverPublishesDriving() {
+        val (s, _) = ready()
+        assertTrue(s.activateAt(1_001_000))
+        s.ack(ControlAck(false,false,true,3,1,"Controller unavailable",true),1_002_000)
+        assertNull(s.terminalFailure())
+        assertEquals(DrivePhase.PAUSED,s.view.phase)
+        assertEquals(0L,s.view.armGeneration)
+        assertFalse(s.activateAt(1_003_000))
+    }
+
+    @Test fun unavailableControllerRequiresNewNeutralAndGrantEvenDuringRecovery() {
+        for (recovering in listOf(false, true)) {
+            val (s, _) = ready()
+            drive(s)
+            val old = s.plan(snapshot(s),1_010_000,1_010_000)!!
+            assertTrue(old.armed)
+            if (recovering)
+                s.ack(ControlAck(false,false,true,3,1,"Recovering",true,recovering=true),1_011_000)
+            val epoch = s.view.epoch + 1
+            s.ack(ControlAck(false,false,true,epoch,1,"Controller unavailable",true),1_012_000)
+            assertNull(s.terminalFailure())
+            assertEquals(DrivePhase.PAUSED,s.view.phase)
+            assertFalse(s.sending(20,old,1_012_001))
+            s.ack(ControlAck(false,true,true,epoch,1,"Ready",true),1_013_000)
+            assertFalse(s.activateAt(1_014_000))
+            neutral(s,1_015_000)
+            assertTrue(s.activateAt(1_016_000))
+            s.ack(ControlAck(true,true,true,epoch+1,2,"Driving",true),1_017_000)
+            assertEquals(2L,s.view.armGeneration)
+            assertEquals(DrivePhase.DRIVING,s.view.phase)
+        }
+    }
+
     @Test fun pausedResumeCanWaitForANewNeutralProofWithoutChangingSessionIntent() {
         val (state, history) = ready()
         assertTrue(state.canArm(true, 1_050_000))

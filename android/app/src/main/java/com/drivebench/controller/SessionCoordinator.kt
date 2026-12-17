@@ -538,7 +538,24 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         val progressed=ack.recoveries>lastRecoveries
         lastAck=ack.command
         var phase=view.phase;var confirmed=false;var generation=view.armGeneration
-        when(phase) {
+        // A released, unavailable output in a newer epoch retires driving intent.
+        // Leave terminal acknowledgements to fail() above. Never resume a held recovery sample.
+        val outputReleased = !ack.ready && !ack.armed && !ack.recovering && ack.epoch > view.epoch
+        val lostGrant = phase == DrivePhase.ARM_PENDING && ack.command == command.id &&
+            ack.epoch == requestedEpoch + 2 // grant and withdrawal in the same control exchange
+        // A grant/challenge, controller loss and our own stop can each retire one epoch.
+        // Admit only the extra released state. Never confirm a stop before its command ACK.
+        if (phase == DrivePhase.STOP_PENDING && outputReleased && releaseEpochLimit == view.epoch + 2 &&
+            ack.epoch == releaseEpochLimit + (if (ack.command == command.id) 1 else 0))
+            releaseEpochLimit++
+        if (outputReleased && (phase == DrivePhase.DRIVING || phase == DrivePhase.RECOVERING || lostGrant)) {
+            clearPosture(now, ack.reason)
+            pcRecovering = false
+            activationAfter = now
+            armDenials = 0
+            phase = DrivePhase.PAUSED
+            confirmed = ack.command == command.id
+        } else when(phase) {
             DrivePhase.STOP_PENDING -> if (ack.command == command.id) {
                 if (ack.armed || ack.recovering || ack.epoch !in (view.epoch + 1)..releaseEpochLimit) {
                     fail("PC state changed while releasing controls", now)
@@ -568,7 +585,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                         armDenials = 0
                         phase = DrivePhase.DRIVING
                     }
-                    !ack.armed && !ack.recovering && ack.epoch == requestedEpoch && ++armDenials < 3 -> {
+                    !ack.armed && !ack.recovering && ack.epoch == requestedEpoch && (!ack.ready || ++armDenials < 3) -> {
                         // The PC may lose neutral readiness before the request arrives. Require new proof before retrying.
                         if (posture && !ack.postureSuspended) clearPosture(now, "Receiver withdrew posture authorization")
                         if (posture) {

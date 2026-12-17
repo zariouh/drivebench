@@ -69,6 +69,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         public bool ButtonProtocol;
         public DigitalAdmission? Digital;
         public bool AutomaticControls;
+        public bool OutputReleasePending;
         public bool PostureProtocol;
         public bool DisconnectRequested;
         public bool ClosingOnPc;
@@ -506,9 +507,25 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 ClearWaitingOutputProof(session);
                 FreezeReceive($"{reason} ({timingDetail})");
             }
-            else StopInput(reason, includeTiming: true, timingDetail: timingDetail, terminal: true);
+            else ReleaseController(_active, reason, timingDetail);
         }
     }
+    // Only replaceable output loss permits a return to automatic neutral activation.
+    // A normal input-recovery challenge could resume a held pedal on a different device.
+    private void ReleaseController(Session session, string reason, string? detail = null)
+    {
+        long now = MonoClock.Us;
+        if (!session.Input.Clock.Valid(now) ||
+            session.Input.Recovering && now >= session.Input.RecoveryUntilUs)
+        {
+            ExpireInput(session, now);
+            return;
+        }
+        bool replaceable = session.AutomaticControls && _output is OutputSlot && !session.DisconnectRequested;
+        session.OutputReleasePending = replaceable;
+        StopInputLocked(reason, true, detail, terminal: !replaceable);
+    }
+
     public void RecordOutputLifecycle(string message)
     { lock (_gate) if (!_stop.IsCancellationRequested) FreezeReceive(message); }
 
@@ -534,7 +551,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 ClearWaitingOutputProof(waiting);
                 FreezeReceive("Replacing PC controller while phone is released");
             }
-            else if (_active != null) StopInput("PC controller output interrupted", includeTiming: true, terminal: true);
+            else if (_active != null) ReleaseController(_active, "PC controller output interrupted");
             detach(); // Output becomes unavailable before any concurrent arm can be accepted.
             return true;
         }
@@ -545,7 +562,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         // and Arm still needs a new admitted neutral packet and a completed neutral Host report.
         long now = MonoClock.Us;
         session.Input.InvalidateNeutral(now, clockLoss);
-        if (clockLoss && session.GameButton.Retire(now)) _output.Disarm();
+        if (session.GameButton.Retire(now) && clockLoss) _output.Disarm();
         session.FeedbackGeneration++;
         int invalidated = session.FeedbackCadence.Invalidate(0, false);
         for (int i = 0; i < invalidated; i++) RecordScheduler(4, session.Id);
@@ -558,6 +575,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
         {
             if (_stop.IsCancellationRequested) throw new OperationCanceledException();
             if (_output is not OutputSlot slot) throw new InvalidOperationException("Receiver output is not replaceable.");
+            if (_active is { } active && (active.Input.Armed || active.Input.Recovering))
+                throw new InvalidOperationException("Release controls before installing a replacement.");
             slot.Replace(owner);
             if (_active is { } waiting && !waiting.Input.Armed && !waiting.Input.Recovering)
                 ClearWaitingOutputProof(waiting);
@@ -848,6 +867,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         else if (command != "none" && command != "arm") throw new InvalidDataException("Unsupported command");
                     }
                     var availability = _output.Availability;
+                    // Failure may be visible before the Interrupted callback obtains this gate.
+                    if (!availability.Ready && _output is OutputSlot && (session.Input.Armed || session.Input.Recovering))
+                        ReleaseController(session, availability.Reason);
                     bool real = _output.Status.RealDriver;
                     long ackTime = MonoClock.Us;
                     bool valid = session.Input.Clock.Valid(ackTime);
@@ -861,8 +883,11 @@ public sealed class RemoteReceiver : IAsyncDisposable
                             (sync ? 4 : 0) | (availability.Ready ? 8 : 0),
                         reason: command switch { "arm" => FlightReason.ARM, "stop" => FlightReason.STOP,
                             "suspend" => FlightReason.SUSPEND, _ => FlightReason.NONE });
+                    // Even a fast replacement must expose the release before it can grant readiness.
+                    bool released = session.OutputReleasePending;
+                    session.OutputReleasePending = false;
                     ack = new { type = "ack", epoch = session.Input.Epoch, armed = session.Input.Armed, recovering = session.Input.Recovering, recoveries = session.Input.RecoveryCount, postureSuspended = session.Input.PostureSuspended,
-                        sync, ready = availability.Ready && (session.Input.Armed || availability.CanArm), real, command = session.LastCommand,
+                        sync, ready = !released && availability.Ready && (session.Input.Armed || availability.CanArm), real, command = session.LastCommand,
                         terminal, closeCause = session.ClosingOnPc ? "receiverClosing" : null, reason = ConnectionReason(session, sync, availability) };
                 }
                 controlStage = 5;

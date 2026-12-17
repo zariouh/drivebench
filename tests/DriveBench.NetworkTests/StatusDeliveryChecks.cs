@@ -308,14 +308,18 @@ internal static partial class StatusDeliveryChecks
 
         private async Task Read()
         {
-            var bytes = new byte[InputFrame.Size];
+            var bytes = new byte[DigitalFrame.Size];
+            var buttons = new DigitalFrame();
             try
             {
                 while (!_stop.IsCancellationRequested)
                 {
-                    await Reverse.ReadExactlyAsync(bytes, _stop.Token);
-                    var frame = InputFrame.Decode(bytes);
-                    Output.Accept(frame);
+                    await Reverse.ReadExactlyAsync(bytes.AsMemory(0, InputFrame.Size), _stop.Token);
+                    bool extended = DigitalFrame.Extended(bytes.AsSpan(0, InputFrame.Size), true);
+                    if (extended) await Reverse.ReadExactlyAsync(bytes.AsMemory(InputFrame.Size), _stop.Token);
+                    var frame = extended ? buttons.Decode(bytes) : InputFrame.Decode(bytes.AsSpan(0, InputFrame.Size));
+                    if (extended) Output.AcceptExtended(frame, buttons, 0);
+                    else Output.Accept(frame);
                     Interlocked.Increment(ref FramesRead);
                     OnFrame?.Invoke(frame);
                 }

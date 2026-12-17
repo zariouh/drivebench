@@ -438,11 +438,8 @@ public partial class MainWindow : Window
             OnNetworkAddressChanged(null, EventArgs.Empty);
         }
         _wifiLatency?.SetConnected(view.Connected);
-        if (view.Connected && !availability.Ready && _recovery.Exhausted && !_recovery.InFlight)
-        {
-            _receiver.DisconnectPhone("PC controller recovery exhausted · Restart controller on PC");
-            return null;
-        }
+        // Exhaustion stops controller retries. Keep authenticated phones released
+        // so a later Diagnostics retry can restore output without another connection.
         if (_recovery.TryBegin(MonoClock.Us, view.Armed || view.Recovering, availability))
         {
             _ = RecoverAutomatically();
