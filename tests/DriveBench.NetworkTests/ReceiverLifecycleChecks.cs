@@ -121,6 +121,7 @@ internal static class ReceiverLifecycleChecks
             finally { releasePeer.TrySetResult(); }
         }
 
+        await VerifyActiveReadback();
         await VerifyLanRetirement();
         VerifyControllerInitialization();
         await using var host = new HostConnection();
@@ -143,18 +144,20 @@ internal static class ReceiverLifecycleChecks
                 verification.Kind == VerificationKind.Match) { Verification = verification }, at);
         }
         Complete(0, pending);
-        Require(host.Readback == OutputReadback.Verifying && host.CanArm, "enumeration does not change readiness");
+        Require(host.Readback == OutputReadback.Verifying && !host.CanArm && host.Ready, "enumeration is progress without neutral proof");
         Complete(1, pending);
         Require(host.Readback == OutputReadback.VerificationUnavailable, "missing index never claims a mismatch");
         Complete(2, unavailable);
         Complete(3, unavailable);
-        Require(host.Readback == OutputReadback.VerificationUnavailable && host.CanArm, "native error never claims a mismatch");
+        Require(host.Readback == OutputReadback.VerificationUnavailable && !host.CanArm && host.Availability.VerificationWarning, "native error never claims a match");
         Complete(4, mismatch);
         Require(host.Readback == OutputReadback.Verifying, "first observed mismatch starts a grace period");
         Complete(5, mismatch);
-        Require(host.Readback == OutputReadback.PersistentMismatch && host.CanArm, "persistent mismatch is visible without changing readiness");
-        Complete(6, matches);
-        Require(host.Readback == OutputReadback.Matches, "matching output clears the warning");
+        Require(host.Readback == OutputReadback.PersistentMismatch && !host.CanArm &&
+            host.Availability.VerificationWarning && !host.Availability.CanArm && host.Ready,
+            "persistent mismatch warns without faking neutral or freezing progress");
+        Complete(6, ControllerVerification.Read(1, default, _ => (0, default)));
+        Require(host.Readback == OutputReadback.Matches && host.CanArm && !host.Availability.VerificationWarning, "matching output clears the warning");
         Complete(5, mismatch);
         Require(host.Readback == OutputReadback.Matches, "late mismatch cannot replace newer observed state");
         Complete(7, default);
@@ -175,6 +178,36 @@ internal static class ReceiverLifecycleChecks
             entry.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "SourceRevision")?.Value,
             "diagnostic revision comes from packaged metadata");
         Console.WriteLine("PASS busy-port retry, delayed Receiver shutdown, and XInput readback status");
+    }
+
+    private static async Task VerifyActiveReadback()
+    {
+        await using var host = new HostConnection();
+        await using var receiver = new RemoteReceiver(host);
+        receiver.Start(IPAddress.Loopback, 0, 0);
+        string token = receiver.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1];
+        await using var phone = await TestPhone.Connect(receiver, token, false, automatic: true);
+        long at = Stopwatch.GetTimestamp();
+        void Complete(long elapsed, bool match, LeaseState state)
+        {
+            var report = state == LeaseState.Idle ? default : new PadReport(0, 0, 255);
+            var read = ControllerVerification.Read(0, report, _ =>
+                (0, new ObservedController(0, 0, match ? report.Throttle : (byte)0, 0, 0, 0, 0, 0)));
+            host.ObserveStatus(new HostStatus(at + elapsed, 0, 2, report, state, true, match)
+                { Verification = read }, at + elapsed);
+        }
+        Complete(0, true, LeaseState.Idle); // Session creation disarmed epoch 1.
+        phone.AutoActivate = true;
+        await phone.Wait(() => phone.Armed, "verified neutral grant");
+        Complete(1, false, LeaseState.Armed);
+        Complete(Stopwatch.Frequency / 2, false, LeaseState.Armed);
+        Require(!host.Availability.VerificationWarning, "brief mismatch escalated");
+        Complete(Stopwatch.Frequency / 2 + 1, false, LeaseState.Armed);
+        await phone.Wait(() => phone.Reason.Contains("differs"), "readback warning over TLS");
+        Require(phone.Armed && host.Ready, "warning must not imply stalled output");
+        Complete(Stopwatch.Frequency, true, LeaseState.Armed);
+        await phone.Wait(() => phone.Reason == "Driving", "matching output clears TLS warning");
+        Console.WriteLine("PASS active mismatch threshold, authenticated warning and matching readback");
     }
 
     private static async Task VerifyLanRetirement()

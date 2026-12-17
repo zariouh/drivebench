@@ -617,7 +617,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     {
         // Preserve the first stop cause while the output performs its neutral handshake.
         if (session.Input.Recovering || (!session.Input.Armed && session.Input.Faulted)) return session.Input.Reason;
-        if (!output.Ready || (!session.Input.Armed && !output.CanArm)) return output.Reason;
+        if (!output.Ready || output.VerificationWarning || (!session.Input.Armed && !output.CanArm)) return output.Reason;
         if (!sync) return "Synchronizing clocks with the phone";
         return session.Input.Reason;
     }

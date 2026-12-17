@@ -7,7 +7,10 @@ using DriveBench.Core;
 
 namespace DriveBench.Transport;
 
-public readonly record struct OutputAvailability(bool Ready, bool CanArm, string Reason);
+public readonly record struct OutputAvailability(bool Ready, bool CanArm, string Reason)
+{
+    public bool VerificationWarning { get; init; }
+}
 public enum OutputReadback { Unavailable, DryRun, Verifying, VerificationUnavailable, Matches, PersistentMismatch }
 
 public enum HostStartupPoint { ProcessCreated, IpcConnected, ControllerReported }
@@ -140,15 +143,28 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         }
     }
 
+    // Submission stops duplicate neutral IPC. A real controller also needs matching
+    // readback to grant authority. Existing probes can establish it independently.
+    private bool CanArmLocked => NeutralAcknowledgedLocked && (!_status.RealDriver || _status.ReadbackMatches);
     public OutputAvailability Availability
     {
-        get { lock (_gate) return new(_ready && !_fault,
-            _ready && !_fault && _status.Epoch == _epoch && _status.State == LeaseState.Idle && _status.Report.IsNeutral,
-            _fault ? _failureAvailabilityReason :
-            !_ready ? "Starting the PC controller…" : "Waiting for the PC controller to confirm neutral"); }
+        get
+        {
+            lock (_gate)
+            {
+                if (_fault) return new(false, false, _failureAvailabilityReason);
+                if (!_ready) return new(false, false, "Starting the PC controller…");
+                return _observedReadback switch
+                {
+                    OutputReadback.PersistentMismatch => new(true, false, "PC controller output differs from submitted controls") { VerificationWarning = true },
+                    OutputReadback.VerificationUnavailable => new(true, false, "Windows cannot verify controller output") { VerificationWarning = true },
+                    _ => new(true, CanArmLocked, "Waiting for the PC controller to confirm neutral")
+                };
+            }
+        }
     }
     public bool Ready { get { lock (_gate) return _ready && !_fault; } }
-    public bool CanArm { get { lock (_gate) return _ready && !_fault && _status.Epoch == _epoch && _status.State == LeaseState.Idle && _status.Report.IsNeutral; } }
+    public bool CanArm { get { lock (_gate) return CanArmLocked; } }
     public HostStatus Status { get { lock (_gate) return _status; } }
     public OutputReadback Readback
     {

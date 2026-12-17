@@ -482,7 +482,7 @@ public partial class MainWindow : Window
                 _boundAdapter?.Usb != null ? "Receiver listening on direct USB." : "Receiver listening on the local network.");
             SetText(DiscoveryStatus, _discovery?.Status ?? "");
         }
-        if (RestartButton != null) RestartButton.IsEnabled = !availability.Ready && !_recovery.InFlight && !_connectionBusy;
+        if (RestartButton != null) RestartButton.IsEnabled = (!availability.Ready || availability.VerificationWarning) && !_recovery.InFlight && !_connectionBusy;
         NewQrButton.IsEnabled = !_receiver.UsbLost && !_receiver.LanAdmissionSuspended && !view.Connected;
         if (_pairingPage && _pairText == null)
             RegenerateButton.IsEnabled = !_connectionBusy && !_receiver.LanAdmissionSuspended && !view.Connected;
@@ -527,7 +527,7 @@ public partial class MainWindow : Window
         if (!_controllerRequested) return;
         var availability = _output.Availability;
         var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
-        if (RestartButton != null) RestartButton.IsEnabled = !availability.Ready && !_recovery.InFlight && !_connectionBusy;
+        if (RestartButton != null) RestartButton.IsEnabled = (!availability.Ready || availability.VerificationWarning) && !_recovery.InFlight && !_connectionBusy;
         var current = (availability, readback, _startingOutput, _recovery.InFlight);
         if (_offlineState == current) return;
         _offlineState = current;
