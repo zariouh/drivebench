@@ -1157,7 +1157,7 @@ class MainActivity : Activity() {
         resumed && window.decorView.hasWindowFocus() && getSystemService(PowerManager::class.java).isInteractive
 
     private fun onInteractionChanged() {
-        if (!interactiveWindow() && touchCancelPending) {
+        if (touchCancelPending && !interactiveWindow()) {
             inputHandler.removeCallbacks(resolveTouchCancel)
             touchCancelPending = false
         }
@@ -1504,8 +1504,8 @@ class MainActivity : Activity() {
         @Volatile private var requestUs = 0L
         private var previousArtSensorUs = 0L
         private val deliver = Runnable {
-            val entered = inputTimeUs()
-            val request = requestUs
+            val entered = if (BuildConfig.MINIMAL_DIAGNOSTICS) 0L else inputTimeUs()
+            val request = if (BuildConfig.MINIMAL_DIAGNOSTICS) 0L else requestUs
             // Clear before reading the mailbox, so a concurrent arrival can queue another pass.
             queued.set(false)
             val sample = latest
@@ -1544,7 +1544,7 @@ class MainActivity : Activity() {
                     a=at-event.timestamp/1000, reason=FlightReason.GYRO)
             }
             if (!samples.retired && gyro.calibrated && queued.compareAndSet(false, true)) {
-                requestUs = inputTimeUs()
+                if (!BuildConfig.MINIMAL_DIAGNOSTICS) requestUs = inputTimeUs()
                 inputHandler.post(deliver)
                 if (!BuildConfig.MINIMAL_DIAGNOSTICS) history.mark(FreshnessMark.GYRO_QUEUED, requestUs, event.timestamp / 1000)
             }

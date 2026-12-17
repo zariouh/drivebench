@@ -786,7 +786,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                             if (!plan.reencode) return@send true
                         }
                         if (!s.alive || current !== s) return@send false
-                        val start = now()
+                        val start = if (BuildConfig.MINIMAL_DIAGNOSTICS) 0L else now()
                         val planFlags=if (BuildConfig.FLIGHT_RECORDER)
                             (if(plan.armed) 1 else 0) or (if(plan.stop) 16 else 0) or (if(plan.suspend) 32 else 0) else 0
                         flight?.add(FlightKind.INPUT_PLAN, start, s.id, plan.epoch, sequence,
