@@ -48,16 +48,16 @@ data class ControlRenderState(val controls: Controls = Controls.NEUTRAL, val mod
             val contacts = when {
                 count == 0 -> emptyList()
                 sameContacts -> priorContacts!!
-                else -> List(count) { i ->
-                    val point = engine.contactAt(i)
-                    val prior = priorContacts?.getOrNull(i)
-                    if (prior != null && prior.matches(point)) prior
-                    else RenderContact(point.id, point.role, point.originX, point.originY, point.x, point.y)
-                }
+                count == 1 -> listOf(detach(engine.contactAt(0), priorContacts?.firstOrNull()))
+                else -> List(count) { i -> detach(engine.contactAt(i), priorContacts?.getOrNull(i)) }
             }
             return ControlRenderState(controls, engine.mode, engine.paused, ready, needsNeutral,
                 contacts, width, height, engine.throttleDirection)
         }
+
+        private fun detach(point: Contact, prior: RenderContact?) =
+            if (prior != null && prior.matches(point)) prior
+            else RenderContact(point.id, point.role, point.originX, point.originY, point.x, point.y)
 
         private fun RenderContact.matches(point: Contact): Boolean =
             id == point.id && role == point.role && originX.toBits() == point.originX.toBits() &&

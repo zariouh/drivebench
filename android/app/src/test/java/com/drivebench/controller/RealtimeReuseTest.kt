@@ -126,8 +126,10 @@ class RealtimeReuseTest {
     @Test fun renderKeepsDetachedContactsAndReusesUnchangedState() {
         val engine = ControlEngine()
         engine.down(100, Role.STEER, 4f, 6f)
+        val single = ControlRenderState.capture(engine, true, 800, 400)
         engine.down(210, Role.PEDALS, 14f, 16f)
-        val old = ControlRenderState.capture(engine, true, 800, 400)
+        val old = ControlRenderState.capture(engine, true, 800, 400, previous = single)
+        assertSame(single.contacts.single(), old.contacts[0])
         assertSame(old, ControlRenderState.capture(engine, true, 800, 400, previous = old))
         engine.move(210, 14f, 0f)
         val next = ControlRenderState.capture(engine, true, 800, 400, previous = old)
@@ -135,6 +137,10 @@ class RealtimeReuseTest {
         assertSame(old.contacts[0], next.contacts[0])
         assertEquals(16f, old.contacts[1].y, 0f)
         assertEquals(0f, next.contacts[1].y, 0f)
+        engine.up(210)
+        val remaining = ControlRenderState.capture(engine, true, 800, 400, previous = next)
+        assertSame(old.contacts[0], remaining.contacts.single())
+        assertEquals(2, next.contacts.size)
     }
 
     @Test fun tlsFramesPreserveUtf8ExactLimitAndPartialReadFailures() {
