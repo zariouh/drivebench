@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Reflection;
 using DriveBench.Core;
 using DriveBench.Transport;
+if (args is ["--usb-binding"]) { UsbBindingChecks.Run(); return; }
 if (args is ["--db20-replacement"]) { await StatusDeliveryChecks.Replacement(); return; }
 if (args is ["--db20-progress"]) { await ProgressChecks.Run(); return; }
 // Run in a fresh process with DOTNET_JitDisasm=DriveBench.Transport.RemoteReceiver:ProcessDatagram
