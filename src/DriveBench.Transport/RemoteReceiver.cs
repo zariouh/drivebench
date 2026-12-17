@@ -806,16 +806,21 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         }
                         else if (session.PostureProtocol && command == "posture-stop")
                         {
+                            bool ready = _output.Ready;
                             if (!reply.TryGetProperty("epoch", out var expected) || !expected.TryGetUInt32(out uint epoch) ||
-                                !session.Input.SuspendPosture(epoch, MonoClock.Us, _output.Ready))
+                                !session.Input.SuspendPosture(epoch, MonoClock.Us, ready))
                                 session.Input.Disarm("Posture suspension unavailable; controls released");
                             _output.Disarm();
                         }
                         else if (session.PostureProtocol && command == "posture-arm")
                         {
                             if (session.Samples >= 8 && reply.TryGetProperty("epoch", out var expected) &&
-                                expected.TryGetUInt32(out uint epoch) && session.Input.ReacquirePosture(epoch, MonoClock.Us, _output.CanArm))
-                                session.Diagnostics.ResetRejection();
+                                expected.TryGetUInt32(out uint epoch))
+                            {
+                                bool canArm = _output.CanArm;
+                                if (session.Input.ReacquirePosture(epoch, MonoClock.Us, canArm))
+                                    session.Diagnostics.ResetRejection();
+                            }
                         }
                         else if (command == "suspend")
                         {
@@ -825,8 +830,13 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         {
                             bool expectedEpoch = !session.AutomaticControls ||
                                 (reply.TryGetProperty("epoch", out var requested) && requested.TryGetUInt32(out uint epoch) && epoch == session.Input.Epoch);
-                            if (expectedEpoch && session.Input.Arm(reply.GetProperty("gyro").GetBoolean(), MonoClock.Us, _output.CanArm))
-                                session.Diagnostics.ResetRejection();
+                            if (expectedEpoch)
+                            {
+                                bool gyro = reply.GetProperty("gyro").GetBoolean();
+                                bool canArm = _output.CanArm;
+                                if (session.Input.Arm(gyro, MonoClock.Us, canArm))
+                                    session.Diagnostics.ResetRejection();
+                            }
                         }
                         else if (command != "none" && command != "arm") throw new InvalidDataException("Unsupported command");
                     }
@@ -930,11 +940,13 @@ public sealed class RemoteReceiver : IAsyncDisposable
             {
                 decoded = MonoClock.Us;
                 _ingress.Stage("admission");
-                // Original source timestamps govern freshness. Ingress time is diagnostic only.
-                long now = MonoClock.Us;
                 uint before = s.Input.Epoch; bool wasArmed = s.Input.Armed, wasRecovering = s.Input.Recovering;
                 bool firstPostureProof = packet.PostureProof && !s.Input.HasPostureProof;
-                bool accepted = s.Input.Accept(packet, s.Id, now, out long deadline, _output.CanArm);
+                // Output gates can block. Use one snapshot for movement and buttons,
+                // then judge original sender timestamps at the admission boundary.
+                var availability = _output.Availability;
+                long now = MonoClock.Us;
+                bool accepted = s.Input.Accept(packet, s.Id, now, out long deadline, availability.CanArm);
                 admitted = MonoClock.Us;
                 bool changedEpoch = before != s.Input.Epoch;
                 if (changedEpoch)
@@ -981,7 +993,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         now >= receivedUs && now - receivedUs < 40_000;
                     bool ready = (packet.GameTapUs > 0 || buffer.Length == DigitalPacket.Size) &&
                         s.Samples >= 8 && before == s.Input.Epoch && !wasRecovering && !s.Input.Recovering &&
-                        !s.Input.Faulted && (s.Input.Armed ? accepted && _output.Ready : idleProof && _output.CanArm);
+                        !s.Input.Faulted && (s.Input.Armed ? accepted && availability.Ready : idleProof && availability.CanArm);
                     if (s.Digital != null)
                     {
                         update = s.Digital.Observe(packet, buffer, s.Input.Clock, now,

@@ -10,6 +10,7 @@ using DriveBench.Core;
 using DriveBench.Transport;
 // Run in a fresh process with DOTNET_JitDisasm=DriveBench.Transport.RemoteReceiver:ProcessDatagram
 // and Receiver tiering disabled. The preparation-only case never starts a socket.
+if (args is ["--db19-decision"]) { await DecisionTimeChecks.Run(); return; }
 if (args is ["--db16-prepare"])
 {
     var preparationOutput = new FakeOutput();
