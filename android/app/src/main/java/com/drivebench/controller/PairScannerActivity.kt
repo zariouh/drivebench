@@ -50,12 +50,12 @@ class PairScannerActivity : ComponentActivity() {
                 val cameraPreview=Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
                 val analysis=ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
                 val reader=MultiFormatReader().apply { setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),DecodeHintType.TRY_HARDER to true)) }
+                val luminanceBytes = ScannerPlane()
                 analysis.setAnalyzer(executor) { image ->
                     try {
                         if(completed.get()) return@setAnalyzer
                         val plane=image.planes[0]; val width=image.width; val height=image.height
-                        val source=plane.buffer.duplicate();val data=ByteArray(width*height)
-                        for(y in 0 until height) for(x in 0 until width) data[y*width+x]=source.get(y*plane.rowStride+x*plane.pixelStride)
+                        val data = luminanceBytes.copy(plane.buffer, width, height, plane.rowStride, plane.pixelStride)
                         val luminance=PlanarYUVLuminanceSource(data,width,height,0,0,width,height,false)
                         val result=reader.decodeWithState(BinaryBitmap(HybridBinarizer(luminance)))
                         PairInfo.parse(result.text)
@@ -70,4 +70,23 @@ class PairScannerActivity : ComponentActivity() {
         }, java.util.concurrent.Executor { action -> runOnUiThread(action) })
     }
     override fun onDestroy() { provider?.unbindAll();executor.shutdownNow();super.onDestroy() }
+}
+
+// Confined to the serial analyzer. ZXing finishes decoding before the next frame.
+internal class ScannerPlane {
+    private var data = ByteArray(0)
+
+    fun copy(buffer: java.nio.ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int): ByteArray {
+        if (data.size != width * height) data = ByteArray(width * height)
+        val source = buffer.duplicate()
+        for (y in 0 until height) {
+            if (pixelStride == 1) {
+                source.position(y * rowStride)
+                source.get(data, y * width, width)
+            } else {
+                for (x in 0 until width) data[y * width + x] = source.get(y * rowStride + x * pixelStride)
+            }
+        }
+        return data
+    }
 }
