@@ -274,6 +274,8 @@ class DrivingProfileTest {
                 assertNotSame(old.movementAuthority,neutral.movementAuthority)
                 assertEquals(Controls.NEUTRAL,neutral.controls)
                 assertTrue(engine.contacts.isEmpty() && neutral.producedUs >= at)
+                // A selection spanning modal retirement can skip a slot before encoding.
+                assertNull(state.planInto(SendPlan(0, false, false), old, neutral.producedUs, at) { link.snapshot })
                 val next = state.plan(neutral,neutral.producedUs,at)!!
                 assertTrue(next.armed && !next.extended && state.sending(++seq,next,neutral.producedUs))
                 if (settings) {

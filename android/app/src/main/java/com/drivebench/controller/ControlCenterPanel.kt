@@ -30,27 +30,10 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
     private lateinit var title: TextView
     private lateinit var closeSettings: View
     private val navigation = LinearLayout(context)
-    private val rail = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(6), dp(6), dp(6), dp(6))
-        addView(ControlCenterStyle.heading(context, context.getString(R.string.control_center), ControlCenterStyle.SUPPORT_SP).apply {
-            setTextColor(ControlCenterStyle.muted)
-            setPaddingRelative(dp(8), dp(8), dp(8), dp(5))
-        })
-    }
-    private val railScroll = ScrollView(context).apply {
-        isVerticalScrollBarEnabled = false
-        addView(rail)
-    }
-    private val compactScroll = HorizontalScrollView(context).apply {
-        isHorizontalScrollBarEnabled = false
-        setPadding(dp(6), 0, dp(6), 0)
-    }
-    private val navigationFrame = FrameLayout(context).apply {
-        setBackgroundColor(ControlCenterStyle.rail)
-        addView(railScroll, LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        addView(compactScroll, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-    }
+    private lateinit var rail: LinearLayout
+    private lateinit var railScroll: ScrollView
+    private lateinit var compactScroll: HorizontalScrollView
+    private lateinit var navigationFrame: FrameLayout
     private val pages = FrameLayout(context)
     private val detail = LinearLayout(context)
 
@@ -97,6 +80,30 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         setBackgroundColor(0x85000000.toInt())
         isClickable = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun prepareNavigation() {
+        rail = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            addView(ControlCenterStyle.heading(context, context.getString(R.string.control_center), ControlCenterStyle.SUPPORT_SP).apply {
+                setTextColor(ControlCenterStyle.muted)
+                setPaddingRelative(dp(8), dp(8), dp(8), dp(5))
+            })
+        }
+        railScroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            addView(rail)
+        }
+        compactScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(dp(6), 0, dp(6), 0)
+        }
+        navigationFrame = FrameLayout(context).apply {
+            setBackgroundColor(ControlCenterStyle.rail)
+            addView(railScroll, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(compactScroll, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
         workspace.addView(navigationFrame)
         workspace.addView(detail)
     }
@@ -111,6 +118,11 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
 
     private fun advanceOpening() {
         if (dismissed) return
+        if (!::navigationFrame.isInitialized) {
+            prepareNavigation()
+            ui.post(opening)
+            return
+        }
         if (!::title.isInitialized) {
             prepareHeader()
             ui.post(opening)
@@ -119,6 +131,13 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         if (buttons.size < sections.size) {
             addNavigationButton(buttons.size)
             ui.post(opening)
+            return
+        }
+        if (sectionViews[0] == null) {
+            // Build the first controls off-tree. Queue attachment ahead of the
+            // builder's continuation so later groups cannot delay first display.
+            ui.post(opening)
+            builder.select(0)
             return
         }
         addView(workspace, LayoutParams(WRAP_CONTENT, MATCH_PARENT, Gravity.END))
