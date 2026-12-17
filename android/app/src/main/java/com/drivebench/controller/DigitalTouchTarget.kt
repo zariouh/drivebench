@@ -42,6 +42,13 @@ internal class DigitalTouchTarget(
         // No gesture can transfer across rows, including a delayed DOWN, UP or
         // CANCEL from an earlier visit. Same-millisecond ordering is ambiguous.
         if (e.eventTime <= pageBoundaryMs) return true
+        // Split dispatch can deliver a MOVE here for every pad sample.
+        // Movement only cancels a ticket. It never supplies a press timestamp.
+        if (e.actionMasked == MotionEvent.ACTION_MOVE) {
+            val i = e.findPointerIndex(pointer)
+            if (i < 0 || !inside(v, e, i)) cancel(v)
+            return true
+        }
         val now = SystemClock.elapsedRealtimeNanos() / 1000
         val stamp = InputEventTime.positiveElapsedUs(e.eventTime, SystemClock.uptimeMillis(), now)
         when (e.actionMasked) {
@@ -64,10 +71,6 @@ internal class DigitalTouchTarget(
                     val cancelled = Build.VERSION.SDK_INT >= 33 && e.flags and MotionEvent.FLAG_CANCELED != 0
                     finish(v, stamp, now, !cancelled && inside(v, e, i))
                 } else if (e.actionMasked == MotionEvent.ACTION_UP) finish(v, 0, now, false)
-            }
-            MotionEvent.ACTION_MOVE -> {
-                val i = e.findPointerIndex(pointer)
-                if (i < 0 || !inside(v, e, i)) finish(v, 0, now, false)
             }
         }
         return true
