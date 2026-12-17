@@ -21,13 +21,15 @@ internal enum class UdpRate(val hz: Int, private val periodNs: Long) {
     }
 }
 
+internal fun interface PacedSend { fun send(startedNs: Long, dueNs: Long): Boolean }
+
 /** One wait per attempt. A late wake still performs just one latest-state send. */
-internal fun runPacedUdpSender(rate: () -> UdpRate, sendNext: (startedNs: Long, dueNs: Long) -> Boolean) {
+internal fun runPacedUdpSender(rate: () -> UdpRate, sendNext: PacedSend) {
     val thread = Thread.currentThread()
     var priorDeadline = 0L
     while (!thread.isInterrupted) {
         val started = System.nanoTime()
-        if (!sendNext(started, priorDeadline)) return
+        if (!sendNext.send(started, priorDeadline)) return
         val completed = System.nanoTime()
         val due = completed + rate().delayAfterSend(completed - started)
         priorDeadline = due
