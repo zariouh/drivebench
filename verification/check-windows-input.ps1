@@ -22,6 +22,8 @@ foreach ($case in 'db03','db19-decision','db19-confidence','db20-progress','db20
 Invoke-InputCheck 'digital-spacing' @('run','--project','tests/DriveBench.Integration','-c','Release','--','--digital-spacing')
 if ($ExtractedHost) {
     Invoke-InputCheck 'precise-output-loop' @('run','--project','tests/DriveBench.Integration','-c','Release','--no-build','--','--precise-output-loop')
+    # The fixture compares the exact native path reported by Process.MainModule.
+    $ExtractedHost = (Get-Item -LiteralPath $ExtractedHost).FullName
     $app = Split-Path $ExtractedHost
     Copy-Item "$app/DriveBench.Core.dll","$app/DriveBench.Transport.dll" $bin -Force
     $env:DRIVEBENCH_REQUIRE_COMPACT_PACKAGE = '1'
