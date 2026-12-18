@@ -126,21 +126,24 @@ internal class GyroSampleMailbox {
         private set
     @Volatile var invalidMeasurementNs = 0L
         private set
-    private var lastAcceptedTimestamp = 0L // sensor worker only
+    private var lastMeasurementNs = 0L // sensor worker only
     val latest get() = if (retired) null else slot
 
-    inline fun receive(values: FloatArray, timestamp: Long, observe: (RotationSample?) -> Unit): RotationSample? {
+    inline fun receive(values: FloatArray, timestamp: Long, callbackNs: Long = timestamp,
+                       observe: (RotationSample?) -> Unit): RotationSample? {
         if (retired) return null
-        val sample = RotationSample.fromSensor(values, timestamp, lastAcceptedTimestamp)
+        val sample = if (timestamp > callbackNs) null
+            else RotationSample.fromSensor(values, timestamp, lastMeasurementNs)
         observe(sample)
         if (retired) return null
         if (sample != null) {
-            lastAcceptedTimestamp = timestamp
+            lastMeasurementNs = timestamp
             slot = sample
-        } else if (timestamp > lastAcceptedTimestamp) {
-            // A corrupt newer measurement invalidates the mailbox without forgetting the
-            // previous accepted timestamp. A duplicate or older callback cannot replace it.
-            invalidMeasurementNs = timestamp
+        } else if (timestamp > lastMeasurementNs) {
+            // Older positions cannot restore a pose lost to a malformed reading.
+            // A future timestamp must neither become a sample nor block later real data.
+            lastMeasurementNs = maxOf(lastMeasurementNs, minOf(timestamp, callbackNs))
+            invalidMeasurementNs = lastMeasurementNs
             slot = null
         }
         return sample

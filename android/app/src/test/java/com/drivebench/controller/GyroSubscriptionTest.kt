@@ -25,6 +25,32 @@ class GyroSubscriptionTest {
         assertEquals(13_000L, mailbox.receive(neutral, 13_000) {}!!.timestamp)
     }
 
+    @Test fun malformedReadingFencesOlderAndSameTimePositionsUntilNewMeasurement() {
+        val mailbox = GyroSampleMailbox()
+        val corrupt = floatArrayOf(Float.NaN, 0f, 0f)
+        assertNotNull(mailbox.receive(neutral, 10_000) {})
+        assertNull(mailbox.receive(corrupt, 13_000) {})
+        assertNull(mailbox.receive(corrupt, 11_000) {})
+        assertEquals(13_000L, mailbox.invalidMeasurementNs)
+        assertNull(mailbox.receive(neutral, 12_000) {})
+        assertNull(mailbox.receive(neutral, 13_000) {})
+        assertNull(mailbox.latest)
+        val resumed = mailbox.receive(neutral, 14_000) {}
+        assertNotNull(resumed)
+        assertNull(mailbox.receive(corrupt, 13_000) {})
+        assertSame(resumed, mailbox.latest)
+    }
+
+    @Test fun futureReadingCannotBecomeSteeringOrPoisonLaterDelivery() {
+        val mailbox = GyroSampleMailbox()
+        assertNotNull(mailbox.receive(neutral, 10_000, 10_000) {})
+        assertNull(mailbox.receive(neutral, Long.MAX_VALUE, 11_000) { assertNull(it) })
+        assertNull(mailbox.latest)
+        assertEquals(11_000L, mailbox.invalidMeasurementNs)
+        assertNull(mailbox.receive(neutral, 10_999, 11_100) {})
+        assertEquals(11_001L, mailbox.receive(neutral, 11_001, 11_200) {}!!.timestamp)
+    }
+
     @Test fun aRetiredSubscriptionCannotDeliverAnInFlightOrLateCallback() {
         val old = GyroSampleMailbox()
         val current = GyroSampleMailbox()

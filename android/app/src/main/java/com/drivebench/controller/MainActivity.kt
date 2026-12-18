@@ -1517,11 +1517,12 @@ class MainActivity : Activity() {
 
         override fun onSensorChanged(event: SensorEvent) {
             if (samples.retired) return
-            val callback = inputTimeUs()
+            val callbackNs = SystemClock.elapsedRealtimeNanos()
+            val callback = callbackNs / 1000
             val timestamp = event.timestamp / 1000
             if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.add(ArtLabTrace.Stage.SENSOR_DELIVERY, callback, callback - timestamp)
             if (!BuildConfig.MINIMAL_DIAGNOSTICS) history.mark(FreshnessMark.GYRO_CALLBACK, callback, timestamp)
-            samples.receive(event.values, event.timestamp) { sample ->
+            samples.receive(event.values, event.timestamp, callbackNs) { sample ->
                 if (BuildConfig.ART_ENGINEERING) {
                     ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.SENSOR_CALLBACK, callback)
                     if (sample != null && ArtLabTrace.active != null) {
