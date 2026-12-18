@@ -16,7 +16,7 @@ internal static class DigitalSpacingChecks
             foreach (string scenario in new[] { "cancel", "pulseExpiry", "holdExpiry", "newer",
                 "survivor", "release", "barrier", "lease", "noEdge", "real", "due", "repress" })
                 await FinalEligibility(scenario);
-            foreach (byte rate in new byte[] { 165, 200, 240 })
+            foreach (byte rate in new byte[] { 165, 200, 240, InputFrame.Rate500 })
                 foreach (string scenario in new[] { "noEdge", "cancel", "release", "lease", "barrier" })
                     await FinalEligibility(scenario, rate);
         }
@@ -175,12 +175,12 @@ internal static class DigitalSpacingChecks
             if (now >= At(0)) results.Add((LatencyTrace.ToUs(now - At(0)), r.Steering, r.ButtonMask));
             if (r.Steering == 4 || now >= At(2000) && r.IsNeutral || now > At(19000)) stop.Cancel();
         }, _ => true, false, new LatencyTrace("eligibility"), "eligibility", stop.Token);
-        int spacing = rate switch { 240 => 3200, 200 => 4000, 165 => 5000, _ => 6000 };
+        int spacing = rate switch { InputFrame.Rate500 => 1600, 240 => 3200, 200 => 4000, 165 => 5000, _ => 6000 };
         int at = test switch
         {
             "barrier" or "real" or "release" or "survivor" or "repress" => 2000,
             "lease" => 2500,
-            _ => spacing
+            _ => Math.Max(2000, spacing)
         };
         int mask = test switch { "real" or "repress" => 256, "survivor" => 512, _ => 0 };
         bool neutral = test is "barrier" or "lease";

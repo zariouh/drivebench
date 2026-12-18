@@ -9,7 +9,8 @@ internal enum class UdpRate(val hz: Int, private val periodNs: Long) {
     EXPERIMENT_144(144, 6_944_444),
     EXPERIMENT_165(165, 6_060_606),
     EXPERIMENT_200(200, 5_000_000),
-    EXPERIMENT_240(240, 4_166_666);
+    EXPERIMENT_240(240, 4_166_666),
+    EXPERIMENT_500(500, 2_000_000);
 
     // Stay within Android’s ordinary 200 Hz sensor limit, even on a faster touch link.
     val gyroTargetUs get() = maxOf(5_000, (periodNs + 500).toInt() / 1_000)

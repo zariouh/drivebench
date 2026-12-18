@@ -584,7 +584,11 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             step(s,ConnectionStep.SESSION_SETUP)
             s.buttonProtocol = welcome.optInt("gameButton", 0) == 2
             if (s.buttonProtocol && welcome.optInt("movementRateHints", 0) == 1) {
-                s.maxRateHint = if (welcome.optInt("movementRateMax", 0) == 240) 240 else 200
+                s.maxRateHint = when (welcome.optInt("movementRateMax", 0)) {
+                    500 -> 500
+                    240 -> 240
+                    else -> 200
+                }
             }
             s.digitalProtocol = s.buttonProtocol && welcome.optInt("digitalButtons", 0) == 1 &&
                 welcome.optInt("digitalInputBytes", 0) == LanWire.DIGITAL_INPUT_SIZE

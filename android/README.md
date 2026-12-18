@@ -20,9 +20,9 @@ The earlier 0.3.50 implementation mapped Start to `0x0010` in source. The on-scr
 
 ## UDP transmission
 
-Select 60, 90, 120, 144, 165, 200 or 240 Hz in Control Center under Advanced & Diagnostics. New installations and unknown values use 120 Hz. Existing selections persist. A pending wait finishes normally and the next wait uses the current selection. All rates are targets. A late wake never triggers catch-up sends. Faster targets can repeat a snapshot with its original timestamp. Touch, gyro delivery and display refresh remain hardware-dependent.
+Select 60, 90, 120, 144, 165, 200, 240 or 500 Hz in Control Center under Advanced & Diagnostics. New installations and unknown values use 120 Hz. Existing selections persist. A pending wait finishes normally and the next wait uses the current selection. All rates are targets. A late wake never triggers catch-up sends. Faster targets can repeat a snapshot with its original timestamp. Touch, gyro delivery and display refresh remain hardware-dependent.
 
-Use the matching Windows package for 165, 200 and 240 Hz. The experimental 240 Hz target is intended for fast touch delivery. Gyro requests remain capped at 200 Hz. Higher rates increase network, sensor and CPU work and may reduce battery life or cause thermal throttling. Return to 120 Hz if fresh output consistency suffers. See [protocol details](../WIFI_PROTOCOL.md#optional-transmission-rates).
+Use the matching Windows package for 165, 200, 240 and 500 Hz. The experimental 240 and 500 Hz targets are intended for fast touch delivery. Gyro requests remain capped at 200 Hz. Higher rates increase network, sensor and CPU work and may reduce battery life or cause thermal throttling. Return to 120 Hz if fresh output consistency suffers. See [protocol details](../WIFI_PROTOCOL.md#optional-transmission-rates).
 
 ## Gyro calibration
 

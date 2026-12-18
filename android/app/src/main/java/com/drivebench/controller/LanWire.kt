@@ -173,7 +173,7 @@ object LanWire {
             b.putLong(session); b.putLong(sequence); b.putLong(now)
             b.putLong(if (snapshot.steeringUs in 1..now) snapshot.steeringUs else 1L)
             b.putInt(epoch.toInt())
-            b.putInt(if (buttonProtocol && armed && (rateHint == 165 || rateHint == 200 || rateHint == 240)) rateHint else 0)
+            b.putInt(if (buttonProtocol && armed && (rateHint == 165 || rateHint == 200 || rateHint == 240 || rateHint == 500)) rateHint else 0)
             b.putShort(axis(output.steering)); b.putShort(0); b.putShort(0); b.putShort(0)
             b.putShort(pedal(output.brake)); b.putShort(pedal(output.throttle))
             b.putInt(sensorAge.coerceAtMost(0xffff_ffffL).toInt()); b.putInt(uiAge.coerceAtMost(0xffff_ffffL).toInt())

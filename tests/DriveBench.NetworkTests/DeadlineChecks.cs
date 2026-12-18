@@ -13,6 +13,9 @@ static class DeadlineChecks
         var packet = new InputPacket(67, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, true) { RateHint = 165 };
         var encoded = packet.Encode(key);
         Require(InputPacket.TryDecode(encoded, key, out var decoded) && decoded == packet);
+        var fast = (packet with { RateHint = InputFrame.Rate500 }).Encode(key);
+        Require(BinaryPrimitives.ReadUInt32LittleEndian(fast.AsSpan(44)) == 500);
+        Require(InputPacket.TryDecode(fast, key, out var high) && high.RateHint == InputFrame.Rate500);
         encoded[44] = 200;
         Require(!InputPacket.TryDecode(encoded, key, out _));
         foreach (var invalid in new[] { packet with { Flags = 2 }, packet with { RateHint = 201 }, packet with { RateHint = 241 },
