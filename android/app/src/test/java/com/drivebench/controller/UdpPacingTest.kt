@@ -7,14 +7,14 @@ import org.junit.Test
 
 class UdpPacingTest {
     @Test fun baselineAndStoredRates() {
-        assertEquals(UdpRate.BASELINE, UdpRate.fromHz(0))
+        assertEquals(UdpRate.EXPERIMENT_120, UdpRate.fromHz(0))
         for (rate in UdpRate.entries) assertEquals(rate, UdpRate.fromHz(rate.hz))
         assertEquals(16_667_000L, UdpRate.BASELINE.delayAfterSend(0))
         assertEquals(16_667_000L, UdpRate.BASELINE.delayAfterSend(40_000_000))
     }
 
     @Test fun experimentalCompensationIsBounded() {
-        for (rate in listOf(UdpRate.EXPERIMENT_90,UdpRate.EXPERIMENT_120)) {
+        for (rate in UdpRate.entries.drop(1)) {
             val period = 1_000_000_000L / rate.hz
             assertEquals(period, rate.delayAfterSend(0))
             assertEquals(period - 500_000, rate.delayAfterSend(500_000))
@@ -23,7 +23,7 @@ class UdpPacingTest {
     }
 
     @Test fun changingRateAndStalledAttemptNeverReplayASend() {
-        val rates = listOf(UdpRate.BASELINE, UdpRate.EXPERIMENT_90, UdpRate.EXPERIMENT_120, UdpRate.BASELINE)
+        val rates = UdpRate.entries + UdpRate.BASELINE
         var rate = UdpRate.BASELINE
         val wakes = mutableListOf<Long>()
         val completed = mutableListOf<Long>()

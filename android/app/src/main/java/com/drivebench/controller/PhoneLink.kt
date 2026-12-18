@@ -32,7 +32,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     @Volatile private var connectionView = LinkView()
     val view get() = current?.state?.view ?: connectionView
     @Volatile var snapshot = PhoneSnapshot()
-    @Volatile internal var udpRate = UdpRate.BASELINE
+    @Volatile internal var udpRate = UdpRate.DEFAULT
     private class Ui(val owner: Any, val refresh: () -> Unit) {
         @Volatile var digital = false
     }

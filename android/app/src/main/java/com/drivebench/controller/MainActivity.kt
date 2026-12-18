@@ -272,7 +272,7 @@ class MainActivity : Activity() {
         super.onCreate(state)
         if (BuildConfig.FLIGHT_RECORDER) AndroidFlight.start(applicationContext)
         link = PhoneConnection.link(this)
-        link.udpRate = UdpRate.fromHz(prefs.getInt(UDP_RATE_PREFERENCE, UdpRate.BASELINE.hz))
+        link.udpRate = UdpRate.fromHz(prefs.getInt(UDP_RATE_PREFERENCE, UdpRate.DEFAULT.hz))
         inputCadence.useRate(link.udpRate)
         engine.setMode(PhoneConnection.mode)
         engine.bindConnection(link.view)
@@ -1295,7 +1295,7 @@ class MainActivity : Activity() {
         panel.addView(settingsNote(R.string.udp_rate_hint))
         val rates = UdpRate.entries
         val choices = settingsOptions(*rates.map { rate ->
-            if (rate == UdpRate.BASELINE) getString(R.string.udp_rate_default, rate.hz)
+            if (rate == UdpRate.DEFAULT) getString(R.string.udp_rate_default, rate.hz)
             else getString(R.string.udp_rate_option, rate.hz)
         }.toTypedArray())
         choices.check(choices.getChildAt(rates.indexOf(link.udpRate)).id)

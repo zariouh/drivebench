@@ -7,8 +7,8 @@ class GyroSubscriptionTest {
     private val neutral = floatArrayOf(0f, 0f, 0f, 1f)
 
     @Test fun requestTracksUdpRateAndRespectsTheReportedMinimumDelay() {
-        assertEquals(listOf(16_667, 11_111, 8_333), UdpRate.entries.map { it.gyroRequestUs(5_000) })
-        assertEquals(listOf(16_667, 12_000, 12_000), UdpRate.entries.map { it.gyroRequestUs(12_000) })
+        assertEquals(listOf(16_667, 11_111, 8_333, 6_944, 6_061, 5_000), UdpRate.entries.map { it.gyroRequestUs(5_000) })
+        assertEquals(listOf(16_667, 12_000, 12_000, 12_000, 12_000, 12_000), UdpRate.entries.map { it.gyroRequestUs(12_000) })
         assertEquals(8_333, UdpRate.EXPERIMENT_120.gyroRequestUs(0))
     }
 

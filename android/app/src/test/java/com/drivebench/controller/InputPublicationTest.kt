@@ -52,6 +52,9 @@ class InputPublicationTest {
     }
 
     @Test fun rateChangesRecomputeOneDeadlineAndNeverRepayMissedSlots() {
+        assertEquals(listOf(16L, 11L, 8L, 7L, 6L, 5L), UdpRate.entries.map {
+            InputPublicationCadence().apply { useRate(it) }.intervalMs
+        })
         val cadence = InputPublicationCadence()
         cadence.published(100)
         assertEquals(12L, cadence.fallbackDelayMs(104))
