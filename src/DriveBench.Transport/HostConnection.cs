@@ -406,6 +406,15 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         sequences.Enqueue(SequenceHistoryCapacity + 1);
         mapping.Add(SequenceHistoryCapacity + 1, SequenceHistoryCapacity + 1);
         PrepareDeadlineConversion(MonoClock.Ticks);
+        // The first Truck generation can arrive well into driving. Prepare the
+        // extended commit path before it can compile under the writer gate.
+        try
+        {
+            RuntimeHelpers.PrepareMethod(typeof(PendingDigital).GetMethod(nameof(PendingDigital.Fits))!.MethodHandle);
+            RuntimeHelpers.PrepareMethod(typeof(PendingDigital).GetMethod(nameof(PendingDigital.Encode))!.MethodHandle);
+            RuntimeHelpers.PrepareMethod(typeof(DigitalFrame).GetMethod(nameof(DigitalFrame.Encode))!.MethodHandle);
+        }
+        catch (NotSupportedException) { /* Use ordinary first-call compilation. */ }
         return true;
     }
 
