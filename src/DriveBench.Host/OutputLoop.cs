@@ -134,14 +134,15 @@ internal sealed class OutputLoop : IDisposable
                 frame.SentTicks < 0 || frame.SentTicks > Timestamp()) return false;
             _lastGameButtonCommand = frame.Sequence;
             // Digital-only updates never call InputLease.Accept or publish movement admission.
-            bool movement = frame.Armed && Accept(frame, readAt);
+            bool signal = false;
+            bool movement = frame.Armed && AcceptMovementLocked(frame, readAt, out signal);
             long now = Timestamp();
             bool valid = !frame.Armed || movement;
             bool armed = valid && _lease.State == LeaseState.Armed && now < _lease.DeadlineTicks;
             bool changed = _gameButton.Apply(digital, now, armed, !frame.Armed && _lease.State == LeaseState.Idle);
-            // Accept already signalled accepted movement. Selection cannot observe
-            // the wake before this gate also publishes the combined button state.
-            if (changed && !movement) _changed.Set();
+            // Wake the higher-priority worker only after both halves are visible.
+            // A rejected movement can still have expired the previous lease.
+            if (signal || changed) _changed.Set();
             return frame.Armed ? movement : changed;
         }
     }
@@ -151,31 +152,37 @@ internal sealed class OutputLoop : IDisposable
         lock (_gate)
         {
             if (frame.GameButtonCommand != GameButtonCommand.None) return AcceptGameButton(frame);
-            var previousState = _lease.State;
-            uint previousEpoch = _lease.Epoch;
-            long now = Timestamp();
-            long previousDeadline = _lease.DeadlineTicks;
-            bool accepted = _lease.Accept(frame, now);
-            bool transition = previousState != _lease.State || previousEpoch != _lease.Epoch;
-            if (transition && _lease.State is LeaseState.Idle or LeaseState.Expired)
-            {
-                _gameButton.Clear();
-                RequireNeutral(new(default, 0, _lease.Epoch, _lease.State));
-            }
-            else if (accepted && frame.Armed && frame.Report.IsNeutral && !_selectedNeutral && _neutral == null)
-                RequireNeutral(new(default, frame.Sequence, _lease.Epoch, LeaseState.Armed));
-
-            if (_captureGaps && accepted && frame.Armed)
-            {
-                long admitted = Timestamp();
-                long since = _admission.Sequence != 0 && _admission.Sequence != _committedSequence &&
-                    admitted < previousDeadline ? _admission.PendingSince : admitted;
-                _admission = new(frame.Sequence, readAt, admitted, since);
-            }
-            // One pending signal covers every overwritten movement.
-            if (transition || (accepted && frame.Armed)) _changed.Set();
+            bool accepted = AcceptMovementLocked(frame, readAt, out bool signal);
+            if (signal) _changed.Set();
             return accepted;
         }
+    }
+
+    private bool AcceptMovementLocked(InputFrame frame, long readAt, out bool signal)
+    {
+        var previousState = _lease.State;
+        uint previousEpoch = _lease.Epoch;
+        long now = Timestamp();
+        long previousDeadline = _lease.DeadlineTicks;
+        bool accepted = _lease.Accept(frame, now);
+        bool transition = previousState != _lease.State || previousEpoch != _lease.Epoch;
+        if (transition && _lease.State is LeaseState.Idle or LeaseState.Expired)
+        {
+            _gameButton.Clear();
+            RequireNeutral(new(default, 0, _lease.Epoch, _lease.State));
+        }
+        else if (accepted && frame.Armed && frame.Report.IsNeutral && !_selectedNeutral && _neutral == null)
+            RequireNeutral(new(default, frame.Sequence, _lease.Epoch, LeaseState.Armed));
+
+        if (_captureGaps && accepted && frame.Armed)
+        {
+            long admitted = Timestamp();
+            long since = _admission.Sequence != 0 && _admission.Sequence != _committedSequence &&
+                admitted < previousDeadline ? _admission.PendingSince : admitted;
+            _admission = new(frame.Sequence, readAt, admitted, since);
+        }
+        signal = transition || (accepted && frame.Armed);
+        return accepted;
     }
 
     private void RequireNeutral(Submission barrier)
