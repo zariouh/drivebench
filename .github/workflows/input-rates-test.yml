@@ -1,7 +1,7 @@
 name: Input rates test builds
 on:
   push:
-    branches: [candidate/input-rates-test]
+    branches: [candidate/500hz-test]
 permissions:
   contents: read
 jobs:
@@ -12,8 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: 0.3.85-input-rates
-            code: 101
+          - name: 0.3.86-500hz
+            code: 102
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -40,7 +40,7 @@ jobs:
         run: |
           set -eu
           script="$PWD/verification/build-identity-apk.sh"
-          export CANDIDATE_APK=DriveBench-Android-0.3.85.apk
+          export CANDIDATE_APK=DriveBench-Android-0.3.86.apk
           bash "$script"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -64,7 +64,7 @@ jobs:
           $zip = (Get-Item artifacts/portable/*ReadyToRun-x64.zip).FullName
           Expand-Archive -LiteralPath $zip -DestinationPath extracted
           if (!(Test-Path extracted/DriveBench.exe) -or (Get-ChildItem extracted -Recurse -Filter *.zip)) { throw 'Invalid ZIP layout' }
-          foreach ($pair in 'Receiver=0.3.69','Host=0.3.41','Core=0.3.18','Transport=0.3.39') {
+          foreach ($pair in 'Receiver=0.3.70','Host=0.3.42','Core=0.3.19','Transport=0.3.40') {
             $name,$version = $pair.Split('=')
             $file = Get-Item "extracted/app/DriveBench.$name.dll"
             if ([Reflection.AssemblyName]::GetAssemblyName($file.FullName).Version.ToString(3) -ne $version -or $file.VersionInfo.ProductVersion -notlike "*+$env:GITHUB_SHA") { throw "Mismatch $name" }
