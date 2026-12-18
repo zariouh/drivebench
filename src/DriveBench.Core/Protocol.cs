@@ -28,7 +28,7 @@ public readonly record struct InputFrame(ulong Sequence, long SentTicks, long De
 {
     // Byte 7 is a scheduling hint attached only to armed movement.
     public byte RateHint { get; init; }
-    internal static bool ValidRate(byte hint, bool armed) => hint == 0 || armed && hint is 165 or 200;
+    internal static bool ValidRate(byte hint, bool armed) => hint == 0 || armed && hint is 165 or 200 or 240;
     public const int Size = 40;
     public const uint Magic = 0x31494244; // DBI1
     public byte[] Encode()

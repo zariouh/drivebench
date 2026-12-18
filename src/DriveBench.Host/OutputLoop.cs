@@ -7,9 +7,10 @@ namespace DriveBench.Host;
 /// <summary>One device writer, a latest-movement mailbox, and a pending neutral barrier.</summary>
 internal sealed class OutputLoop : IDisposable
 {
-    // Leave about 1 ms of arrival jitter headroom at the two highest targets.
+    // Leave about 1 ms of arrival jitter headroom at high targets.
     private static long MovementInterval(byte hint) => hint switch
     {
+        240 => Stopwatch.Frequency * 32 / 10_000,
         200 => Stopwatch.Frequency * 4 / 1000,
         165 => Stopwatch.Frequency * 5 / 1000,
         _ => Stopwatch.Frequency * 6 / 1000

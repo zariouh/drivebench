@@ -16,7 +16,7 @@ internal static class DigitalSpacingChecks
             foreach (string scenario in new[] { "cancel", "pulseExpiry", "holdExpiry", "newer",
                 "survivor", "release", "barrier", "lease", "noEdge", "real", "due", "repress" })
                 await FinalEligibility(scenario);
-            foreach (byte rate in new byte[] { 165, 200 })
+            foreach (byte rate in new byte[] { 165, 200, 240 })
                 foreach (string scenario in new[] { "noEdge", "cancel", "release", "lease", "barrier" })
                     await FinalEligibility(scenario, rate);
         }
@@ -175,7 +175,7 @@ internal static class DigitalSpacingChecks
             if (now >= At(0)) results.Add((LatencyTrace.ToUs(now - At(0)), r.Steering, r.ButtonMask));
             if (r.Steering == 4 || now >= At(2000) && r.IsNeutral || now > At(19000)) stop.Cancel();
         }, _ => true, false, new LatencyTrace("eligibility"), "eligibility", stop.Token);
-        int spacing = rate switch { 200 => 4000, 165 => 5000, _ => 6000 };
+        int spacing = rate switch { 240 => 3200, 200 => 4000, 165 => 5000, _ => 6000 };
         int at = test switch
         {
             "barrier" or "real" or "release" or "survivor" or "repress" => 2000,
@@ -190,8 +190,10 @@ internal static class DigitalSpacingChecks
         };
         if (!neutral)
         {
-            if (at + spacing < 7000) expected.Add((6100, 3, mask));
-            expected.Add((at + spacing < 7000 ? 6100 + spacing : at + spacing, 4, mask));
+            // Input 3 arrives at 6100 and is superseded at 7000 unless already eligible.
+            int third = Math.Max(at + spacing, 6100);
+            if (third < 7000) expected.Add((third, 3, mask));
+            expected.Add((third < 7000 ? third + spacing : third, 4, mask));
         }
         if (!results.SequenceEqual(expected))
             throw new InvalidOperationException(test + " " + string.Join(" ", results));
