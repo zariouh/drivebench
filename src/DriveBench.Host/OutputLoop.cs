@@ -7,9 +7,12 @@ namespace DriveBench.Host;
 /// <summary>One device writer, a latest-movement mailbox, and a pending neutral barrier.</summary>
 internal sealed class OutputLoop : IDisposable
 {
-    // Leave about 1 ms of arrival jitter headroom at the two highest targets.
+    // Reserve 20% of the 2 ms period at 500 Hz and about 1 ms at 240 Hz.
     private static long MovementInterval(byte hint) => hint switch
     {
+        InputFrame.Rate500 => Stopwatch.Frequency * 16 / 10_000,
+        240 => Stopwatch.Frequency * 32 / 10_000,
+        // Decode-only compatibility for older Android clients.
         200 => Stopwatch.Frequency * 4 / 1000,
         165 => Stopwatch.Frequency * 5 / 1000,
         _ => Stopwatch.Frequency * 6 / 1000
