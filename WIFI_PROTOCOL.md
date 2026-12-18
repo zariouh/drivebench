@@ -1,5 +1,13 @@
 # Automatic controls and Start/Menu
 
+## Optional transmission rates
+
+The TLS welcome retains legacy `inputHz=60` for compatibility. It does not set the sender target. A Receiver supporting high-rate movement advertises `movementRateHints=1` with gameButton 2. Only with that advertisement may Android encode 165 or 200 as a little-endian uint32 at offset 44 of armed V4/V5 input. All other packets keep zero there. The field is authenticated. Unknown values are rejected. V1 remains unchanged.
+
+Only admitted movement carries this scheduling hint to byte 7 of the 40-byte local header, including combined 176-byte frames. Digital-only and disarm records always carry zero. Use the matched Windows package together. Older Hosts reject nonzero reserved bytes. Old Receivers receive zero from new phones and retain their original spacing, so high rates can coalesce.
+
+The Host takes the next ordinary movement floor from the committed movement, including a genuine combined transition. A change cannot shorten an already committed deadline. Digital-only edges preserve it. The floor is 6 ms through 144 Hz, 5 ms at 165 Hz and 4 ms at 200 Hz. This leaves approximately 0.94, 1.06 and 1 ms of headroom respectively for the three new targets. Exact-period spacing would accumulate small scheduling overruns. Shorter floors would allow more clustered output after jitter. No hint creates movement authority or changes expiry.
+
 ## Negotiated digital buttons
 
 TLS hello advertises `gameButton=2` and `digitalButtons=1`. A supporting Receiver
@@ -169,7 +177,7 @@ All UDP multi-byte fields are **little-endian**. No native structure is copied d
 
 Flags: 1 Armed; 2 UI healthy; 4 Sensor healthy; 8 Gyro mode; 16 Stop requested. Unsupported bits/fields are rejected. Unarmed/Stop packets contain neutral controls. The receiver binds a UDP source endpoint only after authenticated fresh neutral proof from the TLS peer's IP. Rebinding requires reconnect. Sequence/session/epoch checks reject replay and obsolete traffic. Analog trigger values are scaled with rounding to the backend's 8-bit triggers. Button/event transmission is deferred.
 
-The sender retains one immutable UI snapshot, constructs a full-state packet at a nominal 60 Hz with fixed-delay scheduling, and never queues old snapshots or retransmits old input. UI health is a real main-loop publication timestamp; it is not synthesized by the sender thread. Gyro health additionally requires calibration and fresh sensor timestamps. Camera analysis is confined to pairing and uses CameraX's keep-latest backpressure.
+The sender retains one immutable UI snapshot, constructs a full-state packet at the selected target with bounded processing compensation above 60 Hz, and never queues old snapshots or retransmits old input. UI health is a real main-loop publication timestamp; it is not synthesized by the sender thread. Gyro health additionally requires calibration and fresh sensor timestamps. Camera analysis is confined to pairing and uses CameraX's keep-latest backpressure.
 
 ## Clock and source freshness
 
@@ -187,7 +195,7 @@ Type 2 status uses DRC1/version headers and the independent PC-to-phone key. Its
 
 ## Output ownership
 
-The WPF receiver owns networking and supervises a **separate existing Host process**. HostConnection passes 40-byte movement or negotiated 176-byte extended records through the existing current-user-only pipe. Local sequence-to-network-sequence mapping connects HostStatus completion to network feedback. Since Receiver 0.3.1, an accepted sample wakes the output pump immediately through a coalescing signal. The pump coalesces pending movement and sends a selected network sequence at most once, preserving its absolute deadline; it waits for new input or expiry while armed and does not timer-replay held input. Idle neutral epoch handshakes remain at a nominal 16 ms cadence. A 25 ms supervisor watches actual Host completion progress, with the existing nominal 150 ms failure threshold. The independent Host enforces absolute source expiry, 6 ms ordinary movement spacing and approximately 40 ms probes. The Receiver separately checks input safety every 10 ms.
+The WPF receiver owns networking and supervises a **separate existing Host process**. HostConnection passes 40-byte movement or negotiated 176-byte extended records through the existing current-user-only pipe. Local sequence-to-network-sequence mapping connects HostStatus completion to network feedback. Since Receiver 0.3.1, an accepted sample wakes the output pump immediately through a coalescing signal. The pump coalesces pending movement and sends a selected network sequence at most once, preserving its absolute deadline; it waits for new input or expiry while armed and does not timer-replay held input. Idle neutral epoch handshakes remain at a nominal 16 ms cadence. A 25 ms supervisor watches actual Host completion progress, with the existing nominal 150 ms failure threshold. The independent Host enforces absolute source expiry, rate-specific ordinary movement spacing and approximately 40 ms probes. The Receiver separately checks input safety every 10 ms.
 
 Stop, TLS EOF, UDP/source expiry, phone cancellation/focus loss, lifecycle pause, Wi-Fi network loss, mode/settings changes and output faults release input. Backgrounding withdraws interactive authority while a foreground service maintains the connection. Eligible restoration is automatic after the required safety checks. The current brake-priority control assist intentionally suppresses held throttle; independent simultaneous pedals in LFS's combined DirectInput profile remain unsupported.
 

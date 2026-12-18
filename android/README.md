@@ -18,6 +18,12 @@ The two-bar icon sends one dedicated Xbox 360 **Start/Menu** press and release u
 
 The earlier 0.3.50 implementation mapped Start to `0x0010` in source. The on-screen keyboard reported in Live for Speed still needs an in-game reproduction and raw controller readback on the gaming PC. See the [verification procedure](../tools/latency/README.md#startmenu-and-the-lfs-keyboard).
 
+## UDP transmission
+
+Select 60, 90, 120, 144, 165 or 200 Hz in Control Center under Advanced & Diagnostics. New installations and unknown values use 120 Hz. Existing selections persist. A pending wait finishes normally and the next wait uses the current selection. All rates are targets. A late wake never triggers catch-up sends. Faster targets can repeat a snapshot with its original timestamp. Touch, gyro delivery and display refresh remain hardware-dependent.
+
+Use the matching Windows package for 165 and 200 Hz. Higher rates increase network, sensor and CPU work and may reduce battery life or cause thermal throttling. Return to 120 Hz if fresh output consistency suffers. See [protocol details](../WIFI_PROTOCOL.md#optional-transmission-rates).
+
 ## Gyro calibration
 
 Center stores the current grip. Home and returning in the same landscape orientation preserve that reference and reset transient filter state. Reconnect, a mode change, or a reversal of Android's landscape display requires a fresh Center in Gyro mode. A new driving grant requires a fresh measured pose inside the calibrated 1.2° neutral region. The app sends neutral output while preparing. The time-based gyro filter uses a 20 ms time constant. Eligible transient recovery can keep an intentional turn. See the [gyro audit and capture procedure](../tools/latency/README.md#gyro-and-long-session-audit).

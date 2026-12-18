@@ -55,7 +55,7 @@ Tracing is off by default. The enabled paths append to fixed-size buffers and do
 
 ### Gyro source and verified behavior
 
-Android prefers `TYPE_GAME_ROTATION_VECTOR` and falls back to `TYPE_ROTATION_VECTOR`. At 60, 90 and 120 Hz the requested periods are 16,667, 11,111 and 8,333 µs, bounded by sensor minimum delay, with zero requested batching. Actual delivery depends on hardware and scheduling. The motion worker publishes the latest sample and coalesces pending main-looper callbacks. Fallback intervals are 16, 11 and 8 ms respectively. A held sample can advance the filter at most once per 16 ms and keeps its original measurement timestamp.
+Android prefers `TYPE_GAME_ROTATION_VECTOR` and falls back to `TYPE_ROTATION_VECTOR`. At 60, 90, 120, 144, 165 and 200 Hz the requested periods are 16,667, 11,111, 8,333, 6,944, 6,061 and 5,000 µs, bounded by sensor minimum delay, with zero requested batching. Actual delivery depends on hardware and scheduling. The motion worker publishes the latest sample and coalesces pending main-looper callbacks. Fallback intervals are 16, 11, 8, 7, 6 and 5 ms respectively. A held sample can advance the filter at most once per 16 ms and keeps its original measurement timestamp.
 
 Center stores projected gravity. The angle uses the signed rotation between center and current projections. Acquisition requires at least 0.30 g in the screen plane. Continuous tracking tolerates down to 0.25 g. An interruption requires reacquisition. The neutral region is 1.2° and the filter time constant is 20 ms. Initial activation requires fresh measured neutral evidence. The earlier relative-quaternion implementation and fixed 60 Hz schedule are historical. A filter-only step reaches 90% in about 46 ms in the continuous model. Compare sensor, main publication and sender ages individually before inferring device latency.
 
@@ -148,7 +148,11 @@ The Host 0.3.12 package contains Receiver 0.3.11 and a new host. Use this same p
 
 The trace keeps the same v1 CSV format. Host 0.3.12 uses previously unused HostSubmit columns for report selection, the prior movement floor when applicable, the previous backend completion, and a cumulative count of precise timer wake signals. Flag bit 1 (value 2) indicates that a high-resolution timer was created. These fields do not establish which wake resumed any specific report.
 
-## Compare 60, 90, and 120 Hz
+## Current rate checks
+
+Choose a single target before each capture. The compact input_rate_hz row is the starting target. For one continuous armed segment use (armed count − 1) × 1,000,000 / (last armed µs − first armed µs). Exclude pauses and reactivations from such comparisons. Compare submission gaps, snapshot ages, rejection, overflow and fresh controller intervals separately. The detailed report accepts all six targets via --target-hz. Fixed record capacities cover less time at higher rates.
+
+## Historical comparison at 60, 90, and 120 Hz
 
 Use Android Preview 0.3.31 and the same PC 0.3.11 receiver/host build for all three rates. In **Control Center → Advanced & Diagnostics → UDP transmission rate**, select **60 Hz (default)**, **90 Hz**, or **120 Hz** before starting the capture. The setting persists. A pending sender wait completes on its previous schedule, and the next wait uses the current selection. The session and sequence continue through the change.
 
