@@ -2,11 +2,11 @@
 
 ## Optional transmission rates
 
-The TLS welcome retains legacy `inputHz=60` for compatibility. It does not set the sender target. A Receiver supporting high-rate movement advertises `movementRateHints=1` with gameButton 2. Only with that advertisement may Android encode 165 or 200 as a little-endian uint32 at offset 44 of armed V4/V5 input. All other packets keep zero there. The field is authenticated. Unknown values are rejected. V1 remains unchanged.
+Android offers 60, 120 (default), 240 and 500 Hz. The legacy TLS welcome value `inputHz=60` does not select the rate. With `gameButton=2` and `movementRateHints=1`, the Receiver advertises `movementRateMax=500`. Android sends a literal 240 or 500 as an authenticated little-endian uint32 at offset 44 of armed V4/V5 input only when supported. A maximum of 240 permits only 240. Missing or unknown capabilities, other rates and unarmed input use zero. V1 remains unchanged.
 
-Only admitted movement carries this scheduling hint to byte 7 of the 40-byte local header, including combined 176-byte frames. Digital-only and disarm records always carry zero. Use the matched Windows package together. Older Hosts reject nonzero reserved bytes. Old Receivers receive zero from new phones and retain their original spacing, so high rates can coalesce.
+Only admitted movement carries the hint to byte 7 of the 40-byte IPC header, including combined 176-byte frames. UDP 500 maps to IPC 255. UDP 255 is invalid. Other recognized hints map directly. Digital-only and disarm frames always carry zero. Use matched Windows components. With older Receivers the phone can still send faster, but ordinary movement can coalesce at the default 6 ms floor.
 
-The Host takes the next ordinary movement floor from the committed movement, including a genuine combined transition. A change cannot shorten an already committed deadline. Digital-only edges preserve it. The floor is 6 ms through 144 Hz, 5 ms at 165 Hz and 4 ms at 200 Hz. This leaves approximately 0.94, 1.06 and 1 ms of headroom respectively for the three new targets. Exact-period spacing would accumulate small scheduling overruns. Shorter floors would allow more clustered output after jitter. No hint creates movement authority or changes expiry.
+The Host sets the next ordinary movement floor on actual movement submission. Zero uses 6 ms, 240 uses 3.2 ms and 500 uses 1.6 ms. For compatibility with older phones only, authenticated 165 and 200 retain 5 and 4 ms respectively. Unknown hints are rejected. Changing rates cannot shorten a committed deadline. Digital-only edges preserve it. No hint creates movement authority or changes expiry.
 
 ## Negotiated digital buttons
 

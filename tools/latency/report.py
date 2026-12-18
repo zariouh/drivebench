@@ -421,8 +421,8 @@ def analyze(paths, target_hz=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("traces", type=Path, nargs="+", help="One Android export and the receiver/host CSVs")
-    parser.add_argument("--target-hz", type=int, choices=(60, 90, 120, 144, 165, 200),
-                        help="Nominal rate of this single-rate capture, for short-gap counts")
+    parser.add_argument("--target-hz", type=int, choices=(60, 120, 240, 500, 90, 144, 165, 200),
+                        help="Nominal rate of this single-rate capture, for short-gap counts (90/144/165/200 are historical)")
     args = parser.parse_args()
     try:
         analyze(args.traces, args.target_hz).print()
