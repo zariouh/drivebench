@@ -7,6 +7,18 @@ import java.nio.ByteOrder
 
 class LanWireTest {
     private val key=ByteArray(32) { it.toByte() }
+    @Test fun authenticatedRateHintsResetOnReuse() {
+        for (fields in listOf(null, LanWire.DigitalFields())) {
+            val encoder = LanWire.InputEncoder(LanWire.PacketMac(key), true, fields)
+            for (hz in listOf(165, 200, 120, 144, 0)) {
+                encoder.encode(7, 9, 2, PhoneSnapshot(producedUs=899000, steeringUs=899000),
+                    900000, true, false, false, true, 0, false, hz)
+                val bytes = encoder.bytes
+                assertEquals(if (hz >= 165) hz else 0, ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(44))
+                assertTrue(LanWire.authentic(bytes, bytes.size - 16, key))
+            }
+        }
+    }
     @Test fun digitalVectorAndCachedPublicationExpiry() {
         val fields = LanWire.DigitalFields().apply {
             held = 256

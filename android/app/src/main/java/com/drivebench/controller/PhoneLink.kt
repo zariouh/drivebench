@@ -141,6 +141,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         }
         @Volatile var disconnectRequested = false
         @Volatile var buttonProtocol = false
+        var rateHints = false
         @Volatile var digitalProtocol = false
         var id = 0L
         val sender = Executors.newSingleThreadExecutor()
@@ -582,6 +583,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             }
             step(s,ConnectionStep.SESSION_SETUP)
             s.buttonProtocol = welcome.optInt("gameButton", 0) == 2
+            s.rateHints = s.buttonProtocol && welcome.optInt("movementRateHints", 0) == 1
             s.digitalProtocol = s.buttonProtocol && welcome.optInt("digitalButtons", 0) == 1 &&
                 welcome.optInt("digitalInputBytes", 0) == LanWire.DIGITAL_INPUT_SIZE
             val expectedInputBytes = if (s.buttonProtocol) LanWire.BUTTON_INPUT_SIZE else LanWire.INPUT_SIZE
@@ -770,6 +772,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         plan.disconnect?.let { end(s, it); return@send false }
                         val encodeStarted = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
                         val wireSnapshot = if (plan.withoutInput) noInteractiveInput else p
+                        val rateHint = if (s.rateHints && plan.armed) udpRate.hz else 0
                         val artEncode = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
                         ++sequence
                         var encoded: Long
@@ -779,7 +782,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                             val packet = if (plan.extended) checkNotNull(extended) else encoder
                             packet.encode(s.id, sequence, plan.epoch, wireSnapshot, time,
                                 plan.armed, plan.stop, plan.suspend, plan.buttonInteractive,
-                                if (plan.extended) 0L else plan.gameTapUs, plan.postureProof)
+                                if (plan.extended) 0L else plan.gameTapUs, plan.postureProof, rateHint)
                             if (BuildConfig.ART_ENGINEERING) art?.elapsed(ArtLabTrace.Stage.PACKET_ENCODING, artEncode)
                             encoded = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
                             if (s.state.sending(sequence, plan, time)) break

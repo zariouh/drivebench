@@ -6,7 +6,7 @@ cd android
 sh ./gradlew --no-daemon "${flags[@]}" -PdigitalTouchFixture=true testPreviewReleaseUnitTest \
   --tests '*GyroGeometryTest' --tests '*GyroSubscriptionTest' --tests '*GyroCalibrationTest.rateResponse*' \
   --tests '*PostureReacquisitionTest' --tests '*InputPublicationTest' --tests '*DigitalInputTest' \
-  --tests '*CompactInputDiagnosticsTest' --tests '*UdpPacingTest' --tests '*DigitalTouchDispatchTest' \
+  --tests '*CompactInputDiagnosticsTest' --tests '*UdpPacingTest' --tests '*LanWireTest' --tests '*DigitalTouchDispatchTest' \
   --tests '*DrivingProfileTest.firstNewPage*' --tests '*DrivingProfileTest.modalNeutral*' \
   --tests '*DrivingProfileTest.surfaceLoss*'
 python3 - <<'PY'
@@ -19,7 +19,7 @@ for path in Path('app/build/test-results/testPreviewReleaseUnitTest').glob('TEST
         raise SystemExit(f'Incomplete release regressions in {path}')
     suites[suite.get('name').split('.')[-1]] = int(suite.get('tests'))
 for name in ('GyroGeometry', 'GyroSubscription', 'GyroCalibration', 'PostureReacquisition', 'InputPublication',
-             'DigitalInput', 'CompactInputDiagnostics', 'UdpPacing', 'DigitalTouchDispatch', 'DrivingProfile'):
+             'DigitalInput', 'CompactInputDiagnostics', 'UdpPacing', 'LanWire', 'DigitalTouchDispatch', 'DrivingProfile'):
     if suites.get(name + 'Test', 0) < (3 if name == 'DrivingProfile' else 1):
         raise SystemExit(f'Missing {name} coverage')
 print(f'::notice::Verified {sum(suites.values())} previewRelease input checks')

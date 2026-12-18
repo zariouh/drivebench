@@ -156,7 +156,7 @@ object LanWire {
 
         fun encode(session: Long, sequence: Long, epoch: Long, snapshot: PhoneSnapshot,
                    now: Long, armed: Boolean, stop: Boolean, suspend: Boolean,
-                   interactive: Boolean, gameTapUs: Long, postureProof: Boolean) {
+                   interactive: Boolean, gameTapUs: Long, postureProof: Boolean, rateHint: Int = 0) {
             require(session > 0 && sequence > 0 && epoch in 1..0xffff_ffffL)
             val uiAge = (now - snapshot.producedUs).coerceAtLeast(0)
             val sensorAge = if (snapshot.gyro) (now - snapshot.sensorUs).coerceAtLeast(0) else 0
@@ -172,7 +172,8 @@ object LanWire {
             b.putInt(0x31435244); b.put(if (digital != null) 5 else if (buttonProtocol) 4 else 1); b.put(1); b.putShort(flags.toShort())
             b.putLong(session); b.putLong(sequence); b.putLong(now)
             b.putLong(if (snapshot.steeringUs in 1..now) snapshot.steeringUs else 1L)
-            b.putInt(epoch.toInt()); b.putInt(0)
+            b.putInt(epoch.toInt())
+            b.putInt(if (buttonProtocol && armed && (rateHint == 165 || rateHint == 200)) rateHint else 0)
             b.putShort(axis(output.steering)); b.putShort(0); b.putShort(0); b.putShort(0)
             b.putShort(pedal(output.brake)); b.putShort(pedal(output.throttle))
             b.putInt(sensorAge.coerceAtMost(0xffff_ffffL).toInt()); b.putInt(uiAge.coerceAtMost(0xffff_ffffL).toInt())
