@@ -10,9 +10,9 @@ on:
   push:
     branches: [main]
     tags: ['android-v*']
-    paths: ['android/**', '.github/workflows/build-android.yml', '.github/workflows/build-windows.yml']
+    paths: ['android/**', 'verification/*.sh', 'verification/check-preview-dex.py', '.github/workflows/build-android.yml', '.github/workflows/build-windows.yml']
   pull_request:
-    paths: ['android/**', '.github/workflows/build-android.yml', '.github/workflows/build-windows.yml']
+    paths: ['android/**', 'verification/*.sh', 'verification/check-preview-dex.py', '.github/workflows/build-android.yml', '.github/workflows/build-windows.yml']
 
 permissions:
   contents: read
@@ -51,6 +51,10 @@ jobs:
           tasks=(testDebugUnitTest lintDebug)
           if [[ "$GITHUB_REF" != refs/tags/android-v* ]]; then tasks+=(assembleDebug); fi
           sh ./gradlew --no-daemon -PdrivebenchWifiLowLatency=true "${tasks[@]}"
+
+      - name: Exercise production preview input and Android dispatch
+        run: bash verification/check-preview-input.sh
+        working-directory: .
 
   sign:
     needs: verify

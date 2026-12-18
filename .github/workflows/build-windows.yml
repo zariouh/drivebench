@@ -50,6 +50,9 @@ jobs:
             Write-Output "::error::$message"
             throw
           }
+      - name: Check clock continuity, replacement and native extended input
+        shell: pwsh
+        run: ./verification/check-windows-input.ps1
       - name: Verify compact diagnostics and diagnostic-free watchdog paths
         shell: pwsh
         run: |

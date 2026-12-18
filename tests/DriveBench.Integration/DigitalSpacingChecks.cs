@@ -11,6 +11,7 @@ internal static class DigitalSpacingChecks
         try
         {
             Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, directory.FullName);
+            CombinedSignal();
             await Exercise(directory);
             foreach (string scenario in new[] { "cancel", "pulseExpiry", "holdExpiry", "newer",
                 "survivor", "release", "barrier", "lease", "noEdge", "real", "due", "repress" })
@@ -21,6 +22,26 @@ internal static class DigitalSpacingChecks
             Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, previous);
             directory.Delete(true);
         }
+    }
+
+    private static void CombinedSignal()
+    {
+        using var loop = new OutputLoop(false);
+        long now = Stopwatch.Frequency;
+        loop.TestClock = () => now;
+        var wake = (AutoResetEvent)typeof(OutputLoop).GetField("_changed",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(loop)!;
+        var frame = new InputFrame(1, now, now + Stopwatch.Frequency / 10, 1, false, default);
+        if (!loop.Accept(frame) || !wake.WaitOne(0)) throw new Exception("Missing neutral wake");
+        // Observe the event at each clock read while the same worker holds the gate.
+        loop.TestClock = () => wake.WaitOne(0) ? throw new Exception("Premature combined wake") : now;
+        var keys = new DigitalFrame { Revision = 1, Cancel = XboxButtons.All };
+        frame = frame with { Sequence = 2, Armed = true };
+        if (!loop.AcceptExtended(frame, keys, now) || !wake.WaitOne(0))
+            throw new Exception("Missing combined wake");
+        now = frame.DeadlineTicks;
+        if (loop.AcceptExtended(frame with { Sequence = 3 }, keys, now) || !wake.WaitOne(0))
+            throw new Exception("Unchanged digital revision masked lease expiry");
     }
 
     private static async Task Exercise(DirectoryInfo directory)
