@@ -22,6 +22,13 @@ internal static class DecisionTimeChecks
         public bool SupportsDigital => true;
         public HostStatus Status => default;
         public ulong AppliedNetworkSequence { get; private set; }
+        public byte Rate;
+        public void PublishAtRate(byte rate, DigitalFrame? update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
+        {
+            Rate = rate;
+            if (update == null) Publish(report, deadline, sequence);
+            else PublishDigital(update, report, deadline, sequence, session, admitted);
+        }
         public long Deadline;
         public ushort Held;
         public long BlockFrom;
@@ -88,6 +95,7 @@ internal static class DecisionTimeChecks
         await ControlFraming.WriteAsync(tls, new { v = 1, recovery = 4, token = invitation, resume = false,
             name = "Decision test", automaticControls = 1, gameButton = 2, digitalButtons = 1 }, token);
         var welcome = await ControlFraming.ReadAsync(tls, token);
+        Check(welcome.GetProperty("movementRateHints").GetInt32() == 1, "missing rate support");
         byte[] key = Convert.FromBase64String(welcome.GetProperty("inputKey").GetString()!);
         byte[] status = Convert.FromBase64String(welcome.GetProperty("statusKey").GetString()!);
         ulong id = welcome.GetProperty("session").GetUInt64();
@@ -104,7 +112,7 @@ internal static class DecisionTimeChecks
         {
             long stamp = MonoClock.Us - ageUs;
             var packet = new InputPacket(armed ? (ushort)67 : (ushort)2, id, sequence, stamp, stamp,
-                armed ? 2u : 1u, armed ? (short)900 : (short)0, 0, 0, 0, 0, true);
+                armed ? 2u : 1u, armed ? (short)900 : (short)0, 0, 0, 0, 0, true) { RateHint = sequence switch { 4 => 165, 8 or 9 => 200, _ => 0 } };
             var bytes = packet.Encode(key);
             if (digital)
             {
@@ -147,15 +155,15 @@ internal static class DecisionTimeChecks
             Check(grant.GetProperty("armed").GetBoolean() == (request == 3), $"neutral age and readiness {request}");
         }
         long first = await Send(4, true, false, 0, 0, true);
-        Check(output.AppliedNetworkSequence == 4 && output.Deadline <= first + InputTiming.SourceHoldUs, "V4 deadline");
+        Check(output.Rate == 165 && output.AppliedNetworkSequence == 4 && output.Deadline <= first + InputTiming.SourceHoldUs, "V4 deadline");
         await Send(5, true, false, 50_000, 0, false);
         await Send(6, true, false, 0, 55_000, false);
         Check(output.AppliedNetworkSequence == 4, "expired V4 publication");
         await Send(7, true, false, 0, 2_000, true);
         await Send(8, true, true, 50_000, 0, false);
-        Check(output.AppliedNetworkSequence == 7 && output.Held == 0, "expired V5 movement or horn");
+        Check(output.Rate == 165 && output.AppliedNetworkSequence == 7 && output.Held == 0, "expired V5 movement or horn");
         await Send(9, true, true, 0, 0, true);
-        Check(output.AppliedNetworkSequence == 9 && output.Held == 256, "fresh V5 after rejection");
+        Check(output.Rate == 200 && output.AppliedNetworkSequence == 9 && output.Held == 256, "fresh V5 after rejection");
         Console.WriteLine("PASS decision time, activation, authenticated V4/V5 and absolute deadlines");
     }
 }

@@ -27,6 +27,11 @@ public interface IOutputOwner
         => Publish(report, absoluteDeadlineUs, networkSequence);
     void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession, long acceptedUs)
         => Publish(report, absoluteDeadlineUs, networkSequence, diagnosticSession);
+    void PublishAtRate(byte rate, DigitalFrame? update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
+    {
+        if (update != null) PublishDigital(update, report, deadline, sequence, session, admitted);
+        else Publish(report, deadline, sequence, session, admitted);
+    }
     bool SupportsDigital => false;
     // The update is borrowed. Implementations copy it before returning.
     void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
@@ -114,6 +119,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     public string? WatchdogTiming { get; private set; }
     public string Identity => $"output-instance={_pipeName ?? "unassigned"} output-pid={_processId?.ToString() ?? "none"} completion-source={(_sharedStatusObserved ? "shared-report" : "pipe")}";
     private PadReport _report;
+    private byte _rateHint;
     private readonly PendingDigital _digital = new();
     private GameButtonCommand _gameButtonCommand;
     private long _gameButtonUntilUs;
@@ -335,12 +341,14 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         lock (_gate)
         {
             if (!_ready || _fault || absoluteDeadlineUs <= MonoClock.Us || _status.Epoch!=_epoch || _status.State is not (LeaseState.Idle or LeaseState.Armed)) return;
-            _report = report; _deadlineUs = absoluteDeadlineUs; _netSequence = networkSequence; _sourceSession = diagnosticSession; _diagnosticAcceptedUs = acceptedUs;
+            _rateHint = 0; _report = report; _deadlineUs = absoluteDeadlineUs; _netSequence = networkSequence; _sourceSession = diagnosticSession; _diagnosticAcceptedUs = acceptedUs;
         }
         Wake();
     }
     public bool SupportsDigital => true;
     public void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
+        => PublishAtRate(0, update, report, deadline, sequence, session, admitted);
+    public void PublishAtRate(byte rate, DigitalFrame? update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
     {
         lock (_gate)
         {
@@ -348,17 +356,21 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 _status.State is not (LeaseState.Idle or LeaseState.Armed)) return;
             if (sequence != 0 && deadline > MonoClock.Us)
             {
-                _report = report; _deadlineUs = deadline; _netSequence = sequence;
+                _rateHint = rate; _report = report; _deadlineUs = deadline; _netSequence = sequence;
                 _sourceSession = session; _diagnosticAcceptedUs = admitted;
             }
             else if (sequence != 0)
             {
+                if (update == null) return;
                 _digital.CancelAll();
                 Wake();
                 return;
             }
-            if ((update.Cancel & XboxButtons.Start) != 0) _gameButtonCommand = GameButtonCommand.None;
-            _digital.Merge(update);
+            if (update != null)
+            {
+                if ((update.Cancel & XboxButtons.Start) != 0) _gameButtonCommand = GameButtonCommand.None;
+                _digital.Merge(update);
+            }
         }
         Wake();
     }
@@ -466,7 +478,8 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     {
                         long deadline = armed ? Math.Min(MonoClock.Ticks(_deadlineUs), now + InputTiming.SourceHoldTicks(Stopwatch.Frequency)) : now + Stopwatch.Frequency / 10;
                         neutralFrame = !armed;
-                        frame = new(++_sequence, now, deadline, _epoch, armed, armed ? _report : default);
+                        frame = new(++_sequence, now, deadline, _epoch, armed, armed ? _report : default)
+                            { RateHint = armed ? _rateHint : (byte)0 };
                         sentEpoch = _epoch; sentNetwork = _netSequence; nextNeutralUs = nowUs + 16_000;
                         if (armed)
                         {
