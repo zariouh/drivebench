@@ -76,18 +76,7 @@ jobs:
       - name: Verify native input, scheduling and extracted Host
         shell: pwsh
         run: |
-          ./verification/check-windows-input.ps1
-          dotnet run --project tests/DriveBench.Integration -c Release --no-build -- --precise-output-loop
-          if ($LASTEXITCODE) { throw 'Native precise output failed' }
-          $bin = "tests/DriveBench.NetworkTests/bin/Release/net10.0"
-          Copy-Item extracted/app/DriveBench.Core.dll,extracted/app/DriveBench.Transport.dll $bin -Force
-          $env:DRIVEBENCH_REQUIRE_COMPACT_PACKAGE = '1'
-          $env:DOTNET_TC_QuickJitForLoops = '1'
-          $env:COMPlus_TC_QuickJitForLoops = '1'
-          foreach ($case in 'portable-host','candidate-ownership') {
-            dotnet "$bin/DriveBench.NetworkTests.dll" "--$case" "$pwd/extracted/app/DriveBench.Host.exe"
-            if ($LASTEXITCODE) { throw "Failed $case" }
-          }
+          ./verification/check-windows-input.ps1 -ExtractedHost "$pwd/extracted/app/DriveBench.Host.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           archive: false
