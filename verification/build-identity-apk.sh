@@ -10,9 +10,8 @@ trap 'rm -f "$DRIVEBENCH_PREVIEW_KEYSTORE"' EXIT
 printf '%s' "$DRIVEBENCH_PREVIEW_KEYSTORE_B64" | base64 --decode > "$DRIVEBENCH_PREVIEW_KEYSTORE"
 unset DRIVEBENCH_PREVIEW_KEYSTORE_B64
 
-flags=(-PdrivebenchPhase6=true -PdrivebenchUsbCorrection=true -PdrivebenchInputDiagnostics=true
-  -PdrivebenchGyroInput=true -PdrivebenchGravityFeedback=true -PdrivebenchFeedbackPrecision=true
-  -PdrivebenchPostureReacquisition=true -PdrivebenchPhase10=true)
+verification="$(cd "$(dirname "$0")" && pwd)"
+source "$verification/preview-options.sh"
 cat > "$RUNNER_TEMP/reconnect-test.gradle" <<'GRADLE'
 gradle.beforeProject { project ->
     project.pluginManager.withPlugin('com.android.application') {
@@ -42,7 +41,9 @@ mkdir -p "$RUNNER_TEMP/candidate"
 sdk="$ANDROID_HOME/build-tools/35.0.0"
 verify() {
   local apk="$1" code="$2" version="$3" badging manifest
-  mapfile -t signers < <("$sdk/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p')
+  local certificates
+  certificates="$("$sdk/apksigner" verify --print-certs "$apk")" || return 1
+  mapfile -t signers < <(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' <<< "$certificates")
   [[ ${#signers[@]} == 1 && ${signers[0]} == dc53ee70c0f322e8417a77c34e0dae4dcaf72806c34fa607e7742d30120f2c6c ]] || return 1
   badging="$("$sdk/aapt" dump badging "$apk")" || return 1
   grep -Fq "package: name='com.drivebench.controller.preview' versionCode='$code' versionName='$version'" <<< "$badging" || return 1
@@ -64,9 +65,13 @@ record() {
         exit 1
       fi
     done
+    python3 "$verification/check-preview-dex.py" "$sdk/dexdump" "$apk" "$revision" "$version" "$code"
     printf '%s\n' "$revision" > SOURCE_COMMIT.txt
     sha256sum "$apk" | tee SHA256SUMS.txt
     printf '::notice title=Signed Android %s SHA-256::%s\n' "$dir" "$(cat SHA256SUMS.txt)"
   )
 }
-record candidate "$CANDIDATE_APK" "${CANDIDATE_VERSION_CODE:-82}" "${CANDIDATE_VERSION_NAME:-0.3.70-saved-reconnect}" "$GITHUB_SHA"
+if [[ -z ${CANDIDATE_VERSION_CODE:-} ]]; then
+  CANDIDATE_VERSION_CODE=$(jq -er '.elements | select(length == 1) | .[0].versionCode' android/app/build/outputs/apk/previewRelease/output-metadata.json)
+fi
+record candidate "$CANDIDATE_APK" "$CANDIDATE_VERSION_CODE" "${CANDIDATE_VERSION_NAME:?}" "$GITHUB_SHA"

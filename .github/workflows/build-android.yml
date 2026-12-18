@@ -97,38 +97,13 @@ jobs:
           DRIVEBENCH_PREVIEW_KEY_ALIAS: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_ALIAS }}
           DRIVEBENCH_PREVIEW_KEY_PASSWORD: ${{ secrets.DRIVEBENCH_PREVIEW_KEY_PASSWORD }}
         run: |
-          for key in DRIVEBENCH_PREVIEW_KEYSTORE_B64 DRIVEBENCH_PREVIEW_STORE_PASSWORD DRIVEBENCH_PREVIEW_KEY_ALIAS DRIVEBENCH_PREVIEW_KEY_PASSWORD; do
-            if [[ -z "${!key}" ]]; then
-              echo "::error::Missing Actions secret $key for the existing DriveBench Preview signer"
-              exit 1
-            fi
-          done
-          umask 077
-          export DRIVEBENCH_PREVIEW_KEYSTORE="$(mktemp "$RUNNER_TEMP/drivebench.XXXXXXXX")"
-          trap 'rm -f "$DRIVEBENCH_PREVIEW_KEYSTORE"' EXIT
-          printf '%s' "$DRIVEBENCH_PREVIEW_KEYSTORE_B64" | base64 --decode > "$DRIVEBENCH_PREVIEW_KEYSTORE"
-          unset DRIVEBENCH_PREVIEW_KEYSTORE_B64
-
+          set -euo pipefail
+          cd ..
           version="${GITHUB_REF_NAME#android-v}"
-          sdk="$ANDROID_HOME/build-tools/35.0.0"
-          output="$RUNNER_TEMP/drivebench-assets"
-          mkdir -p "$output"
-          expected_signer=dc53ee70c0f322e8417a77c34e0dae4dcaf72806c34fa607e7742d30120f2c6c
-          sh ./gradlew --no-daemon -PdrivebenchWifiLowLatency=true assembleDebug
-          apk="$output/DriveBench-Android-$version-preview.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$apk"
-          verification="$("$sdk/apksigner" verify --print-certs "$apk")"
-          signer="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$verification")"
-          if [[ "$signer" != "$expected_signer" ]] || grep -q '^Signer #2 ' <<< "$verification"; then
-            echo "::error::APK signer does not match the shipped DriveBench Preview certificate"
-            exit 1
-          fi
-          metadata="$("$sdk/aapt" dump badging "$apk")"
-          grep -Fq "package: name='com.drivebench.controller.preview'" <<< "$metadata"
-          grep -Fq "versionName='$version'" <<< "$metadata"
-          cd "$output"
-          sha256sum "DriveBench-Android-$version-preview.apk" > SHA256SUMS.txt
-          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt
+          export CANDIDATE_VERSION_NAME="$version" DIGITAL_DELIVERY=true
+          export CANDIDATE_APK="DriveBench-Android-$version-preview.apk"
+          bash verification/build-identity-apk.sh
+          mv "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/drivebench-assets"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: signed-android-release
@@ -173,7 +148,7 @@ jobs:
           version="${GITHUB_REF_NAME#android-v}"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "DriveBench Android $version" \
-            --notes "Android Preview for commit $GITHUB_SHA with Wi-Fi low latency enabled. Use the matching Windows Receiver and Host for automatic controls and Xbox Start/Menu. The Windows bundle contains LATENCY-CAPTURE.md and an opt-in recording launcher." \
+            --notes "Android Preview for commit $GITHUB_SHA with Wi-Fi low latency enabled. Use the matching Windows Receiver and Host for automatic controls and Xbox Start/Menu. The Windows bundle contains docs/WINDOWS-ARCHITECTURE.md and an opt-in recording launcher." \
             "DriveBench-Android-$version-preview.apk" "$windows" SHA256SUMS.txt SOURCE_COMMIT.txt
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > "$RUNNER_TEMP/drivebench-release.json"
           jq -e --arg version "$version" --arg windows "$windows" '
