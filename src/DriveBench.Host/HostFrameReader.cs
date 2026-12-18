@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 using DriveBench.Core;
 
@@ -22,11 +23,25 @@ internal static class HostFrameReader
         }
     }
 
+    // Prepare code only. Never admit a synthetic frame or touch live output state.
+    internal static void PrepareExtendedReader()
+    {
+        try
+        {
+            RuntimeHelpers.PrepareMethod(typeof(DigitalFrame).GetMethod(nameof(DigitalFrame.Decode))!.MethodHandle);
+            RuntimeHelpers.PrepareMethod(typeof(OutputLoop).GetMethod(nameof(OutputLoop.AcceptExtended),
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.MethodHandle);
+            RuntimeHelpers.PrepareMethod(typeof(GameButtonPulse).GetMethod(nameof(GameButtonPulse.Apply))!.MethodHandle);
+        }
+        catch (NotSupportedException) { /* Use ordinary first-call compilation. */ }
+    }
+
     [SupportedOSPlatform("windows")]
     internal static void ReadDedicated(PipeStream pipe, OutputLoop output, LatencyTrace latency,
         string pipeName, bool gameButtonSupported, CancellationToken token, HostProgressTrace? progress = null, bool digitalSupported = false)
     {
         latency.RecordWorker("ipc-reader");
+        if (gameButtonSupported && digitalSupported) PrepareExtendedReader();
         using var reader = new NativePipeIo(pipe, token);
         var bytes = new byte[DigitalFrame.Size];
         var digital = new DigitalFrame();
