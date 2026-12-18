@@ -91,7 +91,7 @@
     <string name="latency_saved">Latency trace saved</string>
     <string name="latency_save_failed">Could not save latency trace</string>
     <string name="udp_rate_title">Experimental UDP transmission</string>
-    <string name="udp_rate_hint">Use one rate per capture. Higher targets use more power and depend on device and network capacity. Use a matching PC build for 165 Hz and above.</string>
+    <string name="udp_rate_hint">Use one rate per capture. Higher targets use more power and depend on device and network capacity. Use a matching PC build for 165 or 200 Hz.</string>
     <string name="udp_rate_default">%1$d Hz (default)</string>
     <string name="udp_rate_option">%1$d Hz</string>
     <string name="discovery_title">Nearby PCs</string>

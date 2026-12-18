@@ -27,9 +27,8 @@ public readonly record struct InputFrame(ulong Sequence, long SentTicks, long De
     uint Epoch, bool Armed, PadReport Report, GameButtonCommand GameButtonCommand = GameButtonCommand.None)
 {
     // Byte 7 is a scheduling hint attached only to armed movement.
-    public const byte Rate500 = 255; // IPC uses one byte. UDP carries literal 500.
     public byte RateHint { get; init; }
-    internal static bool ValidRate(byte hint, bool armed) => hint == 0 || armed && hint is 165 or 200 or 240 or Rate500;
+    internal static bool ValidRate(byte hint, bool armed) => hint == 0 || armed && hint is 165 or 200;
     public const int Size = 40;
     public const uint Magic = 0x31494244; // DBI1
     public byte[] Encode()

@@ -13,12 +13,9 @@ static class DeadlineChecks
         var packet = new InputPacket(67, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, true) { RateHint = 165 };
         var encoded = packet.Encode(key);
         Require(InputPacket.TryDecode(encoded, key, out var decoded) && decoded == packet);
-        var fast = (packet with { RateHint = InputFrame.Rate500 }).Encode(key);
-        Require(BinaryPrimitives.ReadUInt32LittleEndian(fast.AsSpan(44)) == 500);
-        Require(InputPacket.TryDecode(fast, key, out var high) && high.RateHint == InputFrame.Rate500);
         encoded[44] = 200;
         Require(!InputPacket.TryDecode(encoded, key, out _));
-        foreach (var invalid in new[] { packet with { Flags = 2 }, packet with { RateHint = 201 }, packet with { RateHint = 241 },
+        foreach (var invalid in new[] { packet with { Flags = 2 }, packet with { RateHint = 201 },
             packet with { ButtonProtocol = false, Flags = 3 } })
             Require(!InputPacket.TryDecode(invalid.Encode(key), key, out _));
         foreach (int ms in new[] { 39, 40, 41, 49, 50, 51, 55 }) Boundary(ms, ms - 3);
@@ -124,15 +121,14 @@ static class DeadlineChecks
             if (what == "disarm") { pipe.Revoked = true; slot.Disarm(); }
             else slot.Publish(new(23, 0, 2), MonoClock.Us + 180000, 23);
         };
-        byte rate = what == "cancel" ? (byte)200 : (byte)240;
-        slot.PublishAtRate(rate, null, new(11, 0, 2), MonoClock.Us + 180000, 11, 7, 0);
+        slot.PublishAtRate(200, null, new(11, 0, 2), MonoClock.Us + 180000, 11, 7, 0);
         await pipe.Done.Task.WaitAsync(timeout.Token);
         if (what == "disarm") { Require(pipe.Writes.Count == 0); Console.WriteLine("disarm neutral only"); return; }
         var decoded = new DigitalFrame();
         var a = InputFrame.Decode(pipe.Writes[0]);
         var digital = decoded.Decode(pipe.Writes[1]);
         var b = InputFrame.Decode(pipe.Writes[2]);
-        Require(a.RateHint == rate && digital.RateHint == 0 && b.RateHint == 0 && a == first && a.Report.Steering == 11 && b.Report.Steering == 23 &&
+        Require(a.RateHint == 200 && digital.RateHint == 0 && b.RateHint == 0 && a == first && a.Report.Steering == 11 && b.Report.Steering == 23 &&
             !digital.Armed && digital.Report.IsNeutral && digital.Epoch == a.Epoch &&
             digital.Sequence == a.Sequence + 1 && b.Sequence == digital.Sequence + 1 &&
             decoded.Until[2] == admitted + Stopwatch.Frequency / 25 &&

@@ -17,8 +17,7 @@ class UdpPacingTest {
         for (rate in UdpRate.entries.drop(1)) {
             val period = 1_000_000_000L / rate.hz
             assertEquals(period, rate.delayAfterSend(0))
-            assertEquals(period - 125_000, rate.delayAfterSend(125_000))
-            assertEquals(period - minOf(500_000L, period / 8), rate.delayAfterSend(500_000))
+            assertEquals(period - 500_000, rate.delayAfterSend(500_000))
             assertEquals(period - period / 8, rate.delayAfterSend(40_000_000))
         }
     }

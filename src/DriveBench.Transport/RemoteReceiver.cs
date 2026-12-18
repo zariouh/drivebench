@@ -809,7 +809,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             await ControlFraming.WriteAsync(tls, new { type = "welcome", v = 1, session = session.Id, inputPort = InputPort,
                 inputKey = Convert.ToBase64String(session.InKey), statusKey = Convert.ToBase64String(session.OutKey), credential,
                 auth = persistent ? 2 : 1, device = deviceId,
-                receiverVersion = Version, link = _usb != null ? "usb" : "wifi", recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, digitalButtons = digital ? 1 : 0, digitalInputBytes = digital ? DigitalPacket.Size : 0, automaticControls = automatic ? 1 : 0, posture = posture ? 1 : 0, statusBytes = 80, inputHz = 60, movementRateHints = buttons ? 1 : 0, movementRateMax = buttons ? 500 : 0, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
+                receiverVersion = Version, link = _usb != null ? "usb" : "wifi", recovery = 4, sourceHoldUs = InputTiming.SourceHoldUs, recoveryWindowUs = Admission.RecoveryWindowUs, recoveryPolicy = Admission.RecoveryPolicy, inputBytes = buttons ? InputPacket.ButtonSize : InputPacket.Size, gameButton = buttons ? 2 : 0, digitalButtons = digital ? 1 : 0, digitalInputBytes = digital ? DigitalPacket.Size : 0, automaticControls = automatic ? 1 : 0, posture = posture ? 1 : 0, statusBytes = 80, inputHz = 60, movementRateHints = buttons ? 1 : 0, uiMaxUs = 50_000, sensorMaxUs = 50_000 }, auth.Token);
             lock (_gate)
             {
                 session.WelcomeSent = true;

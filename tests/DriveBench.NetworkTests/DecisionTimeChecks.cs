@@ -96,7 +96,6 @@ internal static class DecisionTimeChecks
             name = "Decision test", automaticControls = 1, gameButton = 2, digitalButtons = 1 }, token);
         var welcome = await ControlFraming.ReadAsync(tls, token);
         Check(welcome.GetProperty("movementRateHints").GetInt32() == 1, "missing rate support");
-        Check(welcome.GetProperty("movementRateMax").GetInt32() == 500, "missing 500 Hz support");
         byte[] key = Convert.FromBase64String(welcome.GetProperty("inputKey").GetString()!);
         byte[] status = Convert.FromBase64String(welcome.GetProperty("statusKey").GetString()!);
         ulong id = welcome.GetProperty("session").GetUInt64();
@@ -113,7 +112,7 @@ internal static class DecisionTimeChecks
         {
             long stamp = MonoClock.Us - ageUs;
             var packet = new InputPacket(armed ? (ushort)67 : (ushort)2, id, sequence, stamp, stamp,
-                armed ? 2u : 1u, armed ? (short)900 : (short)0, 0, 0, 0, 0, true) { RateHint = sequence switch { 4 => 165, 7 => 200, 8 or 9 => 255, _ => 0 } };
+                armed ? 2u : 1u, armed ? (short)900 : (short)0, 0, 0, 0, 0, true) { RateHint = sequence switch { 4 => 165, 8 or 9 => 200, _ => 0 } };
             var bytes = packet.Encode(key);
             if (digital)
             {
@@ -162,9 +161,9 @@ internal static class DecisionTimeChecks
         Check(output.AppliedNetworkSequence == 4, "expired V4 publication");
         await Send(7, true, false, 0, 2_000, true);
         await Send(8, true, true, 50_000, 0, false);
-        Check(output.Rate == 200 && output.AppliedNetworkSequence == 7 && output.Held == 0, "expired V5 movement or horn");
+        Check(output.Rate == 165 && output.AppliedNetworkSequence == 7 && output.Held == 0, "expired V5 movement or horn");
         await Send(9, true, true, 0, 0, true);
-        Check(output.Rate == 255 && output.AppliedNetworkSequence == 9 && output.Held == 256, "fresh V5 after rejection");
+        Check(output.Rate == 200 && output.AppliedNetworkSequence == 9 && output.Held == 256, "fresh V5 after rejection");
         Console.WriteLine("PASS decision time, activation, authenticated V4/V5 and absolute deadlines");
     }
 }
