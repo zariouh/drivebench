@@ -9,9 +9,11 @@ Extract the complete archive and open `DriveBench.exe`. The application opens th
 | Movement IPC | Mode B selected both dedicated workers. Opening the root executable alone selected managed async IPC. | Windows always uses the dedicated writer and reader on overlapped named pipes. Each direction owns its completion event, buffer and cancellation drain. |
 | Receiver feedback | Mode B selected dedicated feedback. Ordinary startup used async feedback. | Windows starts the dedicated worker with the existing capacity-one channel, cadence and native cancellable send. |
 | Receiver compilation | The script supplied `DOTNET_TieredCompilation=0`. | The Receiver project writes `System.Runtime.TieredCompilation=false` into its own runtimeconfig. CoreCLR reads it before managed startup. |
-| Host compilation | The script removed inherited tiering settings for the Host. The Phase 5 publish workflow supplied the loop optimization build flag. | Each Windows Host launch clears the Receiver tiering overrides. The Host runtimeconfig uses the .NET default. `OutputLoop.Run` carries `AggressiveOptimization` in an ordinary build. |
-| Movement spacing | The portable Phase 5 B and Windows 0.3.41 packages used managed waits. | On supported Windows, the Host uses a native high-resolution one-shot timer for fresh movement waiting on its spacing deadline. The published 0.3.33 baseline uses 8 ms. The isolated Phase 7A Host 0.3.34 uses 6 ms. |
+| Host compilation | The script removed inherited tiering settings for the Host. The Phase 5 publish workflow supplied the loop optimization build flag. | Each Windows Host launch clears the Receiver tiering overrides. The Host runtimeconfig enables tiering and disables QuickJitForLoops. HostConnection clears inherited QuickJitForLoops overrides. `OutputLoop.Run` carries `AggressiveOptimization` in an ordinary build. |
+| Movement spacing | The portable Phase 5 B and Windows 0.3.41 packages used managed waits. | On supported Windows, the Host uses a native high-resolution one-shot timer for fresh movement waiting on its spacing deadline. Ordinary movement spacing is 6 ms. Genuine button edges and mandatory neutralization retain priority. |
 | Timing and diagnostics | The Mode B script also requested compact tracing. Minimal diagnostics was a build default. | Opening the executable or requesting compact tracing uses the same execution policy. Compact tracing is opt-in. |
+
+The production packaging command is `./scripts/package-wifi.ps1 -ReceiverReadyToRunOnly`. Only the Receiver among DriveBench assemblies carries ReadyToRun code. The other components retain their own compilation policies.
 
 The portable build uses .NET 10.0.14 and ships both component runtimeconfig files beside their executables. The root native launcher removes the two inherited tiering variables from its own process environment before launching Receiver. The direct Receiver executable uses its runtimeconfig in a clean environment. CoreCLR 10.0.14 checks a valid environment override before consulting runtimeconfig and gives `DOTNET_` priority over `COMPlus_`. Direct launch with an explicit override is therefore supported by the runtime. Startup metadata reports the runtimeconfig value and both observed environment inputs. Engineering EventPipe runs independently verify compilation behavior. The same `HostConnection` launch path applies the child environment policy to every newly created output process. [CoreCLR configuration](https://github.com/dotnet/runtime/blob/v10.0.14/src/coreclr/utilcode/configuration.cpp#L108) · [CoreCLR environment precedence](https://github.com/dotnet/runtime/blob/v10.0.14/src/coreclr/utilcode/clrconfig.cpp#L173)
 
@@ -35,7 +37,9 @@ The Host compact export includes `host_movement_wait` and a `HostMovementWait` l
 
 ## Rollback
 
-Close Receiver and open `DriveBench.exe` from your separate Receiver 0.3.42 / Host 0.3.33 extraction. Keep the existing Android APK and saved pairing. [Windows 0.3.42 rollback](https://github.com/zariouh/drivebench/releases/tag/windows-precise-wait-v0.3.42)
+Close Receiver and open `DriveBench.exe` from your previous verified extraction. Keep each package intact. Saved pairing lives outside the installation directory.
+
+## Historical experiments
 
 ### Phase 7A compact timing
 
@@ -141,7 +145,7 @@ payload. The verifier checks the PE ReadyToRun header and requires all other
 payload files to match by SHA-256, apart from the regenerated checksum
 inventory. It also compares the original runtime configurations and bundled
 ReadyToRun framework assemblies against the published Phase 8B ZIP.
-Candidate B includes Receiver operational code and remains experimental.
+The Receiver-only compilation policy was subsequently adopted for production.
 
 `Startup timing v2` preserves the original milestone boundaries and adds
 OnStartup entry, application dictionary load, window creation/constructor,

@@ -34,9 +34,13 @@ Open **Connect → Connection details → Export Diagnostics** after the attempt
 
 ## Recording a control interruption
 
-The normal APK has an opt-in latency capture in **Control Center → Advanced & Diagnostics**. Pair it with a recording from the matching Windows bundle to correlate input timing, feedback, and the on-screen feedback warning. Follow the [full-session capture procedure](../tools/latency/README.md).
+The signed previewRelease APK has an opt-in latency capture in **Control Center → Advanced & Diagnostics**. Pair it with a recording from the matching Windows bundle to correlate input timing, feedback, and the on-screen feedback warning. Follow the [full-session capture procedure](../tools/latency/README.md).
 
 ## GitHub Actions delivery
+
+The test candidate uses the non-debuggable `previewRelease` variant with the production properties in `verification/preview-options.sh`. D8 packages the application without R8 minification or resource shrinking. The signing workflow checks the actual DEX identity and diagnostics. Packaged profile assets do not establish device ART compilation state. Run `bash verification/check-preview-input.sh` from the repository root for the focused release regressions. Candidate branches do not need a release tag.
+
+For a separately authorized release with a numeric version name only
 
 1. Complete the implementation and workflow checks. Increase `versionCode`, set `versionName`, and push the intended commit through the normal branch workflow.
 2. Push a new `android-v<versionName>` tag pointing to the intended commit on `main`. For a manual run, select that tag in **Build and release Android APK** and enable **publish**.
@@ -64,9 +68,9 @@ The runner exercises the actual Activity, service and network connection through
 
 ## Historical build notes
 
-Current matched candidate: Android Preview0.3.6/code9 + PC Receiver0.3.8, recovery capability2 and one-second NEUTRAL recovery eligibility. Original100ms source/Host cutoff unchanged. See ../RECOVERY_038.md.
+Historical matched candidate: Android Preview0.3.6/code9 + PC Receiver0.3.8, recovery capability2 and one-second NEUTRAL recovery eligibility. Original100ms source/Host cutoff unchanged. See ../RECOVERY_038.md.
 
-Current candidate: **Preview0.3.5/code8**, matched with PC Receiver0.3.7. See `../WIRELESS_RECOVERY_037.md`. The existing Preview signer/application ID is retained; native-device acceptance remains pending. Historical build notes below remain reference.
+Historical candidate: **Preview0.3.5/code8**, matched with PC Receiver0.3.7. See `../WIRELESS_RECOVERY_037.md`. The existing Preview signer/application ID is retained; native-device acceptance remains pending. Historical build notes below remain reference.
 
 # DriveBench Android 0.3.2 — detailed-error build
 

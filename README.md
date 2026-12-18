@@ -1,22 +1,24 @@
 # DriveBench
 
-DriveBench turns an Android phone into a Wi-Fi controller for a Windows PC. Start with the [latest matched release](https://github.com/zariouh/drivebench/releases/latest) and the [Wi-Fi setup guide](WIFI-GETTING-STARTED.md). The Windows download contains both Receiver and Host. Android Preview pairs by QR and activates controls automatically when ready.
+DriveBench turns an Android phone into a USB tethering or Wi-Fi controller for a Windows PC. Start with the [latest matched release](https://github.com/zariouh/drivebench/releases/latest) and the [Wi-Fi setup guide](WIFI-GETTING-STARTED.md). The Windows download contains both Receiver and Host. Android Preview pairs by QR and activates controls automatically when ready.
 
 See the Windows execution and optional recording guide, the Android lifecycle and release guide, and the protocol contract. The records below describe earlier prototypes and experiments. [Windows execution](docs/WINDOWS-ARCHITECTURE.md) · [Android](android/README.md) · [Protocol](WIFI_PROTOCOL.md)
 
-> Current candidate: Android Preview0.3.8 and Receiver/Host/Core0.3.10 use the user-approved200ms source hold and preserve live touches across brief network recovery. Read [HOLD_0310.md](HOLD_0310.md) and [HOLD_0310_BUILD_VERIFICATION.md](HOLD_0310_BUILD_VERIFICATION.md) before older release notes. Physical acceptance is tracked separately from automated checks.
+## Historical milestones
 
-# Current correction: Android0.3.6 + Receiver0.3.8
+> Former candidate: Android Preview0.3.8 and Receiver/Host/Core0.3.10 use the user-approved200ms source hold and preserve live touches across brief network recovery. Read [HOLD_0310.md](HOLD_0310.md) and [HOLD_0310_BUILD_VERIFICATION.md](HOLD_0310_BUILD_VERIFICATION.md) before older release notes. Physical acceptance is tracked separately from automated checks.
+
+## Historical correction: Android0.3.6 + Receiver0.3.8
 
 See RECOVERY_038.md, RECOVERY_038_BUILD_VERIFICATION.md and DriveBench_037_run_findings_2026-11-02.md. Historical candidates below are superseded.
 
-# Current wireless candidate: Android0.3.5 + Receiver0.3.7
+## Historical wireless candidate: Android0.3.5 + Receiver0.3.7
 
 See [WIRELESS_RECOVERY_037.md](WIRELESS_RECOVERY_037.md) for installation and behavior, and [WIRELESS_RECOVERY_BUILD_VERIFICATION.md](WIRELESS_RECOVERY_BUILD_VERIFICATION.md) for actual validation. This is the coordinated automatic-recovery/input-render-separation candidate. The original100ms output-neutralization limit remains. Historical phase-one setup below is retained as reference; it is not the current next milestone.
 
-> Current: **Android Preview0.3.4 + Windows Receiver0.3.5**. Read RECEIVER_035.md and WIFI_LOCK_REVIEW_2026-11-01.md. PC clock precision corrected; no new heartbeat. Priority3 Wi-Fi lock already exists in installed0.3.4. 67network/21core checks pass; physical pause resolution pending. Earlier setup notes are historical.
+> Historical: **Android Preview0.3.4 + Windows Receiver0.3.5**. Read RECEIVER_035.md and WIFI_LOCK_REVIEW_2026-11-01.md. PC clock precision corrected; no new heartbeat. Priority3 Wi-Fi lock already exists in installed0.3.4. 67network/21core checks pass; physical pause resolution pending. Earlier setup notes are historical.
 
-> Current: **Android Preview0.3.4 + Windows Receiver0.3.4**. Android Resume/ACK races are corrected in the production coordinator with49 compiled JVM tests, scoped Wi-Fi latency request and bounded pause timing. Physical driving stability remains pending. Read `PROJECT_HANDOFF.md`, `ANDROID_034.md` and `ANDROID_034_BUILD_VERIFICATION.md`. The original Phase1 instructions below are historical.
+> Historical: **Android Preview0.3.4 + Windows Receiver0.3.4**. Android Resume/ACK races are corrected in the production coordinator with49 compiled JVM tests, scoped Wi-Fi latency request and bounded pause timing. Physical driving stability remains pending. Read `PROJECT_HANDOFF.md`, `ANDROID_034.md` and `ANDROID_034_BUILD_VERIFICATION.md`. The original Phase1 instructions below are historical.
 
 
 # DriveBench — Phase 1 Windows controller test
