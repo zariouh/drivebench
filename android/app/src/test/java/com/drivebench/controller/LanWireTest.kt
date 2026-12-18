@@ -8,13 +8,18 @@ import java.nio.ByteOrder
 class LanWireTest {
     private val key=ByteArray(32) { it.toByte() }
     @Test fun authenticatedRateHintsResetOnReuse() {
+        assertEquals(0, UdpRate.EXPERIMENT_240.hintFor(200))
+        assertEquals(240, UdpRate.EXPERIMENT_240.hintFor(240))
+        assertEquals(0, UdpRate.EXPERIMENT_500.hintFor(240))
+        assertEquals(500, UdpRate.EXPERIMENT_500.hintFor(500))
+        assertTrue(UdpRate.entries.all { it.hintFor(0) == 0 })
         for (fields in listOf(null, LanWire.DigitalFields())) {
             val encoder = LanWire.InputEncoder(LanWire.PacketMac(key), true, fields)
-            for (hz in listOf(165, 200, 120, 144, 0)) {
+            for (hz in listOf(165, 200, 240, 500, 120, 144, 0)) {
                 encoder.encode(7, 9, 2, PhoneSnapshot(producedUs=899000, steeringUs=899000),
                     900000, true, false, false, true, 0, false, hz)
                 val bytes = encoder.bytes
-                assertEquals(if (hz >= 165) hz else 0, ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(44))
+                assertEquals(if (hz == 240 || hz == 500) hz else 0, ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(44))
                 assertTrue(LanWire.authentic(bytes, bytes.size - 16, key))
             }
         }

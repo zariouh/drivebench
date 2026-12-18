@@ -4,14 +4,14 @@ import java.util.concurrent.locks.LockSupport
 
 internal enum class UdpRate(val hz: Int, private val periodNs: Long) {
     BASELINE(60, 16_667_000),
-    EXPERIMENT_90(90, 11_111_111),
     EXPERIMENT_120(120, 8_333_333),
-    EXPERIMENT_144(144, 6_944_444),
-    EXPERIMENT_165(165, 6_060_606),
-    EXPERIMENT_200(200, 5_000_000);
+    EXPERIMENT_240(240, 4_166_666),
+    EXPERIMENT_500(500, 2_000_000);
 
-    val gyroTargetUs get() = (periodNs + 500).toInt() / 1_000
+    // Stay within Android’s ordinary 200 Hz sensor limit, even on a faster touch link.
+    val gyroTargetUs get() = maxOf(5_000, (periodNs + 500).toInt() / 1_000)
     fun gyroRequestUs(sensorMinimumUs: Int): Int = maxOf(gyroTargetUs, sensorMinimumUs)
+    fun hintFor(peerMax: Int): Int = if (hz >= 240 && hz <= peerMax) hz else 0
 
     fun delayAfterSend(workNs: Long): Long {
         if (this == BASELINE) return periodNs

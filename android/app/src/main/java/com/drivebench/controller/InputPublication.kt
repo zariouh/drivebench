@@ -102,11 +102,9 @@ internal class InputPublicationCadence {
     fun useRate(rate: UdpRate) {
         intervalMs = when (rate) {
             UdpRate.BASELINE -> 16
-            UdpRate.EXPERIMENT_90 -> 11
             UdpRate.EXPERIMENT_120 -> 8
-            UdpRate.EXPERIMENT_144 -> 7
-            UdpRate.EXPERIMENT_165 -> 6
-            UdpRate.EXPERIMENT_200 -> 5
+            UdpRate.EXPERIMENT_240 -> 4
+            UdpRate.EXPERIMENT_500 -> 2
         }
     }
 

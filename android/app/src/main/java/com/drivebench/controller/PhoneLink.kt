@@ -141,7 +141,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         }
         @Volatile var disconnectRequested = false
         @Volatile var buttonProtocol = false
-        var rateHints = false
+        var maxRateHint = 0
         @Volatile var digitalProtocol = false
         var id = 0L
         val sender = Executors.newSingleThreadExecutor()
@@ -583,7 +583,13 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             }
             step(s,ConnectionStep.SESSION_SETUP)
             s.buttonProtocol = welcome.optInt("gameButton", 0) == 2
-            s.rateHints = s.buttonProtocol && welcome.optInt("movementRateHints", 0) == 1
+            if (s.buttonProtocol && welcome.optInt("movementRateHints", 0) == 1) {
+                s.maxRateHint = when (welcome.optInt("movementRateMax", 0)) {
+                    500 -> 500
+                    240 -> 240
+                    else -> 0
+                }
+            }
             s.digitalProtocol = s.buttonProtocol && welcome.optInt("digitalButtons", 0) == 1 &&
                 welcome.optInt("digitalInputBytes", 0) == LanWire.DIGITAL_INPUT_SIZE
             val expectedInputBytes = if (s.buttonProtocol) LanWire.BUTTON_INPUT_SIZE else LanWire.INPUT_SIZE
@@ -772,7 +778,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         plan.disconnect?.let { end(s, it); return@send false }
                         val encodeStarted = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
                         val wireSnapshot = if (plan.withoutInput) noInteractiveInput else p
-                        val rateHint = if (s.rateHints && plan.armed) udpRate.hz else 0
+                        val rateHint = if (plan.armed) udpRate.hintFor(s.maxRateHint) else 0
                         val artEncode = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
                         ++sequence
                         var encoded: Long

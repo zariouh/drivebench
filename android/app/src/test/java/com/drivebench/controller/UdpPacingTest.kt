@@ -7,6 +7,8 @@ import org.junit.Test
 
 class UdpPacingTest {
     @Test fun baselineAndStoredRates() {
+        assertEquals(listOf(60, 120, 240, 500), UdpRate.entries.map { it.hz })
+        for (retired in listOf(90, 144, 165, 200)) assertEquals(UdpRate.EXPERIMENT_120, UdpRate.fromHz(retired))
         assertEquals(UdpRate.EXPERIMENT_120, UdpRate.fromHz(0))
         for (rate in UdpRate.entries) assertEquals(rate, UdpRate.fromHz(rate.hz))
         assertEquals(16_667_000L, UdpRate.BASELINE.delayAfterSend(0))
@@ -17,7 +19,8 @@ class UdpPacingTest {
         for (rate in UdpRate.entries.drop(1)) {
             val period = 1_000_000_000L / rate.hz
             assertEquals(period, rate.delayAfterSend(0))
-            assertEquals(period - 500_000, rate.delayAfterSend(500_000))
+            assertEquals(period - 125_000, rate.delayAfterSend(125_000))
+            assertEquals(period - minOf(500_000L, period / 8), rate.delayAfterSend(500_000))
             assertEquals(period - period / 8, rate.delayAfterSend(40_000_000))
         }
     }

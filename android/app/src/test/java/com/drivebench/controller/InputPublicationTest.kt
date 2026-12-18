@@ -52,14 +52,14 @@ class InputPublicationTest {
     }
 
     @Test fun rateChangesRecomputeOneDeadlineAndNeverRepayMissedSlots() {
-        assertEquals(listOf(16L, 11L, 8L, 7L, 6L, 5L), UdpRate.entries.map {
+        assertEquals(listOf(16L, 8L, 4L, 2L), UdpRate.entries.map {
             InputPublicationCadence().apply { useRate(it) }.intervalMs
         })
         val cadence = InputPublicationCadence()
         cadence.published(100)
         assertEquals(12L, cadence.fallbackDelayMs(104))
-        cadence.useRate(UdpRate.EXPERIMENT_90)
-        assertEquals(7L, cadence.fallbackDelayMs(104))
+        cadence.useRate(UdpRate.EXPERIMENT_500)
+        assertEquals(0L, cadence.fallbackDelayMs(104))
         cadence.useRate(UdpRate.EXPERIMENT_120)
         assertEquals(4L, cadence.fallbackDelayMs(104))
         cadence.published(106) // A real touch or gyro callback supersedes the queued deadline.
