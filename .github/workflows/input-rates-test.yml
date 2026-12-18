@@ -27,7 +27,14 @@ jobs:
         with:
           cache-read-only: true
       - name: Verify previewRelease regressions before signing
-        run: bash verification/check-preview-input.sh
+        run: |
+          set -o pipefail
+          bash verification/check-preview-input.sh 2>&1 | tee "$RUNNER_TEMP/input.log" || {
+            tail -50 "$RUNNER_TEMP/input.log" | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+            exit 1
+          }
       - name: Sign and verify preview identity and compact diagnostics
         env:
           DIGITAL_DELIVERY: 'true'
