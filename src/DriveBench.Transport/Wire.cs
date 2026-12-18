@@ -35,7 +35,7 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
         BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(24), SentUs);
         BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(32), SampleUs);
         BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(40), Epoch);
-        b[44] = RateHint;
+        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(44), RateHint == InputFrame.Rate500 ? 500u : RateHint);
         BinaryPrimitives.WriteInt16LittleEndian(b.AsSpan(48), Steering);
         BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(56), Brake);
         BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(58), Throttle);
@@ -55,14 +55,14 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
         ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(b[6..]);
         uint hint = BinaryPrimitives.ReadUInt32LittleEndian(b[44..]);
         if ((flags & ~(buttons ? 255 : 191)) != 0 ||
-            hint != 0 && (!buttons || (flags & 1) == 0 || hint is not (165 or 200)) ||
+            hint != 0 && (!buttons || (flags & 1) == 0 || hint is not (165 or 200 or 240 or 500)) ||
             b[50..56].IndexOfAnyExcept((byte)0) >= 0 || b[68..72].IndexOfAnyExcept((byte)0) >= 0) return false;
         p = new(flags, BinaryPrimitives.ReadUInt64LittleEndian(b[8..]), BinaryPrimitives.ReadUInt64LittleEndian(b[16..]),
             BinaryPrimitives.ReadInt64LittleEndian(b[24..]), BinaryPrimitives.ReadInt64LittleEndian(b[32..]),
             BinaryPrimitives.ReadUInt32LittleEndian(b[40..]), BinaryPrimitives.ReadInt16LittleEndian(b[48..]),
             BinaryPrimitives.ReadUInt16LittleEndian(b[56..]), BinaryPrimitives.ReadUInt16LittleEndian(b[58..]),
             BinaryPrimitives.ReadUInt32LittleEndian(b[60..]), BinaryPrimitives.ReadUInt32LittleEndian(b[64..]),
-            buttons, buttons && !digital ? BinaryPrimitives.ReadInt64LittleEndian(b[72..]) : 0) { RateHint = (byte)hint };
+            buttons, buttons && !digital ? BinaryPrimitives.ReadInt64LittleEndian(b[72..]) : 0) { RateHint = hint == 500 ? InputFrame.Rate500 : (byte)hint };
         return (!digital || new DigitalPacket(b).Valid(p)) &&
             (!p.PostureProof || !p.Armed && !p.Stop && !p.Suspend && p.Gyro && p.Neutral && p.GameTapUs == 0) &&
             p.Sequence > 0 && p.Sequence <= long.MaxValue && p.SentUs > 0 && p.SampleUs > 0 &&

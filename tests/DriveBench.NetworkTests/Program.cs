@@ -366,7 +366,7 @@ if (args is ["--udp-rate-loopback"])
     await ratePhone.Wait(() => ratePhone.Armed && rateServer.View.Armed, "rate experiment armed");
     ratePhone.Throttle = 65535;
     uint rateEpoch = rateServer.View.Epoch;
-    foreach (int hz in new[] {60, 90, 120, 60})
+    foreach (int hz in new[] {60, 120, 240, 500, 60})
     {
         ratePhone.SendPeriodUs = 1_000_000 / hz;
         var firstSequence = rateServer.View.ReceivedSequence;
