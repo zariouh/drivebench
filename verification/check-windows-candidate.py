@@ -16,6 +16,9 @@ def check(info, revision):
         raise ValueError(f"Missing files {required - files}")
     if any(f.lower().endswith((".zip", "ucrtbased.dll", "vcruntime140d.dll")) for f in files):
         raise ValueError("Nested ZIP or debug runtime")
+    # Same accepted x64 runtime binary as the portable launch check.
+    if info["inventory"]["app/coreclr.dll"] != "1bc65b8d45474b19adf3ca85ce881087aff599ffc72b2c1a323e878227757b65":
+        raise ValueError("Bundled CoreCLR binary mismatch")
     images = {f for f in info["r2r"] if f.startswith("app/DriveBench.")}
     if images != {package["RECEIVER"]}:
         raise ValueError(f"Wrong DriveBench ReadyToRun images {images}")

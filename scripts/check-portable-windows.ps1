@@ -122,7 +122,9 @@ try {
                     throw "Incomplete CLR trace for $Name."
                 }
                 $events = Import-Csv (Join-Path $capture 'runtime-events.csv')
-                $jit = @($events | Where-Object { $_.event -eq 'jit-load' -and $_.method -like 'DriveBench.Receiver.*' })
+                # Tiering applies to this entire process. The Receiver assembly can
+                # run precompiled while Transport and Core still require the JIT.
+                $jit = @($events | Where-Object { $_.event -eq 'jit-load' -and $_.method -match '^DriveBench\.(Receiver|Transport|Core)\.' })
                 $tieredJit = @($jit | Where-Object tier -Match 'QuickJit|Tier0|Tier1')
                 if ($jit.Count -eq 0 -or (($tieredJit.Count -gt 0) -ne $Tiered)) {
                     throw "Unexpected CLR compilation tier for ${Name}: $($jit.tier -join ', ')"
