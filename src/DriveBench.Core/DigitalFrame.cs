@@ -32,7 +32,7 @@ public sealed class DigitalFrame
         if (header.Length != InputFrame.Size || BinaryPrimitives.ReadUInt32LittleEndian(header) != InputFrame.Magic)
             throw new InvalidDataException("Invalid frame header");
         if (header[4] != 5) return false;
-        if (!negotiated || header[7] != 0 || header[6] is not (3 or 4) ||
+        if (!negotiated || !InputFrame.ValidRate(header[7], header[5] == 1) || header[6] is not (3 or 4) ||
             header[5] != (header[6] == 3 ? 1 : 0))
             throw new InvalidDataException("Unexpected digital frame");
         return true;

@@ -7,7 +7,14 @@ namespace DriveBench.Host;
 /// <summary>One device writer, a latest-movement mailbox, and a pending neutral barrier.</summary>
 internal sealed class OutputLoop : IDisposable
 {
-    private static readonly long MovementInterval = Stopwatch.Frequency * 6 / 1000;
+    // Leave about 1 ms of arrival jitter headroom at the two highest targets.
+    private static long MovementInterval(byte hint) => hint switch
+    {
+        200 => Stopwatch.Frequency * 4 / 1000,
+        165 => Stopwatch.Frequency * 5 / 1000,
+        _ => Stopwatch.Frequency * 6 / 1000
+    };
+    private byte _movementRate;
     private static readonly long ProbeInterval = Stopwatch.Frequency * 40 / 1000;
     private static readonly long ExceptionalGap = Stopwatch.Frequency / 20;
     private readonly object _gate = new();
@@ -27,7 +34,7 @@ internal sealed class OutputLoop : IDisposable
     private bool _selectedNeutral = true;
     private HostStatus _status;
 
-    private readonly record struct Submission(PadReport Report, ulong Sequence, uint Epoch, LeaseState State, long DeadlineTicks = 0);
+    private readonly record struct Submission(PadReport Report, ulong Sequence, uint Epoch, LeaseState State, long DeadlineTicks = 0, byte RateHint = 0);
 
     private enum ActionKind { Terminate, Wait, NeutralBarrier, ButtonTransition, FreshMovement, Probe }
     private readonly record struct Decision(ActionKind Kind, Submission Output = default, long Due = 0,
@@ -61,7 +68,7 @@ internal sealed class OutputLoop : IDisposable
         {
             kind = buttons != _gameButton.Submitted ? ActionKind.ButtonTransition :
                 fresh ? ActionKind.FreshMovement : ActionKind.Probe;
-            output = new(report, sequence, _lease.Epoch, state, _lease.DeadlineTicks);
+            output = new(report, sequence, _lease.Epoch, state, _lease.DeadlineTicks, armed ? _movementRate : (byte)0);
         }
         else
         {
@@ -165,6 +172,7 @@ internal sealed class OutputLoop : IDisposable
         long now = Timestamp();
         long previousDeadline = _lease.DeadlineTicks;
         bool accepted = _lease.Accept(frame, now);
+        if (accepted) _movementRate = frame.RateHint;
         bool transition = previousState != _lease.State || previousEpoch != _lease.Epoch;
         if (transition && _lease.State is LeaseState.Idle or LeaseState.Expired)
         {
@@ -172,7 +180,7 @@ internal sealed class OutputLoop : IDisposable
             RequireNeutral(new(default, 0, _lease.Epoch, _lease.State));
         }
         else if (accepted && frame.Armed && frame.Report.IsNeutral && !_selectedNeutral && _neutral == null)
-            RequireNeutral(new(default, frame.Sequence, _lease.Epoch, LeaseState.Armed));
+            RequireNeutral(new(default, frame.Sequence, _lease.Epoch, LeaseState.Armed, RateHint: frame.RateHint));
 
         if (_captureGaps && accepted && frame.Armed)
         {
@@ -505,7 +513,7 @@ internal sealed class OutputLoop : IDisposable
             // A button edge can carry fresh movement or repeat the applied sequence.
             // Only the repeat leaves the existing movement deadline untouched.
             if (decision.Kind != ActionKind.ButtonTransition || decision.FreshMovement)
-                movementAt = started + MovementInterval;
+                movementAt = started + MovementInterval(output.RateHint);
             probeAt = completed + ProbeInterval;
             HostStatus status;
             checkpoint?.Mark(HostWorkerPhase.StatusGateEnter);

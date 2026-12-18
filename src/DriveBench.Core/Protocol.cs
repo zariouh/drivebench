@@ -26,6 +26,9 @@ public enum GameButtonCommand : byte { None, Pulse, Cancel }
 public readonly record struct InputFrame(ulong Sequence, long SentTicks, long DeadlineTicks,
     uint Epoch, bool Armed, PadReport Report, GameButtonCommand GameButtonCommand = GameButtonCommand.None)
 {
+    // Byte 7 is a scheduling hint attached only to armed movement.
+    public byte RateHint { get; init; }
+    internal static bool ValidRate(byte hint, bool armed) => hint == 0 || armed && hint is 165 or 200;
     public const int Size = 40;
     public const uint Magic = 0x31494244; // DBI1
     public byte[] Encode()
@@ -43,7 +46,9 @@ public readonly record struct InputFrame(ulong Sequence, long SentTicks, long De
         bytes[4] = GameButtonCommand == GameButtonCommand.None ? (byte)1 : (byte)4;
         bytes[5] = Armed ? (byte)1 : (byte)0;
         bytes[6] = (byte)GameButtonCommand;
-        bytes[7] = 0;
+        if (!ValidRate(RateHint, Armed && GameButtonCommand == GameButtonCommand.None))
+            throw new InvalidDataException("Invalid movement rate");
+        bytes[7] = RateHint;
         BinaryPrimitives.WriteUInt64LittleEndian(bytes[8..], Sequence);
         BinaryPrimitives.WriteInt64LittleEndian(bytes[16..], SentTicks);
         BinaryPrimitives.WriteInt64LittleEndian(bytes[24..], DeadlineTicks);
@@ -54,12 +59,12 @@ public readonly record struct InputFrame(ulong Sequence, long SentTicks, long De
     }
     public static InputFrame Decode(ReadOnlySpan<byte> b)
     {
-        if (b.Length != Size || BinaryPrimitives.ReadUInt32LittleEndian(b) != Magic || b[7] != 0 ||
+        if (b.Length != Size || BinaryPrimitives.ReadUInt32LittleEndian(b) != Magic || !ValidRate(b[7], b[5] == 1) ||
             (b[4] == 1 ? b[5] > 1 || b[6] != 0 :
              b[4] != 4 || b[5] != 0 || b[6] is not (1 or 2) || b[32..36].IndexOfAnyExcept((byte)0) >= 0)) throw new InvalidDataException("Invalid local frame");
         return new(BinaryPrimitives.ReadUInt64LittleEndian(b[8..]), BinaryPrimitives.ReadInt64LittleEndian(b[16..]),
             BinaryPrimitives.ReadInt64LittleEndian(b[24..]), BinaryPrimitives.ReadUInt32LittleEndian(b[36..]), b[5] == 1,
-            new(BinaryPrimitives.ReadInt16LittleEndian(b[32..]), b[34], b[35]), (GameButtonCommand)b[6]);
+            new(BinaryPrimitives.ReadInt16LittleEndian(b[32..]), b[34], b[35]), (GameButtonCommand)b[6]) { RateHint = b[7] };
     }
 }
 

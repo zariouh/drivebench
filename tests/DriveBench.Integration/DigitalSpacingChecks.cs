@@ -16,6 +16,9 @@ internal static class DigitalSpacingChecks
             foreach (string scenario in new[] { "cancel", "pulseExpiry", "holdExpiry", "newer",
                 "survivor", "release", "barrier", "lease", "noEdge", "real", "due", "repress" })
                 await FinalEligibility(scenario);
+            foreach (byte rate in new byte[] { 165, 200 })
+                foreach (string scenario in new[] { "noEdge", "cancel", "release", "lease", "barrier" })
+                    await FinalEligibility(scenario, rate);
         }
         finally
         {
@@ -116,7 +119,7 @@ internal static class DigitalSpacingChecks
 #endif
     }
 
-    private static async Task FinalEligibility(string test)
+    private static async Task FinalEligibility(string test, byte rate = 0)
     {
         long At(int us) => Stopwatch.Frequency + us * Stopwatch.Frequency / 1000000;
         long now = At(-6000);
@@ -125,7 +128,9 @@ internal static class DigitalSpacingChecks
         ulong n = 0;
         void Feed(short? x, DigitalFrame? d = null, int expiry = 100000)
         {
-            var f = new InputFrame(++n, now, At(expiry), 1, x != null, new(x ?? 0, 0, 0));
+            var f = new InputFrame(++n, now, At(expiry), 1, x != null, new(x ?? 0, 0, 0))
+                { RateHint = x.HasValue ? rate : (byte)0 };
+            f = InputFrame.Decode(f.Encode());
             if (d != null) d.Revision = n;
             if (!(d == null ? loop.Accept(f) : loop.AcceptExtended(f, d, now))) throw new Exception("input " + n);
         }
@@ -170,11 +175,12 @@ internal static class DigitalSpacingChecks
             if (now >= At(0)) results.Add((LatencyTrace.ToUs(now - At(0)), r.Steering, r.ButtonMask));
             if (r.Steering == 4 || now >= At(2000) && r.IsNeutral || now > At(19000)) stop.Cancel();
         }, _ => true, false, new LatencyTrace("eligibility"), "eligibility", stop.Token);
+        int spacing = rate switch { 200 => 4000, 165 => 5000, _ => 6000 };
         int at = test switch
         {
             "barrier" or "real" or "release" or "survivor" or "repress" => 2000,
             "lease" => 2500,
-            _ => 6000
+            _ => spacing
         };
         int mask = test switch { "real" or "repress" => 256, "survivor" => 512, _ => 0 };
         bool neutral = test is "barrier" or "lease";
@@ -182,7 +188,11 @@ internal static class DigitalSpacingChecks
             (0,1,test=="release"?256:0),
             (at,neutral?0:test=="newer"?9:2,mask)
         };
-        if (!neutral) expected.Add((at + 6000, 4, mask));
+        if (!neutral)
+        {
+            if (at + spacing < 7000) expected.Add((6100, 3, mask));
+            expected.Add((at + spacing < 7000 ? 6100 + spacing : at + spacing, 4, mask));
+        }
         if (!results.SequenceEqual(expected))
             throw new InvalidOperationException(test + " " + string.Join(" ", results));
     }
