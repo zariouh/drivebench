@@ -55,7 +55,7 @@ public readonly record struct InputPacket(ushort Flags, ulong Session, ulong Seq
         ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(b[6..]);
         uint hint = BinaryPrimitives.ReadUInt32LittleEndian(b[44..]);
         if ((flags & ~(buttons ? 255 : 191)) != 0 ||
-            hint != 0 && (!buttons || (flags & 1) == 0 || hint is not (165 or 200)) ||
+            hint != 0 && (!buttons || (flags & 1) == 0 || hint is not (165 or 200 or 240)) ||
             b[50..56].IndexOfAnyExcept((byte)0) >= 0 || b[68..72].IndexOfAnyExcept((byte)0) >= 0) return false;
         p = new(flags, BinaryPrimitives.ReadUInt64LittleEndian(b[8..]), BinaryPrimitives.ReadUInt64LittleEndian(b[16..]),
             BinaryPrimitives.ReadInt64LittleEndian(b[24..]), BinaryPrimitives.ReadInt64LittleEndian(b[32..]),
