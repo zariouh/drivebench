@@ -107,6 +107,7 @@ internal class InputPublicationCadence {
             UdpRate.EXPERIMENT_144 -> 7
             UdpRate.EXPERIMENT_165 -> 6
             UdpRate.EXPERIMENT_200 -> 5
+            UdpRate.EXPERIMENT_240 -> 4
         }
     }
 
