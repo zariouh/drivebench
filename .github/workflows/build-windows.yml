@@ -23,7 +23,7 @@ jobs:
       - name: Build portable Windows ZIP
         shell: pwsh
         run: |
-          try { ./scripts/package-wifi.ps1 }
+          try { ./scripts/package-wifi.ps1 -ReceiverReadyToRunOnly }
           catch {
             $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
             Write-Output "::error::$message"
@@ -37,6 +37,8 @@ jobs:
         run: |
           $archives = @(Get-ChildItem artifacts/portable -Filter 'DriveBench-Windows-*.zip')
           if ($archives.Length -ne 1) { throw 'Expected one portable Windows ZIP.' }
+          python verification/check-windows-candidate.py $archives[0].FullName $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw 'Final package verification failed' }
           try {
             $options = @{ Zip = $archives[0].FullName; Evidence = (Join-Path $PWD 'artifacts/startup-evidence') }
             if ('${{ inputs.functional_only }}' -eq 'true') { $options.FunctionalOnly = $true }

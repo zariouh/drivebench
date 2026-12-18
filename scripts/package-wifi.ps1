@@ -57,7 +57,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[a-f0-9]{40}$') { throw 'Source revision unavailable.' }
     if ($env:GITHUB_SHA -and $revision -ne $env:GITHUB_SHA) { throw 'Source revision differs from the workflow commit.' }
     $versions = @{}
-    foreach ($component in 'Receiver', 'Host', 'Capture') {
+    foreach ($component in 'Receiver', 'Host', 'Capture', 'Core', 'Transport') {
         $name = "DriveBench.$component"
         [xml]$project = Get-Content "src/$name/$name.csproj"
         $declared = ($project.Project.PropertyGroup.Version | Where-Object { $_ }) -split '-'
@@ -65,7 +65,7 @@ try {
         $actual = [Reflection.AssemblyName]::GetAssemblyName($dll).Version
         $product = [Diagnostics.FileVersionInfo]::GetVersionInfo($dll).ProductVersion
         if ($actual.ToString() -ne "$($declared[0]).0" -or $product -notlike "*+$revision" -or
-            !(Test-Path -LiteralPath (Join-Path $app "$name.exe"))) {
+            ($component -in 'Receiver', 'Host', 'Capture' -and !(Test-Path -LiteralPath (Join-Path $app "$name.exe")))) {
             throw "The packaged $component does not match the declared version and source revision."
         }
         $versions[$component] = $actual.ToString(3)
@@ -117,7 +117,12 @@ try {
                 throw "ReadyToRun publish changed a shared DLL: $relative"
             }
         }
-        Copy-Item -LiteralPath (Join-Path $experiment 'DriveBench.Receiver.dll') -Destination $app -Force
+        $image = Join-Path $experiment 'DriveBench.Receiver.dll'
+        if ([Reflection.AssemblyName]::GetAssemblyName($image).Version.ToString(3) -ne $versions.Receiver -or
+            [Diagnostics.FileVersionInfo]::GetVersionInfo($image).ProductVersion -notlike "*+$revision") {
+            throw 'ReadyToRun Receiver version or source mismatch.'
+        }
+        Copy-Item -LiteralPath $image -Destination $app -Force
         if ($ReceiverReadyToRunOnly) { Write-PortableZip "$stem-Receiver-ReadyToRun-x64.zip" }
         else { Write-PortableZip "$stem-Receiver-ReadyToRun-Experiment-x64.zip" }
     } else {
