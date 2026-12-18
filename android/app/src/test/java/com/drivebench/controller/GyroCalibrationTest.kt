@@ -67,6 +67,30 @@ class GyroCalibrationTest {
         assertEquals(0f, feed(0.0, 28_816), 0f)
     }
 
+    @Test fun rateResponseUsesElapsedTimeAndRejectsCenterJitterAtEachRequestedPeriod() {
+        for (rate in UdpRate.entries) {
+            val gyro = GyroSteering()
+            val periodNs = rate.gyroRequestUs(5_000) * 1000L
+            assertTrue(gyro.center(RotationSample(twist(0.0), base), base))
+            var at = base
+            fun feed(angle: Double): Float {
+                at += periodNs
+                return gyro.sample(RotationSample(twist(angle), at), at)
+            }
+            repeat(6) {
+                assertEquals(0f, feed(if (it % 2 == 0) 1.1 else -1.1), 0f)
+                assertTrue(gyro.measuredNeutral)
+            }
+            for (step in 1..6) {
+                val expected = 1 - kotlin.math.exp(-step * periodNs / 20_000_000.0)
+                assertEquals(expected, -feed(30.0).toDouble(), .000001)
+                assertFalse(gyro.measuredNeutral)
+            }
+            assertTrue(feed(0.0) < 0f)
+            assertTrue(gyro.measuredNeutral)
+        }
+    }
+
     @Test fun nominalSixtyHertzStepReversalAndReturnCrossTheirExpectedSamples() {
         val gyro = GyroSteering()
         assertTrue(gyro.center(RotationSample(twist(0.0), base), base))

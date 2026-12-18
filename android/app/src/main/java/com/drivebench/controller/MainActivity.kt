@@ -448,7 +448,9 @@ class MainActivity : Activity() {
         val sample = motionInput?.latest?.takeIf { it.timestamp >= maxOf(inputAvailableSinceNs, gyroPoseSinceNs) }
         val success = if (rotation != null) gyro.center(sample, SystemClock.elapsedRealtimeNanos(), rotation)
             else { gyro.reset(GyroCalibrationReason.CENTER_REJECTED); false }
-        engine.gyroReady = success
+        // Center changes the reference. Only a steering evaluation can establish readiness.
+        engine.gyroSteering = 0f
+        engine.gyroReady = false
         recordCalibration()
         inputBoundary(InputBoundary.CALIBRATION, if (success) 1 else 0)
         if (success) {

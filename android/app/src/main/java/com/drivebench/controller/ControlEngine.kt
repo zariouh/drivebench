@@ -269,7 +269,14 @@ class GyroSteering {
         calibrated = false
         clearMotion()
     }
-    fun clearMotion() { filtered = 0.0; lastFrame = 0; measuredNeutral = false }
+    fun clearMotion() {
+        // The lower tracking threshold is only valid across continuous observations.
+        // Preserve flat-pose explanations and the calibrated center across suspension.
+        if (referenceUsable) gravityReference = GravityReference.UNAVAILABLE
+        filtered = 0.0
+        lastFrame = 0
+        measuredNeutral = false
+    }
     fun center(sample: RotationSample?, now: Long, displayRotation: Int? = null): Boolean {
         reset(GyroCalibrationReason.CENTER_REJECTED)
         if (sample == null || now - sample.timestamp !in 0..100_000_000L) return false

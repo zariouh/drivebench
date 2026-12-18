@@ -97,6 +97,23 @@ class GyroGeometryTest {
         assertEquals(GyroCalibrationReason.INVALID_MEASUREMENT, gyro.calibrationReason)
     }
 
+    @Test fun interruptedTrackingRequiresAcquisitionStrengthWithoutMovingCenter() {
+        val gyro = GyroSteering()
+        assertTrue(gyro.center(RotationSample(pitch(65.0), now), now))
+        val generation = gyro.calibrationGeneration
+        assertTrue(compare(gyro, pitch(65.0)).valid)
+        assertTrue(compare(gyro, pitch(16.0), now + 10_000_000).valid)
+        gyro.clearMotion()
+        assertFalse(gyro.referenceUsable)
+        assertFalse(gyro.measuredNeutral)
+        assertFalse(compare(gyro, pitch(16.0), now + 20_000_000).valid)
+        assertFalse(gyro.measuredNeutral)
+        assertTrue(compare(gyro, pitch(20.0), now + 30_000_000).valid)
+        assertTrue(gyro.measuredNeutral)
+        assertEquals(generation, gyro.calibrationGeneration)
+        assertTrue(compare(gyro, pitch(16.0), now + 40_000_000).valid)
+    }
+
     @Test fun compactExportSamplesPoseAndRetainsValidityTransitionsBetweenTicks() {
         val gyro = GyroSteering()
         val trace = CompactInputDiagnostics(now / 1_000)
