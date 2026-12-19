@@ -49,9 +49,9 @@ internal object ControlCenterStyle {
     const val GROUP_INSET = 16
     const val GROUP_GAP = 10
     const val CONTROL_RADIUS = 10
-    const val CATEGORY_SP = 22f
+    const val CATEGORY_SP = 23f
     const val GROUP_SP = 16f
-    const val LABEL_SP = 14f
+    const val LABEL_SP = 15f
     const val SUPPORT_SP = 13f
     const val ACTION_SP = 14f
     const val SIDEBAR_SP = 15f

@@ -110,4 +110,11 @@
     <string name="cockpit_game_button">Xbox Start/Menu button</string>
     <string name="cockpit_game_button_needs_update">Xbox Start/Menu unavailable. Install the matching Windows Receiver.</string>
     <string name="cockpit_game_button_waiting">Xbox Start/Menu unavailable while controls are preparing</string>
+    <string name="pedal_fill">Pedal fill</string>
+    <string name="pedal_fill_note">Changes the display only. Gestures stay the same.</string>
+    <string name="invert_touch_throttle_fill">Invert touch throttle fill</string>
+    <string name="invert_touch_brake_fill">Invert touch brake fill</string>
+    <string name="invert_gyro_throttle_fill">Invert gyro throttle fill</string>
+    <string name="invert_gyro_brake_fill">Invert gyro brake fill</string>
+    <string name="scanner_instruction">Frame the PC pairing QR code</string>
 </resources>

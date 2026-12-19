@@ -267,6 +267,11 @@ class MainActivity : Activity() {
         if (statusRefreshPending.compareAndSet(false, true)) inputHandler.post(statusRefresh)
     }
 
+    private val pedalDisplay by lazy { PedalDisplay(prefs) }
+    private var firstLaunch = false
+
+    override fun onRetainNonConfigurationInstance(): Any = firstLaunch
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         if (BuildConfig.FLIGHT_RECORDER) AndroidFlight.start(applicationContext)
@@ -295,6 +300,7 @@ class MainActivity : Activity() {
         engine.throttleDirection=throttleDirectionPreferences.load()
         gyro.fullTurnDegrees = prefs.getFloat("angle", DEFAULT_GYRO_ANGLE.toFloat()).toDouble()
         gyro.inverted = prefs.getBoolean("invert", DEFAULT_GYRO_INVERTED)
+        firstLaunch = lastNonConfigurationInstance as? Boolean ?: pedalDisplay.beginLaunch(this)
         buildInterface()
         ContextCompat.registerReceiver(this, screenReceiver, IntentFilter(Intent.ACTION_SCREEN_ON).apply {
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -371,12 +377,13 @@ class MainActivity : Activity() {
         })
         root.addView(header, LinearLayout.LayoutParams(-1, dp(48)))
         pad = ControllerView(this, engine, { gyro.calibrated },
-            { cause ->
+            pedalDisplay = pedalDisplay, showPedalHints = firstLaunch,
+            onCancel = { cause ->
                 if (!cancelingSettingsTouches || cause != PauseCause.TOUCH_CANCELLED) {
                     onControlCancelled(cause)
                 }
             },
-            link::suspendStaleTouch, latency,
+            onDelayedInput = link::suspendStaleTouch, latency = latency,
             freshness = if (BuildConfig.MINIMAL_DIAGNOSTICS) null else link.freshness.touch,
             surfaceAvailabilityChanged = ::surfaceAvailabilityChanged,
             onInputChanged = {
@@ -919,12 +926,26 @@ class MainActivity : Activity() {
             gyroPedals.addView(settingsNote(R.string.control_center_gyro_pedals))
             gyroPedals.addReset { travel.value.reset() }
             gyroPedalTravel = gyroPedals
+            fun fillGroup(parent: LinearLayout, throttle: PedalFill, brake: PedalFill) =
+                settingsGroup(parent, R.string.pedal_fill).apply {
+                    addView(settingsNote(R.string.pedal_fill_note))
+                    for (fill in listOf(throttle, brake)) {
+                        addView(Switch(context).apply {
+                            setText(fill.label)
+                            ControlCenterStyle.toggle(this)
+                            isChecked = fill in pedalDisplay.inverted
+                            setOnCheckedChangeListener { _, checked -> pedalDisplay.setInverted(fill, checked) }
+                        })
+                    }
+                }
+            val gyroFill = fillGroup(pedals, PedalFill.GYRO_THROTTLE, PedalFill.GYRO_BRAKE)
             val adaptive = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
             pedals.addView(adaptive)
             showPedalMode = {
                 val touch = engine.mode == DrivingMode.TOUCH
                 adaptive.visibility = if (touch) View.VISIBLE else View.GONE
                 gyroPedals.visibility = if (touch) View.GONE else View.VISIBLE
+                gyroFill.visibility = gyroPedals.visibility
             }
             showPedalMode?.invoke()
             placeTravel()
@@ -974,6 +995,9 @@ class MainActivity : Activity() {
                 addView(settingsNote(R.string.control_center_pedal_crossover_help))
             }
             gesture.addView(ControlCenterPair(context, gestureDiagram, instructions, firstWidthDp = 110))
+            yield(Unit)
+
+            fillGroup(adaptive, PedalFill.TOUCH_THROTTLE, PedalFill.TOUCH_BRAKE)
             yield(Unit)
 
             val vibration = ControlCenterGroup(context, getString(R.string.control_center_pedal_haptics))

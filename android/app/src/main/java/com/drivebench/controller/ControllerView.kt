@@ -19,6 +19,8 @@ class ControllerView internal constructor(
     private val latency: AndroidLatencyTrace? = null,
     private val freshness: FreshnessLane? = null,
     private val surfaceAvailabilityChanged: ((Boolean) -> Unit)? = null,
+    private val pedalDisplay: PedalDisplay? = null,
+    private val showPedalHints: Boolean = false,
     private val onInputChanged: () -> Controls? = { null }
 ) : SurfaceView(context), SurfaceHolder.Callback {
     private val dispatchProgress=InputDispatchProgress()
@@ -200,13 +202,21 @@ class ControllerView internal constructor(
         right.set(renderWidth/2+CONTROL_GAP_DP/2,0f,renderWidth,renderHeight)
         canvas.save(); canvas.scale(density,density)
         val output=state.controls
+        val inverted = pedalDisplay?.inverted ?: emptySet()
+        val hints = showPedalHints && output.throttle == 0f && output.brake == 0f
         if (state.mode == DrivingMode.TOUCH) {
             card(canvas,left,"STEERING",blue)
             drawSteering(canvas,left,output.steering,renderHeight < 156f)
-            lane(canvas, right, output.throttle, output.brake, true)
+            lane(canvas, right, output.throttle, output.brake, true,
+                PedalFill.TOUCH_THROTTLE in inverted, PedalFill.TOUCH_BRAKE in inverted)
+            if (hints) pedalHints(canvas, right, state.throttleDirection)
         } else {
-            lane(canvas, left, output.brake, 0f, false)
-            lane(canvas, right, output.throttle, 0f, false)
+            lane(canvas, left, output.brake, 0f, false, PedalFill.GYRO_BRAKE in inverted)
+            lane(canvas, right, output.throttle, 0f, false, PedalFill.GYRO_THROTTLE in inverted)
+            if (hints) {
+                pedalHints(canvas, left)
+                pedalHints(canvas, right)
+            }
             val centerX=renderWidth/2
             paint.color=blue; paint.strokeWidth=3f
             canvas.drawLine(centerX-54,left.bottom-20,centerX+54,left.bottom-20,paint)
@@ -254,7 +264,21 @@ class ControllerView internal constructor(
     private var clipHeight = -1f
     private val laneFont = Palette.semibold
 
-    private fun lane(canvas: Canvas, bounds: RectF, level: Float, crossover: Float, combined: Boolean) {
+    private fun pedalHints(canvas: Canvas, bounds: RectF, touch: ThrottleDirection? = null) {
+        val width = bounds.width() - 20f
+        val size = minOf(13f, renderHeight / 6f)
+        val y = maxOf(bounds.centerY(), minOf(23f, renderHeight * .4f) + size * 1.3f)
+        if (touch == null) {
+            text(canvas, "↑ Slide up", bounds.centerX(), y, size, Palette.muted, width)
+        } else {
+            val throttle = if (touch == ThrottleDirection.UP) "↑ Slide up to accelerate" else "↓ Slide down to accelerate"
+            text(canvas, throttle, bounds.centerX(), y, size, Palette.muted, width)
+            text(canvas, "← Slide left to brake", bounds.centerX(), y + size * 1.35f, size, Palette.muted, width)
+        }
+    }
+
+    private fun lane(canvas: Canvas, bounds: RectF, level: Float, crossover: Float, combined: Boolean,
+                     invertLevel: Boolean, invertCrossover: Boolean = false) {
         if (clipWidth != renderWidth || clipHeight != renderHeight) {
             clipWidth = renderWidth
             clipHeight = renderHeight
@@ -273,12 +297,16 @@ class ControllerView internal constructor(
             if (level > 0f) {
                 paint.color = if (brake) red else mint
                 paint.alpha = 230
-                canvas.drawRect(bounds.left, bounds.bottom - bounds.height() * level, bounds.right, bounds.bottom, paint)
+                val height = bounds.height() * level
+                val top = if (invertLevel) bounds.top else bounds.bottom - height
+                canvas.drawRect(bounds.left, top, bounds.right, if (invertLevel) top + height else bounds.bottom, paint)
             }
             if (crossover > 0f) {
                 paint.color = red
                 paint.alpha = 153
-                canvas.drawRect(bounds.left, bounds.top, bounds.left + bounds.width() * crossover, bounds.bottom, paint)
+                val width = bounds.width() * crossover
+                val start = if (invertCrossover) bounds.right - width else bounds.left
+                canvas.drawRect(start, bounds.top, start + width, bounds.bottom, paint)
             }
             canvas.restore()
         }
@@ -295,18 +323,23 @@ class ControllerView internal constructor(
         scratch.inset(.5f, .5f)
         canvas.drawRoundRect(scratch, 16f, 16f, paint)
         paint.style = Paint.Style.FILL
-        if (renderHeight < 96f) return
+        val labelY = minOf(23f, renderHeight * .4f)
+        val filled = level > if (invertLevel) labelY / renderHeight else 1f - labelY / renderHeight
         paint.typeface = laneFont
-        paint.textSize = minOf(14f, (bounds.width() - 28f) / 8f).coerceAtLeast(1f)
+        paint.textSize = minOf(14f, labelY * .7f, (bounds.width() - 28f) / 8f).coerceAtLeast(1f)
         if (brake || combined) {
             paint.textAlign = Paint.Align.LEFT
-            paint.color = if (crossover > 32f / bounds.width() || level > 1f - 23f / renderHeight) Palette.asphalt else red
-            canvas.drawText("Brake", bounds.left + 14f, 23f, paint)
+            val distance = 32f / bounds.width()
+            val covered = crossover > (if (invertCrossover) 1f - distance else distance)
+            paint.color = if (filled || covered) Palette.asphalt else red
+            canvas.drawText("Brake", bounds.left + 14f, labelY, paint)
         }
         if (!brake) {
             paint.textAlign = Paint.Align.RIGHT
-            paint.color = if (level > 1f - 23f / renderHeight || crossover > 1f - 52f / bounds.width()) Palette.asphalt else mint
-            canvas.drawText("Throttle", bounds.right - 14f, 23f, paint)
+            val distance = 52f / bounds.width()
+            val covered = crossover > (if (!invertCrossover) 1f - distance else distance)
+            paint.color = if (filled || covered) Palette.asphalt else mint
+            canvas.drawText("Throttle", bounds.right - 14f, labelY, paint)
         }
     }
 

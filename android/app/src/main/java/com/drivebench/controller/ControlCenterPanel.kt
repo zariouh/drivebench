@@ -199,7 +199,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         builder.select(index)
         sectionViews.getOrNull(current)?.visibility = GONE
         current = index
-        title.setText(sections[index].compactTitle)
+        title.setText(sections[index].title)
         ViewCompat.setAccessibilityPaneTitle(workspace, title.text)
         buttons.forEachIndexed { i, button -> button.isSelected = i == index }
         sectionViews[index]?.visibility = VISIBLE

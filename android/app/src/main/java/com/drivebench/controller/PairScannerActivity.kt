@@ -25,17 +25,10 @@ class PairScannerActivity : ComponentActivity() {
     private var provider: ProcessCameraProvider?=null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Palette.asphalt)
-            val inset = HubV2Style.dp(context, 12)
-            setPadding(inset, inset, inset, inset)
-        }
-        message = HubV2Style.label(this, "Point at the pairing QR in the DriveBench PC window",
-            17f, 600, Palette.text)
-        root.addView(message)
-        preview=PreviewView(this); root.addView(preview,LinearLayout.LayoutParams(-1,0,1f))
-        root.addView(ControlCenterStyle.button(this, "Cancel") { finish() })
+        preview = PreviewView(this)
+        val root = ScannerLayout(this, preview) { finish() }
+        message = root.message
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(root)
         if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) startCamera()
         else requestPermissions(arrayOf(Manifest.permission.CAMERA),72)
