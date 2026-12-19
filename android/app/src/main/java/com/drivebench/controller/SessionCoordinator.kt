@@ -118,10 +118,13 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         else digital?.cancelAll(snapshot.producedUs)
     }
 
-    internal fun digitalDown(key: XboxKey, gesture: DigitalGesture, eventUs: Long, now: Long): Long =
-        synchronized(gate) {
-            if (digitalEligible()) digital?.down(key, gesture, eventUs, now) ?: 0L else 0L
-        }
+    internal fun digitalDown(key: XboxKey, gesture: DigitalGesture, eventUs: Long, now: Long,
+                             originUs: Long = eventUs): Long = synchronized(gate) {
+        if (digitalEligible()) digital?.down(key, gesture, eventUs, now, originUs) ?: 0L else 0L
+    }
+
+    internal fun ownsHandbrake(key: XboxKey, ticket: Long) =
+        synchronized(gate) { digitalEligible() && digital?.owns(key, ticket) == true }
 
     internal fun digitalFinish(key: XboxKey, ticket: Long, eventUs: Long, now: Long, completed: Boolean) =
         synchronized(gate) { digital?.finish(key, ticket, eventUs, now, completed && digitalEligible()) }

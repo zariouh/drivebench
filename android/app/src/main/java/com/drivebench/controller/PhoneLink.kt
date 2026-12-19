@@ -397,14 +397,14 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     }
 
     internal fun digitalTarget(owner: Any, key: XboxKey, gesture: DigitalGesture) =
-        DigitalTouchTarget(key, gesture) {
-            synchronized(connectionGate) {
-                val session = current
-                if (ui?.owner === owner && ui?.digital == true && interactive && session != null &&
-                    session.digitalProtocol && session.alive && !session.disconnectRequested) session.state
-                else null
-            }
-        }
+        DigitalTouchTarget(key, gesture) { digitalOwner(owner) }
+
+    internal fun digitalOwner(owner: Any): SessionCoordinator? = synchronized(connectionGate) {
+        val session = current
+        if (ui?.owner === owner && ui?.digital == true && interactive && session != null &&
+            session.digitalProtocol && session.alive && !session.disconnectRequested) session.state
+        else null
+    }
 
     internal fun canSendGameButton(): Boolean = current?.let {
         it.alive && it.buttonProtocol && !it.disconnectRequested && it.state.canTapGameButton()

@@ -25,10 +25,12 @@ data class RenderContact(val id: Int, val role: Role, val originX: Float, val or
 data class ControlRenderState(val controls: Controls = Controls.NEUTRAL, val mode: DrivingMode = DrivingMode.TOUCH,
     val paused: Boolean = true, val ready: Boolean = false, val needsNeutral: Boolean = false,
     val contacts: List<RenderContact> = emptyList(), val width: Int = 0, val height: Int = 0,
-    val throttleDirection: ThrottleDirection = ThrottleDirection.UP) {
+    val throttleDirection: ThrottleDirection = ThrottleDirection.UP,
+    val handbrakeSpace: Float = 0f, val handbrakeHeld: Boolean = false) {
     companion object {
         fun capture(engine: ControlEngine, ready: Boolean, width: Int, height: Int,
-                    controls: Controls = engine.output(), previous: ControlRenderState? = null): ControlRenderState {
+                    controls: Controls = engine.output(), previous: ControlRenderState? = null,
+                    handbrakeSpace: Float = 0f, handbrakeHeld: Boolean = false): ControlRenderState {
             val count = engine.contactCount
             val priorContacts = previous?.contacts
             var sameContacts = priorContacts != null && priorContacts.size == count
@@ -43,6 +45,7 @@ data class ControlRenderState(val controls: Controls = Controls.NEUTRAL, val mod
             val needsNeutral = engine.throttleNeedsNeutral()
             if (sameContacts && previous != null && previous.controls == controls && previous.mode == engine.mode &&
                 previous.paused == engine.paused && previous.ready == ready && previous.needsNeutral == needsNeutral &&
+                previous.handbrakeSpace == handbrakeSpace && previous.handbrakeHeld == handbrakeHeld &&
                 previous.width == width && previous.height == height && previous.throttleDirection == engine.throttleDirection)
                 return previous
             val contacts = when {
@@ -52,7 +55,7 @@ data class ControlRenderState(val controls: Controls = Controls.NEUTRAL, val mod
                 else -> List(count) { i -> detach(engine.contactAt(i), priorContacts?.getOrNull(i)) }
             }
             return ControlRenderState(controls, engine.mode, engine.paused, ready, needsNeutral,
-                contacts, width, height, engine.throttleDirection)
+                contacts, width, height, engine.throttleDirection, handbrakeSpace, handbrakeHeld)
         }
 
         private fun detach(point: Contact, prior: RenderContact?) =

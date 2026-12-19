@@ -1,0 +1,190 @@
+package com.drivebench.controller
+
+import android.content.Context
+import android.os.SystemClock
+import android.view.MotionEvent
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w640dp-h300dp-land-mdpi")
+class HandbrakeTest {
+    private val context: Context = RuntimeEnvironment.getApplication()
+    private val engine = ControlEngine()
+    private fun now() = SystemClock.elapsedRealtimeNanos() / 1000
+    private val state = drivingDigital(now())
+    private var pulses = 0
+    private val brake = RacingHandbrake(HandbrakeSettings(vibration = true), { state }) { pulses++ }
+    private val pad = ControllerView(context, engine, { true }).apply {
+        layout(0, 0, 600, 250)
+        handbrake = brake
+        brake.update(false, true)
+    }
+    private fun fields() = state.plan(state.drivingSample(now()), now(), now())!!.digitalStorage
+    private fun send(action: Int, vararg points: Pair<Int, Int>, age: Long = 0) {
+        val props = Array(points.size) { i -> MotionEvent.PointerProperties().apply { id = 10 + i } }
+        val coords = Array(points.size) { i -> MotionEvent.PointerCoords().apply {
+            x = points[i].first.toFloat()
+            y = points[i].second.toFloat()
+        } }
+        val at = SystemClock.uptimeMillis() - age
+        val event = MotionEvent.obtain(at, at, action, points.size, props, coords,
+            0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+        try { pad.onTouchEvent(event) } finally { event.recycle() }
+    }
+
+    @Test fun slideKeepsSteeringAndThrottleWithoutPulsingShortHolds() {
+        send(MotionEvent.ACTION_DOWN, 100 to 100)
+        send(MotionEvent.ACTION_POINTER_DOWN or 256, 100 to 100, 500 to 235)
+        val origin = engine.contactFor(Role.STEER)
+        for ((y, held) in listOf(201 to false, 202 to true, 197 to true, 195 to false, 203 to true)) {
+            send(MotionEvent.ACTION_MOVE, (y - 65) to y, 500 to 130)
+            assertSame(origin, engine.contactFor(Role.STEER))
+            assertEquals((y - 165) / 76f, engine.output().steering, .001f)
+            assertTrue(engine.output().throttle > 0f)
+            assertEquals(0f, engine.output().brake)
+            assertEquals(if (held) XboxKey.A.bit else 0, fields().held)
+        }
+        assertEquals(2, pulses)
+        send(MotionEvent.ACTION_POINTER_UP, 138 to 203, 500 to 130)
+        assertEquals(0, fields().held)
+        assertTrue(fields().tapsUs.all { it == 0L })
+        assertTrue(engine.output().throttle > 0f)
+    }
+
+    @Test fun independentContactsShareOneTicketAndCancelCleanly() {
+        send(MotionEvent.ACTION_DOWN, 50 to 220)
+        assertFalse(engine.hasContacts)
+        assertEquals(Controls.NEUTRAL, engine.output())
+        send(MotionEvent.ACTION_POINTER_DOWN or 256, 50 to 220, 120 to 100)
+        send(MotionEvent.ACTION_MOVE, 50 to 230, 140 to 217)
+        send(MotionEvent.ACTION_POINTER_UP or 256, 50 to 230, 140 to 217)
+        assertEquals(1, pulses)
+        assertEquals(XboxKey.A.bit, fields().held)
+        send(MotionEvent.ACTION_CANCEL, 50 to 230)
+        assertEquals(0, fields().held)
+        assertTrue(fields().tapsUs.all { it == 0L })
+        send(MotionEvent.ACTION_DOWN, 100 to 198)
+        assertFalse(engine.hasContacts)
+        assertFalse(brake.held)
+    }
+
+    @Test fun gyroSpansBothPadsAndIgnoresSlidingPedals() {
+        engine.setMode(DrivingMode.GYRO)
+        engine.gyroReady = true
+        engine.gyroSteering = .4f
+        send(MotionEvent.ACTION_DOWN, 100 to 155)
+        send(MotionEvent.ACTION_POINTER_DOWN or 256, 100 to 220, 480 to 180)
+        send(MotionEvent.ACTION_MOVE, 100 to 220, 480 to 240)
+        assertFalse(brake.held)
+        send(MotionEvent.ACTION_POINTER_DOWN or 512, 100 to 220, 480 to 80, 599 to 230)
+        assertTrue(brake.held)
+        assertTrue(engine.output().throttle > 0f)
+        assertEquals(.4f, engine.output().steering)
+        send(MotionEvent.ACTION_CANCEL, 100 to 220, 480 to 80, 599 to 230)
+        pad.bottomObstruction = 48
+        for (x in listOf(0, 300, 599)) {
+            send(MotionEvent.ACTION_DOWN, x to 155)
+            assertTrue(brake.held)
+            assertFalse(engine.hasContacts)
+            send(MotionEvent.ACTION_UP, x to 155)
+            assertFalse(brake.held)
+        }
+    }
+
+    @Test fun expiryRetiresSlideAndNewDownIsRequired() {
+        send(MotionEvent.ACTION_DOWN, 120 to 100)
+        send(MotionEvent.ACTION_MOVE, 120 to 220)
+        assertTrue(brake.held)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(51))
+        state.publishDigital(state.drivingSample(now()))
+        brake.update(false, true)
+        assertFalse(brake.held)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(3))
+        send(MotionEvent.ACTION_MOVE, 120 to 100)
+        send(MotionEvent.ACTION_MOVE, 120 to 220)
+        assertEquals(0, fields().held)
+        send(MotionEvent.ACTION_DOWN, 125 to 230, age = 45)
+        assertFalse(brake.held)
+        send(MotionEvent.ACTION_DOWN, 125 to 230)
+        assertTrue(brake.held)
+        state.withdrawForModal(now())
+        pad.clearInteractiveInput()
+        assertFalse(brake.held)
+        send(MotionEvent.ACTION_MOVE, 125 to 230)
+        assertFalse(brake.held)
+    }
+
+    @Test fun batchedThresholdsAndMovingInsets() {
+        fun batch(y: Float) {
+            val at = SystemClock.uptimeMillis()
+            val event = MotionEvent.obtain(at - 2, at - 2, MotionEvent.ACTION_MOVE, 120f, y, 0)
+            event.addBatch(at, 130f, 199f, 1f, 1f, 0)
+            try { pad.onTouchEvent(event) } finally { event.recycle() }
+        }
+        // The single-pointer MotionEvent factory assigns ID zero.
+        val at = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(at, at, MotionEvent.ACTION_DOWN, 100f, 100f, 0)
+        try { pad.onTouchEvent(down) } finally { down.recycle() }
+        batch(210f)
+        assertTrue(brake.held)
+        batch(185f)
+        assertFalse(brake.held)
+        pad.bottomObstruction = 48
+        batch(210f)
+        assertFalse(brake.held)
+        assertEquals(30f / 76, engine.output().steering, .001f)
+        assertEquals(1, pulses)
+    }
+
+    @Test fun renewedHeartbeatCannotBorrowOldSteeringAndMappedHoldHasNoTap() {
+        send(MotionEvent.ACTION_DOWN, 120 to 100)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(51))
+        state.publishDigital(state.drivingSample(now()))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(3))
+        send(MotionEvent.ACTION_MOVE, 120 to 230)
+        assertFalse(brake.held)
+        val mapped = RacingHandbrake(HandbrakeSettings(key = XboxKey.X), { state }) { pulses++ }
+        pad.handbrake = mapped
+        mapped.update(false, true)
+        send(MotionEvent.ACTION_DOWN, 120 to 230)
+        assertEquals(XboxKey.X.bit, fields().held)
+        val plan = state.plan(state.drivingSample(now()), now(), now())!!
+        send(MotionEvent.ACTION_UP, 120 to 230)
+        assertFalse(state.sending(2, plan, now(), now()))
+        assertTrue(plan.reencode)
+        assertEquals(0, plan.digitalStorage.held)
+        assertTrue(fields().tapsUs.all { it == 0L })
+        assertEquals(0, pulses)
+    }
+
+    @Test fun offlineSuspensionClearsFeedbackWithoutWaitingForAnotherTouch() {
+        val frame = ControllerView::class.java.getDeclaredField("renderState").apply { isAccessible = true }
+        brake.update(true, true)
+        send(MotionEvent.ACTION_DOWN, 120 to 230)
+        assertTrue((frame.get(pad) as ControlRenderState).handbrakeHeld)
+        assertEquals(0, fields().held)
+        pad.clearInteractiveInput()
+        assertFalse((frame.get(pad) as ControlRenderState).handbrakeHeld)
+        send(MotionEvent.ACTION_POINTER_DOWN or 256, 120 to 230, 150 to 215)
+        assertFalse(brake.held)
+    }
+
+    @Test fun preferencesAndDisabledGeometry() {
+        val prefs = context.getSharedPreferences("racing", Context.MODE_PRIVATE)
+        assertEquals(HandbrakeSettings(true, XboxKey.A, false), HandbrakeSettings.load(prefs))
+        val value = HandbrakeSettings(false, XboxKey.RB, true)
+        value.save(prefs)
+        assertEquals(value, HandbrakeSettings.load(prefs))
+        pad.handbrake = null
+        send(MotionEvent.ACTION_DOWN, 125 to 230)
+        assertNotNull(engine.contactFor(Role.STEER))
+        assertEquals(0, fields().held)
+    }
+}

@@ -7,4 +7,9 @@
     <string name="profile_truck">Simulation</string>
     <string name="profile_truck_detail">Steering and pedals with dedicated vehicle controls.</string>
     <string name="truck_update">Update the PC Receiver to use Simulation buttons. Steering and pedals are still available.</string>
+    <string name="racing_handbrake">Racing handbrake</string>
+    <string name="show_handbrake">Show handbrake</string>
+    <string name="handbrake_mapping">Handbrake Xbox button</string>
+    <string name="handbrake_vibration">Handbrake vibration</string>
+    <string name="handbrake_description">Hold HANDBRAKE below the pads, or slide down from steering in Touch mode.</string>
 </resources>

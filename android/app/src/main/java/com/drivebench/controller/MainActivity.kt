@@ -73,6 +73,8 @@ class MainActivity : Activity() {
     private var controlCenter: ControlCenterPanel? = null
     private var profile = DrivingProfile.STANDARD
     private var truckStrip: TruckStrip? = null
+    private var handbrakeSettings = HandbrakeSettings()
+    private val digitalCockpit get() = truckStrip != null || handbrakeSettings.show
     private var racingClearance = 0
     private var bottomObstruction = 0
     private lateinit var cockpitRoot: LinearLayout
@@ -399,6 +401,7 @@ class MainActivity : Activity() {
             bottomMargin = dp(22) // Reserve the former readout row outside the touch surface.
         })
         cockpitRoot = root
+        handbrakeSettings = HandbrakeSettings.load(prefs)
         setProfile(DrivingProfile.load(prefs))
         cockpitHost = FrameLayout(this).apply { addView(root, FrameLayout.LayoutParams(-1, -1)) }
         ViewCompat.setOnApplyWindowInsetsListener(cockpitHost) { _, insets ->
@@ -422,12 +425,13 @@ class MainActivity : Activity() {
 
     private fun applyCockpitEdges(left: Int, right: Int) {
         val strip = truckStrip
-        cockpitRoot.setPadding(left, 0, right, if (strip == null) racingClearance else 0)
+        cockpitRoot.setPadding(left, 0, right, if (strip == null && pad.handbrake == null) racingClearance else 0)
+        pad.bottomObstruction = bottomObstruction
         strip?.avoidNavigationBar(bottomObstruction)
     }
 
     private fun setProfile(next: DrivingProfile) {
-        if (profile == next) return
+        pad.handbrake?.cancel()
         truckStrip?.let {
             it.cancelTouches()
             cockpitRoot.removeView(it)
@@ -435,22 +439,36 @@ class MainActivity : Activity() {
         truckStrip = null
         profile = next
         val compact = resources.configuration.run { screenWidthDp < 720 || screenHeightDp < 330 }
-        val gap = if (compact) 3 else 4
-        pad.layoutParams = (pad.layoutParams as LinearLayout.LayoutParams).apply {
-            bottomMargin = dp(if (next == DrivingProfile.TRUCK) gap else 22)
-        }
         if (next == DrivingProfile.TRUCK) {
             truckStrip = TruckStrip(this, compact, { key, gesture -> link.digitalTarget(this, key, gesture) },
                 { link.changeTruckPage(this) }).also {
                 cockpitRoot.addView(it, LinearLayout.LayoutParams(-1, it.buttonHeight))
             }
         }
+        configureHandbrake()
+    }
+
+    private fun configureHandbrake() {
+        val supported = !link.view.connected || link.supportsDigitalButtons
+        pad.handbrake = if (profile == DrivingProfile.STANDARD && handbrakeSettings.show && supported)
+            RacingHandbrake(handbrakeSettings, { link.digitalOwner(this) }) {
+                pad.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            } else null
+        val compact = resources.configuration.run { screenWidthDp < 720 || screenHeightDp < 330 }
+        pad.layoutParams = (pad.layoutParams as LinearLayout.LayoutParams).apply {
+            bottomMargin = when {
+                truckStrip != null -> dp(if (compact) 3 else 4)
+                pad.handbrake != null -> 0
+                else -> dp(22)
+            }
+        }
         applyCockpitEdges(cockpitRoot.paddingLeft, cockpitRoot.paddingRight)
-        if (resumed) link.useDigital(this, truckStrip != null)
+        if (resumed) link.useDigital(this, digitalCockpit)
     }
 
     private fun changeMode(mode: DrivingMode) {
         link.prepareControls(PauseCause.MODE_CHANGED); if (link.view.connected) engine.setPaused(true)
+        pad.handbrake?.cancel()
         PhoneConnection.mode = mode
         inputBoundary(InputBoundary.MODE, mode.ordinal.toLong())
         engine.setMode(mode)
@@ -642,6 +660,14 @@ class MainActivity : Activity() {
         val gyroReady = !gyroMode || gyro.calibrated
         updateGameButton(connection)
         val visible = controlCenter == null && connectionHub == null
+        if (profile == DrivingProfile.STANDARD && handbrakeSettings.show &&
+            (pad.handbrake != null) != (!connection.connected || link.supportsDigitalButtons)) configureHandbrake()
+        pad.handbrake?.let { brake ->
+            val held = brake.held
+            brake.update(connection.offlinePractice, visible && inputAvailable && !status.disconnecting &&
+                (connection.offlinePractice || connection.phase == DrivePhase.DRIVING && connection.armed))
+            if (held && !brake.held) pad.publishRenderState()
+        }
         truckStrip?.update(connection, link.supportsDigitalButtons, visible && inputAvailable && !status.disconnecting)
         val notice = cockpitHud.select(connection, presentation, status.pauseReason,
             gyroMode, sensorAvailable, gyro.calibrated, engine.throttleNeedsNeutral(),
@@ -1153,11 +1179,50 @@ class MainActivity : Activity() {
         }
 
         fun buildProfiles(parent: LinearLayout) = sequence<Unit> {
+            var group: ControlCenterGroup? = null
             settingsGroup(parent, R.string.driving_profiles).addProfiles(profile) { next ->
                 setProfile(next)
                 next.save(prefs)
+                group?.visibility = if (next == DrivingProfile.STANDARD) View.VISIBLE else View.GONE
                 refreshReadout()
             }
+            yield(Unit)
+            val racing = settingsGroup(parent, R.string.racing_handbrake)
+            group = racing
+            racing.visibility = if (profile == DrivingProfile.STANDARD) View.VISIBLE else View.GONE
+            fun save(value: HandbrakeSettings) {
+                handbrakeSettings = value
+                value.save(prefs)
+                configureHandbrake()
+            }
+            val details = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            details.visibility = if (handbrakeSettings.show) View.VISIBLE else View.GONE
+            racing.addView(Switch(context).apply {
+                ControlCenterStyle.toggle(this)
+                setText(R.string.show_handbrake)
+                isChecked = handbrakeSettings.show
+                setOnCheckedChangeListener { _, checked ->
+                    save(handbrakeSettings.copy(show = checked))
+                    details.visibility = if (checked) View.VISIBLE else View.GONE
+                }
+            })
+            racing.addView(details)
+            yield(Unit)
+            details.addView(ControlCenterStyle.label(context, getString(R.string.handbrake_mapping)))
+            val keys = HandbrakeSettings.keys
+            val choices = settingsOptions(*keys.map { it.name }.toTypedArray())
+            choices.check(choices.getChildAt(keys.indexOf(handbrakeSettings.key)).id)
+            choices.setOnCheckedChangeListener { _, id ->
+                val index = choices.indexOfChild(choices.findViewById(id))
+                if (index in keys.indices) save(handbrakeSettings.copy(key = keys[index]))
+            }
+            details.addView(choices)
+            details.addView(Switch(context).apply {
+                ControlCenterStyle.toggle(this)
+                setText(R.string.handbrake_vibration)
+                isChecked = handbrakeSettings.vibration
+                setOnCheckedChangeListener { _, checked -> save(handbrakeSettings.copy(vibration = checked)) }
+            })
         }
 
         val panel = ControlCenterPanel(this, inputHandler, listOf(
@@ -1222,6 +1287,7 @@ class MainActivity : Activity() {
         link.withdrawForModal(this)
         pad.cancelNeutralHaptics()
         if (link.view.posturePending) link.prepareControls(PauseCause.SETTINGS)
+        pad.handbrake?.cancel()
         engine.releaseAll("Control Center opened")
         // Clear Android's existing touch targets before the modal takes over.
         val now = SystemClock.uptimeMillis()
@@ -1490,7 +1556,7 @@ class MainActivity : Activity() {
         super.onResume(); resumed=true
         inputBoundary(InputBoundary.ACTIVITY, 1)
         link.attachUi(this, ::requestStatusRefresh)
-        if (truckStrip != null) link.useDigital(this, true)
+        if (digitalCockpit) link.useDigital(this, true)
         getSystemService(DisplayManager::class.java).registerDisplayListener(gyroDisplayListener, inputHandler)
         updateGyroDisplay()
         onInteractionChanged()

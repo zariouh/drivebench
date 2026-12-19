@@ -66,10 +66,13 @@ internal class DigitalInput {
         return active
     }
 
-    fun down(key: XboxKey, gesture: DigitalGesture, eventUs: Long, now: Long): Long {
+    fun owns(key: XboxKey, ticket: Long) = active && ticket != 0L && tickets[key.ordinal] == ticket
+
+    // A fresh slide cannot borrow a steering contact from a retired owner lifetime.
+    fun down(key: XboxKey, gesture: DigitalGesture, eventUs: Long, now: Long, originUs: Long = eventUs): Long {
         val i = key.ordinal
         if (key == XboxKey.MENU || !fresh(now) || tickets[i] != 0L ||
-            eventUs <= boundaryUs || now - eventUs !in 0L until 40_000L) return 0
+            originUs <= boundaryUs || eventUs <= boundaryUs || now - eventUs !in 0L until 40_000L) return 0
         // First contact wins. Keep the opposing direction out through the pulse/retry window.
         if (i < 4) {
             val other = i xor 1

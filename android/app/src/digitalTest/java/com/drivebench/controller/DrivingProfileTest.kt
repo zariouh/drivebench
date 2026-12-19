@@ -241,6 +241,33 @@ class DrivingProfileTest {
             assertTrue(link.snapshot.publicationId > start.publicationId + 1)
         }
 
+    @Test fun racingOwnerNegotiatesAndWithdrawsForSettings() =
+        withDrivingSession { activity, link, engine, state ->
+            val root = activity.findViewById<ViewGroup>(android.R.id.content)
+            val pad = root.descendants.filterIsInstance<ControllerView>().single()
+            val refresh = activity.javaClass.getDeclaredMethod("refreshReadout").apply { isAccessible = true }
+            refresh.invoke(activity)
+            assertNull(pad.handbrake)
+            assertNull(link.digitalOwner(activity))
+            val session = link.javaClass.getDeclaredField("current").apply { isAccessible = true }.get(link)
+            session.javaClass.getDeclaredField("digitalProtocol").apply { isAccessible = true }.setBoolean(session, true)
+            refresh.invoke(activity)
+            assertSame(state, link.digitalOwner(activity))
+            pad.layoutAt(1200, 500)
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(4))
+            val now = SystemClock.elapsedRealtimeNanos() / 1000
+            link.publish(engine.inputForSession(link.view, now, now, 0, true)!!, false, activity)
+            val at = SystemClock.uptimeMillis()
+            val event = MotionEvent.obtain(at, at, MotionEvent.ACTION_DOWN, 120f, 460f, 0)
+            try { pad.onTouchEvent(event) } finally { event.recycle() }
+            val plan = state.plan(link.snapshot, now, now)!!
+            assertTrue(plan.extended)
+            assertEquals(XboxKey.A.bit, plan.digitalStorage.held)
+            root.named("Control Center").performClick()
+            assertFalse(pad.handbrake!!.held)
+            assertFalse(state.sending(2, plan, now, now))
+        }
+
     @Test fun connectedModalEntryRetiresPreparedMovementBeforeNeutralPublication() =
         withDrivingSession { activity, link, engine, state ->
             val root = activity.findViewById<ViewGroup>(android.R.id.content)
@@ -668,10 +695,22 @@ class DrivingProfileTest {
         val connect = host.descendants.filterIsInstance<Button>().first { it.text.toString() == "Connect" }
         assertNotNull(connect.compoundDrawables[0])
         assertEquals(DrivingProfile.STANDARD, DrivingProfile.load(prefs))
-        assertEquals(Rect(12, 100, 1716, 736), pad.bounds())
+        assertEquals(Rect(12, 100, 1716, 780), pad.bounds())
         val offline = host.descendants.filterIsInstance<android.widget.TextView>().first { it.text == "Offline" }
         assertNotNull(offline.compoundDrawablesRelative[0])
         capture(host, "standard")
+        if (System.getenv("DRIVEBENCH_PROFILE_SHOTS") != null) {
+            val engine = activity.javaClass.getDeclaredField("engine").apply { isAccessible = true }.get(activity) as ControlEngine
+            engine.setMode(DrivingMode.GYRO)
+            pad.handbrake!!.update(true, true)
+            val at = SystemClock.uptimeMillis()
+            val event = MotionEvent.obtain(at, at, MotionEvent.ACTION_DOWN, 1500f, 650f, 0)
+            try { pad.onTouchEvent(event) } finally { event.recycle() }
+            assertTrue(pad.handbrake!!.held)
+            capture(host, "racing-gyro")
+            pad.handbrake!!.cancel()
+            engine.setMode(DrivingMode.TOUCH)
+        }
         capture(host, "throttle", Controls(throttle = .65f))
         capture(host, "brake", Controls(brake = .55f))
         if (System.getenv("DRIVEBENCH_PROFILE_SHOTS") != null) {
@@ -705,7 +744,30 @@ class DrivingProfileTest {
         val nav = (0 until rail.childCount).map { rail.getChildAt(it).contentDescription.toString() }
         assertEquals(listOf("Steering", "Cockpit", "Pedals", "Connection", "Advanced & Diagnostics", "Help & About"), nav)
         panel.named("Cockpit").performClick()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         layout()
+        if (System.getenv("DRIVEBENCH_PROFILE_SHOTS") != null) {
+            val scroll = panel.descendants.filterIsInstance<android.widget.ScrollView>().last { it.visibility == View.VISIBLE }
+            scroll.scrollTo(0, scroll.getChildAt(0).height)
+            capture(host, "racing-settings")
+            scroll.scrollTo(0, 0)
+        }
+        val show = panel.descendants.filterIsInstance<android.widget.Switch>().single { it.text == "Show handbrake" }
+        val vibration = panel.descendants.filterIsInstance<android.widget.Switch>().single { it.text == "Handbrake vibration" }
+        val mapping = panel.descendants.filterIsInstance<android.widget.RadioButton>().single { it.text == "RB" }
+        assertTrue(show.isChecked)
+        assertFalse(vibration.isChecked)
+        mapping.performClick()
+        vibration.performClick()
+        show.performClick()
+        layout()
+        assertEquals(HandbrakeSettings(false, XboxKey.RB, true), HandbrakeSettings.load(prefs))
+        assertEquals(View.GONE, (vibration.parent as View).visibility)
+        assertNull(pad.handbrake)
+        assertEquals(Rect(12, 100, 1716, 736), pad.bounds())
+        show.performClick()
+        layout()
+        assertEquals(HandbrakeSettings(true, XboxKey.RB, true), pad.handbrake?.settings)
         val truck = panel.descendants.first { it.contentDescription?.startsWith("Simulation.") == true }
         assertTrue(panel.descendants.first { it.contentDescription?.startsWith("Racing.") == true }.isSelected)
         truck.performClick()

@@ -59,8 +59,26 @@ class ControllerView internal constructor(
     private var restoredAtMs = Long.MIN_VALUE
     private var renderThread: HandlerThread?=null
     private var renderHandler: Handler?=null
+    internal var handbrake: RacingHandbrake? = null
+        set(value) {
+            field?.cancel()
+            field = value
+            setThrottleDirection(engine.throttleDirection)
+        }
+    internal var bottomObstruction = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            // Moving a boundary beneath a stationary finger must never create a press.
+            handbrake?.let { it.cancel(); publishRenderState() }
+        }
+    private val handbrakeSpace get() = if (handbrake == null) 0f else HANDBRAKE_HEIGHT + bottomObstruction / density
     private val touchInput=TouchInputDispatcher(engine) { x,y ->
-        drivingRoleAt(engine.mode, width / density, height / density, x, y)
+        val w = width / density
+        val h = height / density
+        val limit = if (handbrake != null && x < handbrakeWidth(engine.mode, w))
+            h - handbrakeSpace - HANDBRAKE_GAP else h
+        drivingRoleAt(engine.mode, w, limit, x, y)
     }
     private val eventPointers = object : TouchPointers {
         var event: MotionEvent? = null
@@ -77,15 +95,19 @@ class ControllerView internal constructor(
     }
     private fun captureRenderState(controls: Controls) {
         val previous = renderState
-        val next = ControlRenderState.capture(engine, calibrated(), width, height, controls, previous)
+        val next = ControlRenderState.capture(engine, calibrated(), width, height, controls, previous,
+            handbrakeSpace, handbrake?.held == true)
         if (next !== previous) renderState = next
     }
     private fun hapticsAvailable()=hasWindowFocus() && isShown
     private fun resetNeutralHaptics() { neutralPedalHaptics.reset() }
     internal fun clearInteractiveInput() {
+        handbrake?.cancel()
         touchInput.clearForSuspension()
         dispatchProgress.reset()
         cancelNeutralHaptics()
+        // Offline Touch has no periodic publication to clear a previously lit button.
+        if (renderState.handbrakeHeld) captureRenderState(engine.output())
     }
 
     fun cancelNeutralHaptics() { hapticPreview.cancel();resetNeutralHaptics() }
@@ -95,7 +117,8 @@ class ControllerView internal constructor(
             engine.throttleDirection=direction
         }
         contentDescription=context.getString(R.string.controller_controls_description,
-            context.getString(if(direction==ThrottleDirection.UP) R.string.throttle_motion_up else R.string.throttle_motion_down))
+            context.getString(if(direction==ThrottleDirection.UP) R.string.throttle_motion_up else R.string.throttle_motion_down)) +
+            if (handbrake == null) "" else " " + context.getString(R.string.handbrake_description)
         publishRenderState()
     }
     val neutralVibrationCapabilities: HapticCapabilities get()=neutralHaptics?.capabilities ?: HapticCapabilities()
@@ -112,6 +135,7 @@ class ControllerView internal constructor(
         neutralHaptics=AndroidNeutralHaptics(context,neutralHapticSettings).also { it.start() }
     }
     override fun onDetachedFromWindow() {
+        handbrake?.cancel()
         cancelNeutralHaptics();neutralHaptics?.close();neutralHaptics=null;super.onDetachedFromWindow()
     }
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
@@ -146,7 +170,12 @@ class ControllerView internal constructor(
     private fun displayUnavailable(generation: Long) {
         // Surface teardown can race lock/unlock. A current-surface failure is an explicit input-owner cancellation.
         if(rendering && generation==surfaceGeneration) post {
-            if(rendering && generation==surfaceGeneration) { resetNeutralHaptics();engine.releaseAll("display unavailable");onCancel(PauseCause.DISPLAY_UNAVAILABLE) }
+            if (rendering && generation == surfaceGeneration) {
+                handbrake?.cancel()
+                resetNeutralHaptics()
+                engine.releaseAll("display unavailable")
+                onCancel(PauseCause.DISPLAY_UNAVAILABLE)
+            }
         }
     }
     init {
@@ -191,6 +220,7 @@ class ControllerView internal constructor(
     }
     override fun onSizeChanged(w: Int,h: Int,oldw: Int,oldh: Int) {
         super.onSizeChanged(w,h,oldw,oldh)
+        handbrake?.cancel()
         // Roles are assigned on DOWN, not by current pad bounds. A layout resize must
         // not erase live pointers and force a new DOWN; real UP/CANCEL remains authoritative.
         publishRenderState()
@@ -200,13 +230,19 @@ class ControllerView internal constructor(
         renderWidth=state.width/density;renderHeight=state.height/density
         left.set(0f,0f,renderWidth/2-CONTROL_GAP_DP/2,renderHeight)
         right.set(renderWidth/2+CONTROL_GAP_DP/2,0f,renderWidth,renderHeight)
+        val buttonTop = renderHeight - state.handbrakeSpace
+        if (state.handbrakeSpace > 0f) {
+            left.bottom = buttonTop - HANDBRAKE_GAP
+            right.bottom = if (state.mode == DrivingMode.GYRO) left.bottom else buttonTop + HANDBRAKE_HEIGHT
+            renderHeight = right.bottom
+        }
         canvas.save(); canvas.scale(density,density)
         val output=state.controls
         val inverted = pedalDisplay?.inverted ?: emptySet()
         val hints = showPedalHints && output.throttle == 0f && output.brake == 0f
         if (state.mode == DrivingMode.TOUCH) {
             card(canvas,left,"STEERING",blue)
-            drawSteering(canvas,left,output.steering,renderHeight < 156f)
+            drawSteering(canvas,left,output.steering,left.height() < 156f)
             lane(canvas, right, output.throttle, output.brake, true,
                 PedalFill.TOUCH_THROTTLE in inverted, PedalFill.TOUCH_BRAKE in inverted)
             if (hints) pedalHints(canvas, right, state.throttleDirection)
@@ -235,8 +271,38 @@ class ControllerView internal constructor(
             canvas.drawCircle(point.x,point.y,25f,paint)
             paint.color=color; canvas.drawCircle(point.x,point.y,8f,paint)
         }
+        if (state.handbrakeSpace > 0f)
+            drawHandbrake(canvas, handbrakeWidth(state.mode, renderWidth), buttonTop, state.height / density, state.handbrakeHeld)
         canvas.restore()
     }
+
+    private fun drawHandbrake(canvas: Canvas, width: Float, top: Float, bottom: Float, held: Boolean) {
+        // Extend the lower radii beyond the surface. Only the top and side strokes are visible.
+        scratch.set(.5f, top + .5f, width - .5f, bottom + 12f)
+        paint.style = Paint.Style.FILL
+        paint.color = if (held) 0xffb53040.toInt() else 0xff21323f.toInt()
+        canvas.drawRoundRect(scratch, 10f, 10f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = if (held) 2f else 1f
+        paint.color = if (held) 0xffff9296.toInt() else 0xff405460.toInt()
+        canvas.drawRoundRect(scratch, 10f, 10f, paint)
+        val ink = if (held) Color.WHITE else 0xffff999c.toInt()
+        val cx = width / 2
+        val cy = top + HANDBRAKE_HEIGHT / 2
+        val x = cx - minOf(65f, width * .39f)
+        paint.color = ink
+        paint.strokeWidth = 1.8f
+        paint.strokeCap = Paint.Cap.ROUND
+        canvas.drawCircle(x, cy, 8f, paint)
+        scratch.set(x-12f, cy-12f, x+12f, cy+12f)
+        canvas.drawArc(scratch, 137f, 86f, false, paint)
+        canvas.drawArc(scratch, -43f, 86f, false, paint)
+        canvas.drawLine(x, cy-4f, x, cy+1f, paint)
+        canvas.drawPoint(x, cy+4f, paint)
+        paint.strokeCap = Paint.Cap.BUTT
+        text(canvas, "HANDBRAKE", cx, cy+5f, 14f, ink, (cx-x-16f)*2)
+    }
+
     private fun card(canvas: Canvas,rect: RectF,title: String,color: Int) {
         paint.style=Paint.Style.FILL;paint.color=Palette.pad;canvas.drawRoundRect(rect,18f,18f,paint)
         scratch.set(rect.left+.5f,rect.top+.5f,rect.right-.5f,rect.bottom-.5f)
@@ -253,7 +319,7 @@ class ControllerView internal constructor(
         if (!compact) {
             text(canvas,"←  DRAG TO STEER  →",rect.centerX(),middle-34f,17f,Color.WHITE,width)
             text(canvas,"Start anywhere · Release to center",rect.centerX(),rect.bottom-22f,12f,Color.LTGRAY,width)
-        } else if (renderHeight >= 84f) {
+        } else if (rect.height() >= 84f) {
             text(canvas,"←  DRAG TO STEER  →",rect.centerX(),middle+35f,16f,Color.WHITE,width)
         }
     }
@@ -390,6 +456,13 @@ class ControllerView internal constructor(
         val acquired = try {
             touchInput.dispatch(action, event.actionIndex, eventPointers, positionsAreFresh)
         } finally { eventPointers.event = null }
+        val brake = handbrake
+        val wasHeld = brake?.held == true
+        if (brake != null && !touchInput.awaitingDown) {
+            val stamp = if (positionsAreFresh) InputEventTime.positiveElapsedUs(event.eventTime, uptime, elapsedBeforeUs) else 0L
+            brake.dispatch(event, action, engine, density, handbrakeWidth(engine.mode, width / density),
+                height / density - handbrakeSpace, stamp, elapsedBeforeUs)
+        }
         // A stale move never publishes. UP still releases the relevant contact immediately.
         // CANCEL/OUTSIDE keep their existing Stop path below.
         val publishTouch = when (action) {
@@ -407,6 +480,8 @@ class ControllerView internal constructor(
             if (touchAt != 0L) latency?.touch(touchAt)
             onInputChanged()
         } else null
+        // Keep platform haptics after the input publication, as for the analog pads.
+        if (!wasHeld && brake?.held == true) brake.engagementFeedback()
         if (acquired) {
             // A split child receives DOWN even if a Truck button owns another finger.
             // Request only after publication. Android restores batching at stream end.

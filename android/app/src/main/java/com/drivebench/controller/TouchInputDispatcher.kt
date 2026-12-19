@@ -12,7 +12,8 @@ internal interface TouchPointers {
 }
 
 class TouchInputDispatcher(private val engine: ControlEngine, private val roleAt: (Float, Float) -> Role?) {
-    private var awaitingDown = false
+    internal var awaitingDown = false
+        private set
 
     internal fun clearForSuspension() {
         engine.releaseAll("interactive input suspended")

@@ -13,13 +13,15 @@ The Host sets the next ordinary movement floor on actual movement submission. Ze
 TLS hello advertises `gameButton=2` and `digitalButtons=1`. A supporting Receiver
 confirms both plus `inputBytes=96` and `digitalInputBytes=180`. V4 remains legal
 throughout the session. Missing extension support keeps V4 or the existing V1
-fallback. Android's attached cockpit must also opt in to digital input. Standard
-continues to send V4 or V1. Truck Simulator can send V5 while the digital input owner is eligible.
+fallback. Android's attached cockpit must also opt in to digital input. Simulation
+and Racing with the handbrake enabled send V5 while the digital input owner is
+eligible, including between presses. Racing with the handbrake hidden uses V4 or V1.
 
 The Android input owner publishes the digital heartbeat alongside eligible
 driving snapshots. A 50 ms gap retires contacts even if the sender also stalled.
 A tap commits on a valid pointer up. A hold entirely between send commits can
-pulse at its original down timestamp on ordinary release. Cancel never pulses.
+pulse at its original down timestamp on ordinary release in Simulation. Racing's
+handbrake uses only held levels. Its release never synthesizes a tap. Cancel never pulses.
 The first D-pad direction owns its axis through contact and the tap rate gate.
 A denied opposite contact must lift and press again. The other axis is independent.
 
@@ -51,7 +53,7 @@ odd serial. Release/cancellation advances to the next even serial. Never reuse a
 press serial to resume an expired hold. A cancellation of a pending tap also
 advances its key serial and removes the tap. A global boundary clears all actions.
 Advance the global serial on global cancellation, epoch change and re-entry from
-Standard. The first fresh V4 following V5 withdraws extended state. Maintain all
+analog-only driving. The first fresh V4 following V5 withdraws extended state. Maintain all
 serials for the entire authenticated session, including while V4 is selected.
 Only forward unsigned deltas 1 through 2^31−1 advance a serial. Older or
 ambiguous serials cannot assert buttons. Packet ordering also applies across
