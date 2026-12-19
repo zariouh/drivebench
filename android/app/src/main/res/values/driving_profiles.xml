@@ -12,4 +12,7 @@
     <string name="handbrake_mapping">Handbrake Xbox button</string>
     <string name="handbrake_vibration">Handbrake vibration</string>
     <string name="handbrake_description">Hold HANDBRAKE below the pads, or slide down from steering in Touch mode.</string>
+    <string name="handbrake_off">Off</string>
+    <string name="handbrake_single">Single pulse</string>
+    <string name="handbrake_continuous">Continuous</string>
 </resources>

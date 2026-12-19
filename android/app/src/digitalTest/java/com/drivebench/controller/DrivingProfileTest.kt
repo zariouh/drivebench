@@ -753,21 +753,24 @@ class DrivingProfileTest {
             scroll.scrollTo(0, 0)
         }
         val show = panel.descendants.filterIsInstance<android.widget.Switch>().single { it.text == "Show handbrake" }
-        val vibration = panel.descendants.filterIsInstance<android.widget.Switch>().single { it.text == "Handbrake vibration" }
+        val vibration = panel.descendants.filterIsInstance<android.widget.RadioButton>().single { it.text == "Single pulse" }
         val mapping = panel.descendants.filterIsInstance<android.widget.RadioButton>().single { it.text == "RB" }
         assertTrue(show.isChecked)
         assertTrue(vibration.isChecked)
         mapping.performClick()
-        vibration.performClick()
+        val modes = vibration.parent as android.widget.RadioGroup
+        modes.getChildAt(2).performClick()
+        assertEquals(HandbrakeVibration.CONTINUOUS, HandbrakeSettings.load(prefs).vibration)
+        modes.getChildAt(0).performClick()
         show.performClick()
         layout()
-        assertEquals(HandbrakeSettings(false, XboxKey.RB, false), HandbrakeSettings.load(prefs))
-        assertEquals(View.GONE, (vibration.parent as View).visibility)
+        assertEquals(HandbrakeSettings(false, XboxKey.RB, HandbrakeVibration.OFF), HandbrakeSettings.load(prefs))
+        assertEquals(View.GONE, (modes.parent as View).visibility)
         assertNull(pad.handbrake)
         assertEquals(Rect(12, 100, 1716, 736), pad.bounds())
         show.performClick()
         layout()
-        assertEquals(HandbrakeSettings(true, XboxKey.RB, false), pad.handbrake?.settings)
+        assertEquals(HandbrakeSettings(true, XboxKey.RB, HandbrakeVibration.OFF), pad.handbrake?.settings)
         val truck = panel.descendants.first { it.contentDescription?.startsWith("Simulation.") == true }
         assertTrue(panel.descendants.first { it.contentDescription?.startsWith("Racing.") == true }.isSelected)
         truck.performClick()

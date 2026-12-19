@@ -664,7 +664,7 @@ class MainActivity : Activity() {
             val held = brake.held
             brake.update(connection.offlinePractice, visible && inputAvailable && !status.disconnecting &&
                 (connection.offlinePractice || connection.phase == DrivePhase.DRIVING && connection.armed))
-            if (brake.held && brake.settings.vibration) pad.confirmHandbrakeVibration()
+            if (brake.held && brake.settings.vibration == HandbrakeVibration.CONTINUOUS) pad.confirmHandbrakeVibration()
             if (held && !brake.held) pad.publishRenderState()
         }
         truckStrip?.update(connection, link.supportsDigitalButtons, visible && inputAvailable && !status.disconnecting)
@@ -1216,12 +1216,16 @@ class MainActivity : Activity() {
                 if (index in keys.indices) save(handbrakeSettings.copy(key = keys[index]))
             }
             details.addView(choices)
-            details.addView(Switch(context).apply {
-                ControlCenterStyle.toggle(this)
-                setText(R.string.handbrake_vibration)
-                isChecked = handbrakeSettings.vibration
-                setOnCheckedChangeListener { _, checked -> save(handbrakeSettings.copy(vibration = checked)) }
-            })
+            yield(Unit)
+            details.addView(ControlCenterStyle.label(context, getString(R.string.handbrake_vibration)))
+            val vibration = settingsOptions(getString(R.string.handbrake_off),
+                getString(R.string.handbrake_single), getString(R.string.handbrake_continuous))
+            vibration.check(vibration.getChildAt(handbrakeSettings.vibration.ordinal).id)
+            vibration.setOnCheckedChangeListener { _, id ->
+                val index = vibration.indexOfChild(vibration.findViewById(id))
+                HandbrakeVibration.entries.getOrNull(index)?.let { save(handbrakeSettings.copy(vibration = it)) }
+            }
+            details.addView(vibration)
         }
 
         val panel = ControlCenterPanel(this, inputHandler, listOf(

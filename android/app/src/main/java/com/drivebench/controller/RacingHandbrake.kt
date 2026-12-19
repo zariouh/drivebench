@@ -7,20 +7,31 @@ import android.view.MotionEvent
 internal const val HANDBRAKE_HEIGHT = 48f
 internal const val HANDBRAKE_GAP = 7f
 
+internal enum class HandbrakeVibration { OFF, SINGLE, CONTINUOUS }
+
 internal data class HandbrakeSettings(
-    val show: Boolean = true, val key: XboxKey = XboxKey.A, val vibration: Boolean = true
+    val show: Boolean = true, val key: XboxKey = XboxKey.A, val vibration: HandbrakeVibration = HandbrakeVibration.SINGLE
 ) {
     fun save(prefs: SharedPreferences) {
         prefs.edit().putBoolean("handbrake_show", show).putString("handbrake_key", key.name)
-            .putBoolean("handbrake_vibration", vibration).apply()
+            .putString("handbrake_vibration_mode", vibration.name).remove("handbrake_vibration").apply()
     }
 
     companion object {
         val keys = listOf(XboxKey.A, XboxKey.B, XboxKey.X, XboxKey.Y, XboxKey.LB, XboxKey.RB)
         fun load(prefs: SharedPreferences): HandbrakeSettings {
             val name = prefs.getString("handbrake_key", null)
+            val mode = when {
+                prefs.contains("handbrake_vibration_mode") -> {
+                    val saved = prefs.getString("handbrake_vibration_mode", null)
+                    HandbrakeVibration.entries.firstOrNull { it.name == saved } ?: HandbrakeVibration.SINGLE
+                }
+                !prefs.contains("handbrake_vibration") -> HandbrakeVibration.SINGLE
+                prefs.getBoolean("handbrake_vibration", false) -> HandbrakeVibration.CONTINUOUS
+                else -> HandbrakeVibration.OFF
+            }
             return HandbrakeSettings(prefs.getBoolean("handbrake_show", true),
-                keys.firstOrNull { it.name == name } ?: XboxKey.A, prefs.getBoolean("handbrake_vibration", true))
+                keys.firstOrNull { it.name == name } ?: XboxKey.A, mode)
         }
     }
 }
@@ -32,7 +43,7 @@ internal fun handbrakeWidth(mode: DrivingMode, width: Float) =
 internal class RacingHandbrake(
     val settings: HandbrakeSettings,
     private val session: () -> SessionCoordinator?,
-    private val vibrate: (Boolean) -> Unit
+    private val vibrate: (HandbrakeVibration) -> Unit
 ) {
     private var offline = false
     private var available = false
@@ -59,7 +70,7 @@ internal class RacingHandbrake(
         owner?.digitalFinish(settings.key, ticket, 0, SystemClock.elapsedRealtimeNanos() / 1000, false)
         owner = null
         ticket = 0
-        if (held && settings.vibration) vibrate(false)
+        if (held && settings.vibration == HandbrakeVibration.CONTINUOUS) vibrate(HandbrakeVibration.OFF)
         held = false
     }
 
@@ -137,6 +148,6 @@ internal class RacingHandbrake(
     }
 
     fun engagementFeedback() {
-        if (settings.vibration) vibrate(true)
+        if (settings.vibration != HandbrakeVibration.OFF) vibrate(settings.vibration)
     }
 }

@@ -20,7 +20,7 @@ class HandbrakeTest {
     private fun now() = SystemClock.elapsedRealtimeNanos() / 1000
     private val state = drivingDigital(now())
     private var pulses = 0
-    private val brake = RacingHandbrake(HandbrakeSettings(vibration = true), { state }) { if (it) pulses++ }
+    private val brake = RacingHandbrake(HandbrakeSettings(vibration = HandbrakeVibration.CONTINUOUS), { state }) { if (it != HandbrakeVibration.OFF) pulses++ }
     private val pad = ControllerView(context, engine, { true }).apply {
         layout(0, 0, 600, 250)
         handbrake = brake
@@ -151,7 +151,7 @@ class HandbrakeTest {
         ShadowSystemClock.advanceBy(Duration.ofMillis(3))
         send(MotionEvent.ACTION_MOVE, 120 to 230)
         assertFalse(brake.held)
-        val mapped = RacingHandbrake(HandbrakeSettings(key = XboxKey.X, vibration = false), { state }) { if (it) pulses++ }
+        val mapped = RacingHandbrake(HandbrakeSettings(key = XboxKey.X, vibration = HandbrakeVibration.OFF), { state }) { if (it != HandbrakeVibration.OFF) pulses++ }
         pad.handbrake = mapped
         mapped.update(false, true)
         send(MotionEvent.ACTION_DOWN, 120 to 230)
@@ -198,13 +198,20 @@ class HandbrakeTest {
                 assertTrue(done.await(2, java.util.concurrent.TimeUnit.SECONDS))
             }
             drain()
-            pad.handbrake = RacingHandbrake(HandbrakeSettings(), { state }, pad::setHandbrakeVibration)
+            pad.handbrake = RacingHandbrake(HandbrakeSettings(vibration = HandbrakeVibration.CONTINUOUS), { state }, pad::setHandbrakeVibration)
             pad.handbrake!!.update(true, true)
             send(MotionEvent.ACTION_DOWN, 120 to 230)
             worker.invalidate() // independent pedal reset
             drain()
             assertTrue(worker.status, shadow.isVibrating)
-            assertEquals(0, shadow.repeat)
+            assertEquals(-1, shadow.repeat)
+            assertTrue(shadow.milliseconds <= 96L)
+            repeat(5) {
+                worker.confirmHandbrake()
+                ShadowSystemClock.advanceBy(Duration.ofMillis(96))
+                drain()
+                assertTrue(shadow.isVibrating)
+            }
             send(MotionEvent.ACTION_UP, 120 to 230)
             drain()
             assertFalse(shadow.isVibrating)
@@ -214,15 +221,65 @@ class HandbrakeTest {
             ShadowSystemClock.advanceBy(Duration.ofMillis(310))
             drain()
             assertFalse(shadow.isVibrating)
+            send(MotionEvent.ACTION_UP, 120 to 230)
+
+            // Pedal output owns the motor for its configured duration only.
+            worker.configure(NeutralHapticSettings(durationMs = 25))
+            drain()
+            send(MotionEvent.ACTION_DOWN, 120 to 230)
+            drain()
+            worker.request()
+            drain()
+            assertEquals(25L, shadow.milliseconds)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(25))
+            drain()
+            assertTrue(shadow.isVibrating)
+            assertTrue(shadow.milliseconds > 25)
+            worker.request()
+            drain()
+            send(MotionEvent.ACTION_CANCEL, 120 to 230)
+            drain()
+            assertTrue(shadow.isVibrating)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            drain()
+            assertFalse(shadow.isVibrating)
+
+            worker.requestHandbrake(HandbrakeVibration.SINGLE)
+            drain()
+            assertEquals(15L, shadow.milliseconds)
+            assertEquals(-1, shadow.repeat)
         } finally {
             worker.close()
         }
     }
 
+    @Test fun singleFiresOncePerEngagementAcrossGapAndDirectPress() {
+        val requests = mutableListOf<HandbrakeVibration>()
+        pad.handbrake = RacingHandbrake(HandbrakeSettings(), { state }) { requests.add(it) }
+        pad.handbrake!!.update(true, true)
+        send(MotionEvent.ACTION_DOWN, 120 to 100)
+        for (y in listOf(210, 199, 205, 198, 175, 205)) send(MotionEvent.ACTION_MOVE, 120 to y)
+        send(MotionEvent.ACTION_UP, 120 to 230)
+        engine.setMode(DrivingMode.GYRO)
+        send(MotionEvent.ACTION_DOWN, 550 to 225)
+        send(MotionEvent.ACTION_CANCEL, 550 to 225)
+        assertEquals(List(3) { HandbrakeVibration.SINGLE }, requests)
+    }
+
     @Test fun preferencesAndDisabledGeometry() {
         val prefs = context.getSharedPreferences("racing", Context.MODE_PRIVATE)
-        assertEquals(HandbrakeSettings(true, XboxKey.A, true), HandbrakeSettings.load(prefs))
-        val value = HandbrakeSettings(false, XboxKey.RB, false)
+        assertEquals(HandbrakeSettings(true, XboxKey.A, HandbrakeVibration.SINGLE), HandbrakeSettings.load(prefs))
+        for (enabled in listOf(true, false)) {
+            prefs.edit().putBoolean("handbrake_vibration", enabled).apply()
+            assertEquals(if (enabled) HandbrakeVibration.CONTINUOUS else HandbrakeVibration.OFF,
+                HandbrakeSettings.load(prefs).vibration)
+        }
+        for (mode in HandbrakeVibration.entries) {
+            HandbrakeSettings(vibration = mode).save(prefs)
+            assertEquals(mode, HandbrakeSettings.load(prefs).vibration)
+        }
+        val value = HandbrakeSettings(false, XboxKey.RB, HandbrakeVibration.OFF)
         value.save(prefs)
         assertEquals(value, HandbrakeSettings.load(prefs))
         pad.handbrake = null
