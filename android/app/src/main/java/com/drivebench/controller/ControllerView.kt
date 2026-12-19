@@ -43,9 +43,9 @@ class ControllerView internal constructor(
     private val right=RectF()
     private val scratch=RectF()
     private val font=Typeface.create("sans-serif-medium",Typeface.NORMAL)
-    private val mint=Color.rgb(118,225,195)
-    private val blue=Color.rgb(124,189,250)
-    private val red=Color.rgb(244,145,145)
+    private val mint=Palette.throttle
+    private val blue=Palette.steering
+    private val red=Palette.brake
     // ControlEngine stays on Android's input-dispatch looper. This thread owns graphics only.
     @Volatile private var renderState=ControlRenderState()
     @Volatile private var rendering=false
@@ -194,36 +194,19 @@ class ControllerView internal constructor(
         publishRenderState()
     }
     private fun drawPad(canvas: Canvas,state: ControlRenderState) {
-        canvas.drawColor(Color.rgb(16,25,34))
+        canvas.drawColor(Palette.asphalt)
         renderWidth=state.width/density;renderHeight=state.height/density
         left.set(0f,0f,renderWidth/2-CONTROL_GAP_DP/2,renderHeight)
         right.set(renderWidth/2+CONTROL_GAP_DP/2,0f,renderWidth,renderHeight)
         canvas.save(); canvas.scale(density,density)
         val output=state.controls
-        card(canvas,left,if (state.mode==DrivingMode.TOUCH) "STEERING" else "BRAKE",if (state.mode==DrivingMode.TOUCH) blue else red)
-        card(canvas,right,if (state.mode==DrivingMode.TOUCH) "PEDALS" else "THROTTLE",mint)
-        val compact = renderHeight < 156f
-        if (state.mode==DrivingMode.TOUCH) {
-            drawSteering(canvas,left,output.steering,compact)
-            val rightTextWidth = right.width() - 20f
-            if (renderHeight >= 82f) {
-                val cy = if (compact) maxOf(right.centerY(), 55f) else right.centerY()
-                val offset = if (compact) 14f else 16f
-                val size = if (compact) 16f else 19f
-                text(canvas,context.getString(if(state.throttleDirection==ThrottleDirection.UP) R.string.accelerate_up else R.string.accelerate_down),right.centerX(),cy-offset,size,mint,rightTextWidth)
-                text(canvas,"←  BRAKE",right.centerX(),cy+offset,size,red,rightTextWidth)
-            }
-            if (!compact) {
-                text(canvas,context.getString(if(state.throttleDirection==ThrottleDirection.UP) R.string.throttle_origin_up else R.string.throttle_origin_down),right.centerX(),right.bottom-36f,12f,Color.LTGRAY,rightTextWidth)
-                text(canvas,"Slide outward to return to throttle · no lift needed",right.centerX(),right.bottom-18f,11f,Color.rgb(151,174,187),rightTextWidth)
-            }
+        if (state.mode == DrivingMode.TOUCH) {
+            card(canvas,left,"STEERING",blue)
+            drawSteering(canvas,left,output.steering,renderHeight < 156f)
+            lane(canvas, right, output.throttle, output.brake, true)
         } else {
-            if (renderHeight >= 96f) {
-                val labelY = if (compact) minOf(left.centerY(), left.bottom-50f) else left.centerY()
-                text(canvas,"↑  SLIDE TO BRAKE",left.centerX(),labelY,18f,red,left.width()-20f)
-                text(canvas,"↑  SLIDE TO ACCELERATE",right.centerX(),labelY,18f,mint,right.width()-20f)
-            }
-            meter(canvas,left,output.brake,red); meter(canvas,right,output.throttle,mint)
+            lane(canvas, left, output.brake, 0f, false)
+            lane(canvas, right, output.throttle, 0f, false)
             val centerX=renderWidth/2
             paint.color=blue; paint.strokeWidth=3f
             canvas.drawLine(centerX-54,left.bottom-20,centerX+54,left.bottom-20,paint)
@@ -234,10 +217,10 @@ class ControllerView internal constructor(
             val point = state.contacts[i]
             val color=if (point.role==Role.BRAKE ||
                 (point.role==Role.PEDALS && output.brake>0f) ||
-                (point.role==Role.THROTTLE && state.needsNeutral)) red else blue
+                (point.role==Role.THROTTLE && state.needsNeutral)) red else if (point.role == Role.STEER) blue else mint
             paint.color=color; paint.strokeWidth=2f; paint.style=Paint.Style.STROKE
             canvas.drawCircle(point.originX,point.originY,10f,paint)
-            canvas.drawLine(point.originX,point.originY,point.x,point.y,paint)
+            if (point.role == Role.STEER) canvas.drawLine(point.originX,point.originY,point.x,point.y,paint)
             paint.style=Paint.Style.FILL; paint.color=Color.argb(85,Color.red(color),Color.green(color),Color.blue(color))
             canvas.drawCircle(point.x,point.y,25f,paint)
             paint.color=color; canvas.drawCircle(point.x,point.y,8f,paint)
@@ -245,15 +228,15 @@ class ControllerView internal constructor(
         canvas.restore()
     }
     private fun card(canvas: Canvas,rect: RectF,title: String,color: Int) {
-        paint.style=Paint.Style.FILL;paint.color=Color.rgb(25,39,51);canvas.drawRoundRect(rect,18f,18f,paint)
+        paint.style=Paint.Style.FILL;paint.color=Palette.pad;canvas.drawRoundRect(rect,18f,18f,paint)
         scratch.set(rect.left+.5f,rect.top+.5f,rect.right-.5f,rect.bottom-.5f)
-        paint.style=Paint.Style.STROKE;paint.strokeWidth=1f;paint.color=Color.rgb(49,70,84);canvas.drawRoundRect(scratch,18f,18f,paint)
+        paint.style=Paint.Style.STROKE;paint.strokeWidth=1f;paint.color=Palette.padEdge;canvas.drawRoundRect(scratch,18f,18f,paint)
         paint.style=Paint.Style.FILL
         text(canvas,title,rect.centerX(),rect.top+25f,13f,color,rect.width()-20f)
     }
     private fun drawSteering(canvas: Canvas,rect: RectF,value: Float,compact: Boolean) {
         val middle=rect.centerY();val span=rect.width()*.33f
-        paint.strokeWidth=4f;paint.strokeCap=Paint.Cap.ROUND;paint.color=Color.rgb(58,82,102)
+        paint.strokeWidth=4f;paint.strokeCap=Paint.Cap.ROUND;paint.color=Palette.steeringTrack
         canvas.drawLine(rect.centerX()-span,middle,rect.centerX()+span,middle,paint)
         paint.color=blue;canvas.drawCircle(rect.centerX()+value*span,middle,15f,paint)
         val width = rect.width()-20f
@@ -264,11 +247,69 @@ class ControllerView internal constructor(
             text(canvas,"←  DRAG TO STEER  →",rect.centerX(),middle+35f,16f,Color.WHITE,width)
         }
     }
-    private fun meter(canvas: Canvas,rect: RectF,value: Float,color: Int) {
-        val bar=scratch.apply { set(rect.left+18f,rect.bottom-44f,rect.right-18f,rect.bottom-36f) }
-        paint.color=Color.rgb(48,65,76);canvas.drawRoundRect(bar,4f,4f,paint)
-        if (value>0f) {bar.right=bar.left+bar.width()*value;paint.color=color;canvas.drawRoundRect(bar,4f,4f,paint)}
+    // Renderer-owned paths follow the immutable frame geometry, never the input owner.
+    private val brakeClip = android.graphics.Path()
+    private val pedalClip = android.graphics.Path()
+    private var clipWidth = -1f
+    private var clipHeight = -1f
+    private val laneFont = Palette.semibold
+
+    private fun lane(canvas: Canvas, bounds: RectF, level: Float, crossover: Float, combined: Boolean) {
+        if (clipWidth != renderWidth || clipHeight != renderHeight) {
+            clipWidth = renderWidth
+            clipHeight = renderHeight
+            brakeClip.rewind()
+            pedalClip.rewind()
+            brakeClip.addRoundRect(left, 16f, 16f, android.graphics.Path.Direction.CW)
+            pedalClip.addRoundRect(right, 16f, 16f, android.graphics.Path.Direction.CW)
+        }
+        val brake = bounds === left
+        paint.style = Paint.Style.FILL
+        paint.color = Palette.pad
+        canvas.drawRoundRect(bounds, 16f, 16f, paint)
+        if (level > 0f || crossover > 0f) {
+            canvas.save()
+            canvas.clipPath(if (brake) brakeClip else pedalClip)
+            if (level > 0f) {
+                paint.color = if (brake) red else mint
+                paint.alpha = 230
+                canvas.drawRect(bounds.left, bounds.bottom - bounds.height() * level, bounds.right, bounds.bottom, paint)
+            }
+            if (crossover > 0f) {
+                paint.color = red
+                paint.alpha = 153
+                canvas.drawRect(bounds.left, bounds.top, bounds.left + bounds.width() * crossover, bounds.bottom, paint)
+            }
+            canvas.restore()
+        }
+        paint.color = Palette.asphalt
+        paint.alpha = 128
+        for (i in 1..3) {
+            val y = bounds.height() * i / 4f
+            canvas.drawRect(bounds.left + 10f, y, bounds.right - 10f, y + 1f, paint)
+        }
+        paint.color = Palette.padEdge
+        paint.strokeWidth = 1f
+        paint.style = Paint.Style.STROKE
+        scratch.set(bounds)
+        scratch.inset(.5f, .5f)
+        canvas.drawRoundRect(scratch, 16f, 16f, paint)
+        paint.style = Paint.Style.FILL
+        if (renderHeight < 96f) return
+        paint.typeface = laneFont
+        paint.textSize = minOf(14f, (bounds.width() - 28f) / 8f).coerceAtLeast(1f)
+        if (brake || combined) {
+            paint.textAlign = Paint.Align.LEFT
+            paint.color = if (crossover > 32f / bounds.width() || level > 1f - 23f / renderHeight) Palette.asphalt else red
+            canvas.drawText("Brake", bounds.left + 14f, 23f, paint)
+        }
+        if (!brake) {
+            paint.textAlign = Paint.Align.RIGHT
+            paint.color = if (level > 1f - 23f / renderHeight || crossover > 1f - 52f / bounds.width()) Palette.asphalt else mint
+            canvas.drawText("Throttle", bounds.right - 14f, 23f, paint)
+        }
     }
+
     private fun text(canvas: Canvas,value: String,x: Float,y: Float,size: Float,color: Int,width: Float = renderWidth-20f) {
         paint.style=Paint.Style.FILL;paint.textAlign=Paint.Align.CENTER;paint.textSize=size;paint.color=color
         paint.typeface=font

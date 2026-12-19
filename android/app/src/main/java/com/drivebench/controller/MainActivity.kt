@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -308,7 +307,7 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             isMotionEventSplittingEnabled = true
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(16,25,34))
+            setBackgroundColor(Palette.asphalt)
             setPadding(sideGutter, 0, sideGutter, 0)
         }
         val header = LinearLayout(this).apply {
@@ -316,17 +315,17 @@ class MainActivity : Activity() {
             isBaselineAligned = false
         }
         connectionStatus = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        practiceLabel = label("", 12f, Color.rgb(181,198,212)).apply {
+        practiceLabel = label("", 12f, Palette.practice).apply {
             maxWidth = dp(112)
+            typeface = Palette.medium
             setPadding(0, 0, 0, dp(8))
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
         connectionStatus.addView(practiceLabel)
         header.addView(connectionStatus, LinearLayout.LayoutParams(-2, -1))
-        hudMessage = label("", 13f, Color.rgb(239,246,252)).apply {
-            typeface = if (Build.VERSION.SDK_INT >= 28) Typeface.create(Typeface.DEFAULT, 600, false)
-                else Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        hudMessage = label("", 13f, Palette.hud).apply {
+            typeface = Palette.semibold
             gravity = Gravity.CENTER
             setPadding(0, 0, dp(4), dp(8))
             maxLines = 2
@@ -348,10 +347,12 @@ class MainActivity : Activity() {
         }
         connectionButton = button(getString(R.string.cockpit_connect)) { showConnection() }.apply {
             minWidth = dp(48)
-            maxWidth = dp(112)
+            maxWidth = dp(128)
             setSingleLine()
             ellipsize = TextUtils.TruncateAt.END
-            compoundDrawablePadding = dp(5)
+            compoundDrawablePadding = dp(8)
+            textSize = 14f
+            typeface = Palette.semibold
         }
         addAction(connectionButton, ViewGroup.LayoutParams.WRAP_CONTENT)
         centerButton = headerIconButton { centerGyro() }.apply {
@@ -480,17 +481,17 @@ class MainActivity : Activity() {
     }
     private fun headerSurface(fill: Int, border: Int, sideInset: Int = 0): Drawable {
         val face = GradientDrawable().apply {
-            cornerRadius = dp(9).toFloat()
+            cornerRadius = dp(10).toFloat()
             setColor(fill)
             setStroke(dp(1), border)
         }
         // A 36 dp face sits near the safe top edge inside a full 48 dp target.
-        return InsetDrawable(RippleDrawable(ColorStateList.valueOf(0x24FFFFFF), face, null),
+        return InsetDrawable(RippleDrawable(ColorStateList.valueOf(Palette.headerRipple), face, null),
             sideInset, dp(2), sideInset, dp(10))
     }
 
     private fun headerIconButton(click: () -> Unit) = ImageButton(this).apply {
-        background = headerSurface(0xFF192128.toInt(), 0xFF33434F.toInt(), dp(6))
+        background = headerSurface(Palette.header, Palette.headerBorder)
         setPadding(0, 0, 0, dp(8))
         scaleType = ImageView.ScaleType.CENTER
         setOnClickListener { click() }
@@ -526,9 +527,33 @@ class MainActivity : Activity() {
             Badge.RECOVERING -> R.string.cockpit_recovering
             Badge.FEEDBACK_DELAYED -> R.string.cockpit_feedback_lag
     })
+    // Animate only the foreground. SurfaceView alpha support varies with Android version.
+    private val padShade = android.graphics.drawable.ColorDrawable(Palette.asphalt).apply { alpha = 0 }
+    private var shadeAnimation: android.animation.ObjectAnimator? = null
+    private var dimmed = false
+
     private fun showConnectionBadge(badge: Badge) {
         if (connectionButton.tag == badge) return
         connectionButton.tag = badge
+        val dim = when (badge) {
+            Badge.OFFLINE, Badge.LINK_ISSUE, Badge.CONNECTED, Badge.DRY_RUN, Badge.FEEDBACK_DELAYED -> false
+            else -> true
+        }
+        if (dimmed != dim) {
+            dimmed = dim
+            shadeAnimation?.cancel()
+            pad.foreground = padShade
+            shadeAnimation = android.animation.ObjectAnimator.ofInt(padShade, "alpha", padShade.alpha,
+                if (dim) 153 else 0).apply {
+                duration = 200
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (!dimmed) pad.foreground = null
+                    }
+                })
+                start()
+            }
+        }
         val label = connectionBadgeLabel(badge)
         val primary = badge == Badge.OFFLINE || badge == Badge.LINK_ISSUE
         val destination = if (primary) headerActions else connectionStatus
@@ -541,10 +566,10 @@ class MainActivity : Activity() {
         val healthy = badge == Badge.CONNECTED
         val warning = badge == Badge.RECOVERING || badge == Badge.FEEDBACK_DELAYED
         val (ink, fill, border) = when {
-            primary -> Triple(Color.rgb(162, 230, 211), Color.rgb(28, 53, 53), Color.rgb(65, 105, 102))
-            healthy -> Triple(Color.rgb(157, 218, 190), Color.rgb(23, 41, 39), Color.rgb(54, 80, 73))
-            warning -> Triple(Color.rgb(243, 196, 128), Color.rgb(45, 39, 32), Color.rgb(98, 81, 60))
-            else -> Triple(Color.rgb(189, 204, 215), Color.rgb(25, 38, 47), Color.rgb(57, 73, 86))
+            primary -> Triple(Palette.accentInk, Palette.accent, Palette.accent)
+            healthy -> Triple(Palette.hubAvailabilityGreen, Palette.healthyFill, Palette.healthyBorder)
+            warning -> Triple(Palette.warning, Palette.warnFill, Palette.warnBorder)
+            else -> Triple(Palette.pending, Palette.pendingFill, Palette.pendingBorder)
         }
         val icon = if (primary) {
             requireNotNull(getDrawable(R.drawable.ic_cockpit_wifi)).mutate().apply {
@@ -561,12 +586,12 @@ class MainActivity : Activity() {
             setTextColor(ink)
             setCompoundDrawablesRelative(icon, null, null, null)
             background = headerSurface(fill, border)
-            setPadding(dp(8), 0, dp(8), dp(8))
+            setPadding(dp(12), 0, dp(12), dp(8))
             contentDescription = if (primary) null else getString(R.string.cockpit_connection_options, label)
         }
         val issue = badge == Badge.LINK_ISSUE
         practiceLabel.text = getString(if (issue) R.string.cockpit_offline_link_issue else R.string.cockpit_offline_practice)
-        practiceLabel.setTextColor(if (issue) Color.rgb(243, 196, 128) else Color.rgb(181,198,212))
+        practiceLabel.setTextColor(if (issue) Palette.warning else Palette.practice)
         practiceLabel.visibility = if (primary) View.VISIBLE else View.GONE
     }
     private var lastReadoutPresentation: ConnectionPolicy.Presentation? = null
@@ -595,7 +620,7 @@ class MainActivity : Activity() {
         refreshPanelConnection?.invoke(connection, presentation.badge, notice?.text ?: presentation.message)
         val textChanged = hudMessage.text != text
         if (textChanged) hudMessage.text = text
-        val ink = if (notice?.warning == true) Color.rgb(243,196,128) else Color.rgb(239,246,252)
+        val ink = if (notice?.warning == true) Palette.warning else Palette.hud
         val inkChanged = hudMessage.currentTextColor != ink
         if (inkChanged) hudMessage.setTextColor(ink)
         val visibility = if (notice == null) View.GONE else View.VISIBLE
@@ -835,14 +860,12 @@ class MainActivity : Activity() {
                 getString(R.string.control_center_touch_steering),
                 getString(R.string.control_center_gyro_steering)
             )
-            var calibration: LinearLayout? = null
             var styleGyro: (() -> Unit)? = null
             val modeValues = listOf(DrivingMode.TOUCH, DrivingMode.GYRO)
             modes.check(modes.getChildAt(modeValues.indexOf(engine.mode)).id)
             modeValues.forEachIndexed { index, mode ->
                 modes.getChildAt(index).setOnClickListener {
                     changeMode(mode)
-                    calibration?.visibility = if (engine.mode == DrivingMode.TOUCH) View.GONE else View.VISIBLE
                     styleGyro?.invoke()
                     showPedalMode?.invoke()
                     placeTravel()
@@ -864,9 +887,7 @@ class MainActivity : Activity() {
             }
             gyroTuning.addView(fullTurn)
             styleGyro = {
-                val touch = engine.mode == DrivingMode.TOUCH
-                gyroTuning.deemphasize(touch)
-                fullTurn.deemphasize(touch)
+                gyroTuning.visibility = if (engine.mode == DrivingMode.TOUCH) View.GONE else View.VISIBLE
             }
             styleGyro?.invoke()
             yield(Unit)
@@ -882,9 +903,8 @@ class MainActivity : Activity() {
                 fullTurn.reset()
                 invertGyro.isChecked = DEFAULT_GYRO_INVERTED
             }
-            calibration = LinearLayout(context).apply {
+            LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                visibility = if (engine.mode == DrivingMode.TOUCH) View.GONE else View.VISIBLE
                 addView(settingsNote(if (sensor == null) R.string.control_center_center_unavailable
                     else R.string.control_center_center_hint))
                 addView(ControlCenterStyle.button(context, getString(R.string.control_center_center)) {
@@ -981,6 +1001,12 @@ class MainActivity : Activity() {
                     Badge.LINK_ISSUE -> getString(R.string.cockpit_offline_link_issue)
                     else -> connectionBadgeLabel(badge)
                 }
+                val statusInk = when (badge) {
+                    Badge.CONNECTED -> Palette.hubAvailabilityGreen
+                    Badge.LINK_ISSUE, Badge.RECOVERING, Badge.FEEDBACK_DELAYED -> Palette.warning
+                    else -> Palette.text
+                }
+                if (connectionStatus.currentTextColor != statusInk) connectionStatus.setTextColor(statusInk)
                 setIfChanged(connectionStatus, status)
                 setIfChanged(connectionReason, reason)
                 nearby.available = view.offlinePractice
@@ -1004,7 +1030,8 @@ class MainActivity : Activity() {
             for (actions in ConnectionMenuAction.entries.chunked(2)) {
                 for (action in actions) {
                     val button = ControlCenterStyle.button(context, getString(action.label),
-                        primary = action == ConnectionMenuAction.SCAN) {
+                        primary = action == ConnectionMenuAction.SCAN,
+                        danger = action == ConnectionMenuAction.DISCONNECT) {
                         if (action in ConnectionMenuAction.available(link.view, link.canReconnect)) {
                             when (action) {
                                 ConnectionMenuAction.RECONNECT, ConnectionMenuAction.SCAN, ConnectionMenuAction.PASTE,
@@ -1592,6 +1619,7 @@ class MainActivity : Activity() {
         }
     }
     override fun onDestroy() {
+        shadeAnimation?.cancel()
         link.detachUi(this)
         inputHandler.removeCallbacks(resolveTouchCancel)
         inputHandler.removeCallbacks(statusRefresh)

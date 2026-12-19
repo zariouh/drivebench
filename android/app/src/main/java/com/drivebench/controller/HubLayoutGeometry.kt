@@ -19,18 +19,9 @@ internal object HubLayoutGeometry {
         if(!side)return Columns(false,available,available,0,0)
         val gap=(HubV2Style.GUTTER*density).toInt()
         val divider=(density).toInt().coerceAtLeast(1)
-        val rail=minOf(available/3,(208*density*fontScale.coerceIn(1f,1.5f)).toInt())
+        val rail=minOf(available/3,(190*density*fontScale.coerceIn(1f,1.5f)).toInt())
         return Columns(true,(available-rail-2*gap-divider).coerceAtLeast(1),rail,gap,divider)
     }
-    data class Actions(val horizontal:Boolean,val paste:Int,val scan:Int,val gap:Int)
-    fun actions(width:Int,density:Float,fontScale:Float):Actions {
-        val available=width.coerceAtLeast(1)
-        val scale=fontScale.coerceAtLeast(1f)
-        val gap=(HubV2Style.GUTTER*density).toInt()
-        val scan=(192*density*scale).toInt().coerceAtLeast(1)
-        val paste=(280*density*scale).toInt().coerceAtLeast(1)
-        val horizontal=available>=paste+scan+gap
-        return if(horizontal) Actions(true,paste,scan,gap)
-        else Actions(false,minOf(available,(320*density*scale).toInt()),minOf(available,scan),gap)
-    }
+    fun pairSideBySide(width: Int, density: Float, fontScale: Float) =
+        width >= 520 * density * fontScale.coerceAtLeast(1f)
 }

@@ -26,7 +26,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         requestLayout()
     }
     private val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-    private val heading = HubV2Style.label(context,"Your computers",24f,600,HubV2Style.text)
+    private val heading = HubV2Style.label(context,"Your computers",22f,600,HubV2Style.text)
     private val list = LinearLayout(context).apply { orientation = VERTICAL }
     private val primary = LinearLayout(context).apply { orientation = VERTICAL }
     private val listScroll = ScrollView(context).apply {
@@ -39,8 +39,6 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     private val mainArea=HubWorkspace(context,listScroll,railScroll)
     private val refreshAction=HubV2Style.action(context,"Refresh","refresh"){refreshDiscovery()}
     private val pairAction=HubV2Style.action(context,"Pair new PC","plus",true){showPairing()}
-    private var pairBody:LinearLayout?=null
-    private var pairActions:HubPairingActions?=null
     private val page = FrameLayout(context)
     private val back=HubV2Style.icon(context,"back","Back"){goBack()}.apply{visibility=GONE}
     private val failureActions=LinearLayout(context).apply{visibility=GONE;gravity=Gravity.START or Gravity.CENTER_VERTICAL}
@@ -85,7 +83,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         }
     }
     init {
-        setBackgroundColor(0x99000000.toInt()); isClickable=true
+        setBackgroundColor(Palette.scrim); isClickable=true
         header.addView(back)
         header.addView(heading,LinearLayout.LayoutParams(0,-2,1f))
         val close = HubV2Style.icon(context, "close", "Close connection hub") { dismiss() }
@@ -112,7 +110,13 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
             post{if(open){aliases=local;signature=null;render()}}
             cached
         }
-        empty.setPadding(0,dp(HubV2Style.GAP),0,dp(HubV2Style.GAP));list.addView(empty)
+        empty.apply {
+            setPadding(dp(14), dp(16), dp(14), dp(16))
+            background = HubV2Style.shape(context, HubV2Style.menu, 16, true)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(HubV2Style.Glyph(context, "pc"), null, null, null)
+            compoundDrawablePadding = dp(12)
+        }
+        list.addView(empty)
         render()
     }
     private fun dp(n:Int)=HubV2Style.dp(context,n)
@@ -196,14 +200,15 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
                 val verticalInset = dp(HubV2Style.ROW_INSET)
                 val box = LinearLayout(context).apply {
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(8), verticalInset, dp(4), verticalInset)
+                    minimumHeight = dp(64)
+                    setPadding(dp(4), verticalInset, dp(4), verticalInset)
                 }
                 val pick = HubV2Style.button(context, "") { this@ConnectionHub.pick(id) }.apply {
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
                     setPadding(paddingLeft, verticalInset, paddingRight, verticalInset)
-                    val glyph = HubV2Style.Glyph(context, "pc").apply { setBounds(0, 0, dp(29), dp(29)) }
+                    val glyph = HubV2Style.Glyph(context, "pc").apply { setBounds(0, 0, dp(26), dp(26)) }
                     setCompoundDrawablesRelative(glyph, null, null, null)
-                    compoundDrawablePadding = dp(16)
+                    compoundDrawablePadding = dp(12)
                 }
                 val badge = HubV2Style.label(context, "", 12f, 600).apply {
                     setPadding(dp(8), dp(4), dp(8), dp(4))
@@ -215,8 +220,8 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
                 val arrow = HubV2Style.icon(context, "chevron", "Open this computer") { this@ConnectionHub.pick(id) }
                 box.addView(pick, LinearLayout.LayoutParams(0, -2, 1f))
                 box.addView(badge, LinearLayout.LayoutParams(-2, -2))
-                box.addView(arrow, LinearLayout.LayoutParams(target, target))
                 box.addView(menu, LinearLayout.LayoutParams(target, target))
+                box.addView(arrow, LinearLayout.LayoutParams(target, target))
                 box.setOnClickListener { pick(id) }
                 list.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(HubV2Style.GAP) })
                 Row(box, pick, badge, arrow, menu)
@@ -246,7 +251,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
                     setSpan(android.text.style.TypefaceSpan(HubV2Style.type(600)),0,name.length,0)
                     setSpan(android.text.style.TypefaceSpan(HubV2Style.type(400)),name.length,label.length,0)
                 }
-                setSpan(android.text.style.RelativeSizeSpan(.94f),name.length,label.length,0)
+                setSpan(android.text.style.RelativeSizeSpan(.93f),name.length,label.length,0)
                 val dot = name.length + 1
                 setSpan(android.text.style.ForegroundColorSpan(HubV2Style.muted), dot, label.length, 0)
                 val dotColor = when (status) {
@@ -261,10 +266,10 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
             row.menu.isEnabled = !busy
             row.arrow.isEnabled = row.connect.isEnabled
             val active=selected==id && (!view.offlinePractice || view.stage==LinkStage.FAILED)
-            row.box.background=if(active)android.graphics.drawable.LayerDrawable(arrayOf(
-                HubV2Style.rowBackground(context,true),HubV2Style.shape(context,HubV2Style.accent,2))).apply{
-                    setLayerSize(1,dp(3),dp(28));setLayerGravity(1,Gravity.START or Gravity.CENTER_VERTICAL)
-                }else HubV2Style.rowBackground(context)
+            if (row.box.background == null || row.box.isActivated != active) {
+                row.box.isActivated = active
+                row.box.background = HubV2Style.rowBackground(context, active)
+            }
         }
         if (deferred && !buildPending) { buildPending = true; postOnAnimation(buildMore) }
         refreshAction.isEnabled=view.offlinePractice && !busy
@@ -317,7 +322,6 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         mainArea.visibility=if(action==null&&!pairing)VISIBLE else GONE
         page.visibility=if(action==null&&pairing)VISIBLE else GONE
         action?.scroll?.visibility=VISIBLE
-        pairActions?.visibility=if(action==null&&pairing)VISIBLE else GONE
         back.visibility=if(pairing||action!=null)VISIBLE else GONE
         heading.text=action?.title?:context.getString(if(pairing)R.string.hub_v2_pair else R.string.hub_v2_computers)
         update(link.view)
@@ -404,15 +408,35 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     private fun showPairing(){
         if(!view.offlinePractice||busy)return
         closeMenu();pairing=true
-        if(pairBody==null){
-            val body=HubPairingSteps(context)
-            body.addView(HubV2Style.pairingStep(context,"1 — On your PC","Open DriveBench Receiver and choose New pairing QR.","pc"))
-            body.addView(HubV2Style.pairingStep(context,"2 — On your phone","Scan the QR for the Receiver’s selected connection. For USB, connect a data cable and enable tethering.","scanner"))
-            val actions=HubPairingActions(context,
-                HubV2Style.action(context,"Paste pairing code instead","clipboard"){pasteCode()},
-                HubV2Style.action(context,"Scan QR code","qr",true){action(ConnectionMenuAction.SCAN)})
-            pairBody=body;pairActions=actions
-            page.addView(HubPairingWorkspace(context,body,actions),FrameLayout.LayoutParams(-1,-1))
+        if (page.childCount == 0) {
+            val body = HubPairingSteps(context)
+            val scan = HubV2Style.action(context, "Scan QR code", "scanner") {
+                action(ConnectionMenuAction.SCAN)
+            }.apply {
+                minimumHeight = dp(144)
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(Palette.ripple),
+                    HubV2Style.shape(context, Palette.inset, 16).apply {
+                        setStroke(dp(2), Palette.accent, dp(8).toFloat(), dp(5).toFloat())
+                    }, null)
+            }
+            body.addView(scan)
+            body.addView(LinearLayout(context).apply {
+                orientation = VERTICAL
+                setPadding(dp(16), dp(8), dp(8), dp(8))
+                addView(HubV2Style.label(context, "On your PC", 16f, 600, Palette.hubText))
+                addView(HubV2Style.label(context, "Open DriveBench Receiver and choose New pairing QR. It expires in 60 seconds.", 13f))
+                addView(HubV2Style.label(context, "On your phone", 16f, 600, Palette.hubText).apply {
+                    setPadding(0, dp(12), 0, 0)
+                })
+                addView(HubV2Style.label(context, "Scan the code. For USB, use a data cable and enable tethering.", 13f))
+                addView(HubV2Style.action(context, "Paste pairing code instead", "clipboard") { pasteCode() },
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            })
+            page.addView(ScrollView(context).apply {
+                isFillViewport = true
+                addView(body)
+            }, FrameLayout.LayoutParams(-1, -1))
         }
         syncPage()
     }

@@ -24,7 +24,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
 
     private val workspace = LinearLayout(context).apply {
         background = ControlCenterStyle.shape(context, ControlCenterStyle.panel,
-            ControlCenterStyle.WORKSPACE_RADIUS, ControlCenterStyle.line)
+            0, ControlCenterStyle.line)
         clipToOutline = true
     }
     private lateinit var title: TextView
@@ -42,7 +42,6 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         closeSettings = ControlCenterStyle.close(context) { dismiss() }
         orientation = LinearLayout.VERTICAL
         addView(header(title, closeSettings))
-        addView(ControlCenterStyle.divider(context), LinearLayout.LayoutParams(MATCH_PARENT, dp(1)))
         addView(pages, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
     }
     private val buttons = ArrayList<Button>(sections.size)
@@ -58,8 +57,8 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         }.apply {
             val icon = requireNotNull(context.getDrawable(section.icon)).mutate()
             icon.setTintList(iconColors)
-            icon.setBounds(0, 0, dp(15), dp(15))
-            compoundDrawablePadding = dp(8)
+            icon.setBounds(0, 0, dp(18), dp(18))
+            compoundDrawablePadding = dp(10)
             setCompoundDrawablesRelative(icon, null, null, null)
             contentDescription = text
         }
@@ -77,7 +76,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
     var onDismiss: (() -> Unit)? = null
 
     init {
-        setBackgroundColor(0x85000000.toInt())
+        setBackgroundColor(Palette.scrim)
         isClickable = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
@@ -85,11 +84,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
     private fun prepareNavigation() {
         rail = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            addView(ControlCenterStyle.heading(context, context.getString(R.string.control_center), ControlCenterStyle.SUPPORT_SP).apply {
-                setTextColor(ControlCenterStyle.muted)
-                setPaddingRelative(dp(8), dp(8), dp(8), dp(5))
-            })
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         railScroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
@@ -175,7 +170,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
             detail.layoutParams = if (wide) LinearLayout.LayoutParams(0, MATCH_PARENT, 1f)
                 else LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
             buttons.forEachIndexed { i, button ->
-                val label = context.getString(if (wide) sections[i].title else sections[i].compactTitle)
+                val label = context.getString(sections[i].compactTitle)
                 if (button.text != label) button.text = label
                 button.layoutParams = LinearLayout.LayoutParams(if (wide) MATCH_PARENT else WRAP_CONTENT, WRAP_CONTENT).apply {
                     if (!wide && i != 0) marginStart = dp(2)
@@ -188,7 +183,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
     private fun createPage(index: Int): Iterator<Unit> {
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(ControlCenterStyle.GROUP_GAP), dp(14), dp(12))
+            setPadding(dp(12), 0, dp(12), dp(12))
         }
         sectionViews[index] = ScrollView(context).apply {
             isFillViewport = true
@@ -204,7 +199,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         builder.select(index)
         sectionViews.getOrNull(current)?.visibility = GONE
         current = index
-        title.setText(sections[index].title)
+        title.setText(sections[index].compactTitle)
         ViewCompat.setAccessibilityPaneTitle(workspace, title.text)
         buttons.forEachIndexed { i, button -> button.isSelected = i == index }
         sectionViews[index]?.visibility = VISIBLE
@@ -222,7 +217,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         val details = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = ControlCenterStyle.shape(context, ControlCenterStyle.panel,
-                ControlCenterStyle.WORKSPACE_RADIUS, ControlCenterStyle.line)
+                0, ControlCenterStyle.line)
             ViewCompat.setAccessibilityPaneTitle(this, title)
             addView(header(ControlCenterStyle.heading(context, title, ControlCenterStyle.CATEGORY_SP), copyButton, back))
             addView(ScrollView(context).apply {
@@ -279,7 +274,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
 
     private fun header(heading: TextView, vararg actions: View) = LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(14), dp(3), dp(4), dp(3))
+        setPadding(dp(16), dp(4), dp(8), dp(4))
         addView(heading, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
         actions.forEachIndexed { index, action ->
             addView(action, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {

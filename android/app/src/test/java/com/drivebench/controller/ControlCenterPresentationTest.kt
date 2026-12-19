@@ -18,11 +18,14 @@ class ControlCenterPresentationTest {
     }
 
     @Test fun usesRailOnlyWhenLabelsAndSettingsCanFit() {
-        assertEquals(ControlCenterLayout(776, 152), ControlCenterLayout.fit(832, 1f))
-        assertEquals(ControlCenterLayout(584, 152), ControlCenterLayout.fit(640, 1f))
-        assertEquals(ControlCenterLayout(456, null), ControlCenterLayout.fit(480, 1f))
-        assertEquals(ControlCenterLayout(584, null), ControlCenterLayout.fit(640, 2f))
-        assertEquals(ControlCenterLayout(792, 208), ControlCenterLayout.fit(880, 2f))
+        assertEquals(ControlCenterLayout(560, 172), ControlCenterLayout.fit(560, 1.3f))
+        assertNull(ControlCenterLayout.fit(559, 1f).railDp)
+        assertNull(ControlCenterLayout.fit(600, 1.31f).railDp)
+        assertEquals(ControlCenterLayout(600, 172), ControlCenterLayout.fit(832, 1f))
+        assertEquals(ControlCenterLayout(600, 172), ControlCenterLayout.fit(640, 1f))
+        assertEquals(ControlCenterLayout(480, null), ControlCenterLayout.fit(480, 1f))
+        assertEquals(ControlCenterLayout(600, null), ControlCenterLayout.fit(640, 2f))
+        assertEquals(ControlCenterLayout(600, null), ControlCenterLayout.fit(880, 2f))
         assertEquals(ControlCenterLayout(360, null), ControlCenterLayout.fit(360, 2.5f))
     }
 

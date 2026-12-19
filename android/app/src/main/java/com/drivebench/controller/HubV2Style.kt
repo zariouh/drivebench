@@ -10,48 +10,42 @@ import androidx.core.graphics.withTranslation
 
 internal object HubV2Style {
     const val SHEET_RADIUS=18
-    const val SHEET_PADDING=16
+    const val SHEET_PADDING=12
     const val TOUCH_TARGET=48
     const val ROW_INSET=4
-    const val RAIL_GAP=4
+    const val RAIL_GAP=8
     const val GAP=8
     const val GUTTER=12
-    const val STEP_ICON=32
-    val surface = Color.rgb(25,31,40)
-    val menu = Color.rgb(37,45,56)
-    val text = Color.rgb(241,244,247)
-    val muted = Color.rgb(169,182,196)
-    val accent = Color.rgb(115,219,199)
-    val availabilityGreen = Color.rgb(157,218,190)
-    val accentInk = Color.rgb(17,40,35)
-    val line = Color.rgb(43,51,62)
-    val danger = Color.rgb(233,180,173)
+    val surface = Palette.hubSurface
+    val menu = Palette.hubMenu
+    val text = Palette.hubText
+    val muted = Palette.hubMuted
+    val accent = Palette.hubAccent
+    val availabilityGreen = Palette.hubAvailabilityGreen
+    val accentInk = Palette.hubAccentInk
+    val line = Palette.hubLine
+    val danger = Palette.hubDanger
     fun dp(c: Context, n: Int) = ControlCenterStyle.dp(c,n)
     fun shape(c: Context, color: Int, radius: Int = 12, border: Boolean = false) = GradientDrawable().apply {
         setColor(color); cornerRadius=dp(c,radius).toFloat(); if(border)setStroke(dp(c,1),line)
     }
-    fun type(weight: Int): Typeface = if(android.os.Build.VERSION.SDK_INT>=28) Typeface.create(Typeface.create("sans-serif",Typeface.NORMAL),weight,false)
-        else Typeface.create(if(weight>=500) "sans-serif-medium" else "sans-serif",Typeface.NORMAL)
+    fun type(weight: Int): Typeface = when {
+        weight >= 600 -> Palette.semibold
+        weight >= 500 -> Palette.medium
+        else -> Palette.regular
+    }
     fun label(c: Context, value: String, size: Float=14f, weight: Int=400, color: Int=muted) = TextView(c).apply {
         text=value; textSize=size; typeface=type(weight);setTextColor(color);setLineSpacing(dp(c,2).toFloat(),1f)
     }
     fun action(c:Context,title:String,kind:String,primary:Boolean=false,onClick:()->Unit)=HubActionButton(c,title,kind,primary,onClick)
-    fun pairingStep(c:Context,title:String,description:String,kind:String)=LinearLayout(c).apply{
-        orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL
-        val p=dp(c,GUTTER);setPadding(p,dp(c,4),p,dp(c,4))
-        val icon=ImageView(c).apply{setImageDrawable(Glyph(c,kind));importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO}
-        addView(icon,LinearLayout.LayoutParams(dp(c,STEP_ICON),dp(c,STEP_ICON)).apply{gravity=Gravity.CENTER_HORIZONTAL})
-        addView(label(c,title,16f,500,text).apply{gravity=Gravity.CENTER},LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(c,GAP)})
-        addView(label(c,description,14f).apply{gravity=Gravity.CENTER},LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(c,4)})
-    }
-    fun feedback(c:Context,selected:Boolean=false):android.graphics.drawable.Drawable = RippleDrawable(ColorStateList.valueOf(0x245DDDC5),
-        shape(c,if(selected)Color.rgb(34,45,53) else Color.TRANSPARENT,10),shape(c,Color.WHITE,10))
+    fun feedback(c:Context,selected:Boolean=false):android.graphics.drawable.Drawable = RippleDrawable(ColorStateList.valueOf(Palette.hubRipple),
+        shape(c,if(selected)Palette.hubActive else Color.TRANSPARENT,10),shape(c,Color.WHITE,10))
     fun rowBackground(c:Context,selected:Boolean=false):android.graphics.drawable.Drawable =
-        RippleDrawable(ColorStateList.valueOf(0x245DDDC5),shape(c,if(selected)Color.rgb(34,45,53)else Color.rgb(28,36,46),10,true),shape(c,Color.WHITE,10))
+        RippleDrawable(ColorStateList.valueOf(Palette.hubRipple),shape(c,if(selected)Palette.hubActive else Palette.hubRow,16,true).apply { if (selected) setStroke(dp(c,1), accent) },shape(c,Color.WHITE,16))
     fun button(c:Context,title:String,primary:Boolean=false,action:()->Unit)=Button(c,null,0).apply {
         text=title;textSize=14f;typeface=type(600);isAllCaps=false;minHeight=dp(c,48);minWidth=dp(c,48)
-        setPadding(dp(c,14),dp(c,8),dp(c,14),dp(c,8));setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(Color.rgb(126,140,155),if(primary)Color.rgb(17,40,35) else HubV2Style.text)))
-        background=if(primary)RippleDrawable(ColorStateList.valueOf(0x22000000),shape(c,accent,9),null) else feedback(c)
+        setPadding(dp(c,14),dp(c,8),dp(c,14),dp(c,8));setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(Palette.hubDisabled,if(primary)Palette.hubAccentInk else HubV2Style.text)))
+        background=if(primary)RippleDrawable(ColorStateList.valueOf(Palette.inkRipple),shape(c,accent,9),null) else feedback(c)
         setOnClickListener{action()}
     }
     fun icon(c:Context,kind:String,description:String,action:()->Unit)=ImageButton(c).apply {
@@ -59,7 +53,7 @@ internal object HubV2Style {
         setPadding(dp(c,13),dp(c,13),dp(c,13),dp(c,13));setOnClickListener{action()}
     }
     class Glyph(c:Context,private val kind:String):Drawable(){
-        private val p=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=muted;strokeWidth=1.65f;style=Paint.Style.STROKE;strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND }
+        private val p=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=muted;strokeWidth=1.8f;style=Paint.Style.STROKE;strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND }
         private val path=Path()
         private var tint: ColorStateList? = null
         private val qrPath = if(kind=="qr") createQrPath() else null

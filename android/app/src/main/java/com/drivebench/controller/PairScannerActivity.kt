@@ -3,7 +3,6 @@ package com.drivebench.controller
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.os.Bundle
 import android.widget.*
 import androidx.activity.ComponentActivity
@@ -26,11 +25,17 @@ class PairScannerActivity : ComponentActivity() {
     private var provider: ProcessCameraProvider?=null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); setPadding(24,24,24,24) }
-        message=TextView(this).apply { text="Point at the pairing QR in the DriveBench PC window"; setTextColor(Color.WHITE); textSize=17f }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Palette.asphalt)
+            val inset = HubV2Style.dp(context, 12)
+            setPadding(inset, inset, inset, inset)
+        }
+        message = HubV2Style.label(this, "Point at the pairing QR in the DriveBench PC window",
+            17f, 600, Palette.text)
         root.addView(message)
         preview=PreviewView(this); root.addView(preview,LinearLayout.LayoutParams(-1,0,1f))
-        root.addView(Button(this).apply { text="Cancel"; setOnClickListener { finish() } })
+        root.addView(ControlCenterStyle.button(this, "Cancel") { finish() })
         setContentView(root)
         if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) startCamera()
         else requestPermissions(arrayOf(Manifest.permission.CAMERA),72)

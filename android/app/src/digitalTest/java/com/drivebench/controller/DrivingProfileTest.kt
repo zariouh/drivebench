@@ -37,7 +37,7 @@ class DrivingProfileTest {
     private fun View.bounds() = Rect(left, top, right, bottom)
 
     // Detached native view hierarchy. SurfaceView normally paints to a separate layer.
-    private fun capture(host: ViewGroup, name: String) {
+    private fun capture(host: ViewGroup, name: String, sample: Controls? = null) {
         val dir = System.getenv("DRIVEBENCH_PROFILE_SHOTS") ?: return
         // Single-line TextViews resolve their scroll offsets in the window pre-draw pass.
         host.descendants.forEach { it.viewTreeObserver.dispatchOnPreDraw() }
@@ -46,7 +46,7 @@ class DrivingProfileTest {
         val root = host.getChildAt(0) as ViewGroup
         root.draw(canvas)
         val pad = root.descendants.filterIsInstance<ControllerView>().single()
-        pad.publishRenderState()
+        if (sample == null) pad.publishRenderState() else pad.publishRenderState(sample)
         val state = ControllerView::class.java.getDeclaredField("renderState").apply { isAccessible = true }
         canvas.save()
         canvas.translate(pad.left.toFloat(), pad.top.toFloat())
@@ -451,10 +451,35 @@ class DrivingProfileTest {
         assertEquals(DrivingProfile.STANDARD, DrivingProfile.load(prefs))
         assertEquals(Rect(12, 100, 1716, 736), pad.bounds())
         capture(host, "standard")
+        capture(host, "throttle", Controls(throttle = .65f))
+        capture(host, "brake", Controls(brake = .55f))
+        if (System.getenv("DRIVEBENCH_PROFILE_SHOTS") != null) {
+            connect.performClick()
+            layout()
+            capture(host, "hub")
+            host.named("Pair new PC").performClick()
+            layout()
+            capture(host, "pairing")
+            host.descendants.filterIsInstance<ConnectionHub>().single().dismiss()
+        }
         host.named("Control Center").performClick()
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         layout()
         val panel = host.descendants.filterIsInstance<ControlCenterPanel>().single()
+        if (System.getenv("DRIVEBENCH_PROFILE_SHOTS") != null) {
+            for (name in listOf("Controls", "Pedals", "Connection", "Advanced & Diagnostics")) {
+                panel.named(name).performClick()
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                layout()
+                capture(host, name.substringBefore(" ").lowercase())
+                if (name == "Advanced & Diagnostics" || name == "Pedals") {
+                    val scroll = panel.descendants.filterIsInstance<android.widget.ScrollView>()
+                        .last { it.visibility == View.VISIBLE }
+                    scroll.scrollTo(0, scroll.getChildAt(0).height)
+                    capture(host, if (name == "Pedals") "haptics" else "rates")
+                }
+            }
+        }
         val rail = panel.named("Controls").parent as ViewGroup
         val nav = (0 until rail.childCount).map { rail.getChildAt(it).contentDescription.toString() }
         assertEquals(listOf("Controls", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics"), nav)
@@ -487,6 +512,7 @@ class DrivingProfileTest {
         layout()
         assertEquals(original, pad.bounds())
         capture(host, "gyro")
+        capture(host, "gyro-brake", Controls(steering = .4f, brake = .72f))
         assertEquals(DrivingProfile.TRUCK, DrivingProfile.load(prefs))
         controller.destroy()
     }
@@ -501,6 +527,14 @@ class DrivingProfileTest {
         host.layoutAt(640, 300)
         val strip = host.descendants.filterIsInstance<TruckStrip>().single()
         assertEquals(54, strip.height)
+        capture(host, "compact")
+        if (System.getenv("DRIVEBENCH_PROFILE_SHOTS") != null) {
+            host.named("Control Center").performClick()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            host.layoutAt(520, 300)
+            capture(host, "compact-settings")
+            host.descendants.filterIsInstance<ControlCenterPanel>().single().dismiss()
+        }
         strip.update(LinkView(connected = true), false, true)
         assertFalse(strip.named("Horn").isEnabled)
         assertEquals(View.VISIBLE, strip.getChildAt(2).visibility)

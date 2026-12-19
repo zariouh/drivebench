@@ -31,24 +31,12 @@ class HubLayoutGeometryTest {
             else {assertEquals(width,c.primary);assertEquals(width,c.rail)}
         }
     }
-    @Test fun scanButtonDoesNotStretchAcrossHalfOfLargeSheet(){
-        val a=HubLayoutGeometry.actions(960,1f,1f)
-        assertTrue(a.horizontal)
-        assertEquals(192,a.scan)
-        assertTrue(a.paste+a.scan+a.gap<960)
-    }
-    @Test fun actionGroupsFitWithoutClippingAcrossNarrowAndLargeFontViewports(){
-        for(density in listOf(1f,2.625f,3f))for(font in listOf(1f,1.3f,1.5f,2f))for(widthDp in listOf(240,320,480,640,800,960)){
-            val width=(widthDp*density).toInt()
-            val a=HubLayoutGeometry.actions(width,density,font)
-            assertTrue(a.scan in 1..width);assertTrue(a.paste in 1..width)
-            if(a.horizontal)assertTrue(a.scan+a.paste+a.gap<=width)
-            else assertTrue(a.scan<=a.paste)
+    @Test fun pairingStacksWhenEitherColumnWouldBeTooNarrow() {
+        for (density in listOf(1f, 2.625f, 3f)) {
+            assertTrue(HubLayoutGeometry.pairSideBySide((520 * density).toInt(), density, 1f))
+            assertFalse(HubLayoutGeometry.pairSideBySide((519 * density).toInt(), density, 1f))
+            assertFalse(HubLayoutGeometry.pairSideBySide((712 * density).toInt(), density, 1.5f))
         }
-    }
-    @Test fun largerFontsSwitchToStackedActionsInsteadOfSqueezingLabels(){
-        assertTrue(HubLayoutGeometry.actions(712,1f,1f).horizontal)
-        assertFalse(HubLayoutGeometry.actions(712,1f,1.5f).horizontal)
-        assertFalse(HubLayoutGeometry.columns(600,1f,1.5f).sideBySide)
+        assertFalse(HubLayoutGeometry.columns(600, 1f, 1.5f).sideBySide)
     }
 }

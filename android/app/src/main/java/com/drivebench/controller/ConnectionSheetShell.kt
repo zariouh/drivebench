@@ -15,7 +15,7 @@ internal class ConnectionSheetShell(context: Context) : FrameLayout(context) {
     private val body = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         val inset = HubV2Style.dp(context, HubV2Style.SHEET_PADDING)
-        setPadding(inset, inset, inset, inset)
+        setPadding(inset, HubV2Style.dp(context, 6), inset, inset)
     }
 
     init {
@@ -26,7 +26,7 @@ internal class ConnectionSheetShell(context: Context) : FrameLayout(context) {
     fun assemble(header: View, close: View) {
         val target = HubV2Style.dp(context, HubV2Style.TOUCH_TARGET)
         val inset = HubV2Style.dp(context, ConnectionSheetGeometry.CLOSE_INSET_DP)
-        header.minimumHeight = HubV2Style.dp(context, 56)
+        header.minimumHeight = HubV2Style.dp(context, 52)
         header.setPaddingRelative(0, 0, target, 0)
         body.addView(header, LinearLayout.LayoutParams(-1, -2))
         body.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))

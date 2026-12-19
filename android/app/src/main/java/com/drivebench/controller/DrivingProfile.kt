@@ -57,12 +57,13 @@ private class ProfileCard(context: Context, val profile: DrivingProfile) : Linea
             addView(title)
             addView(TextView(context).apply {
                 setText(profile.detail)
+                typeface = Palette.regular
                 textSize = 13f
                 setTextColor(ControlCenterStyle.muted)
                 setPadding(0, dp(4), 0, 0)
             })
         }, LayoutParams(0, -2, 1f).apply { setMargins(dp(12), 0, dp(12), 0) })
-        check.setColorFilter(0xff15322d.toInt())
+        check.setColorFilter(Palette.accentInk)
         check.setPadding(dp(2), dp(2), dp(2), dp(2))
         addView(check, LayoutParams(dp(19), dp(19)))
     }
@@ -70,8 +71,8 @@ private class ProfileCard(context: Context, val profile: DrivingProfile) : Linea
     fun mark(chosen: Boolean) {
         val style = ControlCenterStyle
         isSelected = chosen
-        background = style.shape(context, if (chosen) style.selected else style.inset, 8,
-            if (chosen) style.selectedEdge else style.groupLine)
+        background = style.shape(context, if (chosen) style.selected else style.inset, 10,
+            if (chosen) style.accent else style.groupLine)
         val tint = if (chosen) style.accent else style.text
         title.setTextColor(tint)
         icon.setColorFilter(tint)

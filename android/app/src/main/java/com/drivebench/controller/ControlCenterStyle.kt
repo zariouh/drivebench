@@ -29,38 +29,37 @@ import androidx.core.view.ViewCompat
 import kotlin.math.roundToInt
 
 internal object ControlCenterStyle {
-    val rail = 0xFF10161F.toInt()
-    val panel = 0xFF151B24.toInt()
-    val surface = 0xFF202933.toInt()
-    val quietSurface = 0xFF1B232D.toInt()
-    val line = 0xFF303D49.toInt()
-    val groupLine = 0xFF364451.toInt()
-    val inset = 0xFF151E27.toInt()
-    val track = 0xFF647585.toInt()
-    val text = 0xFFEFF4F8.toInt()
-    val muted = 0xFFABB9C6.toInt()
-    val accent = 0xFF6CDEC9.toInt()
-    val amber = 0xFFDEB481.toInt()
-    internal val selected = 0xFF1B3739.toInt()
-    internal val selectedEdge = 0xFF4A8179.toInt()
-    private val disabled = 0xFF95A3AF.toInt()
+    val rail = Palette.rail
+    val panel = Palette.panel
+    val surface = Palette.surface
+    val quietSurface = Palette.quietSurface
+    val line = Palette.line
+    val groupLine = Palette.groupLine
+    val inset = Palette.inset
+    val track = Palette.track
+    val text = Palette.text
+    val muted = Palette.muted
+    val accent = Palette.accent
+    val amber = Palette.amber
+    internal val selected = Palette.selected
+    internal val selectedEdge = Palette.selectedEdge
+    private val disabled = Palette.disabled
 
-    const val WORKSPACE_RADIUS = 12
-    const val GROUP_INSET = 12
-    const val GROUP_GAP = 8
-    const val CONTROL_RADIUS = 8
-    const val CATEGORY_SP = 24f
-    const val GROUP_SP = 17f
-    const val LABEL_SP = 15f
-    const val SUPPORT_SP = 14f
+    const val WORKSPACE_RADIUS = 16
+    const val GROUP_INSET = 16
+    const val GROUP_GAP = 10
+    const val CONTROL_RADIUS = 10
+    const val CATEGORY_SP = 22f
+    const val GROUP_SP = 16f
+    const val LABEL_SP = 14f
+    const val SUPPORT_SP = 13f
     const val ACTION_SP = 14f
     const val SIDEBAR_SP = 15f
-    const val VALUE_SP = 15f
+    const val VALUE_SP = 14f
 
-    private val regular = Typeface.create("sans-serif", Typeface.NORMAL)
-    private val medium = if (Build.VERSION.SDK_INT >= 28) Typeface.create(regular, 500, false)
-        else Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    private val semibold = if (Build.VERSION.SDK_INT >= 28) Typeface.create(regular, 600, false) else medium
+    private val regular = Palette.regular
+    private val medium = Palette.medium
+    private val semibold = Palette.semibold
     private val interactive = arrayOf(
         intArrayOf(-android.R.attr.state_enabled),
         intArrayOf(android.R.attr.state_checked),
@@ -69,8 +68,8 @@ internal object ControlCenterStyle {
     )
     private val controlText = ColorStateList(interactive, intArrayOf(disabled, accent, accent, text))
     private val navText = ColorStateList(interactive, intArrayOf(disabled, accent, accent, muted))
-    private val primaryText = ColorStateList(interactive, intArrayOf(disabled, accent, accent, accent))
-    private val ripple = ColorStateList.valueOf(0x246CDEC9)
+    private val primaryText = ColorStateList(interactive, intArrayOf(disabled, Palette.accentInk, Palette.accentInk, Palette.accentInk))
+    private val ripple = ColorStateList.valueOf(Palette.ripple)
     private val trackFill = ColorStateList(interactive, intArrayOf(line, track, track, track))
     private val trackProgress = ColorStateList(interactive, intArrayOf(disabled, accent, accent, accent))
 
@@ -86,12 +85,12 @@ internal object ControlCenterStyle {
     private fun background(context: Context, navigation: Boolean, primary: Boolean, quiet: Boolean): InsetDrawable {
         val idle = when {
             quiet || navigation -> 0
-            primary -> selected
+            primary -> accent
             else -> inset
         }
         val idleEdge = when {
             quiet || navigation -> 0
-            primary -> selectedEdge
+            primary -> accent
             else -> groupLine
         }
         val outline = if (navigation || quiet) 0 else line
@@ -103,23 +102,28 @@ internal object ControlCenterStyle {
                 intArrayOf(outline, selectedEdge, selectedEdge, idleEdge)))
         }
         val mask = shape(context, -1, CONTROL_RADIUS)
-        val verticalInset = dp(context, if (navigation) 3 else 5)
+        val verticalInset = dp(context, if (navigation) 0 else 2)
         return InsetDrawable(RippleDrawable(ripple, content, mask), 0, verticalInset, 0, verticalInset)
     }
 
     fun button(context: Context, title: String, navigation: Boolean = false, primary: Boolean = false,
-               action: () -> Unit) = Button(context, null, 0).apply {
+               danger: Boolean = false, action: () -> Unit) = Button(context, null, 0).apply {
         text = title
         textSize = if (navigation) SIDEBAR_SP else ACTION_SP
         typeface = medium
         isAllCaps = false
         minHeight = dp(context, CONTROL_CENTER_TARGET_DP)
         minWidth = dp(context, CONTROL_CENTER_TARGET_DP)
-        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        gravity = if (navigation) Gravity.START or Gravity.CENTER_VERTICAL else Gravity.CENTER
         background = background(context, navigation, primary, quiet = false)
         setPaddingRelative(dp(context, if (navigation) 10 else 14), dp(context, 7),
             dp(context, if (navigation) 10 else 14), dp(context, 7))
         setTextColor(if (navigation) navText else if (primary) primaryText else controlText)
+        if (danger) {
+            setTextColor(Palette.brake)
+            background = InsetDrawable(RippleDrawable(ripple,
+                shape(context, inset, CONTROL_RADIUS, Palette.brake), null), 0, dp(context, 2), 0, dp(context, 2))
+        }
         setOnClickListener { action() }
     }
 
@@ -140,8 +144,8 @@ internal object ControlCenterStyle {
     fun radio(context: Context, title: String) = RadioButton(context, null, 0).apply {
         id = View.generateViewId()
         text = title
-        textSize = ACTION_SP
-        typeface = medium
+        textSize = 13f
+        typeface = semibold
         isAllCaps = false
         setButtonDrawable(null)
         isClickable = true
@@ -149,9 +153,12 @@ internal object ControlCenterStyle {
         gravity = Gravity.CENTER
         minHeight = dp(context, CONTROL_CENTER_TARGET_DP)
         minWidth = dp(context, CONTROL_CENTER_TARGET_DP)
-        background = background(context, navigation = false, primary = false, quiet = false)
-        setPaddingRelative(dp(context, 14), dp(context, 7), dp(context, 14), dp(context, 7))
-        setTextColor(controlText)
+        val face = shape(context, 0, 8).apply {
+            setColor(ColorStateList(interactive, intArrayOf(0, accent, accent, 0)))
+        }
+        background = InsetDrawable(RippleDrawable(ripple, face, shape(context, -1, 8)), 0, dp(context, 5), 0, dp(context, 5))
+        setPaddingRelative(dp(context, 6), dp(context, 7), dp(context, 6), dp(context, 7))
+        setTextColor(ColorStateList(interactive, intArrayOf(disabled, Palette.accentInk, Palette.accentInk, ControlCenterStyle.text)))
     }
 
     fun heading(context: Context, title: String, size: Float = GROUP_SP) = TextView(context).apply {
@@ -232,18 +239,18 @@ internal object ControlCenterStyle {
         view.textSize = LABEL_SP
         view.typeface = medium
         view.switchPadding = dp(context, 10)
-        view.switchMinWidth = dp(context, 40)
+        view.switchMinWidth = dp(context, 42)
         view.splitTrack = false
         view.setTextColor(controlText)
         view.thumbTintList = null
         view.trackTintList = null
-        view.thumbDrawable = InsetDrawable(shape(context, muted, 7).apply {
-            setColor(ColorStateList(interactive, intArrayOf(disabled, accent, accent, muted)))
-            setSize(dp(context, 14), dp(context, 14))
+        view.thumbDrawable = InsetDrawable(shape(context, muted, 8).apply {
+            setColor(ColorStateList(interactive, intArrayOf(disabled, Palette.accentInk, Palette.accentInk, muted)))
+            setSize(dp(context, 16), dp(context, 16))
         }, dp(context, 3))
-        view.trackDrawable = shape(context, inset, 11).apply {
-            setSize(dp(context, 40), dp(context, 22))
-            setColor(ColorStateList(interactive, intArrayOf(quietSurface, selected, selected, inset)))
+        view.trackDrawable = shape(context, inset, 12).apply {
+            setSize(dp(context, 42), dp(context, 24))
+            setColor(ColorStateList(interactive, intArrayOf(quietSurface, accent, accent, inset)))
             setStroke(dp(context, 1), ColorStateList(interactive, intArrayOf(line, selectedEdge, selectedEdge, track)))
         }
     }
@@ -253,15 +260,17 @@ internal object ControlCenterStyle {
 internal class ControlCenterGroup(context: Context, private val title: String, experimental: Boolean = false) : LinearLayout(context) {
     private val heading = ControlCenterStyle.heading(context, title)
     private val primaryBackground = ControlCenterStyle.shape(context, ControlCenterStyle.surface,
-        ControlCenterStyle.WORKSPACE_RADIUS, if (experimental) 0xFF66533D.toInt() else ControlCenterStyle.groupLine)
+        ControlCenterStyle.WORKSPACE_RADIUS, if (experimental) Palette.experimental else ControlCenterStyle.groupLine)
     private var secondaryBackground: GradientDrawable? = null
 
     init {
         orientation = VERTICAL
         background = primaryBackground
         val inset = ControlCenterStyle.dp(context, ControlCenterStyle.GROUP_INSET)
-        val vertical = ControlCenterStyle.dp(context, 6)
+        val vertical = ControlCenterStyle.dp(context, 10)
         setPadding(inset, vertical, inset, vertical)
+        heading.gravity = Gravity.CENTER_VERTICAL
+        heading.minHeight = ControlCenterStyle.dp(context, 36)
         addView(heading, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = ControlCenterStyle.dp(context, 2) })
         if (experimental) heading.setTextColor(ControlCenterStyle.amber)
     }
@@ -298,14 +307,16 @@ internal class ControlCenterOptions(context: Context, titles: Array<out String>)
     private val preferredWidth: Int
 
     init {
-        var width = gap * (titles.size - 1)
+        background = ControlCenterStyle.shape(context, ControlCenterStyle.inset, 10, ControlCenterStyle.line)
+        setPadding(gap, 0, gap, 0)
+        var width = 0
         for (title in titles) {
             val option = ControlCenterStyle.radio(context, title)
             addView(option)
             val textWidth = kotlin.math.ceil(Layout.getDesiredWidth(option.text, option.paint)).toInt()
             width += maxOf(option.minWidth, textWidth + option.paddingLeft + option.paddingRight + 1)
         }
-        preferredWidth = width
+        preferredWidth = width + gap * (titles.size + 1)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -315,7 +326,7 @@ internal class ControlCenterOptions(context: Context, titles: Array<out String>)
             stacked = stack
             orientation = if (stack) VERTICAL else HORIZONTAL
             for (index in 0 until childCount) getChildAt(index).layoutParams =
-                LayoutParams(if (stack) MATCH_PARENT else WRAP_CONTENT, WRAP_CONTENT).apply {
+                LayoutParams(if (stack) MATCH_PARENT else WRAP_CONTENT, WRAP_CONTENT, if (stack) 0f else 1f).apply {
                     if (index > 0 && !stack) marginStart = gap
                 }
         }
@@ -331,32 +342,11 @@ internal class ControlCenterSliderRow(
         addView(title, LayoutParams(0, WRAP_CONTENT, 1f))
         addView(value, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
     }
-    private var inline = false
-
     init {
         orientation = VERTICAL
+        setPadding(0, dp(8), 0, 0)
         addView(labels)
         addView(track, stackedTrack())
-    }
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val horizontal = usesInlineRows(MeasureSpec.getSize(widthMeasureSpec))
-        if (horizontal != inline) {
-            inline = horizontal
-            (track.parent as LinearLayout).removeView(track)
-            if (inline) {
-                labels.getChildAt(0).layoutParams = LayoutParams(dp(140), WRAP_CONTENT)
-                labels.addView(track, 1, LayoutParams(0, dp(CONTROL_CENTER_TARGET_DP), 1f))
-            } else {
-                labels.getChildAt(0).layoutParams = LayoutParams(0, WRAP_CONTENT, 1f)
-                addView(track, stackedTrack())
-            }
-        }
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-    }
-
-    fun deemphasize(secondary: Boolean) {
-        value.setTextColor(if (secondary) ControlCenterStyle.muted else ControlCenterStyle.accent)
     }
 
     private fun stackedTrack() = LayoutParams(MATCH_PARENT, dp(CONTROL_CENTER_TARGET_DP))

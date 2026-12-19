@@ -1,22 +1,12 @@
 package com.drivebench.controller
 
-import kotlin.math.roundToInt
-
 internal const val CONTROL_CENTER_TARGET_DP = 48
 
 internal data class ControlCenterLayout(val panelDp: Int, val railDp: Int?) {
     companion object {
         fun fit(availableDp: Int, fontScale: Float): ControlCenterLayout {
-            val extraScale = (fontScale - 1f).coerceIn(0f, 1.5f)
-            val peek = when {
-                availableDp >= 620 -> 56
-                availableDp >= 400 -> 24
-                else -> 0
-            }
-            val panel = (availableDp - peek).coerceIn(0, 792)
-            val rail = 152 + (56 * extraScale).roundToInt()
-            val minimumContent = 332 + (110 * extraScale).roundToInt()
-            return ControlCenterLayout(panel, rail.takeIf { panel - it >= minimumContent })
+            val width = availableDp.coerceIn(0, 600)
+            return ControlCenterLayout(width, if (width >= 560 && fontScale <= 1.3f) 172 else null)
         }
 
         fun inlineRows(contentDp: Int, fontScale: Float) = contentDp >= 360 && fontScale <= 1.2f
