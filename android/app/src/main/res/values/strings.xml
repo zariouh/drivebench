@@ -58,8 +58,8 @@
     <string name="cockpit_dry_run">Dry run</string>
     <string name="cockpit_recovering">Recovering</string>
     <string name="cockpit_feedback_lag">Feedback lag</string>
-    <string name="cockpit_offline_practice">Offline Practice</string>
-    <string name="cockpit_offline_link_issue">Offline Practice · Link issue</string>
+    <string name="cockpit_offline_practice">Offline</string>
+    <string name="cockpit_offline_link_issue">Offline · Link issue</string>
     <string name="cockpit_connection_options">%1$s. Connection options</string>
     <string name="throttle_direction_title">Acceleration direction</string>
     <string name="throttle_direction_up">↑ Slide Up</string>

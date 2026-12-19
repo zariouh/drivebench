@@ -456,7 +456,7 @@ class DrivingProfileTest {
             host.layoutAt(1728, 780)
             val log = System.getenv("DRIVEBENCH_GEOMETRY_LOG")?.let { File(it) }
             val measurements = StringBuilder()
-            for (name in listOf("Steering", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics", "Help & About")) {
+            for (name in listOf("Steering", "Cockpit", "Pedals", "Connection", "Advanced & Diagnostics", "Help & About")) {
                 panel.named(name).performClick()
                 drain()
                 for ((w, h) in listOf(1040 to 600, 1200 to 680, 1728 to 780, 2240 to 640)) {
@@ -669,6 +669,8 @@ class DrivingProfileTest {
         assertNotNull(connect.compoundDrawables[0])
         assertEquals(DrivingProfile.STANDARD, DrivingProfile.load(prefs))
         assertEquals(Rect(12, 100, 1716, 736), pad.bounds())
+        val offline = host.descendants.filterIsInstance<android.widget.TextView>().first { it.text == "Offline" }
+        assertNotNull(offline.compoundDrawablesRelative[0])
         capture(host, "standard")
         capture(host, "throttle", Controls(throttle = .65f))
         capture(host, "brake", Controls(brake = .55f))
@@ -701,14 +703,16 @@ class DrivingProfileTest {
         }
         val rail = panel.named("Steering").parent as ViewGroup
         val nav = (0 until rail.childCount).map { rail.getChildAt(it).contentDescription.toString() }
-        assertEquals(listOf("Steering", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics", "Help & About"), nav)
-        panel.named("Driving profiles").performClick()
+        assertEquals(listOf("Steering", "Cockpit", "Pedals", "Connection", "Advanced & Diagnostics", "Help & About"), nav)
+        panel.named("Cockpit").performClick()
         layout()
-        val truck = panel.descendants.first { it.contentDescription?.startsWith("Truck Simulator.") == true }
+        val truck = panel.descendants.first { it.contentDescription?.startsWith("Simulation.") == true }
+        assertTrue(panel.descendants.first { it.contentDescription?.startsWith("Racing.") == true }.isSelected)
         truck.performClick()
         layout()
         assertTrue(truck.isSelected)
         assertEquals(DrivingProfile.TRUCK, DrivingProfile.load(prefs))
+        assertEquals("truck", prefs.getString("driving_profile", null))
         capture(host, "profiles")
         panel.dismiss()
         layout()
@@ -718,7 +722,7 @@ class DrivingProfileTest {
         val original = pad.bounds()
         assertEquals(Rect(12, 100, 1716, 648), original)
         capture(host, "primary")
-        strip.named("More truck controls").performClick()
+        strip.named("More Simulation controls").performClick()
         layout()
         assertEquals(original, pad.bounds())
         capture(host, "secondary")
@@ -747,6 +751,39 @@ class DrivingProfileTest {
         val strip = host.descendants.filterIsInstance<TruckStrip>().single()
         assertEquals(54, strip.height)
         capture(host, "compact")
+        strip.update(LinkView(), false, true)
+        fun insets(bar: Int) {
+            val value = androidx.core.view.WindowInsetsCompat.Builder()
+                .setInsets(androidx.core.view.WindowInsetsCompat.Type.systemGestures(), androidx.core.graphics.Insets.of(12, 0, 14, 22))
+                .setInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars(), androidx.core.graphics.Insets.of(0, 0, 0, bar))
+                .build()
+            androidx.core.view.ViewCompat.dispatchApplyWindowInsets(host, value)
+            host.layoutAt(640, 300)
+        }
+        insets(0)
+        assertEquals(Rect(18, 246, 620, 300), strip.bounds())
+        assertEquals(243, host.descendants.filterIsInstance<ControllerView>().single().bottom)
+        for (page in 0..1) {
+            for (bar in listOf(0, 48, 0)) {
+                insets(bar)
+                val row = strip.getChildAt(page) as ViewGroup
+                assertEquals(View.VISIBLE, row.visibility)
+                assertEquals(54, row.height)
+                assertEquals(300, strip.bottom)
+                val bitmap = Bitmap.createBitmap(strip.width, strip.height, Bitmap.Config.ARGB_8888)
+                for (pressed in listOf(false, true)) {
+                    val key = row.getChildAt(0) as ViewGroup
+                    key.isPressed = pressed
+                    strip.draw(Canvas(bitmap))
+                    assertEquals(if (pressed) 0xff3a5360.toInt() else if (page == 0) 0xff21323f.toInt()
+                        else 0xff172632.toInt(), bitmap.getPixel(key.width / 2, strip.height - 1))
+                    assertTrue(strip.top + key.getChildAt(1).bottom <= 300 - bar)
+                    assertTrue(key.width >= 48 && 300 - bar - strip.top >= 48)
+                }
+                row.getChildAt(0).isPressed = false
+            }
+            strip.named(if (page == 0) "More Simulation controls" else "Back to primary controls").performClick()
+        }
         if (System.getenv("DRIVEBENCH_PROFILE_SHOTS") != null) {
             host.named("Control Center").performClick()
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()

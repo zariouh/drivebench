@@ -1,10 +1,10 @@
 <resources>
-    <string name="driving_profiles">Driving profiles</string>
+    <string name="driving_profiles">Cockpit</string>
     <string name="profiles_intro">Choose the driving controls shown in the cockpit.</string>
     <string name="profiles_note">Steering mode and pedal settings remain available in their existing sections.</string>
-    <string name="profile_standard">Standard</string>
+    <string name="profile_standard">Racing</string>
     <string name="profile_standard_detail">Original steering and pedal pads.</string>
-    <string name="profile_truck">Truck Simulator</string>
-    <string name="profile_truck_detail">Steering and pedals with dedicated truck controls.</string>
-    <string name="truck_update">Update the PC Receiver to use truck buttons. Steering and pedals are still available.</string>
+    <string name="profile_truck">Simulation</string>
+    <string name="profile_truck_detail">Steering and pedals with dedicated vehicle controls.</string>
+    <string name="truck_update">Update the PC Receiver to use Simulation buttons. Steering and pedals are still available.</string>
 </resources>

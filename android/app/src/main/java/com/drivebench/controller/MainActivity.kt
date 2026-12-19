@@ -73,6 +73,8 @@ class MainActivity : Activity() {
     private var controlCenter: ControlCenterPanel? = null
     private var profile = DrivingProfile.STANDARD
     private var truckStrip: TruckStrip? = null
+    private var racingClearance = 0
+    private var bottomObstruction = 0
     private lateinit var cockpitRoot: LinearLayout
     private lateinit var cockpitHost: FrameLayout
     private var settingsBackCallback: OnBackInvokedCallback? = null
@@ -402,17 +404,26 @@ class MainActivity : Activity() {
         ViewCompat.setOnApplyWindowInsetsListener(cockpitHost) { _, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
                 WindowInsetsCompat.Type.systemGestures() or WindowInsetsCompat.Type.mandatorySystemGestures())
-            // Preserve the original pad bounds, shifting the top clearance below the pads.
-            // Transient status/navigation bars must not resize the driving surface.
+            // Racing keeps its original clearance. Simulation ignores gesture-only insets at the bottom.
+            // Only an obscuring bar or cutout needs clearance for the Simulation labels.
             val edges = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or
                 WindowInsetsCompat.Type.systemGestures() or WindowInsetsCompat.Type.mandatorySystemGestures())
-            root.setPadding(edges.left + sideGutter, 0, edges.right + sideGutter, edges.top + edges.bottom)
+            racingClearance = edges.top + edges.bottom
+            bottomObstruction = insets.getInsets(WindowInsetsCompat.Type.navigationBars() or
+                WindowInsetsCompat.Type.displayCutout()).bottom
+            applyCockpitEdges(edges.left + sideGutter, edges.right + sideGutter)
             controlCenter?.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             connectionHub?.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             insets
         }
         setContentView(cockpitHost)
         refreshReadout()
+    }
+
+    private fun applyCockpitEdges(left: Int, right: Int) {
+        val strip = truckStrip
+        cockpitRoot.setPadding(left, 0, right, if (strip == null) racingClearance else 0)
+        strip?.avoidNavigationBar(bottomObstruction)
     }
 
     private fun setProfile(next: DrivingProfile) {
@@ -431,9 +442,10 @@ class MainActivity : Activity() {
         if (next == DrivingProfile.TRUCK) {
             truckStrip = TruckStrip(this, compact, { key, gesture -> link.digitalTarget(this, key, gesture) },
                 { link.changeTruckPage(this) }).also {
-                cockpitRoot.addView(it, LinearLayout.LayoutParams(-1, dp(if (compact) 54 else 62)))
+                cockpitRoot.addView(it, LinearLayout.LayoutParams(-1, it.buttonHeight))
             }
         }
+        applyCockpitEdges(cockpitRoot.paddingLeft, cockpitRoot.paddingRight)
         if (resumed) link.useDigital(this, truckStrip != null)
     }
 
@@ -539,6 +551,16 @@ class MainActivity : Activity() {
     private var shadeAnimation: android.animation.ObjectAnimator? = null
     private var dimmed = false
 
+    private fun TextView.showOfflineIcon(offline: Boolean) {
+        if (offline) {
+            if (compoundDrawablesRelative[0] == null) {
+                compoundDrawablePadding = dp(5)
+                setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_cockpit_offline, 0, 0, 0)
+            }
+            compoundDrawableTintList = ColorStateList.valueOf(currentTextColor)
+        } else setCompoundDrawablesRelative(null, null, null, null)
+    }
+
     private fun showConnectionBadge(badge: Badge) {
         if (connectionButton.tag == badge) return
         connectionButton.tag = badge
@@ -599,6 +621,7 @@ class MainActivity : Activity() {
         val issue = badge == Badge.LINK_ISSUE
         practiceLabel.text = getString(if (issue) R.string.cockpit_offline_link_issue else R.string.cockpit_offline_practice)
         practiceLabel.setTextColor(if (issue) Palette.warning else Palette.practice)
+        if (primary) practiceLabel.showOfflineIcon(true)
         practiceLabel.visibility = if (primary) View.VISIBLE else View.GONE
     }
     private var lastReadoutPresentation: ConnectionPolicy.Presentation? = null
@@ -1021,7 +1044,10 @@ class MainActivity : Activity() {
                     else -> Palette.text
                 }
                 if (connectionStatus.currentTextColor != statusInk) connectionStatus.setTextColor(statusInk)
-                setIfChanged(connectionStatus, status)
+                if (connectionStatus.text != status) {
+                    connectionStatus.text = status
+                    connectionStatus.showOfflineIcon(badge == Badge.OFFLINE || badge == Badge.LINK_ISSUE)
+                }
                 setIfChanged(connectionReason, reason)
                 nearby.available = view.offlinePractice
                 nearbyPanel.visibility = if (view.offlinePractice) View.VISIBLE else View.GONE
@@ -1138,7 +1164,7 @@ class MainActivity : Activity() {
             ControlCenterPanel.Section(R.string.control_center_controls, R.string.control_center_controls,
                 R.drawable.ic_settings_controls, ::buildControls),
             ControlCenterPanel.Section(R.string.driving_profiles, R.string.driving_profiles,
-                R.drawable.ic_drive_truck, ::buildProfiles),
+                R.drawable.ic_settings_cockpit, ::buildProfiles),
             ControlCenterPanel.Section(R.string.control_center_pedals, R.string.control_center_pedals,
                 R.drawable.ic_settings_pedals, ::buildPedals),
             ControlCenterPanel.Section(R.string.control_center_connection, R.string.control_center_connection,
@@ -1181,7 +1207,7 @@ class MainActivity : Activity() {
         }
         val gutter = dp(6)
         panel.setPadding((cockpitRoot.paddingLeft - gutter).coerceAtLeast(0), cockpitRoot.paddingTop,
-            (cockpitRoot.paddingRight - gutter).coerceAtLeast(0), cockpitRoot.paddingBottom)
+            (cockpitRoot.paddingRight - gutter).coerceAtLeast(0), racingClearance)
         cockpitHost.addView(panel, FrameLayout.LayoutParams(-1, -1))
         if (Build.VERSION.SDK_INT >= 33) {
             val back = OnBackInvokedCallback { panel.goBack() }

@@ -2,6 +2,7 @@ package com.drivebench.controller
 
 import android.content.Context
 import android.graphics.Typeface
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
 import android.util.TypedValue
 import android.view.Gravity
@@ -27,7 +28,7 @@ private val primary = listOf(
     Action("CRUISE", "Cruise control", R.drawable.ic_drive_cruise, XboxKey.Y),
     Action("ENG. BRAKE", "Engine brake toggle", R.drawable.ic_drive_enginebrake, XboxKey.RB, AMBER),
     Action("PARK", "Parking brake", R.drawable.ic_drive_park, XboxKey.B, RED),
-    Action("MORE", "More truck controls", R.drawable.ic_drive_more, null, MUTED)
+    Action("MORE", "More Simulation controls", R.drawable.ic_drive_more, null, MUTED)
 )
 private val secondary = listOf(
     Action("BACK", "Back to primary controls", R.drawable.ic_drive_back, null, MUTED),
@@ -47,11 +48,14 @@ internal class TruckStrip(context: Context, compact: Boolean,
     private enum class State { PRACTICE, WAITING, LIVE, UNSUPPORTED }
     private var state: State? = null
     private var page = 0
+    private var bottomObstruction = 0
     private val targets = mutableListOf<Pair<View, DigitalTouchTarget>>()
+    val buttonHeight = ((if (compact) 54 else 62) * resources.displayMetrics.density).toInt()
     private val rows = listOf(primary, secondary).mapIndexed { index, actions ->
         LinearLayout(context).apply {
             isMotionEventSplittingEnabled = true
             isBaselineAligned = false
+            clipChildren = false
             visibility = if (index == 0) VISIBLE else INVISIBLE
             actions.forEachIndexed { i, action ->
                 val button = keyView(action, compact)
@@ -77,25 +81,55 @@ internal class TruckStrip(context: Context, compact: Boolean,
 
     init {
         isMotionEventSplittingEnabled = true
+        clipChildren = false
+        clipToPadding = false
         addView(explanation, LayoutParams(-1, -1))
     }
 
     private fun dp(size: Int) = ControlCenterStyle.dp(context, size)
 
+    // Keep the row and its hit boxes at their original height. Only the faces
+    // continue underneath a visible navigation bar or bottom display cutout.
+    fun avoidNavigationBar(bottom: Int) {
+        if (bottomObstruction == bottom) return
+        bottomObstruction = bottom
+        val extension = (bottom + dp(48) - buttonHeight).coerceIn(0, bottom)
+        val extensionChanged = extension != paddingBottom
+        setPadding(0, 0, 0, extension)
+        layoutParams.height = buttonHeight + extension
+        explanation.setPadding(0, dp(2), 0, bottom - extension + dp(4))
+        rows.forEachIndexed { index, row ->
+            val actions = if (index == 0) primary else secondary
+            actions.forEachIndexed { i, action ->
+                val key = row.getChildAt(i)
+                if (extensionChanged) key.background = buttonFace(action)
+                key.setPadding(0, 0, 0, bottom - extension)
+            }
+        }
+    }
+
+    private fun buttonFace(action: Action): StateListDrawable {
+        val nav = action.key == null
+        val radius = dp(10).toFloat()
+        fun face(fill: Int, border: Int) = InsetDrawable(
+            ControlCenterStyle.shape(context, fill, 10, border).apply {
+                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+            }, 0, 0, 0, -paddingBottom - dp(1))
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), face(0xff3a5360.toInt(), action.tint.toInt()))
+            addState(intArrayOf(), face((if (nav) 0xff172632 else 0xff21323f).toInt(),
+                (if (nav) 0xff405969 else 0xff405460).toInt()))
+        }
+    }
+
     private fun keyView(action: Action, compact: Boolean) = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
-        val nav = action.key == null
         val color = action.tint.toInt()
         contentDescription = action.description
         isClickable = true
-        background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed),
-                ControlCenterStyle.shape(context, 0xff3a5360.toInt(), 10, color))
-            addState(intArrayOf(), ControlCenterStyle.shape(context,
-                (if (nav) 0xff172632 else 0xff21323f).toInt(), 10,
-                (if (nav) 0xff405969 else 0xff405460).toInt()))
-        }
+        background = buttonFace(action)
+        setPadding(0, 0, 0, 0)
         val size = dp(if (compact) 21 else 23)
         addView(ImageView(context).apply {
             setImageResource(action.icon)
