@@ -456,7 +456,7 @@ class DrivingProfileTest {
             host.layoutAt(1728, 780)
             val log = System.getenv("DRIVEBENCH_GEOMETRY_LOG")?.let { File(it) }
             val measurements = StringBuilder()
-            for (name in listOf("Steering", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics")) {
+            for (name in listOf("Steering", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics", "Help & About")) {
                 panel.named(name).performClick()
                 drain()
                 for ((w, h) in listOf(1040 to 600, 1200 to 680, 1728 to 780, 2240 to 640)) {
@@ -500,7 +500,7 @@ class DrivingProfileTest {
                     assertTrue(heading.right < header.getChildAt(1).left)
                     assertEquals(1, heading.lineCount)
                     val labels = rail.descendants.filterIsInstance<Button>().toList()
-                    assertEquals(5, labels.size)
+                    assertEquals(6, labels.size)
                     labels.forEachIndexed { index, label ->
                         assertTrue(label.typeface.isBold)
                         assertEquals(96, label.height)
@@ -527,6 +527,82 @@ class DrivingProfileTest {
             log?.writeText(measurements.toString())
             panel.goBack()
             assertNull(panel.parent)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test fun helpAndVibrationSettings() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        try {
+            val activity = controller.get()
+            val host = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+            host.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            host.layoutAt(1040, 480)
+            val pad = host.descendants.filterIsInstance<ControllerView>().single()
+            // Use an unstarted worker to exercise the card without a motor or background thread.
+            val worker = AndroidNeutralHaptics(activity)
+            ControllerView::class.java.getDeclaredField("neutralHaptics").apply {
+                isAccessible = true
+                set(pad, worker)
+            }
+            fun click(name: String) {
+                host.named(name).performClick()
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                host.layoutAt(1040, 480)
+            }
+            fun text(id: Int) = host.descendants.filterIsInstance<android.widget.TextView>()
+                .single { it.text.toString() == activity.getString(id) }
+            for (hardware in listOf(HapticCapabilities(true, true, true),
+                HapticCapabilities(true, true, false), HapticCapabilities(true, false))) {
+                AndroidNeutralHaptics::class.java.getDeclaredField("capabilities").apply {
+                    isAccessible = true
+                    set(worker, hardware)
+                }
+                click("Control Center")
+                val strip = host.descendants.filterIsInstance<android.widget.HorizontalScrollView>()
+                    .first { it.visibility == View.VISIBLE }
+                strip.scrollTo(strip.getChildAt(0).width, 0)
+                val last = host.named("Help & About")
+                assertTrue(last.width >= 96 && last.height >= 96)
+                assertTrue(last.right <= strip.scrollX + strip.width)
+                click("Pedals")
+                assertFalse(host.descendants.any { it is PedalGestureDiagram })
+                assertEquals(hardware.amplitudeControl, text(R.string.haptic_intensity).visibility == View.VISIBLE)
+                assertEquals(hardware.amplitudeControl, text(R.string.haptic_light).parent.let { (it as View).visibility == View.VISIBLE })
+                val test = text(R.string.test_pedal_vibration)
+                assertEquals(hardware.available, test.visibility == View.VISIBLE)
+                if (hardware.available) {
+                    val toggle = text(R.string.pedal_vibration_description) as android.widget.Switch
+                    assertTrue(test.isEnabled)
+                    toggle.performClick()
+                    assertFalse(test.isEnabled)
+                    toggle.performClick()
+                    assertTrue(test.isEnabled)
+                    val duration = host.named(activity.getString(R.string.haptic_duration_accessibility)) as android.widget.SeekBar
+                    assertEquals(4, duration.max)
+                    assertEquals(1, duration.progress)
+                } else assertEquals(View.VISIBLE, text(R.string.haptic_unavailable).visibility)
+                assertFalse(host.descendants.filterIsInstance<android.widget.TextView>().any { "queued=" in it.text })
+                if (hardware.amplitudeControl) {
+                    click("Advanced & Diagnostics")
+                    assertEquals("Control update rate", text(R.string.udp_rate_title).text.toString())
+                    assertFalse(host.descendants.filterIsInstance<android.widget.TextView>().any {
+                        it.text == activity.getString(R.string.control_center_about)
+                    })
+                    click("Help & About")
+                    val diagram = host.descendants.filterIsInstance<PedalGestureDiagram>().single()
+                    assertEquals(ThrottleDirection.UP, diagram.direction)
+                    text(R.string.control_center_about)
+                    text(R.string.control_center_pedal_up_help)
+                    click("Pedals")
+                    text(R.string.throttle_direction_down).performClick()
+                    click("Help & About")
+                    assertEquals(ThrottleDirection.DOWN, diagram.direction)
+                    text(R.string.control_center_pedal_down_help)
+                }
+                click("Close")
+            }
         } finally {
             controller.destroy()
         }
@@ -610,7 +686,7 @@ class DrivingProfileTest {
         layout()
         val panel = host.descendants.filterIsInstance<ControlCenterPanel>().single()
         if (System.getenv("DRIVEBENCH_PROFILE_SHOTS") != null) {
-            for (name in listOf("Steering", "Pedals", "Connection", "Advanced & Diagnostics")) {
+            for (name in listOf("Steering", "Pedals", "Connection", "Advanced & Diagnostics", "Help & About")) {
                 panel.named(name).performClick()
                 org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
                 layout()
@@ -625,7 +701,7 @@ class DrivingProfileTest {
         }
         val rail = panel.named("Steering").parent as ViewGroup
         val nav = (0 until rail.childCount).map { rail.getChildAt(it).contentDescription.toString() }
-        assertEquals(listOf("Steering", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics"), nav)
+        assertEquals(listOf("Steering", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics", "Help & About"), nav)
         panel.named("Driving profiles").performClick()
         layout()
         val truck = panel.descendants.first { it.contentDescription?.startsWith("Truck Simulator.") == true }

@@ -751,7 +751,8 @@ class MainActivity : Activity() {
         }
     }
     private fun showConnectionReport(title: Int) {
-        val report=link.connectionReport(engine.contactResets)
+        val report = link.connectionReport(engine.contactResets) +
+            if (title == R.string.control_center_report) "\nPedal vibration: ${pad.neutralVibrationStatus}" else ""
         fun copyReport() {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("DriveBench connection", report))
@@ -921,6 +922,8 @@ class MainActivity : Activity() {
             steeringMode.addView(settingsNote(R.string.control_center_steering_help))
         }
 
+        var diagram: PedalGestureDiagram? = null
+        var directionHint: TextView? = null
         fun buildPedals(pedals: LinearLayout) = sequence<Unit> {
             val gyroPedals = settingsGroup(pedals, R.string.control_center_gyro_pedal_travel)
             gyroPedals.addView(settingsNote(R.string.control_center_gyro_pedals))
@@ -949,8 +952,6 @@ class MainActivity : Activity() {
             }
             showPedalMode?.invoke()
             placeTravel()
-            var diagram: PedalGestureDiagram? = null
-            var directionHint: TextView? = null
             val acceleration = settingsGroup(adaptive, R.string.throttle_direction_title)
             addThrottleDirectionSetting(acceleration) { direction ->
                 diagram?.direction = direction
@@ -984,17 +985,6 @@ class MainActivity : Activity() {
                 brakeCrossover.reset()
                 pedalResponse.reset()
             }
-            yield(Unit)
-
-            val gesture = settingsGroup(adaptive, R.string.control_center_pedal_gesture)
-            val gestureDiagram = PedalGestureDiagram(context).apply { direction = engine.throttleDirection }
-            diagram = gestureDiagram
-            val instructions = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                directionHint = settingsNote(pedalDirectionHint(engine.throttleDirection)).also { addView(it) }
-                addView(settingsNote(R.string.control_center_pedal_crossover_help))
-            }
-            gesture.addView(ControlCenterPair(context, gestureDiagram, instructions, firstWidthDp = 110))
             yield(Unit)
 
             fillGroup(adaptive, PedalFill.TOUCH_THROTTLE, PedalFill.TOUCH_BRAKE)
@@ -1116,9 +1106,21 @@ class MainActivity : Activity() {
             yield(Unit)
 
             addUdpRateSettings(settingsGroup(advanced, R.string.udp_rate_title, experimental = true))
+        }
+
+        fun buildHelp(help: LinearLayout) = sequence<Unit> {
+            val gesture = settingsGroup(help, R.string.control_center_pedal_gesture)
+            val gestureDiagram = PedalGestureDiagram(context).apply { direction = engine.throttleDirection }
+            diagram = gestureDiagram
+            val instructions = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                directionHint = settingsNote(pedalDirectionHint(engine.throttleDirection)).also { addView(it) }
+                addView(settingsNote(R.string.control_center_pedal_crossover_help))
+            }
+            gesture.addView(ControlCenterPair(context, gestureDiagram, instructions, firstWidthDp = 110))
             yield(Unit)
 
-            val about = settingsGroup(advanced, R.string.control_center_about)
+            val about = settingsGroup(help, R.string.control_center_about)
             about.deemphasize(true)
             about.addView(ControlCenterStyle.label(context, getString(R.string.control_center_version, BuildConfig.VERSION_NAME)))
             about.addView(settingsNote(R.string.control_center_about_description))
@@ -1142,7 +1144,9 @@ class MainActivity : Activity() {
             ControlCenterPanel.Section(R.string.control_center_connection, R.string.control_center_connection,
                 R.drawable.ic_settings_connection, ::buildConnection),
             ControlCenterPanel.Section(R.string.control_center_advanced, R.string.control_center_advanced_short,
-                R.drawable.ic_settings_diagnostics, ::buildAdvanced)
+                R.drawable.ic_settings_diagnostics, ::buildAdvanced),
+            ControlCenterPanel.Section(R.string.control_center_help, R.string.control_center_help,
+                R.drawable.ic_settings_help, ::buildHelp)
         ))
         val previousFocus = currentFocus
         val previousAccessibility = cockpitRoot.importantForAccessibility
@@ -1390,46 +1394,50 @@ class MainActivity : Activity() {
             progress=(pad.neutralHapticSettings.durationMs-NeutralHapticSettings.MIN_DURATION_MS)/NeutralHapticSettings.STEP_MS
             contentDescription=getString(R.string.haptic_duration_accessibility)
         }
-        val vibrationStatus = ControlCenterStyle.note(context, pad.neutralVibrationStatus).apply { setTextIsSelectable(true) }
-        fun completed() { if(open) vibrationStatus.text=pad.neutralVibrationStatus }
-        val testVibration=ControlCenterStyle.button(context, getString(R.string.test_pedal_vibration)) {
-            vibrationStatus.text=getString(R.string.vibration_test_pending,pad.neutralVibrationStatus)
-            pad.testNeutralVibration { completed() }
+        val testVibration = ControlCenterStyle.button(context, getString(R.string.test_pedal_vibration)) {
+            pad.testNeutralVibration {}
         }
         yield(Unit)
+        val vibration = Switch(context).apply {
+            ControlCenterStyle.toggle(this)
+            text = getString(R.string.pedal_vibration_description)
+            isChecked = pad.neutralHapticSettings.enabled
+        }
         fun updateAvailability() {
-            val hardware=pad.neutralVibrationCapabilities
-            val enabled=pad.neutralHapticSettings.enabled && hardware.available
-            capabilities.text=getString(when {
-                !hardware.ready -> R.string.haptic_checking
-                !hardware.available -> R.string.haptic_unavailable
-                !hardware.amplitudeControl -> R.string.haptic_default_intensity
-                else -> R.string.haptic_amplitude_supported
-            })
-            val intensityVisible=hardware.ready && hardware.available && hardware.amplitudeControl
-            intensityTitle.visibility=if(intensityVisible) View.VISIBLE else View.GONE
-            intensityGroup.visibility=intensityTitle.visibility
-            choices.forEach { it.first.isEnabled=enabled && hardware.amplitudeControl }
-            duration.isEnabled=enabled;durationTitle.isEnabled=enabled;testVibration.isEnabled=enabled
+            val hardware = pad.neutralVibrationCapabilities
+            val available = hardware.ready && hardware.available
+            val enabled = available && pad.neutralHapticSettings.enabled
+            capabilities.visibility = if (available) View.GONE else View.VISIBLE
+            if (!available) capabilities.setText(if (hardware.ready) R.string.haptic_unavailable else R.string.haptic_checking)
+            vibration.visibility = if (available) View.VISIBLE else View.GONE
+            intensityTitle.visibility = if (available && hardware.amplitudeControl) View.VISIBLE else View.GONE
+            intensityGroup.visibility = intensityTitle.visibility
+            choices.forEach { it.first.isEnabled = enabled && hardware.amplitudeControl }
+            durationTitle.visibility = vibration.visibility
+            duration.visibility = vibration.visibility
+            testVibration.visibility = vibration.visibility
+            duration.isEnabled = enabled
+            durationTitle.isEnabled = enabled
+            testVibration.isEnabled = enabled
         }
         fun changed(value: NeutralHapticSettings) {
             if(!open || value==pad.neutralHapticSettings) return
             pad.neutralHapticSettings=value
             hapticPreferences.save(value)
-            updateAvailability();updateDurationTitle();completed()
-            if(value.enabled) pad.previewNeutralVibration { completed() }
+            updateAvailability()
+            updateDurationTitle()
+            if (value.enabled) pad.previewNeutralVibration {}
         }
-        val vibration = Switch(context).apply {
-            ControlCenterStyle.toggle(this)
-            text=getString(R.string.pedal_vibration_label);isChecked=pad.neutralHapticSettings.enabled
-            setOnCheckedChangeListener { _,enabled -> changed(pad.neutralHapticSettings.copy(enabled=enabled)) }
+        vibration.setOnCheckedChangeListener { _, enabled ->
+            changed(pad.neutralHapticSettings.copy(enabled = enabled))
         }
         panel.addView(vibration)
-        panel.addView(settingsNote(R.string.pedal_vibration_description))
-        panel.addView(capabilities);panel.addView(intensityTitle);panel.addView(intensityGroup)
-        panel.addView(durationTitle);panel.addView(duration)
-        panel.addView(settingsNote(R.string.haptic_duration_hint))
-        panel.addView(testVibration, settingsActionLayout());panel.addView(vibrationStatus)
+        panel.addView(capabilities)
+        panel.addView(intensityTitle)
+        panel.addView(intensityGroup)
+        panel.addView(durationTitle)
+        panel.addView(duration)
+        panel.addView(testVibration, settingsActionLayout())
         intensityGroup.setOnCheckedChangeListener { _,id ->
             choices.firstOrNull { it.first.id==id }?.let { changed(pad.neutralHapticSettings.copy(intensity=it.second)) }
         }
@@ -1448,7 +1456,7 @@ class MainActivity : Activity() {
             duration.progress = (defaults.durationMs - NeutralHapticSettings.MIN_DURATION_MS) / NeutralHapticSettings.STEP_MS
         }
         updateAvailability()
-        pad.refreshNeutralVibration { if(open) { updateAvailability();completed() } }
+        pad.refreshNeutralVibration { if (open) updateAvailability() }
         return { open=false;pad.cancelNeutralHaptics() }
     }
 
