@@ -110,7 +110,10 @@ class ControllerView internal constructor(
         if (renderState.handbrakeHeld) captureRenderState(engine.output())
     }
 
-    internal fun requestHandbrakeVibration() { neutralHaptics?.requestHandbrake() }
+    internal fun setHandbrakeVibration(held: Boolean) {
+        if (held) neutralHaptics?.requestHandbrake() else neutralHaptics?.cancelHandbrake()
+    }
+    internal fun confirmHandbrakeVibration() { neutralHaptics?.confirmHandbrake() }
     fun cancelNeutralHaptics() {
         hapticPreview.cancel()
         resetNeutralHaptics()

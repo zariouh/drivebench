@@ -32,7 +32,7 @@ internal fun handbrakeWidth(mode: DrivingMode, width: Float) =
 internal class RacingHandbrake(
     val settings: HandbrakeSettings,
     private val session: () -> SessionCoordinator?,
-    private val vibrate: () -> Unit
+    private val vibrate: (Boolean) -> Unit
 ) {
     private var offline = false
     private var available = false
@@ -59,6 +59,7 @@ internal class RacingHandbrake(
         owner?.digitalFinish(settings.key, ticket, 0, SystemClock.elapsedRealtimeNanos() / 1000, false)
         owner = null
         ticket = 0
+        if (held && settings.vibration) vibrate(false)
         held = false
     }
 
@@ -136,6 +137,6 @@ internal class RacingHandbrake(
     }
 
     fun engagementFeedback() {
-        if (settings.vibration) vibrate()
+        if (settings.vibration) vibrate(true)
     }
 }

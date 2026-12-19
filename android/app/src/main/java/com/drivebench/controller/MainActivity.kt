@@ -451,9 +451,7 @@ class MainActivity : Activity() {
     private fun configureHandbrake() {
         val supported = !link.view.connected || link.supportsDigitalButtons
         pad.handbrake = if (profile == DrivingProfile.STANDARD && handbrakeSettings.show && supported)
-            RacingHandbrake(handbrakeSettings, { link.digitalOwner(this) }) {
-                pad.requestHandbrakeVibration()
-            } else null
+            RacingHandbrake(handbrakeSettings, { link.digitalOwner(this) }, pad::setHandbrakeVibration) else null
         val compact = resources.configuration.run { screenWidthDp < 720 || screenHeightDp < 330 }
         pad.layoutParams = (pad.layoutParams as LinearLayout.LayoutParams).apply {
             bottomMargin = when {
@@ -666,6 +664,7 @@ class MainActivity : Activity() {
             val held = brake.held
             brake.update(connection.offlinePractice, visible && inputAvailable && !status.disconnecting &&
                 (connection.offlinePractice || connection.phase == DrivePhase.DRIVING && connection.armed))
+            if (brake.held && brake.settings.vibration) pad.confirmHandbrakeVibration()
             if (held && !brake.held) pad.publishRenderState()
         }
         truckStrip?.update(connection, link.supportsDigitalButtons, visible && inputAvailable && !status.disconnecting)

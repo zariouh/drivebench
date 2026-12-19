@@ -20,7 +20,7 @@ class HandbrakeTest {
     private fun now() = SystemClock.elapsedRealtimeNanos() / 1000
     private val state = drivingDigital(now())
     private var pulses = 0
-    private val brake = RacingHandbrake(HandbrakeSettings(vibration = true), { state }) { pulses++ }
+    private val brake = RacingHandbrake(HandbrakeSettings(vibration = true), { state }) { if (it) pulses++ }
     private val pad = ControllerView(context, engine, { true }).apply {
         layout(0, 0, 600, 250)
         handbrake = brake
@@ -151,7 +151,7 @@ class HandbrakeTest {
         ShadowSystemClock.advanceBy(Duration.ofMillis(3))
         send(MotionEvent.ACTION_MOVE, 120 to 230)
         assertFalse(brake.held)
-        val mapped = RacingHandbrake(HandbrakeSettings(key = XboxKey.X, vibration = false), { state }) { pulses++ }
+        val mapped = RacingHandbrake(HandbrakeSettings(key = XboxKey.X, vibration = false), { state }) { if (it) pulses++ }
         pad.handbrake = mapped
         mapped.update(false, true)
         send(MotionEvent.ACTION_DOWN, 120 to 230)
@@ -198,13 +198,22 @@ class HandbrakeTest {
                 assertTrue(done.await(2, java.util.concurrent.TimeUnit.SECONDS))
             }
             drain()
-            pad.handbrake = RacingHandbrake(HandbrakeSettings(), { state }, pad::requestHandbrakeVibration)
+            pad.handbrake = RacingHandbrake(HandbrakeSettings(), { state }, pad::setHandbrakeVibration)
             pad.handbrake!!.update(true, true)
             send(MotionEvent.ACTION_DOWN, 120 to 230)
             worker.invalidate() // independent pedal reset
             drain()
             assertTrue(worker.status, shadow.isVibrating)
-            assertEquals(20L, shadow.milliseconds)
+            assertEquals(0, shadow.repeat)
+            send(MotionEvent.ACTION_UP, 120 to 230)
+            drain()
+            assertFalse(shadow.isVibrating)
+            send(MotionEvent.ACTION_DOWN, 120 to 230)
+            drain()
+            assertTrue(shadow.isVibrating)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(310))
+            drain()
+            assertFalse(shadow.isVibrating)
         } finally {
             worker.close()
         }
