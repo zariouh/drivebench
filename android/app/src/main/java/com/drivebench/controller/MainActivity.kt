@@ -452,7 +452,7 @@ class MainActivity : Activity() {
         val supported = !link.view.connected || link.supportsDigitalButtons
         pad.handbrake = if (profile == DrivingProfile.STANDARD && handbrakeSettings.show && supported)
             RacingHandbrake(handbrakeSettings, { link.digitalOwner(this) }) {
-                pad.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                pad.requestHandbrakeVibration()
             } else null
         val compact = resources.configuration.run { screenWidthDp < 720 || screenHeightDp < 330 }
         pad.layoutParams = (pad.layoutParams as LinearLayout.LayoutParams).apply {

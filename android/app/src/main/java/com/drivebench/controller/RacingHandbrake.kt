@@ -8,7 +8,7 @@ internal const val HANDBRAKE_HEIGHT = 48f
 internal const val HANDBRAKE_GAP = 7f
 
 internal data class HandbrakeSettings(
-    val show: Boolean = true, val key: XboxKey = XboxKey.A, val vibration: Boolean = false
+    val show: Boolean = true, val key: XboxKey = XboxKey.A, val vibration: Boolean = true
 ) {
     fun save(prefs: SharedPreferences) {
         prefs.edit().putBoolean("handbrake_show", show).putString("handbrake_key", key.name)
@@ -20,7 +20,7 @@ internal data class HandbrakeSettings(
         fun load(prefs: SharedPreferences): HandbrakeSettings {
             val name = prefs.getString("handbrake_key", null)
             return HandbrakeSettings(prefs.getBoolean("handbrake_show", true),
-                keys.firstOrNull { it.name == name } ?: XboxKey.A, prefs.getBoolean("handbrake_vibration", false))
+                keys.firstOrNull { it.name == name } ?: XboxKey.A, prefs.getBoolean("handbrake_vibration", true))
         }
     }
 }

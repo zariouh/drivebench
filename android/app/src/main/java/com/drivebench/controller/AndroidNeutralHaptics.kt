@@ -16,6 +16,9 @@ class AndroidNeutralHaptics(context: Context, initialSettings: NeutralHapticSett
     // These fields are owned solely by the haptic worker.
     private var vibrator: Vibrator?=null
     private var effect: VibrationEffect?=null
+    private var handbrakeEffect: VibrationEffect? = null
+    private var lastWasHandbrake = false
+    private val handbrakeGeneration = AtomicLong()
     @Volatile private var preferences=initialSettings.normalized()
     @Volatile var capabilities=HapticCapabilities()
         private set
@@ -29,7 +32,8 @@ class AndroidNeutralHaptics(context: Context, initialSettings: NeutralHapticSett
     @Volatile private var state="Vibration worker starting"
     val status: String get()="$state; queued=${queued.get()}"
     private val main=Handler(Looper.getMainLooper())
-    private val output=HapticOutputDispatcher { route -> send(route) }
+    private val output=HapticOutputDispatcher { route -> send(route, checkNotNull(effect)) }
+    private val handbrakeOutput = HapticOutputDispatcher { route -> send(route, checkNotNull(handbrakeEffect)) }
     private val touchAudio=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
     private val gameAudio=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
@@ -51,6 +55,8 @@ class AndroidNeutralHaptics(context: Context, initialSettings: NeutralHapticSett
                 if(motor?.hasVibrator()==true) {
                     capabilities=HapticCapabilities(true,true,motor.hasAmplitudeControl())
                     vibrator=motor;rebuildEffect();setupError=""
+                    handbrakeEffect = VibrationEffect.createOneShot(20L,
+                        if (capabilities.amplitudeControl) HapticIntensity.MEDIUM.amplitude else VibrationEffect.DEFAULT_AMPLITUDE)
                 } else { vibrator=null;effect=null;capabilities=HapticCapabilities(ready=true);setupError="No vibrator reported" }
         } catch(error: RuntimeException) {
             vibrator=null;effect=null;capabilities=HapticCapabilities(ready=true);setupError=error.javaClass.simpleName
@@ -89,6 +95,27 @@ class AndroidNeutralHaptics(context: Context, initialSettings: NeutralHapticSett
         }) main.post(onComplete)
     }
     fun request() { if(queue!=null) { queued.incrementAndGet();queue?.request() } }
+    // One worker message per engagement. Pedal preferences and contact resets
+    // must neither gate this pulse nor cancel it when another finger lifts.
+    internal fun requestHandbrake() {
+        val generation = handbrakeGeneration.get()
+        val at = SystemClock.elapsedRealtime()
+        handler?.post {
+            if (vibrator != null && handbrakeEffect != null) {
+                handbrakeOutput.request(Build.VERSION.SDK_INT, system) {
+                    generation == handbrakeGeneration.get() &&
+                        SystemClock.elapsedRealtime() - at in 0..HapticPulseQueue.MAX_AGE_MS
+                }
+            }
+        }
+    }
+    internal fun cancelHandbrake() {
+        handbrakeGeneration.incrementAndGet()
+        handler?.post { if (lastWasHandbrake) cancelMotor() }
+    }
+    private fun cancelMotor() {
+        try { vibrator?.cancel() } catch (_: RuntimeException) {}
+    }
     fun test(onComplete: () -> Unit) {
         val owner=handler ?: run { main.post(onComplete);return }
         if(!testPending.compareAndSet(false,true)) { main.post(onComplete);return }
@@ -107,12 +134,13 @@ class AndroidNeutralHaptics(context: Context, initialSettings: NeutralHapticSett
     fun invalidate() {
         testGeneration.incrementAndGet()
         queue?.invalidate()
-        handler?.post { try { vibrator?.cancel() } catch(_: RuntimeException) {} }
+        handler?.post { if (!lastWasHandbrake) cancelMotor() }
     }
     fun close() {
         testGeneration.incrementAndGet()
         queue?.close();queue=null
-        handler?.post { try { vibrator?.cancel() } catch(_: RuntimeException) {} }
+        handbrakeGeneration.incrementAndGet()
+        handler?.post { cancelMotor() }
         thread?.quitSafely();thread=null;handler=null
         // No join, sleep or vibration service call on the UI/input owner.
     }
@@ -128,8 +156,8 @@ class AndroidNeutralHaptics(context: Context, initialSettings: NeutralHapticSett
         })
         // A transient request error does not permanently disable a working motor.
     }
-    private fun send(route: HapticOutputRoute) {
-        val motor=checkNotNull(vibrator);val pulse=checkNotNull(effect)
+    private fun send(route: HapticOutputRoute, pulse: VibrationEffect) {
+        val motor=checkNotNull(vibrator)
         if(Build.VERSION.SDK_INT>=33) {
             val usage=if(route==HapticOutputRoute.TOUCH) VibrationAttributes.USAGE_TOUCH else VibrationAttributes.USAGE_PHYSICAL_EMULATION
             motor.vibrate(pulse,VibrationAttributes.Builder().setUsage(usage).build())
@@ -137,5 +165,6 @@ class AndroidNeutralHaptics(context: Context, initialSettings: NeutralHapticSett
             @Suppress("DEPRECATION")
             motor.vibrate(pulse,if(route==HapticOutputRoute.TOUCH)touchAudio else gameAudio)
         }
+        lastWasHandbrake = pulse === handbrakeEffect
     }
 }

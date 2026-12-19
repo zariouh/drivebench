@@ -96,6 +96,7 @@ class HandbrakeTest {
             send(MotionEvent.ACTION_UP, x to 155)
             assertFalse(brake.held)
         }
+        assertEquals(4, pulses)
     }
 
     @Test fun expiryRetiresSlideAndNewDownIsRequired() {
@@ -150,7 +151,7 @@ class HandbrakeTest {
         ShadowSystemClock.advanceBy(Duration.ofMillis(3))
         send(MotionEvent.ACTION_MOVE, 120 to 230)
         assertFalse(brake.held)
-        val mapped = RacingHandbrake(HandbrakeSettings(key = XboxKey.X), { state }) { pulses++ }
+        val mapped = RacingHandbrake(HandbrakeSettings(key = XboxKey.X, vibration = false), { state }) { pulses++ }
         pad.handbrake = mapped
         mapped.update(false, true)
         send(MotionEvent.ACTION_DOWN, 120 to 230)
@@ -176,10 +177,43 @@ class HandbrakeTest {
         assertFalse(brake.held)
     }
 
+    @Test fun handbrakeReachesMotorWithPedalsDisabledAndTouchFeedbackOff() {
+        val motor = context.getSystemService(android.os.VibratorManager::class.java).defaultVibrator
+        val shadow = org.robolectric.Shadows.shadowOf(motor)
+        shadow.setHasVibrator(true)
+        android.provider.Settings.System.putInt(context.contentResolver, "haptic_feedback_enabled", 0)
+        val worker = AndroidNeutralHaptics(context, NeutralHapticSettings(enabled = false))
+        worker.start()
+        try {
+            ControllerView::class.java.getDeclaredField("neutralHaptics").apply {
+                isAccessible = true
+                set(pad, worker)
+            }
+            val handler = AndroidNeutralHaptics::class.java.getDeclaredField("handler").apply {
+                isAccessible = true
+            }.get(worker) as android.os.Handler
+            fun drain() {
+                val done = java.util.concurrent.CountDownLatch(1)
+                handler.post { done.countDown() }
+                assertTrue(done.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            drain()
+            pad.handbrake = RacingHandbrake(HandbrakeSettings(), { state }, pad::requestHandbrakeVibration)
+            pad.handbrake!!.update(true, true)
+            send(MotionEvent.ACTION_DOWN, 120 to 230)
+            worker.invalidate() // independent pedal reset
+            drain()
+            assertTrue(worker.status, shadow.isVibrating)
+            assertEquals(20L, shadow.milliseconds)
+        } finally {
+            worker.close()
+        }
+    }
+
     @Test fun preferencesAndDisabledGeometry() {
         val prefs = context.getSharedPreferences("racing", Context.MODE_PRIVATE)
-        assertEquals(HandbrakeSettings(true, XboxKey.A, false), HandbrakeSettings.load(prefs))
-        val value = HandbrakeSettings(false, XboxKey.RB, true)
+        assertEquals(HandbrakeSettings(true, XboxKey.A, true), HandbrakeSettings.load(prefs))
+        val value = HandbrakeSettings(false, XboxKey.RB, false)
         value.save(prefs)
         assertEquals(value, HandbrakeSettings.load(prefs))
         pad.handbrake = null

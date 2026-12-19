@@ -110,7 +110,12 @@ class ControllerView internal constructor(
         if (renderState.handbrakeHeld) captureRenderState(engine.output())
     }
 
-    fun cancelNeutralHaptics() { hapticPreview.cancel();resetNeutralHaptics() }
+    internal fun requestHandbrakeVibration() { neutralHaptics?.requestHandbrake() }
+    fun cancelNeutralHaptics() {
+        hapticPreview.cancel()
+        resetNeutralHaptics()
+        neutralHaptics?.cancelHandbrake()
+    }
     fun setThrottleDirection(direction: ThrottleDirection) {
         if(engine.throttleDirection!=direction) {
             cancelNeutralHaptics()
