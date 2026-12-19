@@ -45,6 +45,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         addView(header(title, closeSettings))
         addView(pages, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
     }
+    private val navigationFont = android.graphics.Typeface.create(Palette.regular, android.graphics.Typeface.BOLD)
     private val buttons = ArrayList<Button>(sections.size)
     private val iconColors = android.content.res.ColorStateList(
         arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf()),
@@ -56,6 +57,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         val button = ControlCenterStyle.button(context, context.getString(section.title), navigation = true) {
             select(index)
         }.apply {
+            typeface = navigationFont
             val icon = requireNotNull(context.getDrawable(section.icon)).mutate()
             icon.setTintList(iconColors)
             icon.setBounds(0, 0, dp(18), dp(18))
@@ -147,6 +149,11 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
     private fun separateSurfaces(split: Boolean) {
         if (split == separated) return
         separated = split
+        clipToPadding = !split
+        // Balance the space occupied by Close without moving the button or changing the header height.
+        title.gravity = if (split) Gravity.CENTER_HORIZONTAL else Gravity.START
+        (title.layoutParams as LinearLayout.LayoutParams).marginStart =
+            if (split) closeSettings.minimumWidth else 0
         workspace.background = if (split) null else unifiedBackground
         workspace.clipToOutline = !split
         // Physical panel order is fixed. Keep each section's own text and controls in locale order.
@@ -203,14 +210,28 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
                 }
             }
         }
-        // Add the same pixel count to the parent and the divider. The weighted detail
-        // receives exactly its original remainder, including at fractional densities.
+        // Pay for the rail offset and extra width entirely from the gap.
         val unifiedWidth = dp(next.panelDp)
-        val extra = available - unifiedWidth
-        val gap = if (next.railDp != null && extra >= dp(16)) extra else 0
-        separateSurfaces(gap > 0)
-        workspace.layoutParams.width = unifiedWidth + gap
-        (detail.layoutParams as LinearLayout.LayoutParams).leftMargin = gap
+        val offset = dp(15)
+        val growth = dp(7)
+        val gap = available - unifiedWidth - offset - growth
+        val split = next.railDp != null && gap >= dp(16)
+        separateSurfaces(split)
+        val railParams = navigationFrame.layoutParams as LinearLayout.LayoutParams
+        railParams.leftMargin = if (split) offset else 0
+        if (next.railDp != null) railParams.width = dp(next.railDp) + if (split) growth else 0
+        (detail.layoutParams as LinearLayout.LayoutParams).leftMargin = if (split) gap else 0
+
+        // Extend only the surfaces into the system bar area. Keep both scrolling viewports safe.
+        val bottom = if (split) paddingBottom else 0
+        (workspace.layoutParams as LayoutParams).apply {
+            width = if (split) available else unifiedWidth
+            bottomMargin = -bottom
+        }
+        if (navigationFrame.paddingBottom != bottom) {
+            navigationFrame.setPadding(0, 0, 0, bottom)
+            detail.setPadding(0, 0, 0, bottom)
+        }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 

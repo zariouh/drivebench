@@ -5,7 +5,7 @@
     <string name="control_center_reset_group_accessibility">Reset %1$s to defaults</string>
     <string name="control_center_back">Back</string>
     <string name="control_center_copy">Copy</string>
-    <string name="control_center_controls">Controls</string>
+    <string name="control_center_controls">Steering</string>
     <string name="control_center_pedals">Pedals</string>
     <string name="control_center_connection">Connection</string>
     <string name="control_center_advanced">Advanced &amp; Diagnostics</string>

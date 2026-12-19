@@ -114,7 +114,7 @@ class DrivingProfileTest {
         val travel = second.named("Travel distance") as android.widget.SeekBar
         travel.progress = 32
         second.named("Pedals").performClick()
-        second.named("Controls").performClick()
+        second.named("Steering").performClick()
         queue.idle()
         assertSame(travel, second.named("Travel distance"))
         second.dismiss()
@@ -127,7 +127,7 @@ class DrivingProfileTest {
         third.named("Pedals").performClick()
         queue.idle()
         assertEquals(1, third.descendants.count { it.contentDescription == "Travel distance" })
-        third.named("Controls").performClick()
+        third.named("Steering").performClick()
         third.descendants.filterIsInstance<android.widget.RadioButton>().single { it.text == "Touch steering" }.performClick()
         third.dismiss()
         controller.destroy()
@@ -456,7 +456,7 @@ class DrivingProfileTest {
             host.layoutAt(1728, 780)
             val log = System.getenv("DRIVEBENCH_GEOMETRY_LOG")?.let { File(it) }
             val measurements = StringBuilder()
-            for (name in listOf("Controls", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics")) {
+            for (name in listOf("Steering", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics")) {
                 panel.named(name).performClick()
                 drain()
                 for ((w, h) in listOf(1040 to 600, 1200 to 680, 1728 to 780, 2240 to 640)) {
@@ -470,30 +470,98 @@ class DrivingProfileTest {
                     val rightGeometry = geometry(detail)
                     if (log != null) measurements.appendLine("$name $w $x $rightX ${workspace.top} $leftGeometry $rightGeometry")
                     assertEquals(inset / 2, workspace.top)
-                    assertEquals(h - inset / 4, workspace.bottom)
-                    assertEquals(inset, x)
+                    assertEquals(h, workspace.bottom)
+                    assertEquals(inset + if (w > 1200) 30 else 0, x)
                     assertEquals(w - inset / 2, rightX + detail.width)
                     if (w <= 1200) {
                         assertNotNull(workspace.background)
                         continue
                     }
                     assertNull(workspace.background)
+                    assertEquals(358, rail.width)
+                    assertEquals(856, detail.width)
+                    assertEquals(h, workspace.top + detail.bottom)
+                    assertEquals(h, workspace.top + rail.bottom)
+                    assertEquals(h - inset / 4, workspace.top + detail.getChildAt(1).bottom)
+                    assertEquals(h - inset / 4, workspace.top + rail.getChildAt(0).bottom)
+                    val header = detail.getChildAt(0) as ViewGroup
+                    val heading = header.getChildAt(0) as android.widget.TextView
+                    assertEquals(name, heading.text.toString())
+                    assertEquals(detail.width, heading.left + heading.right)
+                    assertEquals(detail.width - 16, header.getChildAt(1).right)
+                    assertTrue(heading.right < header.getChildAt(1).left)
+                    assertEquals(1, heading.lineCount)
+                    val labels = rail.descendants.filterIsInstance<Button>().toList()
+                    assertEquals(5, labels.size)
+                    labels.forEachIndexed { index, label ->
+                        assertTrue(label.typeface.isBold)
+                        assertEquals(96, label.height)
+                        assertEquals(index * 96, label.top)
+                        assertEquals(1, label.lineCount)
+                        assertEquals(0, label.layout.getEllipsisCount(0))
+                    }
                     assertTrue(x + rail.width < rightX)
                     assertNotNull(rail.background)
                     assertNotNull(detail.background)
 
+                    val pageGeometry = geometry(detail.getChildAt(1) as ViewGroup)
                     // Recreate the joined 600 dp workspace at the same right edge and height.
                     panel.setPadding(w - inset / 2 - 1200, inset / 2, inset / 2, inset / 4)
                     host.layoutAt(w, h)
                     assertNotNull(workspace.background)
                     assertEquals(workspace.left + detail.left, rightX)
-                    assertEquals(leftGeometry, geometry(rail))
-                    assertEquals(rightGeometry, geometry(detail))
+                    assertEquals(344, rail.width)
+                    assertEquals(856, detail.width)
+                    // The existing scrollable settings page must retain every internal measurement.
+                    assertEquals(pageGeometry, geometry(detail.getChildAt(1) as ViewGroup))
                 }
             }
             log?.writeText(measurements.toString())
             panel.goBack()
             assertNull(panel.parent)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test fun horizontalCenterLargeLabelsAndBottomBar() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        try {
+            val host = controller.get().findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+            host.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            host.layoutAt(1600, 600)
+            host.named("Control Center").performClick()
+            val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            main.idle()
+            val panel = host.descendants.filterIsInstance<ControlCenterPanel>().single()
+            panel.setPadding(0, 0, 0, 96)
+            host.layoutAt(1600, 600)
+            panel.named("Advanced & Diagnostics").performClick()
+            main.idle()
+            host.layoutAt(1600, 600)
+            val workspace = panel.getChildAt(0) as ViewGroup
+            val rail = workspace.getChildAt(0) as ViewGroup
+            val detail = workspace.getChildAt(1) as ViewGroup
+            val header = detail.getChildAt(0) as ViewGroup
+            val heading = header.getChildAt(0) as android.widget.TextView
+            assertEquals(detail.width, heading.left + heading.right)
+            assertEquals(1, heading.lineCount)
+            assertTrue(heading.right < header.getChildAt(1).left)
+            for (label in rail.descendants.filterIsInstance<Button>() + heading) {
+                assertTrue(label.layout.height <= label.height - label.compoundPaddingTop - label.compoundPaddingBottom)
+                for (line in 0 until label.lineCount) assertEquals(0, label.layout.getEllipsisCount(line))
+            }
+            assertEquals(600, rail.bottom)
+            assertEquals(600, detail.bottom)
+            for (scroll in listOf(rail.getChildAt(0) as android.widget.ScrollView,
+                detail.descendants.filterIsInstance<android.widget.ScrollView>().first { it.visibility == View.VISIBLE })) {
+                val content = scroll.getChildAt(0)
+                scroll.scrollTo(0, content.height)
+                assertTrue(content.bottom - scroll.scrollY <= scroll.height)
+                assertTrue(scroll.bottom <= 504)
+            }
+            panel.goBack()
         } finally {
             controller.destroy()
         }
@@ -534,7 +602,7 @@ class DrivingProfileTest {
         layout()
         val panel = host.descendants.filterIsInstance<ControlCenterPanel>().single()
         if (System.getenv("DRIVEBENCH_PROFILE_SHOTS") != null) {
-            for (name in listOf("Controls", "Pedals", "Connection", "Advanced & Diagnostics")) {
+            for (name in listOf("Steering", "Pedals", "Connection", "Advanced & Diagnostics")) {
                 panel.named(name).performClick()
                 org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
                 layout()
@@ -547,9 +615,9 @@ class DrivingProfileTest {
                 }
             }
         }
-        val rail = panel.named("Controls").parent as ViewGroup
+        val rail = panel.named("Steering").parent as ViewGroup
         val nav = (0 until rail.childCount).map { rail.getChildAt(it).contentDescription.toString() }
-        assertEquals(listOf("Controls", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics"), nav)
+        assertEquals(listOf("Steering", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics"), nav)
         panel.named("Driving profiles").performClick()
         layout()
         val truck = panel.descendants.first { it.contentDescription?.startsWith("Truck Simulator.") == true }

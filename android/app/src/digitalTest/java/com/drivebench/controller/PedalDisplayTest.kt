@@ -71,7 +71,7 @@ class PedalDisplayTest {
         try {
             click("Control Center")
             toggle(PedalFill.TOUCH_THROTTLE, PedalFill.TOUCH_BRAKE)
-            click("Controls")
+            click("Steering")
             host.descendants.filterIsInstance<RadioButton>().first { it.text == "Gyro steering" }.performClick()
             toggle(PedalFill.GYRO_THROTTLE, PedalFill.GYRO_BRAKE)
             val saved = PedalDisplay(activity.getSharedPreferences("controls", 0))
