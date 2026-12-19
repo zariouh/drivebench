@@ -432,6 +432,73 @@ class DrivingProfileTest {
         }
     }
 
+    @Test fun horizontalCenterPreservesSectionGeometry() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        try {
+            val host = controller.get().findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+            host.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            host.layoutAt(1728, 780)
+            host.named("Control Center").performClick()
+            fun drain() = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            drain()
+            val panel = host.descendants.filterIsInstance<ControlCenterPanel>().single()
+            val workspace = panel.getChildAt(0) as ViewGroup
+            val rail = workspace.getChildAt(0) as ViewGroup
+            val detail = workspace.getChildAt(1) as ViewGroup
+
+            // Include scroll viewports, padding and every descendant in section-local coordinates.
+            fun geometry(section: ViewGroup) = (sequenceOf(section) + section.descendants).map {
+                listOf(it.javaClass.simpleName, it.visibility, if (it === section) 0 else it.left,
+                    it.top, it.width, it.height, it.paddingLeft, it.paddingTop, it.paddingRight,
+                    it.paddingBottom, it.scrollX, it.scrollY)
+            }.toList()
+
+            host.layoutAt(1728, 780)
+            val log = System.getenv("DRIVEBENCH_GEOMETRY_LOG")?.let { File(it) }
+            val measurements = StringBuilder()
+            for (name in listOf("Controls", "Driving profiles", "Pedals", "Connection", "Advanced & Diagnostics")) {
+                panel.named(name).performClick()
+                drain()
+                for ((w, h) in listOf(1040 to 600, 1200 to 680, 1728 to 780, 2240 to 640)) {
+                    val inset = if (w == 2240) 48 else 0
+                    panel.setPadding(inset, inset / 2, inset / 2, inset / 4)
+                    host.layoutAt(w, h)
+                    assertTrue(panel.named(name).isSelected)
+                    val x = workspace.left + rail.left
+                    val rightX = workspace.left + detail.left
+                    val leftGeometry = geometry(rail)
+                    val rightGeometry = geometry(detail)
+                    if (log != null) measurements.appendLine("$name $w $x $rightX ${workspace.top} $leftGeometry $rightGeometry")
+                    assertEquals(inset / 2, workspace.top)
+                    assertEquals(h - inset / 4, workspace.bottom)
+                    assertEquals(inset, x)
+                    assertEquals(w - inset / 2, rightX + detail.width)
+                    if (w <= 1200) {
+                        assertNotNull(workspace.background)
+                        continue
+                    }
+                    assertNull(workspace.background)
+                    assertTrue(x + rail.width < rightX)
+                    assertNotNull(rail.background)
+                    assertNotNull(detail.background)
+
+                    // Recreate the joined 600 dp workspace at the same right edge and height.
+                    panel.setPadding(w - inset / 2 - 1200, inset / 2, inset / 2, inset / 4)
+                    host.layoutAt(w, h)
+                    assertNotNull(workspace.background)
+                    assertEquals(workspace.left + detail.left, rightX)
+                    assertEquals(leftGeometry, geometry(rail))
+                    assertEquals(rightGeometry, geometry(detail))
+                }
+            }
+            log?.writeText(measurements.toString())
+            panel.goBack()
+            assertNull(panel.parent)
+        } finally {
+            controller.destroy()
+        }
+    }
+
     @Test fun cockpitAndProfileCards() {
         // Supply the hardware capability so gyro guidance and recenter are rendered.
         val manager = RuntimeEnvironment.getApplication().getSystemService(android.hardware.SensorManager::class.java)

@@ -22,9 +22,10 @@ import androidx.core.view.ViewCompat
 internal class ControlCenterPanel(context: Context, private val ui: Handler, private val sections: List<Section>) : FrameLayout(context) {
     class Section(val title: Int, val compactTitle: Int, val icon: Int, val build: (LinearLayout) -> Sequence<Unit>)
 
+    private val unifiedBackground = ControlCenterStyle.shape(context, ControlCenterStyle.panel,
+        0, ControlCenterStyle.line)
     private val workspace = LinearLayout(context).apply {
-        background = ControlCenterStyle.shape(context, ControlCenterStyle.panel,
-            0, ControlCenterStyle.line)
+        background = unifiedBackground
         clipToOutline = true
     }
     private lateinit var title: TextView
@@ -141,6 +142,32 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         closeSettings.requestFocus()
     }
 
+    private var separated = false
+
+    private fun separateSurfaces(split: Boolean) {
+        if (split == separated) return
+        separated = split
+        workspace.background = if (split) null else unifiedBackground
+        workspace.clipToOutline = !split
+        // Physical panel order is fixed. Keep each section's own text and controls in locale order.
+        workspace.layoutDirection = if (split) LAYOUT_DIRECTION_LTR else LAYOUT_DIRECTION_INHERIT
+        val childDirection = if (split) layoutDirection else LAYOUT_DIRECTION_INHERIT
+        navigationFrame.layoutDirection = childDirection
+        detail.layoutDirection = childDirection
+        navigationFrame.clipToOutline = split
+        detail.clipToOutline = split
+        if (split) {
+            val radius = ControlCenterStyle.WORKSPACE_RADIUS
+            navigationFrame.background = ControlCenterStyle.shape(context, ControlCenterStyle.rail,
+                radius, ControlCenterStyle.line)
+            detail.background = ControlCenterStyle.shape(context, ControlCenterStyle.panel,
+                radius, ControlCenterStyle.line)
+        } else {
+            navigationFrame.setBackgroundColor(ControlCenterStyle.rail)
+            detail.background = null
+        }
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (workspace.parent == null) {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -153,7 +180,6 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         if (next != geometry) {
             geometry = next
             val wide = next.railDp != null
-            workspace.layoutParams.width = dp(next.panelDp)
             report?.layoutParams?.width = dp(next.panelDp)
             workspace.orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             navigation.orientation = if (wide) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
@@ -177,6 +203,14 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
                 }
             }
         }
+        // Add the same pixel count to the parent and the divider. The weighted detail
+        // receives exactly its original remainder, including at fractional densities.
+        val unifiedWidth = dp(next.panelDp)
+        val extra = available - unifiedWidth
+        val gap = if (next.railDp != null && extra >= dp(16)) extra else 0
+        separateSurfaces(gap > 0)
+        workspace.layoutParams.width = unifiedWidth + gap
+        (detail.layoutParams as LinearLayout.LayoutParams).leftMargin = gap
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
@@ -238,7 +272,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         }
         workspace.visibility = GONE
         report = details
-        addView(details, LayoutParams(workspace.layoutParams.width, MATCH_PARENT, Gravity.END))
+        addView(details, LayoutParams(geometry?.let { dp(it.panelDp) } ?: WRAP_CONTENT, MATCH_PARENT, Gravity.END))
         back.requestFocus()
     }
 
