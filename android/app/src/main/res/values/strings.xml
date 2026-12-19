@@ -5,6 +5,7 @@
     <string name="control_center_reset_group_accessibility">Reset %1$s to defaults</string>
     <string name="control_center_back">Back</string>
     <string name="control_center_copy">Copy</string>
+    <string name="control_center_navigation">Navigation</string>
     <string name="control_center_controls">Steering</string>
     <string name="control_center_pedals">Pedals</string>
     <string name="control_center_connection">Connection</string>
@@ -91,7 +92,7 @@
     <string name="latency_saved">Latency trace saved</string>
     <string name="latency_save_failed">Could not save latency trace</string>
     <string name="udp_rate_title">Experimental UDP transmission</string>
-    <string name="udp_rate_hint">Use one rate per capture. Higher targets use more power and depend on device and network capacity. Use a matching PC build for 240 and 500 Hz.</string>
+    <string name="udp_rate_hint">Choose how often your phone sends control updates to your PC. At 120 Hz, it aims for 120 updates per second. Higher rates use more battery.</string>
     <string name="udp_rate_default">%1$d Hz (default)</string>
     <string name="udp_rate_option">%1$d Hz</string>
     <string name="discovery_title">Nearby PCs</string>

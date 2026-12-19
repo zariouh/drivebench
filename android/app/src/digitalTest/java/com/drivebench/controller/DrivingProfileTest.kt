@@ -471,14 +471,14 @@ class DrivingProfileTest {
                     if (log != null) measurements.appendLine("$name $w $x $rightX ${workspace.top} $leftGeometry $rightGeometry")
                     assertEquals(inset / 2, workspace.top)
                     assertEquals(h, workspace.bottom)
-                    assertEquals(inset + if (w > 1200) 30 else 0, x)
+                    assertEquals(inset + if (w > 1200) 60 else 0, x)
                     assertEquals(w - inset / 2, rightX + detail.width)
                     if (w <= 1200) {
                         assertNotNull(workspace.background)
                         continue
                     }
                     assertNull(workspace.background)
-                    assertEquals(358, rail.width)
+                    assertEquals(368, rail.width)
                     assertEquals(856, detail.width)
                     assertEquals(h, workspace.top + detail.bottom)
                     assertEquals(h, workspace.top + rail.bottom)
@@ -487,7 +487,15 @@ class DrivingProfileTest {
                     val header = detail.getChildAt(0) as ViewGroup
                     val heading = header.getChildAt(0) as android.widget.TextView
                     assertEquals(name, heading.text.toString())
-                    assertEquals(detail.width, heading.left + heading.right)
+                    assertNotNull(heading.compoundDrawablesRelative[0])
+                    val navTitle = rail.descendants.filterIsInstance<android.widget.TextView>()
+                        .single { it.text == "Navigation" }
+                    assertTrue(navTitle.isAccessibilityHeading)
+                    assertEquals(View.VISIBLE, navTitle.visibility)
+                    assertEquals(android.view.Gravity.CENTER, navTitle.gravity)
+                    assertEquals(1, navTitle.lineCount)
+                    if (w == 1728) capture(host, "nav-" + name.substringBefore(" "))
+                    assertEquals(detail.width.toFloat(), (heading.left + heading.right).toFloat(), 1f)
                     assertEquals(detail.width - 16, header.getChildAt(1).right)
                     assertTrue(heading.right < header.getChildAt(1).left)
                     assertEquals(1, heading.lineCount)
@@ -545,7 +553,7 @@ class DrivingProfileTest {
             val detail = workspace.getChildAt(1) as ViewGroup
             val header = detail.getChildAt(0) as ViewGroup
             val heading = header.getChildAt(0) as android.widget.TextView
-            assertEquals(detail.width, heading.left + heading.right)
+            assertEquals(detail.width.toFloat(), (heading.left + heading.right).toFloat(), 1f)
             assertEquals(1, heading.lineCount)
             assertTrue(heading.right < header.getChildAt(1).left)
             for (label in rail.descendants.filterIsInstance<Button>() + heading) {

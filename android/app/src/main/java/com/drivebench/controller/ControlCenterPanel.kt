@@ -32,6 +32,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
     private lateinit var closeSettings: View
     private val navigation = LinearLayout(context)
     private lateinit var rail: LinearLayout
+    private lateinit var navigationTitle: TextView
     private lateinit var railScroll: ScrollView
     private lateinit var compactScroll: HorizontalScrollView
     private lateinit var navigationFrame: FrameLayout
@@ -42,7 +43,17 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         title = ControlCenterStyle.heading(context, "", ControlCenterStyle.CATEGORY_SP)
         closeSettings = ControlCenterStyle.close(context) { dismiss() }
         orientation = LinearLayout.VERTICAL
-        addView(header(title, closeSettings))
+        addView(FrameLayout(context).apply {
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            title.compoundDrawablePadding = dp(8)
+            addView(title, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT,
+                Gravity.START or Gravity.CENTER_VERTICAL).apply {
+                marginStart = dp(8)
+                marginEnd = closeSettings.minimumWidth + dp(8)
+            })
+            addView(closeSettings, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT,
+                Gravity.END or Gravity.CENTER_VERTICAL))
+        })
         addView(pages, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
     }
     private val navigationFont = android.graphics.Typeface.create(Palette.regular, android.graphics.Typeface.BOLD)
@@ -89,6 +100,15 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
+        navigationTitle = ControlCenterStyle.heading(context, context.getString(R.string.control_center_navigation),
+            ControlCenterStyle.CATEGORY_SP).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(40)
+            visibility = GONE
+        }
+        rail.addView(navigationTitle, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            bottomMargin = dp(8)
+        })
         railScroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
             addView(rail)
@@ -150,10 +170,12 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         if (split == separated) return
         separated = split
         clipToPadding = !split
-        // Balance the space occupied by Close without moving the button or changing the header height.
-        title.gravity = if (split) Gravity.CENTER_HORIZONTAL else Gravity.START
-        (title.layoutParams as LinearLayout.LayoutParams).marginStart =
-            if (split) closeSettings.minimumWidth else 0
+        navigationTitle.visibility = if (split) VISIBLE else GONE
+        // Center the icon and title as a single unit, independently of Close.
+        (title.layoutParams as FrameLayout.LayoutParams).apply {
+            gravity = if (split) Gravity.CENTER else Gravity.START or Gravity.CENTER_VERTICAL
+            marginStart = if (split) marginEnd else dp(8)
+        }
         workspace.background = if (split) null else unifiedBackground
         workspace.clipToOutline = !split
         // Physical panel order is fixed. Keep each section's own text and controls in locale order.
@@ -212,8 +234,8 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         }
         // Pay for the rail offset and extra width entirely from the gap.
         val unifiedWidth = dp(next.panelDp)
-        val offset = dp(15)
-        val growth = dp(7)
+        val offset = dp(30)
+        val growth = dp(12)
         val gap = available - unifiedWidth - offset - growth
         val split = next.railDp != null && gap >= dp(16)
         separateSurfaces(split)
@@ -255,6 +277,11 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         sectionViews.getOrNull(current)?.visibility = GONE
         current = index
         title.setText(sections[index].title)
+        val icon = requireNotNull(context.getDrawable(sections[index].icon)).mutate().apply {
+            setTint(ControlCenterStyle.accent)
+            setBounds(0, 0, dp(20), dp(20))
+        }
+        title.setCompoundDrawablesRelative(icon, null, null, null)
         ViewCompat.setAccessibilityPaneTitle(workspace, title.text)
         buttons.forEachIndexed { i, button -> button.isSelected = i == index }
         sectionViews[index]?.visibility = VISIBLE
