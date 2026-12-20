@@ -16,8 +16,8 @@ class AndroidNeutralHaptics(context: Context, initialSettings: NeutralHapticSett
     // These fields are owned solely by the haptic worker.
     private var vibrator: Vibrator?=null
     private var effect: VibrationEffect?=null
-    private var singleEffect: VibrationEffect? = null
-    private var continuousEffect: VibrationEffect? = null
+    private val singles = arrayOfNulls<VibrationEffect>(HandbrakeStrength.entries.size)
+    private val holds = arrayOfNulls<VibrationEffect>(HandbrakeStrength.entries.size)
     private var handbrakeEffect: VibrationEffect? = null
     private var renewal: Runnable? = null
     private val handbrakeToken = Any()
@@ -61,11 +61,15 @@ class AndroidNeutralHaptics(context: Context, initialSettings: NeutralHapticSett
                     capabilities=HapticCapabilities(true,true,motor.hasAmplitudeControl())
                     vibrator=motor;rebuildEffect();setupError=""
                     val adjustable = capabilities.amplitudeControl
-                    singleEffect = VibrationEffect.createOneShot(15L,
-                        if (adjustable) HapticIntensity.LIGHT.amplitude else VibrationEffect.DEFAULT_AMPLITUDE)
-                    // No indefinite OS repeat. Even a missed cancel expires within 96 ms.
-                    continuousEffect = if (adjustable) VibrationEffect.createOneShot(96L, 96)
-                        else VibrationEffect.createWaveform(longArrayOf(0, 16, 8, 16, 8, 16, 8, 16), -1)
+                    for (level in HandbrakeStrength.entries) {
+                        singles[level.ordinal] = if (adjustable) VibrationEffect.createOneShot(15L, level.pulseAmplitude)
+                            else VibrationEffect.createOneShot(level.fixedPulseMs, VibrationEffect.DEFAULT_AMPLITUDE)
+                        // Four 24 ms cycles per renewal on fixed-output motors. Never repeat in hardware.
+                        val on = level.fixedOnMs
+                        val off = 24L - on
+                        holds[level.ordinal] = if (adjustable) VibrationEffect.createOneShot(96L, level.holdAmplitude)
+                            else VibrationEffect.createWaveform(longArrayOf(0, on, off, on, off, on, off, on), -1)
+                    }
                 } else { vibrator=null;effect=null;capabilities=HapticCapabilities(ready=true);setupError="No vibrator reported" }
         } catch(error: RuntimeException) {
             vibrator=null;effect=null;capabilities=HapticCapabilities(ready=true);setupError=error.javaClass.simpleName
@@ -107,7 +111,8 @@ class AndroidNeutralHaptics(context: Context, initialSettings: NeutralHapticSett
     // Confirmed by the existing cockpit readout, independent of MOVE frequency.
     internal fun confirmHandbrake() { confirmedAt = SystemClock.elapsedRealtime() }
 
-    internal fun requestHandbrake(mode: HandbrakeVibration) {
+    internal fun requestHandbrake(mode: HandbrakeVibration, strength: HandbrakeStrength,
+                                  preview: Boolean = false) {
         if (mode == HandbrakeVibration.OFF) return cancelHandbrake()
         val worker = handler ?: return
         val generation = handbrakeGeneration.incrementAndGet()
@@ -120,7 +125,7 @@ class AndroidNeutralHaptics(context: Context, initialSettings: NeutralHapticSett
             override fun run() {
                 if (generation != handbrakeGeneration.get()) return
                 if (first) stopHandbrake()
-                handbrakeEffect = if (continuous) continuousEffect else singleEffect
+                handbrakeEffect = if (continuous) holds[strength.ordinal] else singles[strength.ordinal]
                 if (vibrator == null || handbrakeEffect == null) return
                 val result = handbrakeOutput.request(Build.VERSION.SDK_INT, system) {
                     val now = SystemClock.elapsedRealtime()
@@ -131,7 +136,7 @@ class AndroidNeutralHaptics(context: Context, initialSettings: NeutralHapticSett
                 if (!result.returned) return stopHandbrake()
                 handbrakePlaying = true
                 first = false
-                if (continuous && generation == handbrakeGeneration.get()) {
+                if (continuous && !preview && generation == handbrakeGeneration.get()) {
                     renewal = this
                     val interval = if (capabilities.amplitudeControl) 84L else 96L
                     worker.postAtTime(this, handbrakeToken, SystemClock.uptimeMillis() + interval)

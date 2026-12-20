@@ -1220,12 +1220,36 @@ class MainActivity : Activity() {
             details.addView(ControlCenterStyle.label(context, getString(R.string.handbrake_vibration)))
             val vibration = settingsOptions(getString(R.string.handbrake_off),
                 getString(R.string.handbrake_single), getString(R.string.handbrake_continuous))
+            details.addView(vibration)
+            yield(Unit)
+            val strengthLabel = ControlCenterStyle.label(context, getString(R.string.haptic_intensity))
+            val strength = settingsOptions(getString(R.string.haptic_light), getString(R.string.haptic_medium),
+                getString(R.string.haptic_strong))
+            details.addView(strengthLabel)
+            details.addView(strength)
+            fun showStrength() {
+                strength.visibility = if (handbrakeSettings.vibration == HandbrakeVibration.OFF) View.GONE else View.VISIBLE
+                strengthLabel.visibility = strength.visibility
+                strength.check(strength.getChildAt(handbrakeSettings.strength.ordinal).id)
+            }
             vibration.check(vibration.getChildAt(handbrakeSettings.vibration.ordinal).id)
+            showStrength()
             vibration.setOnCheckedChangeListener { _, id ->
                 val index = vibration.indexOfChild(vibration.findViewById(id))
-                HandbrakeVibration.entries.getOrNull(index)?.let { save(handbrakeSettings.copy(vibration = it)) }
+                HandbrakeVibration.entries.getOrNull(index)?.let {
+                    save(handbrakeSettings.copy(vibration = it))
+                    showStrength()
+                }
             }
-            details.addView(vibration)
+            strength.setOnCheckedChangeListener { _, id ->
+                val index = strength.indexOfChild(strength.findViewById(id))
+                val level = HandbrakeStrength.entries.getOrNull(index) ?: return@setOnCheckedChangeListener
+                if (level != handbrakeSettings.strength) {
+                    val next = handbrakeSettings.withStrength(level)
+                    save(next)
+                    pad.previewHandbrakeStrength(next)
+                }
+            }
         }
 
         val panel = ControlCenterPanel(this, inputHandler, listOf(

@@ -177,10 +177,14 @@ class HandbrakeTest {
         assertFalse(brake.held)
     }
 
-    @Test fun handbrakeReachesMotorWithPedalsDisabledAndTouchFeedbackOff() {
+    @Test fun fixedMotorStrengthsAndCancellation() = exerciseMotor(false)
+    @Test fun adjustableMotorStrengthsAndCancellation() = exerciseMotor(true)
+
+    private fun exerciseMotor(adjustable: Boolean) {
         val motor = context.getSystemService(android.os.VibratorManager::class.java).defaultVibrator
         val shadow = org.robolectric.Shadows.shadowOf(motor)
         shadow.setHasVibrator(true)
+        shadow.setHasAmplitudeControl(adjustable)
         android.provider.Settings.System.putInt(context.contentResolver, "haptic_feedback_enabled", 0)
         val worker = AndroidNeutralHaptics(context, NeutralHapticSettings(enabled = false))
         worker.start()
@@ -245,10 +249,22 @@ class HandbrakeTest {
             drain()
             assertFalse(shadow.isVibrating)
 
-            worker.requestHandbrake(HandbrakeVibration.SINGLE)
-            drain()
-            assertEquals(15L, shadow.milliseconds)
-            assertEquals(-1, shadow.repeat)
+            val current = AndroidNeutralHaptics::class.java.getDeclaredField("handbrakeEffect").apply { isAccessible = true }
+            for (level in HandbrakeStrength.entries) {
+                worker.requestHandbrake(HandbrakeVibration.SINGLE, level)
+                drain()
+                if (adjustable) assertEquals(android.os.VibrationEffect.createOneShot(15L, level.pulseAmplitude), current.get(worker))
+                else assertEquals(level.fixedPulseMs, shadow.milliseconds)
+                worker.requestHandbrake(HandbrakeVibration.CONTINUOUS, level, preview = true)
+                drain()
+                assertEquals(-1, shadow.repeat)
+                if (adjustable) assertEquals(android.os.VibrationEffect.createOneShot(96L, level.holdAmplitude), current.get(worker))
+                else assertEquals(72L + level.fixedOnMs, shadow.milliseconds)
+                ShadowSystemClock.advanceBy(Duration.ofMillis(110))
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                drain()
+                assertFalse(shadow.isVibrating)
+            }
         } finally {
             worker.close()
         }

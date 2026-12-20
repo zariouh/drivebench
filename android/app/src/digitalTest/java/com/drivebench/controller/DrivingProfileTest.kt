@@ -759,18 +759,32 @@ class DrivingProfileTest {
         assertTrue(vibration.isChecked)
         mapping.performClick()
         val modes = vibration.parent as android.widget.RadioGroup
+        val details = modes.parent as ViewGroup
+        val strength = details.getChildAt(details.childCount - 1) as android.widget.RadioGroup
+        fun selected(index: Int) = strength.checkedRadioButtonId == strength.getChildAt(index).id
+        assertTrue(selected(1))
+        strength.getChildAt(2).performClick()
         modes.getChildAt(2).performClick()
+        assertTrue(selected(1))
+        strength.getChildAt(0).performClick()
         assertEquals(HandbrakeVibration.CONTINUOUS, HandbrakeSettings.load(prefs).vibration)
+        modes.getChildAt(1).performClick()
+        assertTrue(selected(2))
+        modes.getChildAt(2).performClick()
+        assertTrue(selected(0))
         modes.getChildAt(0).performClick()
+        assertEquals(View.GONE, strength.visibility)
         show.performClick()
         layout()
-        assertEquals(HandbrakeSettings(false, XboxKey.RB, HandbrakeVibration.OFF), HandbrakeSettings.load(prefs))
+        assertEquals(HandbrakeSettings(false, XboxKey.RB, HandbrakeVibration.OFF,
+            HandbrakeStrength.STRONG, HandbrakeStrength.LIGHT), HandbrakeSettings.load(prefs))
         assertEquals(View.GONE, (modes.parent as View).visibility)
         assertNull(pad.handbrake)
         assertEquals(Rect(12, 100, 1716, 736), pad.bounds())
         show.performClick()
         layout()
-        assertEquals(HandbrakeSettings(true, XboxKey.RB, HandbrakeVibration.OFF), pad.handbrake?.settings)
+        assertEquals(HandbrakeSettings(true, XboxKey.RB, HandbrakeVibration.OFF,
+            HandbrakeStrength.STRONG, HandbrakeStrength.LIGHT), pad.handbrake?.settings)
         val truck = panel.descendants.first { it.contentDescription?.startsWith("Simulation.") == true }
         assertTrue(panel.descendants.first { it.contentDescription?.startsWith("Racing.") == true }.isSelected)
         truck.performClick()

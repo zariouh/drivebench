@@ -9,11 +9,31 @@ internal const val HANDBRAKE_GAP = 7f
 
 internal enum class HandbrakeVibration { OFF, SINGLE, CONTINUOUS }
 
-internal data class HandbrakeSettings(
-    val show: Boolean = true, val key: XboxKey = XboxKey.A, val vibration: HandbrakeVibration = HandbrakeVibration.SINGLE
+internal enum class HandbrakeStrength(
+    val pulseAmplitude: Int, val holdAmplitude: Int, val fixedPulseMs: Long, val fixedOnMs: Long
 ) {
+    LIGHT(48, 40, 15, 8),
+    MEDIUM(84, 68, 19, 12),
+    STRONG(144, 96, 24, 16)
+}
+
+internal data class HandbrakeSettings(
+    val show: Boolean = true, val key: XboxKey = XboxKey.A, val vibration: HandbrakeVibration = HandbrakeVibration.SINGLE,
+    val pulseStrength: HandbrakeStrength = HandbrakeStrength.MEDIUM,
+    val holdStrength: HandbrakeStrength = HandbrakeStrength.MEDIUM
+) {
+    val strength get() = if (vibration == HandbrakeVibration.CONTINUOUS) holdStrength else pulseStrength
+
+    fun withStrength(value: HandbrakeStrength) = when (vibration) {
+        HandbrakeVibration.SINGLE -> copy(pulseStrength = value)
+        HandbrakeVibration.CONTINUOUS -> copy(holdStrength = value)
+        HandbrakeVibration.OFF -> this
+    }
+
     fun save(prefs: SharedPreferences) {
         prefs.edit().putBoolean("handbrake_show", show).putString("handbrake_key", key.name)
+            .putString("handbrake_pulse_strength", pulseStrength.name)
+            .putString("handbrake_hold_strength", holdStrength.name)
             .putString("handbrake_vibration_mode", vibration.name).remove("handbrake_vibration").apply()
     }
 
@@ -30,8 +50,13 @@ internal data class HandbrakeSettings(
                 prefs.getBoolean("handbrake_vibration", false) -> HandbrakeVibration.CONTINUOUS
                 else -> HandbrakeVibration.OFF
             }
+            fun strength(key: String): HandbrakeStrength {
+                val saved = prefs.getString(key, null)
+                return HandbrakeStrength.entries.firstOrNull { it.name == saved } ?: HandbrakeStrength.MEDIUM
+            }
             return HandbrakeSettings(prefs.getBoolean("handbrake_show", true),
-                keys.firstOrNull { it.name == name } ?: XboxKey.A, mode)
+                keys.firstOrNull { it.name == name } ?: XboxKey.A, mode,
+                strength("handbrake_pulse_strength"), strength("handbrake_hold_strength"))
         }
     }
 }
