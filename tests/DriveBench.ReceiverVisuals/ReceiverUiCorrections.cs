@@ -52,11 +52,15 @@ internal static class ReceiverUiCorrections
                 Assert(listener?.GetType().FullName == "DriveBench.Transport.NativeReceiver" &&
                     startup.Reached(StartupPoint.ListenerReady) && Field<HostConnection>("_host") == null,
                     "native listener ready without managed controller");
+                // Diagnostics owns the retry button and constructs it on first use.
+                Invoke("EnsurePage", Element<FrameworkElement>("HelpPanel"));
                 Invoke("Refresh", new object?[] { null });
-                Assert(Element<TextBlock>("SetupOutput").Text=="Waiting for phone" &&
-                    !Element<Button>("RestartButton").IsEnabled &&
-                    window.WindowsSummary().Contains("Native Host phase=WaitingForPhone"),
-                    "no controller error or restart action before authentication");
+                Assert(Element<TextBlock>("SetupOutput").Text == "Waiting for phone",
+                    "no controller error before authentication");
+                Assert(Element<Button>("RestartButton") is { IsEnabled: false },
+                    "retry remains disabled before authentication");
+                Assert(window.WindowsSummary().Contains("Native Host phase=WaitingForPhone"),
+                    "diagnostics identify the waiting native Host");
                 Invoke("OnPairFromSaved", window, new RoutedEventArgs());
                 Assert(Element<FrameworkElement>("PairPanel").IsVisible && Field<string>("_pairText").Length > 0,
                     "native invitation opens from WPF");
