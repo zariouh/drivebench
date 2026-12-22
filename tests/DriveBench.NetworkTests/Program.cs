@@ -1022,9 +1022,7 @@ sealed class TestPhone : IAsyncDisposable
     private void SendDedicated()
     {
         using var timer = DriveBench.Host.MovementWakeTimer.TryCreate();
-        // A faster synthetic sender exposes the Host's movement spacing without changing product traffic.
-        int rate = Environment.GetEnvironmentVariable("DRIVEBENCH_TEST_MOVEMENT_SPACING") == "1" ? 240 :
-            Environment.GetEnvironmentVariable("DRIVEBENCH_TEST_120HZ") == "1" ? 120 : 60;
+        const int rate = 60;
         long origin = Stopwatch.GetTimestamp();
         long slot = 0;
         ulong sequence = 0;

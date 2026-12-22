@@ -19,6 +19,7 @@ jobs:
       - run: ./verification/check-windows-input.ps1
       - run: dotnet run --project tests/DriveBench.NetworkTests -c Release --no-build -- --preparation
       - run: dotnet run --project tests/DriveBench.Integration -c Release --no-build -- --movement-wait
+      - run: dotnet run --project tests/DriveBench.NetworkTests -c Release --no-build -- --udp-rate-loopback
   android:
     runs-on: ubuntu-latest
     steps:
@@ -28,4 +29,10 @@ jobs:
           distribution: temurin
           java-version: '17'
       - working-directory: android
-        run: bash gradlew :app:compileDebugAndroidTestKotlin :app:testPreviewReleaseUnitTest --tests '*ChangeWakeTest' --tests '*DigitalInputTest' --tests '*InputFreshnessTest' --tests '*LanWireTest' --tests '*UdpPacingTest'
+        run: >-
+          bash gradlew -PdigitalTouchFixture
+          :app:compileDebugAndroidTestKotlin :app:testPreviewReleaseUnitTest
+          --tests '*ChangeWakeTest' --tests '*UdpPacingTest' --tests '*LanWireTest'
+          --tests '*InputFreshnessTest' --tests '*DigitalInputTest' --tests '*DigitalPlanOwnershipTest'
+          --tests '*HandbrakeTest' --tests '*HapticOutputPolicyTest'
+          --tests '*DrivingProfileTest.modalNeutral*' --tests '*DrivingProfileTest.racingOwner*'
