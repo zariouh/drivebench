@@ -11,7 +11,14 @@ internal readonly record struct ReceiverPresentation(string Headline, string Det
         bool starting, bool recoveringHost, bool usbLost)
     {
         // Readback is an observation. It never grants or revokes control authority.
-        string controller = starting ? "Preparing controller" : recoveringHost ? "Restoring controller" :
+#if NATIVE_EXPERIMENT
+        starting |= output.Phase == NativePhase.Starting;
+        recoveringHost |= output.Phase == NativePhase.Restoring;
+        bool waiting = output.Phase == NativePhase.WaitingForPhone;
+#else
+        const bool waiting = false;
+#endif
+        string controller = waiting ? "Waiting for phone" : starting ? "Preparing controller" : recoveringHost ? "Restoring controller" :
             !output.Ready ? "Controller unavailable" : readback switch
         {
             OutputReadback.Matches => "Output verified",
@@ -24,7 +31,7 @@ internal readonly record struct ReceiverPresentation(string Headline, string Det
         if (usbLost) return new("USB connection lost", "Reconnect the data cable and enable USB tethering again.", controller, StatusTone.Warning, UsbLost: true);
         if (recoveringHost) return new("Restoring the controller", "Controls will activate again when the connection and controller are ready.", controller, StatusTone.Warning, ShowBeforeConnection: true);
         if (starting) return new("Preparing Receiver", "Windows is starting the virtual controller.", controller, StatusTone.Neutral, ShowBeforeConnection: true);
-        if (!output.Ready)
+        if (!output.Ready && !waiting)
         {
             string remedy = output.Reason.Contains("ViGEmBus driver", StringComparison.Ordinal)
                 ? "Check the ViGEmBus installation in Diagnostics, then retry the controller."

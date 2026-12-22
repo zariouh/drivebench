@@ -7,8 +7,11 @@ using System.Text.Json;
 
 namespace DriveBench.Transport;
 
-// WPF owns the existing output slot. Only this dedicated reader publishes to
-// it. No dispatcher callbacks or UI operations run on the movement worker.
+public enum NativePhase { None, WaitingForPhone, Starting, Restoring, Exhausted }
+
+// Only the comparison harness forwards commands through OutputSlot.
+// The native listener reports completed observations and accepts lifecycle
+// requests here. Its movement, feedback and watchdog workers never wait on WPF.
 public sealed class NativeReceiver : IAsyncDisposable
 {
     private readonly TrustedDeviceStore store;
@@ -23,14 +26,57 @@ public sealed class NativeReceiver : IAsyncDisposable
     private readonly bool? native;
     private HostStatus? completed;
     private bool restart;
-    internal int HostPid {get;private set;}
-    public void RestartNative(){lock(gate)if(view.Connected)restart=true;}
-    public HostStatus? Preview {get{lock(gate){
-        if(completed is not {} sample || Stopwatch.GetElapsedTime(sample.CompletedTicks)>=TimeSpan.FromMilliseconds(150))return null;
-        return sample;
-    }}}
-    public OutputReadback Readback=>Preview is {} s ? s.RealDriver ? OutputReadback.Matches : OutputReadback.DryRun : OutputReadback.Unavailable;
-    public OutputAvailability Availability=>Preview is {} s ? new(true,s.State==LeaseState.Idle&&s.Report.IsNeutral,"") : new(false,false,"Waiting for native controller");
+    private int pid;
+    private byte attempt, failure;
+    internal int HostPid { get { lock (gate) return pid; } }
+    public void RestartNative()
+    {
+        lock (gate)
+            if (view.Connected && attempt == 4 && !ending && !stopping) restart = true;
+    }
+    public HostStatus? Preview
+    {
+        get
+        {
+            lock (gate)
+            {
+                if (completed is not { } sample || ending || stopping || sample.CompletedTicks <= 0) return null;
+                var age = Stopwatch.GetElapsedTime(sample.CompletedTicks);
+                return age >= TimeSpan.Zero && age < TimeSpan.FromMilliseconds(150) ? sample : null;
+            }
+        }
+    }
+    public OutputReadback Readback => Preview is { } s
+        ? s.RealDriver ? OutputReadback.Matches : OutputReadback.DryRun
+        : OutputReadback.Unavailable;
+    private string FailureReason => failure switch
+    {
+        41 => "Windows could not open the ViGEmBus driver.",
+        42 => "The virtual controller could not start or accept output.",
+        43 => "Windows could not identify the virtual controller.",
+        44 => "Windows controller verification was unavailable.",
+        45 => "Windows readback differed from the submitted report.",
+        1 => "The controller process stopped or stopped reporting progress.",
+        _ => "Waiting for a verified controller report."
+    };
+    public string ControllerDiagnostics
+    {
+        get { lock (gate) return $"Native Host phase={Availability.Phase}, PID={pid}, attempt={Math.Min((int)attempt,3)}, last fault={(failure == 0 ? "none" : FailureReason)}"; }
+    }
+    public OutputAvailability Availability
+    {
+        get
+        {
+            lock (gate)
+            {
+                if (!view.Connected) return new(false,false,"Controller starts when a phone connects.") { Phase=NativePhase.WaitingForPhone };
+                if (attempt == 4) return new(false,false,FailureReason) { Phase=NativePhase.Exhausted };
+                if (Preview is { Epoch: > 0 } sample)
+                    return new(true,sample.State==LeaseState.Idle && sample.Report.IsNeutral,"");
+                return new(false,false,FailureReason) { Phase=attempt>1 ? NativePhase.Restoring : NativePhase.Starting };
+            }
+        }
+    }
     private Process? process;
     private Task pump=Task.CompletedTask, discovery=Task.CompletedTask, monitor=Task.CompletedTask;
     private Task? retirement;
@@ -51,14 +97,17 @@ public sealed class NativeReceiver : IAsyncDisposable
         this.output=output;
         this.engine=Path.GetFullPath(engine);
         this.hash=hash;
-        // Prepare the digital decoder and publisher on the preparation worker.
-        // No synthetic command is ever sent to the output slot.
-        digital.Revision=1;
-        digital.Encode(data.AsSpan(24),new InputFrame(1,1,2,1,true,default));
-        digital.Decode(data.AsSpan(24));
-        digital.Reset();
-        System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(
-            typeof(OutputSlot).GetMethod(nameof(OutputSlot.PublishAtRate))!.MethodHandle);
+        if (!native.HasValue)
+        {
+            // Prepare the digital decoder and publisher on the preparation worker.
+            // No synthetic command is ever sent to the output slot.
+            digital.Revision=1;
+            digital.Encode(data.AsSpan(24),new InputFrame(1,1,2,1,true,default));
+            digital.Decode(data.AsSpan(24));
+            digital.Reset();
+            System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(
+                typeof(OutputSlot).GetMethod(nameof(OutputSlot.PublishAtRate))!.MethodHandle);
+        }
         lease=store.AcquireNativeLease();
         lease.RevokeInvitation=()=>{lock(gate) Cancel();};
     }
@@ -73,7 +122,8 @@ public sealed class NativeReceiver : IAsyncDisposable
     {
         lock(gate){
             availability=native.HasValue?Availability:output.Availability;
-            return view with {PairingExpiresUs=expiry,ControlsInterrupted=ending||reset};
+            bool stale = native.HasValue && view.Connected && !availability.Ready;
+            return view with {PairingExpiresUs=expiry, Armed=view.Armed && !stale, ControlsInterrupted=ending||reset||stale};
         }
     }
     public void RecordOutputLifecycle(string message)=>ConnectionEvents=message;
@@ -171,6 +221,7 @@ public sealed class NativeReceiver : IAsyncDisposable
             terminal=new(TaskCreationOptions.RunContinuationsAsynchronously);
             lease.Connected=true;
             ending=reset=false;
+            failure=0;
             session=revision=last=0;
             output.Disarm();
             view=new("Preparing controls",true,false,false,1,0,0,0){PhoneName=msg.GetProperty("name").GetString(),Resuming=resume};
@@ -181,7 +232,7 @@ public sealed class NativeReceiver : IAsyncDisposable
     {
         if(view.Connected)output.Disarm();
         terminal?.TrySetResult();
-        completed=null;restart=false;lease.Connected=false;
+        completed=null;restart=false;pid=0;attempt=0;lease.Connected=false;
         view=new("Waiting for phone",false,false,false,0,0,0,0){PreviousPhoneEnded=view.Connected||view.PreviousPhoneEnded,
             DisconnectedOnPc=ending,PairingAttemptFailed=invitation!=null};
         ending=reset=false;
@@ -192,9 +243,12 @@ public sealed class NativeReceiver : IAsyncDisposable
     {
         if(native.HasValue){
             if(tag!=0xff03)throw new InvalidDataException();
-            from.ReadExactly(data.AsSpan(0,90));
+            from.ReadExactly(data.AsSpan(0,92));
             lock(gate){
-                HostPid=BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(86));
+                pid=BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(86));
+                attempt=data[90];
+                failure=data[91];
+                if (attempt is < 1 or > 4 || pid < 0) throw new InvalidDataException("Invalid native lifecycle status");
                 completed=data[30]==0?null:HostStatus.Decode(data.AsSpan(30,40));
                 if(completed is {} s && (s.RealDriver!=native.Value || !s.ReadbackMatches))throw new InvalidDataException();
                 if(completed is {RealDriver:true} verified){
@@ -210,7 +264,7 @@ public sealed class NativeReceiver : IAsyncDisposable
                 view=view with {Armed=armed,Sync=data[1]!=0,Epoch=BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(2)),
                     ReceivedSequence=U64(data.AsSpan(6)),AppliedSequence=U64(data.AsSpan(22)),Recovering=data[0]==2,
                     UncertaintyMs=BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(14))/1000,
-                    Message=armed?"Driving":"Preparing controls",WaitingForNeutralProof=!armed};
+                    Message=armed?"Driving":"Preparing controls",WaitingForNeutralProof=data[0]==0 && data[1]!=0 && Availability.CanArm};
             }
             to.Write(response);to.Flush();return;
         }

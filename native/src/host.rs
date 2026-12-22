@@ -49,8 +49,10 @@ pub fn connect(name: &str, owner: &mut Child) -> io::Result<Pipe> {
                 }
                 return Ok(pipe);
             }
+            // The Unix reference Host can bind its socket just before listen().
             Err(e)
-                if e.kind() == io::ErrorKind::NotFound
+                if (e.kind() == io::ErrorKind::NotFound
+                    || (cfg!(unix) && e.kind() == io::ErrorKind::ConnectionRefused))
                     && start.elapsed() < Duration::from_secs(10) =>
             {
                 std::thread::sleep(Duration::from_millis(10))

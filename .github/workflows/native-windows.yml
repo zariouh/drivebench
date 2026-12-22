@@ -37,7 +37,7 @@ jobs:
       - name: Trust, named pipes, supervision, recovery and direct Rust Host
         working-directory: native
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
+          # Collect all independent failures, then fail the job as a whole.
           $PSNativeCommandUseErrorActionPreference = $false
           $failures = @()
           $oracle = 'oracle/bin/Release/net10.0/Oracle.dll'

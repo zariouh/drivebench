@@ -223,3 +223,15 @@ fn transport_scope() {
     .bind(0)
     .is_err());
 }
+
+#[test]
+fn supervised_host_requires_parent_start_signal() {
+    use std::process::Stdio;
+    let child = Command::new(env!("CARGO_BIN_EXE_native-receiver"))
+        .arg("--controller-dry")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!child.status.success());
+    assert!(child.stdout.is_empty());
+}

@@ -316,3 +316,19 @@ fn exercise(broker: bool, native: bool) {
         assert!(c.0.wait().unwrap().success());
     }
 }
+
+#[test]
+fn control_frame_limit_is_atomic() {
+    let mut bytes = Vec::new();
+    let boundary = serde_json::Value::String("x".repeat(4094));
+    drivebench_engine::control::write(&mut bytes, &boundary).unwrap();
+    assert_eq!(bytes.len(), 4098);
+    assert_eq!(
+        drivebench_engine::control::read(&mut &bytes[..]).unwrap(),
+        boundary
+    );
+    bytes.clear();
+    let oversized = serde_json::Value::String("x".repeat(4095));
+    assert!(drivebench_engine::control::write(&mut bytes, &oversized).is_err());
+    assert!(bytes.is_empty());
+}

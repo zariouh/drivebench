@@ -1,5 +1,19 @@
 # Windows execution in 0.4.0
 
+## Native development path
+
+For new experimental work follow the [native development and verification guide](../native/README.md). The three processes have separate responsibilities.
+
+1. WPF selects the transport and settings, presents pairing, brokers protected credentials, supervises the listener and displays periodic status. An old preview cannot authorize movement. UI responsiveness is not a source of freshness.
+2. The Rust Receiver authenticates the phone, owns TLS and UDP workers, checks input, maintains the digital and movement mailboxes, tracks completion by generation and enforces progress. The managed relay is confined to the comparison harness.
+3. A separate Rust Host receives framed commands over private inherited pipes. One output worker owns the controller, services neutral and digital deadlines, submits the latest eligible movement immediately and checks XInput after every submission. A separate status path returns completed output. Keep driver calls out of the network workers.
+
+The Receiver assigns the Windows child to a kill-on-close Job before sending the startup gate. Each generation starts with new state and must prove neutral before driving. Process exit and worker teardown precede replacement. After two automatic replacements, the authenticated connection can remain idle awaiting explicit retry. Loss of authority or a terminal session fault still takes precedence. Never start the fallback alongside a live native controller.
+
+## Independent C# reference
+
+The following sections describe the managed configuration and its preparation requirements.
+
 The x64 launcher starts the WPF Receiver. The Receiver authenticates the phone, admits fresh input and supervises one Controller Host. The Host alone writes the virtual controller and verifies output through XInput.
 
 ## Startup

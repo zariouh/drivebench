@@ -31,12 +31,12 @@ pub fn read(stream: &mut impl Read) -> io::Result<Value> {
     Ok(serde_json::from_slice(&data[..len])?)
 }
 pub fn write(stream: &mut impl Write, value: &Value) -> io::Result<()> {
-    let data = serde_json::to_vec(value)?;
-    if data.len() > 4096 {
-        return Err(invalid());
-    }
-    stream.write_all(&(data.len() as u16).to_be_bytes())?;
-    stream.write_all(&data)?;
+    let mut frame = [0u8; 4098];
+    let mut payload = io::Cursor::new(&mut frame[2..]);
+    serde_json::to_writer(&mut payload, value)?;
+    let len = payload.position() as usize;
+    frame[..2].copy_from_slice(&(len as u16).to_be_bytes());
+    stream.write_all(&frame[..len + 2])?;
     stream.flush()
 }
 fn random() -> io::Result<[u8; 32]> {
@@ -279,12 +279,45 @@ impl Commands {
         Ok(event)
     }
     pub fn ack(&self, r: &Receiver, now: i64, host: Backend) -> Value {
-        let mode = r.mode();
-        json!({"type":"ack","epoch":r.epoch(),"armed":mode==Mode::Driving,"recovering":mode==Mode::Recovering,
- "recoveries":r.recoveries,"postureSuspended":r.posture,"sync":r.synced(now),
- "ready":mode!=Mode::Closed&&host.ready&&(mode==Mode::Driving||host.verified_neutral),
- "real":host.real,"command":self.last,"terminal":mode==Mode::Closed,"closeCause":null,
- "reason":match mode{Mode::Driving=>"Driving",Mode::Recovering=>"Recovering",Mode::Waiting=>"Preparing controls",Mode::Closed=>"Disconnected"}})
+        self.snapshot(r, now, host).json()
+    }
+    pub(crate) fn snapshot(&self, r: &Receiver, now: i64, host: Backend) -> Ack {
+        Ack {
+            mode: r.mode(),
+            epoch: r.epoch(),
+            recoveries: r.recoveries,
+            posture: r.posture,
+            sync: r.synced(now),
+            host,
+            command: self.last,
+        }
+    }
+}
+
+// Capture scalars under the admission gate. Allocate JSON only after release.
+pub(crate) struct Ack {
+    mode: Mode,
+    epoch: u32,
+    recoveries: u32,
+    posture: bool,
+    sync: bool,
+    host: Backend,
+    command: u64,
+}
+impl Ack {
+    pub(crate) fn json(self) -> Value {
+        let mode = self.mode;
+        json!({
+            "type":"ack","epoch":self.epoch,"armed":mode==Mode::Driving,
+            "recovering":mode==Mode::Recovering, "recoveries":self.recoveries,
+            "postureSuspended":self.posture,"sync":self.sync,
+            "ready":mode!=Mode::Closed && self.host.ready && (mode==Mode::Driving || self.host.verified_neutral),
+            "real":self.host.real,"command":self.command,"terminal":mode==Mode::Closed,"closeCause":null,
+            "reason":match mode{
+                Mode::Driving=>"Driving",Mode::Recovering=>"Recovering",
+                Mode::Waiting=>"Preparing controls",Mode::Closed=>"Disconnected"
+            }
+        })
     }
 }
 pub struct Feedback {

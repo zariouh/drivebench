@@ -8,6 +8,24 @@ use crate::{
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{io, net::UdpSocket, sync::Mutex, time::Duration};
+// Only the supervisor changes generation. The reader updates reports after
+// verification. Copy all three together so a new PID cannot inherit old output.
+struct Display {
+    pid: u32,
+    attempt: u8, // 1 initial, 2/3 automatic replacement, 4 awaiting manual retry
+    failure: u8,
+    report: [u8; 56],
+}
+impl Display {
+    fn starting(attempt: u8, failure: u8) -> Self {
+        Self {
+            pid: 0,
+            attempt,
+            failure,
+            report: [0; 56],
+        }
+    }
+}
 pub struct Pipeline<'a> {
     state: Mutex<(Session<'a>, Backend, Commands)>,
     history: Mutex<crate::host::History>,
@@ -17,8 +35,7 @@ pub struct Pipeline<'a> {
     release_pending: std::sync::atomic::AtomicBool,
     written_revision: AtomicU64,
     neutral_revision: AtomicU64,
-    pid: std::sync::atomic::AtomicU32,
-    display: Mutex<[u8; 56]>,
+    display: Mutex<Display>,
     restart: std::sync::atomic::AtomicBool,
     pub mailbox: Mailbox,
 }
@@ -27,8 +44,7 @@ impl<'a> Pipeline<'a> {
         let mailbox = Mailbox::new()?;
         mailbox.publish(Event::Neutral)?;
         Ok(Self {
-            pid: Default::default(),
-            display: Mutex::new([0; 56]),
+            display: Mutex::new(Display::starting(1, 0)),
             restart: Default::default(),
             state: Mutex::new((session, Backend::default(), Commands::default())),
             mailbox,
@@ -402,10 +418,7 @@ impl<'a> Pipeline<'a> {
                             if matches!(
                                 e.kind(),
                                 io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                            ) || cfg!(windows) && e.raw_os_error() == Some(10040) =>
-                        {
-                            ()
-                        }
+                            ) || cfg!(windows) && e.raw_os_error() == Some(10040) => {}
                         Err(e) => return Err(e),
                     }
                 }
@@ -441,11 +454,12 @@ impl<'a> Pipeline<'a> {
             let terminal = self.terminal.load(Ordering::Acquire);
             if terminal != 0 {
                 r.close();
-                let mut ack = commands.ack(r, pc4, *host);
+                let snapshot = commands.snapshot(r, pc4, *host);
+                drop(guard);
+                let mut ack = snapshot.json();
                 if terminal == 2 {
                     ack["closeCause"] = "receiverClosing".into();
                 }
-                drop(guard);
                 control::write(tls, &ack)?;
                 return Ok(());
             }
@@ -456,11 +470,13 @@ impl<'a> Pipeline<'a> {
             self.publish(action, host)?;
             let synced = r.synced(pc4);
             let closed = r.mode() == Mode::Closed;
-            let mut ack = commands.ack(r, pc4, *host);
-            if self.release_pending.swap(false, Ordering::AcqRel) {
+            let snapshot = commands.snapshot(r, pc4, *host);
+            let release = self.release_pending.swap(false, Ordering::AcqRel);
+            drop(guard);
+            let mut ack = snapshot.json();
+            if release {
                 ack["ready"] = false.into();
             }
-            drop(guard);
             control::write(tls, &ack)?;
             if closed {
                 return Ok(());
@@ -470,8 +486,8 @@ impl<'a> Pipeline<'a> {
     }
 }
 
-// The managed adapter owns HostConnection and its independent retirement
-// watchdog. Keep its single authoritative sequence map and absolute deadlines.
+// Direct mode sends presentation snapshots only. The comparison harness
+// retains the original managed HostConnection relay.
 // Stdout is a private, redirected stream. Never print logs on this channel.
 impl Pipeline<'_> {
     pub fn supervised(
@@ -554,15 +570,19 @@ impl Pipeline<'_> {
                             req[24..].copy_from_slice(&reset.to_le_bytes());
                         }
                         if direct.is_some() {
-                            let mut msg = [0; 92];
+                            let mut msg = [0; 94];
                             msg[..32].copy_from_slice(&req);
                             msg[1] = 3;
                             msg[24..32].copy_from_slice(
                                 &self.applied.load(Ordering::Relaxed).to_le_bytes(),
                             );
-                            msg[32..88].copy_from_slice(&*self.display.lock().unwrap());
-                            msg[88..]
-                                .copy_from_slice(&self.pid.load(Ordering::Acquire).to_le_bytes());
+                            {
+                                let display = self.display.lock().unwrap();
+                                msg[32..88].copy_from_slice(&display.report);
+                                msg[88..92].copy_from_slice(&display.pid.to_le_bytes());
+                                msg[92] = display.attempt;
+                                msg[93] = display.failure;
+                            }
                             send(&msg)?;
                         } else {
                             send(&req)?;
@@ -581,7 +601,7 @@ impl Pipeline<'_> {
                             break;
                         }
                         if direct.is_some() {
-                            if reply[0] & 16 != 0 {
+                            if reply[0] & 16 != 0 && self.display.lock().unwrap().attempt == 4 {
                                 self.restart.store(true, Ordering::Release)
                             }
                             thread::sleep(Duration::from_millis(16));
@@ -646,17 +666,19 @@ impl Pipeline<'_> {
 // previous process before entering the next generation.
 impl Pipeline<'_> {
     fn own_controller(&self, real: bool) -> io::Result<()> {
-        for attempt in 0..3 {
+        let mut attempt = 1;
+        while !self.stopping.load(Ordering::Acquire) {
+            let mut healthy = false;
+            let failure = match self.generation(real, &mut healthy) {
+                Ok(code) => code,
+                Err(err) if self.stopping.load(Ordering::Acquire) => return Err(err),
+                Err(_) => 1,
+            };
             if self.stopping.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            let result = self.generation(real);
-            if self.stopping.load(Ordering::Acquire) {
-                return result;
-            }
-            if attempt == 2 {
                 break;
             }
+            // RecoveryPolicy resets the budget after 30 s of verified progress.
+            attempt = if healthy { 2 } else { attempt + 1 };
             {
                 let mut guard = self.state.lock().unwrap();
                 let (s, backend, _) = &mut *guard;
@@ -668,14 +690,29 @@ impl Pipeline<'_> {
                 self.publish(s.input.retire_output(crate::host::clock().0), backend)?;
                 *self.history.lock().unwrap() = Default::default();
                 self.neutral_revision.store(0, Ordering::Release);
-                *self.display.lock().unwrap() = [0; 56];
+                *self.display.lock().unwrap() = Display::starting(attempt, failure);
             }
-            std::thread::sleep(Duration::from_millis(100));
+            // Keep TLS and UDP alive, without output authority. Do not reset the
+            // budget on a reconnecting Host until progress has been sustained.
+            if attempt == 4 {
+                while !self.restart.swap(false, Ordering::AcqRel) {
+                    if self.stopping.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                attempt = 1;
+                *self.display.lock().unwrap() = Display::starting(1, failure);
+            } else {
+                let retry = std::time::Instant::now() + Duration::from_secs(1);
+                while std::time::Instant::now() < retry && !self.stopping.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+            }
         }
-        self.shutdown()?;
-        Err(io::ErrorKind::BrokenPipe.into())
+        Ok(())
     }
-    fn generation(&self, real: bool) -> io::Result<()> {
+    fn generation(&self, real: bool, healthy: &mut bool) -> io::Result<u8> {
         use crate::host::{clock, Completed, Process};
         use std::{
             process::{Command, Stdio},
@@ -699,11 +736,14 @@ impl Pipeline<'_> {
         let mut child = Process(cmd.spawn()?);
         #[cfg(windows)]
         let _job = crate::windows::contain(&child.0)?;
-        self.pid.store(child.0.id(), Ordering::Release);
-        let tx = child.0.stdin.take().unwrap();
+        let mut tx = child.0.stdin.take().unwrap();
+        // Only allow attachment after successful process containment.
+        std::io::Write::write_all(&mut tx, b"DBH1")?;
+        self.display.lock().unwrap().pid = child.0.id();
         let mut rx = child.0.stdout.take().unwrap();
         let stop = AtomicBool::new(false);
         let progress = AtomicU64::new(0);
+        let first = AtomicU64::new(0);
         let freq = clock().1;
         thread::scope(|scope| {
             let writer = scope.spawn(|| {
@@ -745,7 +785,10 @@ impl Pipeline<'_> {
                     }
                     self.observe(&c, now, real)?;
                     progress.store(c.time as u64, Ordering::Release);
-                    *self.display.lock().unwrap() = bytes;
+                    if first.load(Ordering::Relaxed) == 0 {
+                        first.store(c.time as u64, Ordering::Release);
+                    }
+                    self.display.lock().unwrap().report = bytes;
                 }
                 Ok(())
             });
@@ -759,8 +802,11 @@ impl Pipeline<'_> {
                     }
                     break;
                 }
-                if self.restart.swap(false, Ordering::AcqRel)
-                    || reader.is_finished()
+                let began = first.load(Ordering::Acquire);
+                if began != 0 && last.saturating_sub(began) >= 30_000_000 {
+                    *healthy = true;
+                }
+                if reader.is_finished()
                     || writer.is_finished()
                     || if last == 0 {
                         start.elapsed() > Duration::from_secs(5)
@@ -777,19 +823,29 @@ impl Pipeline<'_> {
             let _ = self.mailbox.publish(Event::Neutral);
             // EOF lets the single writer submit neutral and drop the target.
             // A blocked writer cannot delay independent forced retirement.
-            if self.confirmed() {
+            if self.confirmed() || reader.is_finished() {
                 let end = Instant::now() + Duration::from_millis(30);
                 while Instant::now() < end && matches!(child.0.try_wait(), Ok(None)) {
                     thread::sleep(Duration::from_millis(1))
                 }
             }
+            let failure = match child
+                .0
+                .try_wait()
+                .ok()
+                .flatten()
+                .and_then(|exit| exit.code())
+            {
+                Some(code @ 41..=45) => code as u8,
+                _ => 1,
+            };
             if let Err(e) = child.retire() {
                 self.shutdown()?;
                 return Err(e);
             }
             let _ = reader.join().unwrap();
             let _ = writer.join().unwrap();
-            Ok(())
+            Ok(failure)
         })
     }
 }

@@ -1,6 +1,6 @@
 # DriveBench 0.4.0
 
-DriveBench turns an Android phone into an Xbox controller for Windows games over USB tethering or a local network. This is the stable **development** baseline. The consolidated code has automated coverage and has not been physically validated.
+DriveBench turns an Android phone into an Xbox controller for Windows games over USB tethering or a local network. On this branch the [native Rust engine](native/README.md) is the preferred platform for experimental Windows feature work. Build it explicitly. The default build retains the independent C# reference. Stable 0.4.0 remains on `stable/drivebench-development`. Native hardware behavior and latency remain unverified.
 
 ## Getting started
 

@@ -1,5 +1,11 @@
 # DriveBench changes
 
+## 0.4.0 native experiment
+
+- Branched from stable `98f4b3f`. The protocol oracle and supervised Receiver preceded the direct Rust Host and Windows checks at `2484658`. WPF remains the interface and the independent managed implementation remains available.
+- Consolidated Host startup containment, recovery, verification diagnostics and preview freshness. Added repeated child-exit, retry, stale authority and control-frame boundary checks. See [native development notes](native/README.md) for evidence limits.
+- No Android, protocol or product version change. No physical validation or release.
+
 ## 0.4.0 development baseline
 
 Android, Windows Receiver and Controller Host share product version 0.4.0. Android version code 106 follows 105. Package IDs, signing inputs, protocol versions, negotiated capabilities and saved settings are unchanged.

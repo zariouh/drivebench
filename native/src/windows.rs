@@ -164,7 +164,7 @@ fn set_ipv4(
     Ok(())
 }
 
-// Contain the dry Host before sending any input. This handle is not inherited.
+// Contain the Host before sending any input. This handle is not inherited.
 pub(crate) fn contain(child: &std::process::Child) -> io::Result<OwnedHandle> {
     use windows_sys::Win32::System::JobObjects::*;
     // SAFETY: no name, default security, return checked before ownership.
@@ -448,9 +448,30 @@ impl crate::controller::Backend for VerifiedTarget {
                 self.observed = bytes;
                 Ok(())
             }
-            Ok(Observation::Mismatch) => Err(io::Error::other("XInput mismatch")),
-            Ok(Observation::Unavailable) => Err(io::Error::other("XInput unavailable")),
+            Ok(Observation::Mismatch) => Err(io::ErrorKind::InvalidData.into()),
+            Ok(Observation::Unavailable) => Err(io::ErrorKind::NotConnected.into()),
             Err(_) => Err(io::Error::other("ViGEm submission failed")),
         }
+    }
+}
+
+// Small, non-sensitive child exit codes. Drop the target before returning
+// to main, including when startup or continuous verification fails.
+pub fn serve_target() -> Result<(), i32> {
+    let mut target = Xbox360Wired::new(
+        Client::connect().map_err(|_| 41)?,
+        vigem_client::TargetId::XBOX360_WIRED,
+    );
+    target.plugin().map_err(|_| 42)?;
+    target.wait_ready().map_err(|_| 42)?;
+    let slot = target.get_user_index().map_err(|_| 43)?;
+    let backend = VerifiedTarget::prepared(target, slot).map_err(backend_failure)?;
+    crate::controller::serve(backend).map_err(backend_failure)
+}
+fn backend_failure(e: io::Error) -> i32 {
+    match e.kind() {
+        io::ErrorKind::NotConnected => 44,
+        io::ErrorKind::InvalidData => 45,
+        _ => 42,
     }
 }

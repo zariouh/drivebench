@@ -72,9 +72,13 @@ public partial class MainWindow
         var receiver = _receiver;
         var listener = receiver?.ListeningEndpoint;
         var view = receiver?.View;
-        var availability = _output.Availability;
+        var availability = CurrentAvailability;
         var readback = availability.Ready ? CurrentReadback : OutputReadback.Unavailable;
+#if NATIVE_EXPERIMENT
+        return $"UI=WPF, build={WindowsExecutionProfile.Source}, runtime={WindowsExecutionProfile.Runtime}; Receiver=Rust, Host=Rust, IPC=private pipes\n" +
+#else
         return WindowsExecutionProfile.Metadata("receiver") + "\n" +
+#endif
             $"Exported UTC: {DateTimeOffset.UtcNow:O}; monotonic-us={MonoClock.Us}\n" +
             $"Listener: {(listener == null ? "not listening" : listener.ToString())}\n" +
             $"LAN selection: {(LanSettings.ManualAdapterId == null ? "automatic" : "manual override")}; {_lanSharingReport}\n" +
@@ -82,6 +86,9 @@ public partial class MainWindow
             $"Connection problem: {_connectionProblem ?? "none"}\n" +
             $"LAN discovery retirement pending: {LanDiscoveryDeferred}; Wi-Fi request deferred: {WifiRequestDeferred}\n" +
             $"Phone connected: {view?.Connected == true}\nControls active: {view?.Armed == true}\n" +
+#if NATIVE_EXPERIMENT
+            (receiver?.ControllerDiagnostics ?? "Native listener stopped") + "\n" +
+#endif
             $"Windows output ready: {availability.Ready} · {availability.Reason}\nWindows readback: {readback}\n" +
             "The phone's saved TCP destination and pre-TLS failures are available in the Android report.\n" +
             "\nConnection history (up to 24 events)\n" + string.Join('\n', _connectionHistory) +

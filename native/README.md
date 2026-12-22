@@ -1,4 +1,16 @@
-# Rust engine feasibility checkpoint
+# Native Windows development
+
+Use the Rust path for new experimental features. Keep the [ownership boundaries](../docs/WINDOWS-ARCHITECTURE.md) and compare behavior against the independent managed build. Use a separate branch for feature work.
+
+From the repository root on Windows x64 with the SDK from global.json and stable Rust, build the development configuration in PowerShell.
+
+```powershell
+cargo build --release --locked --bins --manifest-path native/Cargo.toml
+$engine = (Resolve-Path native/target/release/native-receiver.exe).Path
+dotnet build src/DriveBench.Receiver -c Release -p:RestoreLockedMode=true -p:NativeExperiment=true "-p:NativeEnginePath=$engine"
+```
+
+Rebuild WPF after changing the engine. It pins the executable hash and copies it beside the Receiver. For the C# fallback omit both native properties and use separate clean outputs. Never mix the two builds. The [Windows workflow](../.github/workflows/native-windows.yml) uses disposable credentials and dry targets. See [integrated behavior and limitations](#integrated-phase-4-experiment) below. Earlier design and phase notes are historical.
 
 Based on stable 98f4b3f. The default executable is the offline compatibility harness. The separate native-receiver executable supports the dry Host probe and a persistent supervised listener. WPF selects the latter only in the explicit experimental build. The zero key belongs only to generated fixtures. Never install this as the Host.
 
@@ -15,13 +27,14 @@ dotnet oracle/bin/Release/net10.0/Oracle.dll --trust
 # Linux with the default Cargo output directory
 dotnet oracle/bin/Release/net10.0/Oracle.dll --probe target/release/native-receiver ../src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host
 dotnet oracle/bin/Release/net10.0/Oracle.dll --listener target/release/native-receiver ../src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host
+dotnet oracle/bin/Release/net10.0/Oracle.dll --listener target/release/native-receiver direct
 cargo test --release --locked --tests -- --nocapture
 cargo check --locked --target x86_64-pc-windows-gnu
 ```
 
 Oracle uses the unchanged Transport decoder. Each version contributes one base frame, every one-bit payload mutation signed again, a bit corruption at each byte without resigning and five rate hints. Compare acceptance and accepted analog axes. This does not compare every digital field or all sequences. The independent holds checks use the V5 A contact. The socket case freezes logical time and blocks a mock writer while a dedicated reader admits a burst. Its one-slot mailbox is suitable for analog state only. Do not let replacement discard neutral barriers, cancels, tap edges or contact identities.
 
-## Design decision
+## Design decision (historical)
 
 Keep WPF responsible for UI and supervision. Use a separately supervised native session engine and a killable controller process. One Rust binary could implement both roles. Start by keeping the existing Host behind the current pipe protocol as the differential reference. In stable, ReceiveWorker separates socket draining from admission, HostConnection coalesces movement with a native event and PendingDigital preserves transitions. HostFrameReader and OutputLoop own lease expiry and neutral priority. Preserve the completed-status mailbox, watchdog and worker checkpoints. A single process with separate threads cannot retire a wedged submission independently while maintaining authenticated session supervision.
 
@@ -97,8 +110,16 @@ NativeExperiment=true selects the native listener and a dedicated controller pro
 
 Rust owns movement admission, IPC, applied-sequence mapping, driver submission, continuous readback and progress enforcement. The presentation channel carries periodic status, observed XInput values, process identity and supervisory requests. A delayed presentation reply cannot grant or extend driving authority. WPF retains the protected credential broker and listener lifecycle. The original managed relay is used only by the comparison harness.
 
-One generation owns both private pipes. On failure the supervisor withdraws input, retires the old process and joins the workers before reusing a fresh history. The session allows three generation attempts. Exhaustion closes the session. Windows uses a kill-on-close Job and an independent parent watch. Process exit alone does not prove physical device retirement. The Windows driver path remains experimental. Hardware attachment, stale device cleanup and actual controller readback have no physical validation.
+One generation owns both private pipes. On failure the supervisor withdraws input, retires the old process and joins the workers before reusing a fresh history. Two automatic replacements are spaced by a one-second recovery delay. Thirty seconds of sustained progress restores the retry budget. After exhaustion the listener can keep the session authenticated without output authority until a retry request. A replacement must establish fresh readiness and neutral proof. Terminal watchdog or connection faults can still end the session. Windows uses a kill-on-close Job and an independent parent watch. Process exit alone does not prove physical device retirement. The Windows driver path remains experimental. Hardware attachment, stale device cleanup and actual controller readback have no physical validation.
 
-The direct integration test uses the oracle --listener command with direct as its last argument. It kills the actual dry Host during movement, checks replacement and new authority, then kills the Receiver. The comparison test takes a C# dry Host path instead.
+The direct integration test uses the oracle --listener command with direct as its last argument. It kills three dry Host generations, checks bounded replacement and explicit retry, rejects stale authority, verifies fresh rearming and then kills the Receiver. The comparison test takes a C# dry Host path instead.
 
 The native-windows.yml workflow runs on pushes to experiment/native-rust-engine only, with read-only repository permissions. It exercises disposable Windows trust, WPF listener startup, the reference named pipe, supervised processes and simulated recovery. It installs no driver and uploads no binaries. Hosted runner timings are unsuitable for latency claims.
+
+### Audit and deployment limits
+
+- The Windows child needs the parent startup signal before it can attach. The Host prepares its target and submits neutral before activation. WPF distinguishes waiting for a phone, preparation, recovery and exhausted retries. It discards stale readback and reports failures separately from phone connectivity.
+- Keep platform calls in `src/windows.rs`. Review handle lifetimes, outstanding overlapped operations, target ownership and Job cleanup whenever changing these boundaries. The legacy shared mapping and managed relay are reference paths. A process exit confirms retirement of the writer. A stalled kernel call or lingering virtual device cannot be ruled out by that observation.
+- The pinned vigem-client 0.1.4 reuses one event per target. Its event creation check relies on a debug assertion. Plugin, readiness, submission and cleanup may block. The native path fails closed on unavailable or mismatched readback. It does not reproduce the managed warning and retry policy for every transient readback failure. Verify driver support, slot attribution, retirement and verification timing before deployment. Review the rustls ring provider deprecation and dependency advisories before release.
+- Prepared movement fixtures count heap allocations through admission and output selection. Their results exclude live driver calls, OS scheduling, TLS control JSON, startup and replacement. Control serialization uses a bounded buffer and constructs acknowledgements outside the admission lock. Keep preparation ahead of activation and allocation checks separate from timing tests.
+- Historical DB-11 physical recordings describe earlier managed builds. Synthetic tests and hosted Windows dry runs establish no native USB latency, game response or driver stall improvement. Keep the native path experimental.

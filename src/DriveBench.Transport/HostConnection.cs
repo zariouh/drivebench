@@ -10,6 +10,9 @@ namespace DriveBench.Transport;
 public readonly record struct OutputAvailability(bool Ready, bool CanArm, string Reason)
 {
     public bool VerificationWarning { get; init; }
+#if NATIVE_EXPERIMENT
+    public NativePhase Phase { get; init; }
+#endif
 }
 public enum OutputReadback { Unavailable, DryRun, Verifying, VerificationUnavailable, Matches, PersistentMismatch }
 

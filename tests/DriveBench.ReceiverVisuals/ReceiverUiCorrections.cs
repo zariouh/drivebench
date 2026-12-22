@@ -52,6 +52,11 @@ internal static class ReceiverUiCorrections
                 Assert(listener?.GetType().FullName == "DriveBench.Transport.NativeReceiver" &&
                     startup.Reached(StartupPoint.ListenerReady) && Field<HostConnection>("_host") == null,
                     "native listener ready without managed controller");
+                Invoke("Refresh", new object?[] { null });
+                Assert(Element<TextBlock>("SetupOutput").Text=="Waiting for phone" &&
+                    !Element<Button>("RestartButton").IsEnabled &&
+                    window.WindowsSummary().Contains("Native Host phase=WaitingForPhone"),
+                    "no controller error or restart action before authentication");
                 Invoke("OnPairFromSaved", window, new RoutedEventArgs());
                 Assert(Element<FrameworkElement>("PairPanel").IsVisible && Field<string>("_pairText").Length > 0,
                     "native invitation opens from WPF");

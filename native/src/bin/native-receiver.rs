@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-// Supervised compatibility endpoint. Never bind outside loopback or drive
-// hardware until Windows ownership and retirement have been validated.
+// Experimental listener and single-owner child. Only the supervised Windows
+// child attaches a device. The compatibility probe is always dry.
 use drivebench_engine::{
     bridge,
     control::{write, Tls},
@@ -19,19 +19,24 @@ fn main() -> io::Result<()> {
         .as_deref()
         .and_then(|a| a.to_str())
     {
-        Some("--controller-dry") => return controller::serve(controller::Dry),
-        #[cfg(windows)]
-        Some("--controller") => {
-            let mut target = vigem_client::Xbox360Wired::new(
-                vigem_client::Client::connect().map_err(io::Error::other)?,
-                vigem_client::TargetId::XBOX360_WIRED,
-            );
-            target.plugin().map_err(io::Error::other)?;
-            target.wait_ready().map_err(io::Error::other)?;
-            let slot = target.get_user_index().map_err(io::Error::other)?;
-            return controller::serve(drivebench_engine::windows::VerifiedTarget::prepared(
-                target, slot,
-            )?);
+        Some(mode @ ("--controller-dry" | "--controller")) => {
+            // The supervisor sends this only after assigning the child Job.
+            let mut header = [0; 4];
+            std::io::Read::read_exact(&mut io::stdin(), &mut header)?;
+            if &header != b"DBH1" {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if mode == "--controller-dry" {
+                return controller::serve(controller::Dry);
+            }
+            #[cfg(windows)]
+            if let Err(code) = drivebench_engine::windows::serve_target() {
+                std::process::exit(code)
+            }
+            #[cfg(not(windows))]
+            return Err(io::ErrorKind::Unsupported.into());
+            #[cfg(windows)]
+            return Ok(());
         }
         _ => (),
     }

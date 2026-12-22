@@ -22,6 +22,8 @@ static class ReceiverCheck
         await using var rx=new NativeReceiver(store,slot,exe,hash,direct?false:null);
         DriveBench.Core.HostStatus Status()=>direct?rx.Preview??default:slot.Status;
         await rx.StartAsync(IPAddress.Loopback,0,0);
+        if (direct && (rx.Availability.Phase != NativePhase.WaitingForPhone || rx.HostPid != 0))
+            throw new Exception("Idle listener claimed controller ownership");
         string id=Wire.Token(),secret=Wire.Token();
         string invite=rx.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1];
         using var anchor=store.LoadCertificate();
@@ -96,10 +98,31 @@ static class ReceiverCheck
             }else{
                 if(direct){
                     await Until(()=>rx.View.Armed && rx.HostPid>0);
-                    using var previous=System.Diagnostics.Process.GetProcessById(rx.HostPid);
-                    previous.Kill();
-                    await previous.WaitForExitAsync(ct);
-                    await Until(()=>!rx.View.Armed && rx.HostPid!=previous.Id && rx.Availability.CanArm);
+                    for (int attempt = 1; attempt <= 3; ++attempt)
+                    {
+                        using var previous=System.Diagnostics.Process.GetProcessById(rx.HostPid);
+                        previous.Kill();
+                        await previous.WaitForExitAsync(ct);
+                        var phase = attempt == 3 ? NativePhase.Exhausted : NativePhase.Restoring;
+                        await Until(()=>rx.Availability.Phase==phase);
+                        if (rx.View.Armed || !rx.View.Connected || rx.Preview!=null || rx.HostPid!=0)
+                            throw new Exception("Retired authority remained visible");
+                        if (phase==NativePhase.Exhausted)
+                        {
+                            ack=await Tick();
+                            if (ack.GetProperty("ready").GetBoolean() || ack.GetProperty("armed").GetBoolean())
+                                throw new Exception("Exhaustion restored authority");
+                            rx.RestartNative();
+                        }
+                        while (!rx.Availability.CanArm)
+                        {
+                            ack=await Tick();
+                            if (ack.GetProperty("armed").GetBoolean()) throw new Exception("Rearmed without proof");
+                        }
+                        if (rx.HostPid<=0 || !previous.HasExited || !Status().Report.IsNeutral)
+                            throw new Exception("Missing new neutral controller");
+                    }
+                    Console.WriteLine("Two automatic replacements, exhaustion and explicit retry retained TLS and withdrew output");
                 }else{
                 if(!rx.TryPrepareOutputRecovery(()=>slot.Replace(null),true))throw new Exception();
                 await original.DisposeAsync();

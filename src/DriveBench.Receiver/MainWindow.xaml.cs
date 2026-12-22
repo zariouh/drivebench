@@ -21,10 +21,17 @@ public partial class MainWindow : Window
     private Task _monitorStartup = Task.CompletedTask;
     private Task _startupCleanup = Task.CompletedTask;
     private bool _startingOutput;
-    private HostConnection? _host;
+    private HostConnection? _host = null;
 #if NATIVE_EXPERIMENT
+    private OutputAvailability CurrentAvailability => _receiver?.Availability ??
+        new OutputAvailability(false,false,"Waiting for a phone connection.") { Phase=NativePhase.WaitingForPhone };
+    private bool CanRetryController(OutputAvailability availability) =>
+        availability.Phase==NativePhase.Exhausted && !_connectionBusy && !_stopping;
     private OutputReadback CurrentReadback=>_receiver?.Readback??OutputReadback.Unavailable;
 #else
+    private OutputAvailability CurrentAvailability => _output.Availability;
+    private bool CanRetryController(OutputAvailability availability) =>
+        (!availability.Ready || availability.VerificationWarning) && !_recovery.InFlight && !_connectionBusy;
     private OutputReadback CurrentReadback=>_host?.Readback??OutputReadback.Unavailable;
 #endif
     private readonly OutputSlot _output = new();
@@ -41,7 +48,11 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly string? _testHostExecutable;
     private readonly bool _tracksConnection;
+#if NATIVE_EXPERIMENT
+    private string HostExecutable => Path.Combine(AppContext.BaseDirectory, "native-receiver.exe");
+#else
     private string HostExecutable => _testHostExecutable ?? Path.Combine(AppContext.BaseDirectory, "DriveBench.Host.exe");
+#endif
     private IPAddress? _address;
     private string? _pairText;
     private bool _pairingPage;
@@ -162,8 +173,9 @@ public partial class MainWindow : Window
     private async Task ReplaceController(bool automatic = false, string trigger = "manual", ReceiverStartup? startup = null)
     {
 #if NATIVE_EXPERIMENT
-        if (_controllerRequested) { if(!automatic)_receiver?.RestartNative(); return; }
-#endif
+        if(!automatic)_receiver?.RestartNative();
+        await Task.CompletedTask;
+#else
         await _controllerGate.WaitAsync(_lifetime.Token);
         HostConnection? starting = null;
         try
@@ -226,6 +238,7 @@ public partial class MainWindow : Window
             throw;
         }
         finally { _controllerGate.Release(); }
+#endif
     }
     private async void OnRestartController(object sender, RoutedEventArgs e)
     {
@@ -410,8 +423,10 @@ public partial class MainWindow : Window
         if (_closing || _stopping || _connectionNeedsCleanup) return null;
         if (_receiver == null)
         {
+#if !NATIVE_EXPERIMENT
             if (_controllerRequested && _recovery.TryBegin(MonoClock.Us, false, _output.Availability))
                 _ = RecoverAutomatically();
+#endif
             return null;
         }
         var view = _receiver.ReadView(out var availability);
@@ -456,7 +471,12 @@ public partial class MainWindow : Window
         SetText(ConnectionNotice, _bindingChanged && !_receiver.UsbLost
             ? "The selected adapter or address changed. Check the connection if the phone cannot reconnect." : "");
         SetVisible(ConnectionNotice, ConnectionNotice.Text.Length != 0);
-        SetText(RecoveryStatus, !availability.Ready && _recovery.Exhausted && !_recovery.InFlight
+#if NATIVE_EXPERIMENT
+        bool exhausted=availability.Phase==NativePhase.Exhausted;
+#else
+        bool exhausted=!availability.Ready && _recovery.Exhausted && !_recovery.InFlight;
+#endif
+        SetText(RecoveryStatus, exhausted
             ? "Automatic recovery has ended. You can retry the controller in Diagnostics." : "");
         SetVisible(RecoveryStatus, RecoveryStatus.Text.Length != 0);
         if (TrustedPanel.IsVisible)
@@ -470,7 +490,7 @@ public partial class MainWindow : Window
                 _boundAdapter?.Usb != null ? "Receiver listening on direct USB." : "Receiver listening on the local network.");
             SetText(DiscoveryStatus, _discovery?.Status ?? "");
         }
-        if (RestartButton != null) RestartButton.IsEnabled = (!availability.Ready || availability.VerificationWarning) && !_recovery.InFlight && !_connectionBusy;
+        if (RestartButton != null) RestartButton.IsEnabled = CanRetryController(availability);
         NewQrButton.IsEnabled = !_receiver.UsbLost && !_receiver.LanAdmissionSuspended && !view.Connected;
         if (_pairingPage && _pairText == null)
             RegenerateButton.IsEnabled = !_connectionBusy && !_receiver.LanAdmissionSuspended && !view.Connected;
@@ -513,9 +533,9 @@ public partial class MainWindow : Window
             SetText(DiscoveryStatus, "");
         }
         if (!_controllerRequested) return;
-        var availability = _output.Availability;
+        var availability = CurrentAvailability;
         var readback = availability.Ready ? CurrentReadback : OutputReadback.Unavailable;
-        if (RestartButton != null) RestartButton.IsEnabled = (!availability.Ready || availability.VerificationWarning) && !_recovery.InFlight && !_connectionBusy;
+        if (RestartButton != null) RestartButton.IsEnabled = CanRetryController(availability);
         var current = (availability, readback, _startingOutput, _recovery.InFlight);
         if (_offlineState == current) return;
         _offlineState = current;

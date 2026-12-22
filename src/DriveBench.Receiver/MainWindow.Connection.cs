@@ -300,7 +300,7 @@ public partial class MainWindow
             "Check again after Windows shows the connection.");
         if (state == null && _controllerRequested)
         {
-            var availability = _output.Availability;
+            var availability = CurrentAvailability;
             readback = availability.Ready ? CurrentReadback : OutputReadback.Unavailable;
             state = OfflinePresentation(availability, readback);
         }
@@ -562,8 +562,12 @@ public partial class MainWindow
             if (_closing) return;
             UpdateStopAction(false);
             Refresh();
+#if NATIVE_EXPERIMENT
+            startup?.Preparation("listener ready; controller starts on authentication");
+#else
             if (startup != null) startup.Preparation(_output.Ready
                 ? "listener and controller ready" : "listener ready; awaiting controller");
+#endif
             await _controllerStartup;
         }
         catch (Exception ex)
@@ -603,7 +607,7 @@ public partial class MainWindow
         {
             if (_closing) startup?.Preparation("closed during preparation");
             startup?.Mark(StartupPoint.AutomaticPreparationFinished);
-            if (!_closing && RestartButton != null) RestartButton.IsEnabled = !_output.Ready && !_recovery.InFlight;
+            if (!_closing && RestartButton != null) RestartButton.IsEnabled = CanRetryController(CurrentAvailability);
         }
     }
 
