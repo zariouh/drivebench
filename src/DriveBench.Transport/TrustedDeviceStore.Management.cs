@@ -17,6 +17,9 @@ public sealed partial class TrustedDeviceStore
         lock (Gate)
         {
             ObjectDisposedException.ThrowIf(!_lease.CanRead, this);
+#if NATIVE_EXPERIMENT
+            if (_native != null) throw new InvalidOperationException("Native lease still active.");
+#endif
             if (_attached != null) throw new InvalidOperationException("Previous listener is still retiring.");
             var certificate = _initialCertificate ?? LoadCertificate();
             _initialCertificate = null;
@@ -48,7 +51,11 @@ public sealed partial class TrustedDeviceStore
     public Review ReviewPhones()
     {
         lock (Gate)
-            return new(_revision, Phones, _recent, _attached?.HasActivePhone == true);
+            return new(_revision, Phones, _recent, _attached?.HasActivePhone == true
+#if NATIVE_EXPERIMENT
+                || _native?.Connected == true
+#endif
+            );
     }
 
     public bool RenamePhone(long revision, string id, string? nickname)
@@ -65,6 +72,9 @@ public sealed partial class TrustedDeviceStore
             if (!CanEdit(revision)) return false;
             ForgetAll();
             _attached?.InvalidateInvitation();
+#if NATIVE_EXPERIMENT
+            _native?.RevokeInvitation?.Invoke();
+#endif
             return true;
         }
     }
@@ -78,5 +88,8 @@ public sealed partial class TrustedDeviceStore
     }
 
     private bool CanEdit(long revision) =>
+#if NATIVE_EXPERIMENT
+        _native?.Connected != true &&
+#endif
         _lease.CanRead && revision == _revision && _attached?.HasActivePhone != true;
 }

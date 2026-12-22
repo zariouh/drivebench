@@ -289,6 +289,9 @@ public sealed partial class TrustedDeviceStore : IDisposable
     {
         lock (Gate)
         {
+#if NATIVE_EXPERIMENT
+            if (_native != null) throw new InvalidOperationException("Retire the native listener before closing saved trust.");
+#endif
             if (_attached != null) throw new InvalidOperationException("Retire the listener before closing saved trust.");
             CryptographicOperations.ZeroMemory(_saved.Certificate);
             _initialCertificate?.Dispose();

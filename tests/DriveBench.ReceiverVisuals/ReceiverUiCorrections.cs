@@ -11,7 +11,7 @@ using DriveBench.Transport;
 
 internal static class ReceiverUiCorrections
 {
-    internal static void Run(string host, bool lanRebind = false)
+    internal static void Run(string host, bool lanRebind = false, bool nativeSmoke = false)
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -40,11 +40,25 @@ internal static class ReceiverUiCorrections
 
         async Task Check()
         {
+            if (nativeSmoke) await (Task)Invoke("OpenTrustAsync")!;
             window.Show();
             var adapter = new ReceiverAdapter("fixture-lan", IPAddress.Loopback, "Local test", null);
             typeof(MainWindow).GetField("_autoPreparePending", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, true);
             var operation = (Task)Invoke("QueueConnection", adapter, false, true)!;
             await operation.WaitAsync(TimeSpan.FromSeconds(15));
+            if (nativeSmoke)
+            {
+                var listener = Field<object>("_receiver");
+                Assert(listener?.GetType().FullName == "DriveBench.Transport.NativeReceiver" &&
+                    startup.Reached(StartupPoint.ListenerReady) && Field<HostConnection>("_host") == null,
+                    "native listener ready without managed controller");
+                Invoke("OnPairFromSaved", window, new RoutedEventArgs());
+                Assert(Element<FrameworkElement>("PairPanel").IsVisible && Field<string>("_pairText").Length > 0,
+                    "native invitation opens from WPF");
+                Element<Button>("CancelPairingButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert(!Element<FrameworkElement>("PairPanel").IsVisible, "native invitation closes");
+                return;
+            }
             var receiver = Field<RemoteReceiver>("_receiver");
             Assert(receiver.ListeningEndpoint?.Address.Equals(IPAddress.Loopback) == true, "the actual TCP listener is ready");
 

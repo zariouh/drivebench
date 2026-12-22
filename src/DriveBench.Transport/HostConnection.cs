@@ -426,6 +426,10 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private static void PrepareDeadlineConversion(Func<long, long> convert) =>
         _ = convert(InputTiming.SourceHoldUs);
 
+    // Zero denotes no applied movement. Only a new Host may restart numbering.
+    private ulong NextSequence() => _sequence == ulong.MaxValue
+        ? throw new IOException("Host sequence exhausted") : ++_sequence;
+
     private async Task Pump(bool dedicated)
     {
         try
@@ -460,12 +464,12 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     // A split reserves just one turn, behind all epoch barriers. Leave
                     // the latest movement in its mailbox with its original admission time.
                     if (sentEpoch == _epoch && splitDigital && _digital.Pending)
-                        frame = new(++_sequence, now, now + Stopwatch.Frequency / 10, _epoch, false, default);
+                        frame = new(NextSequence(), now, now + Stopwatch.Frequency / 10, _epoch, false, default);
                     else if (sentEpoch != _epoch || (armed ? sentNetwork != _netSequence : !neutralAcknowledged && nowUs >= nextNeutralUs))
                     {
                         long deadline = armed ? Math.Min(MonoClock.Ticks(_deadlineUs), now + InputTiming.SourceHoldTicks(Stopwatch.Frequency)) : now + Stopwatch.Frequency / 10;
                         neutralFrame = !armed;
-                        frame = new(++_sequence, now, deadline, _epoch, armed, armed ? _report : default)
+                        frame = new(NextSequence(), now, deadline, _epoch, armed, armed ? _report : default)
                             { RateHint = armed ? _rateHint : (byte)0 };
                         sentEpoch = _epoch; sentNetwork = _netSequence; nextNeutralUs = nowUs + 16_000;
                         if (armed)
@@ -479,14 +483,14 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     splitDigital = false;
                     expectDigital = _digital.Pending && !neutralFrame;
                     if (frame == null && expectDigital)
-                        frame = new(++_sequence, now, now + Stopwatch.Frequency / 10, _epoch, false, default);
+                        frame = new(NextSequence(), now, now + Stopwatch.Frequency / 10, _epoch, false, default);
                     if (frame == null && _gameButtonCommand != GameButtonCommand.None)
                     {
                         var command = _gameButtonCommand;
                         _gameButtonCommand = GameButtonCommand.None;
                         long deadline = command == GameButtonCommand.Pulse
                             ? MonoClock.Ticks(_gameButtonUntilUs) : now + Stopwatch.Frequency / 25;
-                        if (deadline > now) frame = new(++_sequence, now, deadline, _epoch, false, default, command);
+                        if (deadline > now) frame = new(NextSequence(), now, deadline, _epoch, false, default, command);
                     }
                     // While armed, only NEW input can renew the source deadline. No timer resends.
                     waitUntil = neutralAcknowledged ? 0 : armed ? _deadlineUs : nextNeutralUs;

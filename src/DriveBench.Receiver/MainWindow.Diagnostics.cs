@@ -73,7 +73,7 @@ public partial class MainWindow
         var listener = receiver?.ListeningEndpoint;
         var view = receiver?.View;
         var availability = _output.Availability;
-        var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
+        var readback = availability.Ready ? CurrentReadback : OutputReadback.Unavailable;
         return WindowsExecutionProfile.Metadata("receiver") + "\n" +
             $"Exported UTC: {DateTimeOffset.UtcNow:O}; monotonic-us={MonoClock.Us}\n" +
             $"Listener: {(listener == null ? "not listening" : listener.ToString())}\n" +

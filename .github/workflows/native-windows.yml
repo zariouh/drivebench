@@ -1,0 +1,52 @@
+name: Experimental native Windows checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/native-rust-engine]
+permissions:
+  contents: read
+jobs:
+  dry-run:
+    if: github.ref == 'refs/heads/experiment/native-rust-engine'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Compile independent Hosts and Receiver
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup default stable
+          cargo build --release --locked --bins --manifest-path native/Cargo.toml
+          dotnet build src/DriveBench.Host -c Release -p:RestoreLockedMode=true
+          dotnet build tests/DriveBench.NetworkTests -c Release -p:RestoreLockedMode=true
+          dotnet build native/oracle -c Release
+      - name: WPF listener, DPAPI and dry controller startup
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $engine = (Resolve-Path native/target/release/native-receiver.exe).Path
+          dotnet build tests/DriveBench.ReceiverVisuals -c Release -p:RestoreLockedMode=true -p:NativeExperiment=true "-p:NativeEnginePath=$engine"
+          dotnet tests/DriveBench.ReceiverVisuals/bin/Release/net10.0-windows/DriveBench.ReceiverVisuals.dll --native-smoke src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.exe
+      - name: Trust, named pipes, supervision, recovery and direct Rust Host
+        working-directory: native
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $oracle = 'oracle/bin/Release/net10.0/Oracle.dll'
+          $engine = (Resolve-Path target/release/native-receiver.exe).Path
+          $hostPath = (Resolve-Path ../src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.exe).Path
+          dotnet $oracle --trust
+          dotnet $oracle --probe $engine $hostPath
+          dotnet $oracle --rust-probe $engine target/release/native-host.exe
+          dotnet $oracle --listener $engine $hostPath
+          dotnet $oracle --listener $engine direct
+          cargo test --release --locked --tests -- --nocapture
+          foreach ($check in 'bridge-sequence-map','digital-ipc','digital-lease','db20-progress','db20-replacement','usb-binding') {
+            dotnet ../tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll "--$check"
+          }

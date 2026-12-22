@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup Condition="'$(NativeExperiment)' == 'true'"><DefineConstants>$(DefineConstants);NATIVE_EXPERIMENT</DefineConstants></PropertyGroup>
   <PropertyGroup><OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework><UseWPF>true</UseWPF><PlatformTarget>x64</PlatformTarget></PropertyGroup>
   <PropertyGroup>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -16,4 +17,14 @@
       <PublishReadyToRunExclude Remove="$(AssemblyName).dll" />
     </ItemGroup>
   </Target>
+  <Target Name="PinNativeReceiver" BeforeTargets="GetAssemblyAttributes" Condition="'$(NativeExperiment)' == 'true'">
+    <Error Condition="!Exists('$(NativeEnginePath)')" Text="Set NativeEnginePath to the locally built native-receiver executable."/>
+    <GetFileHash Files="$(NativeEnginePath)" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="NativeReceiverHash"/>
+    </GetFileHash>
+    <ItemGroup><AssemblyMetadata Include="NativeReceiverHash" Value="$(NativeReceiverHash)" /></ItemGroup>
+  </Target>
+  <ItemGroup Condition="'$(NativeExperiment)' == 'true'">
+    <None Include="$(NativeEnginePath)" Link="native-receiver.exe" CopyToOutputDirectory="Always" />
+  </ItemGroup>
 </Project>

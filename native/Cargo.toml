@@ -1,0 +1,29 @@
+[package]
+name="drivebench-engine"
+version="0.4.0"
+publish=false
+edition="2021"
+default-run="drivebench-engine"
+
+[dependencies]
+rustls = {version="0.23", default-features=false,features=["std","ring","tls12"]}
+serde_json="1"
+base64="0.22"
+getrandom="0.2"
+subtle="2"
+hmac="0.12"
+crossbeam-queue="0.3"
+socket2="0.6"
+zeroize="1"
+sha2="0.10"
+
+[target.'cfg(windows)'.dependencies]
+vigem-client = "=0.1.4"
+windows-sys = {version="0.59", features=["Win32_UI_Input_XboxController","Win32_Security","Win32_System_Threading","Win32_Foundation","Win32_System_Memory","Win32_System_IO","Win32_Storage_FileSystem","Win32_System_JobObjects","Win32_System_Pipes","Win32_System_Performance","Win32_Networking_WinSock"]}
+
+[dev-dependencies]
+rcgen="0.13"
+stats_alloc="0.1"
+
+[target.'cfg(unix)'.dependencies]
+rustix={version="1",features=["time","net","process"]}

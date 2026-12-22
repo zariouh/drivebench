@@ -1,4 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
   <ItemGroup><ProjectReference Include="../DriveBench.Core/DriveBench.Core.csproj" /></ItemGroup>
+  <PropertyGroup Condition="'$(NativeExperiment)' == 'true'">
+    <DefineConstants>$(DefineConstants);NATIVE_EXPERIMENT</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(NativeExperiment)' == 'true'">
+    <Compile Include="../../native/bridge/Native*.cs" />
+    <InternalsVisibleTo Include="Oracle" />
+  </ItemGroup>
 </Project>

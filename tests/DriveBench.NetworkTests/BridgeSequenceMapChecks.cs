@@ -188,21 +188,31 @@ internal static class BridgeSequenceMapChecks
         await host.Status(postStop.Sequence, postStop.Epoch, LeaseState.Armed);
         Check(host.Bridge.AppliedNetworkSequence == 1, "fresh rearm starts new mapping and applied state");
 
-        // Exercise synthetic unsigned rollover in the actual pump and independently verify
-        // that the real Host lease still rejects rolled frame zero.
-        await host.Stop();
-        host.SetSequence(ulong.MaxValue - 128);
-        model.Clear();
-        for (ulong network = 1; network <= 145; network++)
+        // A single Host lease is strictly increasing. Exhaustion must fault
+        // the writer before zero can enter either the stream or the mapping.
+        await using (var exhausted = await Peer.Start(token))
         {
-            var f = await host.Frame(network);
-            model[f.Sequence] = network;
-            if (model.Count > 128) model.Remove(model.Keys.Min());
-            host.EqualMap(model);
-            if (network % 16 == 0) await host.Status(0, f.Epoch, LeaseState.Armed);
+            exhausted.SetSequence(ulong.MaxValue - 129);
+            model.Clear();
+            for (ulong network = 1; network <= 129; network++)
+            {
+                var f = await exhausted.Frame(network);
+                model.Add(f.Sequence, network);
+                if (model.Count > 128) model.Remove(model.Keys.Min());
+                exhausted.EqualMap(model);
+                if (network % 16 == 0) await exhausted.Status(0, f.Epoch, LeaseState.Armed);
+            }
+            Check(model.ContainsKey(ulong.MaxValue), "last legal frame retained");
+            var blocked = exhausted.Stream.Hold();
+            exhausted.Publish(130);
+            try
+            {
+                await Until(() => !exhausted.Bridge.Ready || blocked.Entered.Task.IsCompleted, token);
+                Check(!blocked.Entered.Task.IsCompleted && !exhausted.Bridge.CanArm &&
+                    exhausted.Bridge.AppliedNetworkSequence == 0, "exhaustion faults without wrapped write");
+            }
+            finally { blocked.Release.TrySetResult(); }
         }
-        Check(model.ContainsKey(ulong.MaxValue) && !model.ContainsKey(0) && !model.ContainsKey(16),
-            "numeric minimum preserved across ulong rollover");
         var lease = new InputLease(1000);
         Check(lease.Accept(new(ulong.MaxValue, 1, 101, 1, false, default), 1) &&
             !lease.Accept(new(0, 1, 101, 1, true, default), 1),

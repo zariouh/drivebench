@@ -22,10 +22,19 @@ public partial class MainWindow : Window
     private Task _startupCleanup = Task.CompletedTask;
     private bool _startingOutput;
     private HostConnection? _host;
+#if NATIVE_EXPERIMENT
+    private OutputReadback CurrentReadback=>_receiver?.Readback??OutputReadback.Unavailable;
+#else
+    private OutputReadback CurrentReadback=>_host?.Readback??OutputReadback.Unavailable;
+#endif
     private readonly OutputSlot _output = new();
     private readonly RecoveryPolicy _recovery = new();
     private readonly SemaphoreSlim _controllerGate = new(1,1);
+#if NATIVE_EXPERIMENT
+    private NativeReceiver? _receiver;
+#else
     private RemoteReceiver? _receiver;
+#endif
     private WifiLatencyController? _wifiLatency;
     private ReceiverDiscovery? _discovery;
     private readonly CancellationTokenSource _lifetime = new();
@@ -152,6 +161,9 @@ public partial class MainWindow : Window
 
     private async Task ReplaceController(bool automatic = false, string trigger = "manual", ReceiverStartup? startup = null)
     {
+#if NATIVE_EXPERIMENT
+        if (_controllerRequested) { if(!automatic)_receiver?.RestartNative(); return; }
+#endif
         await _controllerGate.WaitAsync(_lifetime.Token);
         HostConnection? starting = null;
         try
@@ -357,8 +369,32 @@ public partial class MainWindow : Window
             receiver.DisconnectPhone();
     }
 
+#if NATIVE_EXPERIMENT
+    private bool _nativeRestartAttempted;
+    private async Task RecoverNativeListener()
+    {
+        if (!await RetireLanForReasonAsync(false,"native-exit") || _closing || _explicitlyStopped) return;
+        if (_nativeRestartAttempted)
+        {
+            _connectionProblem="Receiver stopped. Check the connection and try again.";
+            Refresh();
+            return;
+        }
+        _nativeRestartAttempted=true;
+        _autoPreparePending=true;
+        await LoadAdaptersAsync(prepareRemembered:true);
+    }
+#endif
     private void TickReceiver()
     {
+#if NATIVE_EXPERIMENT
+        if (!_closing && !_stopping && !_connectionBusy && !_connectionNeedsCleanup && !_explicitlyStopped &&
+            _receiver is {Exited:true, UsbLost:false})
+        {
+            _connectionWork=RecoverNativeListener();
+            return;
+        }
+#endif
         if (_receiver is { UsbLost: true } lost && !_connectionBusy && !ReferenceEquals(lost, _lastUsbLoss))
         {
             _lastUsbLoss = lost;
@@ -379,6 +415,9 @@ public partial class MainWindow : Window
             return null;
         }
         var view = _receiver.ReadView(out var availability);
+#if NATIVE_EXPERIMENT
+        if (view.Connected && view.Sync) _nativeRestartAttempted=false;
+#endif
         if (_preferLanAfterDisconnect && !view.Connected && view.PairingExpiresUs <= MonoClock.Us)
         {
             _preferLanAfterDisconnect = false;
@@ -387,11 +426,13 @@ public partial class MainWindow : Window
         _wifiLatency?.SetConnected(view.Connected);
         // Exhaustion stops controller retries. Keep authenticated phones released
         // so a later Diagnostics retry can restore output without another connection.
+#if !NATIVE_EXPERIMENT
         if (_recovery.TryBegin(MonoClock.Us, view.Armed || view.Recovering, availability))
         {
             _ = RecoverAutomatically();
             return null;
         }
+#endif
         return (view, availability);
     }
 
@@ -408,7 +449,7 @@ public partial class MainWindow : Window
         if (sample is { } current) (view, availability) = current;
         else view = _receiver.ReadView(out availability);
         _offlineState = null;
-        var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
+        var readback = availability.Ready ? CurrentReadback : OutputReadback.Unavailable;
         var presentation = ReceiverPresentation.From(view, availability, readback, _startingOutput,
             !_startingOutput && _recovery.InFlight, _receiver.UsbLost);
         ApplyPresentation(presentation, view, readback);
@@ -473,7 +514,7 @@ public partial class MainWindow : Window
         }
         if (!_controllerRequested) return;
         var availability = _output.Availability;
-        var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
+        var readback = availability.Ready ? CurrentReadback : OutputReadback.Unavailable;
         if (RestartButton != null) RestartButton.IsEnabled = (!availability.Ready || availability.VerificationWarning) && !_recovery.InFlight && !_connectionBusy;
         var current = (availability, readback, _startingOutput, _recovery.InFlight);
         if (_offlineState == current) return;

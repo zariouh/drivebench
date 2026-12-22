@@ -1,0 +1,795 @@
+// One session, one connected UDP socket and one independent output consumer.
+// All session decisions and mailbox publications serialize together. Never
+// hold the session lock across network, TLS, driver or process operations.
+use crate::{
+    control::{self, Backend, Commands, Session, Tls},
+    ipc::Mailbox,
+    receiver::{Event, Mode},
+};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::{io, net::UdpSocket, sync::Mutex, time::Duration};
+pub struct Pipeline<'a> {
+    state: Mutex<(Session<'a>, Backend, Commands)>,
+    history: Mutex<crate::host::History>,
+    applied: AtomicU64,
+    stopping: std::sync::atomic::AtomicBool,
+    terminal: std::sync::atomic::AtomicU8,
+    release_pending: std::sync::atomic::AtomicBool,
+    written_revision: AtomicU64,
+    neutral_revision: AtomicU64,
+    pid: std::sync::atomic::AtomicU32,
+    display: Mutex<[u8; 56]>,
+    restart: std::sync::atomic::AtomicBool,
+    pub mailbox: Mailbox,
+}
+impl<'a> Pipeline<'a> {
+    pub fn new(session: Session<'a>) -> io::Result<Self> {
+        let mailbox = Mailbox::new()?;
+        mailbox.publish(Event::Neutral)?;
+        Ok(Self {
+            pid: Default::default(),
+            display: Mutex::new([0; 56]),
+            restart: Default::default(),
+            state: Mutex::new((session, Backend::default(), Commands::default())),
+            mailbox,
+            history: Mutex::default(),
+            applied: AtomicU64::new(0),
+            stopping: Default::default(),
+            terminal: Default::default(),
+            release_pending: Default::default(),
+            written_revision: AtomicU64::new(0),
+            neutral_revision: AtomicU64::new(0),
+        })
+    }
+    pub fn shutdown(&self) -> io::Result<()> {
+        self.stopping.store(true, Ordering::Release);
+        self.state.lock().unwrap().0.input.close();
+        self.mailbox.close()
+    }
+    pub fn status(&self, host: Backend, completion: i64, now: i64) -> io::Result<()> {
+        let mut guard = self.state.lock().unwrap();
+        let (s, previous, _) = &mut *guard;
+        let action = if previous.ready && !host.ready {
+            s.input.close()
+        } else {
+            s.input.completed(completion, now)
+        };
+        *previous = host;
+        if s.input.mode() == Mode::Closed {
+            return self.mailbox.close();
+        }
+        self.mailbox.publish(action)
+    }
+    fn publish(&self, action: Event, host: &mut Backend) -> io::Result<()> {
+        if matches!(action, Event::Neutral | Event::Move { .. }) {
+            host.verified_neutral = false
+        }
+        if matches!(action, Event::Neutral) {
+            self.applied.store(0, Ordering::Relaxed)
+        }
+        self.mailbox.publish(action)
+    }
+    fn watchdog(&self, now: impl Fn() -> i64) -> io::Result<bool> {
+        let mut guard = self.state.lock().unwrap();
+        let r = &mut guard.0.input;
+        let action = r.poll(now());
+        if r.mode() == Mode::Closed {
+            self.mailbox.close()?;
+            return Ok(false);
+        }
+        self.publish(action, &mut guard.1)?;
+        Ok(true)
+    }
+    pub fn output(&self, sink: impl io::Write) -> io::Result<()> {
+        let mut writer = crate::host::Writer::new(sink);
+        let result = self.mailbox.tracked_writer(|e, revision| {
+            let (now, freq) = crate::host::clock();
+            writer.tracked(&e, now, freq, |seq, epoch| {
+                let mut h = self.history.lock().unwrap();
+                h.register(seq, epoch, &e);
+                self.written_revision.store(revision, Ordering::Relaxed)
+            })?;
+            Ok(())
+        });
+        if result.is_err() {
+            self.shutdown()?
+        }
+        result
+    }
+    pub fn observe(&self, c: &crate::host::Completed, now: i64, real: bool) -> io::Result<()> {
+        let mut guard = self.state.lock().unwrap();
+        let (session, backend, _) = &mut *guard;
+        let r = &mut session.input;
+        let applied = {
+            let mut h = self.history.lock().unwrap();
+            let mapped = h.resolve(c, r.epoch());
+            if self.written_revision.load(Ordering::Relaxed) != self.mailbox.revision() {
+                mapped.map(|_| None)
+            } else {
+                mapped
+            }
+        };
+        if applied.is_err() || c.real != real || real && !c.matched || c.state == 3 {
+            r.close();
+            self.mailbox.close()?;
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if applied.as_ref().is_ok_and(|v| *v == Some(0)) && c.time <= now && now - c.time < 150000 {
+            self.neutral_revision.store(
+                self.written_revision.load(Ordering::Relaxed),
+                Ordering::Release,
+            );
+        }
+        r.completed(c.time, now);
+        if r.mode() == Mode::Closed {
+            return self.mailbox.close();
+        }
+        let value = applied?;
+        *backend = Backend {
+            real,
+            ready: true,
+            verified_neutral: value == Some(0),
+        };
+        self.applied
+            .store(value.unwrap_or_default(), Ordering::Relaxed);
+        Ok(())
+    }
+    /// Run one authenticated session. No live backend is selectable here.
+    pub fn run_dry(
+        &self,
+        tls: &mut Tls,
+        socket: &UdpSocket,
+        command: &mut std::process::Command,
+    ) -> io::Result<()> {
+        let (process, mut pipe, source) = crate::host::dry_host(command)?;
+        let tx = pipe.try_clone()?;
+        self.supervise_dry(tls, socket, process, tx, move |freq| {
+            source.next(&mut pipe, freq)
+        })
+    }
+
+    // Private inherited handles give this pair a dedicated, bidirectional
+    // binary channel. No WPF dispatcher, relay, shared name or status polling.
+    pub fn run_native_dry(
+        &self,
+        tls: &mut Tls,
+        socket: &UdpSocket,
+        command: &mut std::process::Command,
+    ) -> io::Result<()> {
+        use std::process::Stdio;
+        let mut process = crate::host::Process(
+            command
+                .arg("--dry-run")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?,
+        );
+        let tx = process.0.stdin.take().unwrap();
+        let mut rx = process.0.stdout.take().unwrap();
+        self.supervise_dry(tls, socket, process, tx, move |freq| {
+            crate::host::Completed::read(&mut rx, freq).map(Some)
+        })
+    }
+
+    fn supervise_dry(
+        &self,
+        tls: &mut Tls,
+        socket: &UdpSocket,
+        mut process: crate::host::Process,
+        tx: impl io::Write + Send,
+        mut receive: impl FnMut(i64) -> io::Result<Option<crate::host::Completed>> + Send,
+    ) -> io::Result<()> {
+        use crate::host::clock;
+        use std::{net::Shutdown, thread, time::Instant};
+        #[cfg(windows)]
+        let _job = crate::windows::contain(&process.0)?;
+        let peer = tls.sock.peer_addr()?;
+        let (_, freq) = clock();
+        let abort = tls.sock.try_clone()?;
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let mut tx = tx;
+        thread::scope(|scope| {
+            let writer = scope.spawn(|| self.output(&mut tx));
+            let reader = scope.spawn(|| {
+                let result = (|| -> io::Result<()> {
+                    loop {
+                        if done.load(Ordering::Acquire) {
+                            return Err(io::ErrorKind::BrokenPipe.into());
+                        }
+                        let Some(c) = receive(freq)? else {
+                            continue;
+                        };
+                        self.observe(&c, clock().0, false)?;
+                        if self.state.lock().unwrap().0.input.mode() == Mode::Closed
+                            && self.confirmed()
+                        {
+                            return Ok(());
+                        }
+                    }
+                })();
+                self.shutdown()?;
+                result
+            });
+            let start = Instant::now();
+            let network = scope.spawn(move || {
+                while !self.confirmed() {
+                    if self.state.lock().unwrap().0.input.mode() == Mode::Closed
+                        || start.elapsed() >= Duration::from_secs(2)
+                    {
+                        self.shutdown()?;
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+                thread::scope(|workers| {
+                    let udp = workers.spawn(|| {
+                        let result = self.run_udp(socket, || clock().0, peer, false);
+                        self.shutdown()?;
+                        result
+                    });
+                    let control = self.control_worker(tls, || clock().0);
+                    udp.join().unwrap()?;
+                    control
+                })
+            });
+            let supervision = (|| -> io::Result<()> {
+                loop {
+                    if process.0.try_wait()?.is_some() {
+                        return Err(io::ErrorKind::BrokenPipe.into());
+                    }
+                    if !self.watchdog(|| clock().0)? {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let end = Instant::now() + Duration::from_millis(150);
+                while !self.confirmed() && Instant::now() < end && !reader.is_finished() {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                if !self.confirmed() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                Ok(())
+            })();
+            let _ = self.shutdown();
+            let _ = abort.shutdown(Shutdown::Both);
+            done.store(true, Ordering::Release);
+            process.retire()?;
+            supervision?;
+            writer.join().unwrap()?;
+            reader.join().unwrap()?;
+            network.join().unwrap()
+        })
+    }
+    pub fn confirmed(&self) -> bool {
+        self.neutral_revision.load(Ordering::Acquire) == self.mailbox.revision()
+    }
+    pub fn udp_worker(&self, socket: &UdpSocket, now: impl Fn() -> i64 + Sync) -> io::Result<()> {
+        let result = socket
+            .peer_addr()
+            .and_then(|peer| self.run_udp(socket, now, peer, true));
+        self.shutdown()?;
+        result
+    }
+    fn run_udp(
+        &self,
+        socket: &UdpSocket,
+        now: impl Fn() -> i64 + Sync,
+        peer: std::net::SocketAddr,
+        monitor: bool,
+    ) -> io::Result<()> {
+        use crate::ingress::{Echo, Replies, Ring};
+        let mut pinned = socket.peer_addr().ok();
+        let destination = std::sync::atomic::AtomicU16::new(pinned.map_or(0, |v| v.port()));
+        let same_peer = |mut remote: std::net::SocketAddr| {
+            remote.set_port(peer.port());
+            remote == peer
+        };
+        if pinned.is_some_and(|addr| !same_peer(addr)) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        socket.set_read_timeout(Some(Duration::from_millis(25)))?;
+        socket.set_write_timeout(Some(Duration::from_millis(25)))?;
+        let ring = Ring::new()?;
+        let replies = Replies::new()?;
+        let mut feedback = control::Feedback::new(&self.state.lock().unwrap().0);
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        let finish = || {
+            stopped.store(true, Ordering::Release);
+            let _ = ring.close();
+            let _ = replies.close();
+        };
+        std::thread::scope(|scope| {
+            let watch = monitor.then(|| {
+                scope.spawn(|| {
+                    let result = (|| -> io::Result<()> {
+                        while !stopped.load(Ordering::Acquire) && self.watchdog(&now)? {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Ok(())
+                    })();
+                    finish();
+                    result
+                })
+            });
+            let admission = scope.spawn(|| {
+                let result = (|| -> io::Result<()> {
+                    while let Some(d) = ring.next()? {
+                        if pinned.is_some_and(|p| p.port() != d.port) {
+                            continue;
+                        }
+                        let mut guard = self.state.lock().unwrap();
+                        let (s, host, _) = &mut *guard;
+                        let time = now();
+                        let r = &mut s.input;
+                        let action =
+                            r.ingest(&d.data[..d.len], time, host.ready && host.verified_neutral);
+                        if r.mode() == Mode::Closed {
+                            break;
+                        }
+                        let neutral =
+                            matches!(action, Event::Proof | Event::IdleMenu { proof: true, .. });
+                        let accepted = neutral || matches!(action, Event::Move { .. });
+                        let epoch = r.epoch();
+                        self.publish(action, host)?;
+                        drop(guard);
+                        if pinned.is_none() && neutral {
+                            let mut from = peer;
+                            from.set_port(d.port);
+                            destination.store(from.port(), Ordering::Release);
+                            pinned = Some(from);
+                        }
+                        if accepted && pinned.is_some() {
+                            replies.offer(Echo {
+                                seq: u64::from_le_bytes(d.data[16..24].try_into().unwrap()),
+                                sent: i64::from_le_bytes(d.data[24..32].try_into().unwrap()),
+                                epoch,
+                                received: d.received,
+                                admitted: time,
+                                neutral,
+                            })?;
+                        }
+                    }
+                    Ok(())
+                })();
+                finish();
+                result
+            });
+            let sender = scope.spawn(|| {
+                let result = (|| -> io::Result<()> {
+                    while let Some(e) = replies.next(&now)? {
+                        let guard = self.state.lock().unwrap();
+                        let (s, host, _) = &*guard;
+                        let time = now();
+                        let r = &s.input;
+                        if r.epoch() != e.epoch
+                            || time - e.admitted >= 150000
+                            || r.mode()
+                                != if e.neutral {
+                                    Mode::Waiting
+                                } else {
+                                    Mode::Driving
+                                }
+                        {
+                            continue;
+                        }
+                        let flags = (r.mode() == Mode::Driving) as u16
+                            | ((host.ready as u16) << 1)
+                            | ((r.synced(time) as u16) << 3);
+                        let applied = self.applied.load(Ordering::Relaxed);
+                        drop(guard);
+                        let bytes = feedback
+                            .encode(flags, e.seq, e.sent, e.received, now(), applied)
+                            .ok_or(io::ErrorKind::InvalidData)?;
+                        let mut target = peer;
+                        target.set_port(destination.load(Ordering::Acquire));
+                        socket.send_to(&bytes, target)?;
+                    }
+                    Ok(())
+                })();
+                finish();
+                result
+            });
+            let result = (|| -> io::Result<()> {
+                let mut buf = [0; 181];
+                while !stopped.load(Ordering::Acquire) && !self.stopping.load(Ordering::Acquire) {
+                    match socket.recv_from(&mut buf) {
+                        Ok((n, addr)) if same_peer(addr) && addr.port() != 0 => {
+                            ring.push_from(&buf[..n], now(), addr.port())?
+                        }
+                        Ok(_) => (),
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                            ) || cfg!(windows) && e.raw_os_error() == Some(10040) =>
+                        {
+                            ()
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(())
+            })();
+            finish();
+            if let Some(watch) = watch {
+                watch.join().unwrap()?;
+            }
+            admission.join().unwrap()?;
+            sender.join().unwrap()?;
+            result
+        })
+    }
+    // An independent monitor must continue polling while TLS is blocked.
+    pub fn control_worker(&self, tls: &mut Tls, now: impl Fn() -> i64) -> io::Result<()> {
+        let result = self.run_control(tls, now);
+        self.shutdown()?;
+        result
+    }
+    fn run_control(&self, tls: &mut Tls, now: impl Fn() -> i64) -> io::Result<()> {
+        let timeout = Some(Duration::from_secs(2));
+        tls.sock.set_read_timeout(timeout)?;
+        tls.sock.set_write_timeout(timeout)?;
+        loop {
+            let pc1 = now();
+            control::write(tls, &serde_json::json!({"type":"tick","pc1":pc1}))?;
+            let reply = control::read(tls)?;
+            let pc4 = now();
+            let mut guard = self.state.lock().unwrap();
+            let (s, host, commands) = &mut *guard;
+            let r = &mut s.input;
+            let terminal = self.terminal.load(Ordering::Acquire);
+            if terminal != 0 {
+                r.close();
+                let mut ack = commands.ack(r, pc4, *host);
+                if terminal == 2 {
+                    ack["closeCause"] = "receiverClosing".into();
+                }
+                drop(guard);
+                control::write(tls, &ack)?;
+                return Ok(());
+            }
+            if r.mode() == Mode::Closed {
+                return Ok(());
+            }
+            let action = commands.reply(r, pc1, pc4, &reply, *host)?;
+            self.publish(action, host)?;
+            let synced = r.synced(pc4);
+            let closed = r.mode() == Mode::Closed;
+            let mut ack = commands.ack(r, pc4, *host);
+            if self.release_pending.swap(false, Ordering::AcqRel) {
+                ack["ready"] = false.into();
+            }
+            drop(guard);
+            control::write(tls, &ack)?;
+            if closed {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(if synced { 100 } else { 5 }));
+        }
+    }
+}
+
+// The managed adapter owns HostConnection and its independent retirement
+// watchdog. Keep its single authoritative sequence map and absolute deadlines.
+// Stdout is a private, redirected stream. Never print logs on this channel.
+impl Pipeline<'_> {
+    pub fn supervised(
+        &self,
+        tls: &mut Tls,
+        socket: &UdpSocket,
+        direct: Option<bool>,
+    ) -> io::Result<()> {
+        use crate::host::clock;
+        use std::{
+            io::{Read, Write},
+            net::Shutdown,
+            thread,
+        };
+        let abort = tls.sock.try_clone()?;
+        let peer = tls.sock.peer_addr()?;
+        let send = |bytes: &[u8]| -> io::Result<()> {
+            let mut out = io::stdout().lock();
+            out.write_all(bytes)?;
+            out.flush()
+        };
+        let session = self.state.lock().unwrap().0.id;
+        let frequency = clock().1;
+        thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                if let Some(real) = direct {
+                    let result = self.own_controller(real);
+                    self.shutdown()?;
+                    return result;
+                }
+                let mut frame = [0u8; 176];
+                let mut envelope = [0u8; 202];
+                envelope[..2].copy_from_slice(&[255, 2]);
+                envelope[2..10].copy_from_slice(&session.to_le_bytes());
+                let mut seq = 0u64;
+                let result = self.mailbox.tracked_writer(|e, revision| {
+                    seq = seq.checked_add(1).ok_or(io::ErrorKind::InvalidData)?;
+                    let network = match &e {
+                        Event::Move { packet, .. } => packet.seq,
+                        _ => 0,
+                    };
+                    let bytes = crate::ipc::encode(&mut frame, &e, seq, 1, clock().0, frequency)
+                        .ok_or(io::ErrorKind::InvalidData)?;
+                    envelope[10..18].copy_from_slice(&network.to_le_bytes());
+                    envelope[18..26].copy_from_slice(&revision.to_le_bytes());
+                    envelope[26..26 + bytes.len()].copy_from_slice(bytes);
+                    send(&envelope[..26 + bytes.len()])
+                });
+                if result.is_err() {
+                    self.shutdown()?;
+                }
+                result
+            });
+            let udp = scope.spawn(|| {
+                let result = self.run_udp(socket, || clock().0, peer, true);
+                self.shutdown()?;
+                result
+            });
+            let status = scope.spawn(|| {
+                let result = (|| -> io::Result<()> {
+                    let mut req = [0u8; 32];
+                    let mut reset = 0u64;
+                    req[..2].copy_from_slice(&[255, 1]);
+                    let mut reply = [0u8; 25];
+                    while !self.stopping.load(Ordering::Acquire) {
+                        {
+                            let guard = self.state.lock().unwrap();
+                            let r = &guard.0.input;
+                            let (seq, error) = r.telemetry(clock().0);
+                            req[2] = match r.mode() {
+                                Mode::Driving => 1,
+                                Mode::Recovering => 2,
+                                Mode::Closed => 3,
+                                _ => 0,
+                            };
+                            req[3] = r.synced(clock().0) as u8;
+                            req[4..8].copy_from_slice(&r.epoch().to_le_bytes());
+                            req[8..16].copy_from_slice(&seq.to_le_bytes());
+                            req[16..24].copy_from_slice(&error.to_le_bytes());
+                            req[24..].copy_from_slice(&reset.to_le_bytes());
+                        }
+                        if direct.is_some() {
+                            let mut msg = [0; 92];
+                            msg[..32].copy_from_slice(&req);
+                            msg[1] = 3;
+                            msg[24..32].copy_from_slice(
+                                &self.applied.load(Ordering::Relaxed).to_le_bytes(),
+                            );
+                            msg[32..88].copy_from_slice(&*self.display.lock().unwrap());
+                            msg[88..]
+                                .copy_from_slice(&self.pid.load(Ordering::Acquire).to_le_bytes());
+                            send(&msg)?;
+                        } else {
+                            send(&req)?;
+                        }
+                        io::stdin().read_exact(&mut reply)?;
+                        if reply[0] & 8 != 0 {
+                            self.terminal
+                                .store(if reply[0] & 32 != 0 { 2 } else { 1 }, Ordering::Release);
+                            self.shutdown()?;
+                            let end = std::time::Instant::now() + Duration::from_millis(350);
+                            while self.terminal.load(Ordering::Acquire) != 0
+                                && std::time::Instant::now() < end
+                            {
+                                thread::sleep(Duration::from_millis(5));
+                            }
+                            break;
+                        }
+                        if direct.is_some() {
+                            if reply[0] & 16 != 0 {
+                                self.restart.store(true, Ordering::Release)
+                            }
+                            thread::sleep(Duration::from_millis(16));
+                            continue;
+                        }
+                        let mut guard = self.state.lock().unwrap();
+                        let (s, backend, _) = &mut *guard;
+                        let current = u64::from_le_bytes(reply[17..25].try_into().unwrap())
+                            == self.mailbox.revision();
+                        let now = clock().0;
+                        if reply[0] & 16 != 0 {
+                            if reset == 0 {
+                                self.release_pending.store(true, Ordering::Release);
+                                let event = s.input.retire_output(now);
+                                self.publish(event, backend)?;
+                                reset = self.mailbox.revision();
+                            }
+                            *backend = Backend::default();
+                        } else if reply[0] & 1 == 0 {
+                            if backend.ready {
+                                s.input.retire_output(now);
+                                self.publish(Event::Neutral, backend)?;
+                            }
+                            *backend = Backend::default();
+                        } else {
+                            reset = 0;
+                            let time = i64::from_le_bytes(reply[1..9].try_into().unwrap());
+                            s.input.completed(time, now);
+                            *backend = Backend {
+                                ready: true,
+                                real: reply[0] & 4 != 0,
+                                verified_neutral: current && reply[0] & 2 != 0,
+                            };
+                        }
+                        let applied = if current && backend.ready {
+                            u64::from_le_bytes(reply[9..17].try_into().unwrap())
+                        } else {
+                            0
+                        };
+                        self.applied.store(applied, Ordering::Relaxed);
+                        drop(guard);
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Ok(())
+                })();
+                self.shutdown()?;
+                let _ = abort.shutdown(Shutdown::Both);
+                result
+            });
+            let control = self.control_worker(tls, || clock().0);
+            self.terminal.store(0, Ordering::Release);
+            status.join().unwrap()?;
+            writer.join().unwrap()?;
+            udp.join().unwrap()?;
+            control
+        })
+    }
+}
+
+// The presentation channel cannot grant authority or renew a deadline.
+// Only this supervisor creates a Host. Join both pipe workers and reap the
+// previous process before entering the next generation.
+impl Pipeline<'_> {
+    fn own_controller(&self, real: bool) -> io::Result<()> {
+        for attempt in 0..3 {
+            if self.stopping.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let result = self.generation(real);
+            if self.stopping.load(Ordering::Acquire) {
+                return result;
+            }
+            if attempt == 2 {
+                break;
+            }
+            {
+                let mut guard = self.state.lock().unwrap();
+                let (s, backend, _) = &mut *guard;
+                if s.input.mode() == Mode::Closed {
+                    break;
+                }
+                *backend = Backend::default();
+                self.release_pending.store(true, Ordering::Release);
+                self.publish(s.input.retire_output(crate::host::clock().0), backend)?;
+                *self.history.lock().unwrap() = Default::default();
+                self.neutral_revision.store(0, Ordering::Release);
+                *self.display.lock().unwrap() = [0; 56];
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.shutdown()?;
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+    fn generation(&self, real: bool) -> io::Result<()> {
+        use crate::host::{clock, Completed, Process};
+        use std::{
+            process::{Command, Stdio},
+            sync::atomic::AtomicBool,
+            thread,
+            time::Instant,
+        };
+        let mut cmd = Command::new(std::env::current_exe()?);
+        cmd.arg(if real {
+            "--controller"
+        } else {
+            "--controller-dry"
+        })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = Process(cmd.spawn()?);
+        #[cfg(windows)]
+        let _job = crate::windows::contain(&child.0)?;
+        self.pid.store(child.0.id(), Ordering::Release);
+        let tx = child.0.stdin.take().unwrap();
+        let mut rx = child.0.stdout.take().unwrap();
+        let stop = AtomicBool::new(false);
+        let progress = AtomicU64::new(0);
+        let freq = clock().1;
+        thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let mut writer = crate::host::Writer::new(tx);
+                let result = self
+                    .mailbox
+                    .tracked_writer(|e, rev| {
+                        if stop.load(Ordering::Acquire) {
+                            return Err(io::ErrorKind::Interrupted.into());
+                        }
+                        writer.tracked(&e, clock().0, freq, |seq, epoch| {
+                            let mut h = self.history.lock().unwrap();
+                            h.register(seq, epoch, &e);
+                            self.written_revision.store(rev, Ordering::Relaxed);
+                        })?;
+                        Ok(())
+                    })
+                    .map(|_| {
+                        while !stop.load(Ordering::Acquire) {
+                            thread::sleep(Duration::from_millis(1))
+                        }
+                    });
+                result
+            });
+            let reader = scope.spawn(|| -> io::Result<()> {
+                let mut bytes = [0; 56];
+                while !stop.load(Ordering::Acquire) {
+                    std::io::Read::read_exact(&mut rx, &mut bytes[..40])?;
+                    if real {
+                        std::io::Read::read_exact(&mut rx, &mut bytes[40..])?;
+                    }
+                    let c = Completed::read(&mut &bytes[..], freq)?;
+                    let now = clock().0;
+                    if c.time > now
+                        || now - c.time >= 150000
+                        || c.time < progress.load(Ordering::Acquire) as i64
+                    {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    self.observe(&c, now, real)?;
+                    progress.store(c.time as u64, Ordering::Release);
+                    *self.display.lock().unwrap() = bytes;
+                }
+                Ok(())
+            });
+            let start = Instant::now();
+            loop {
+                let last = progress.load(Ordering::Acquire);
+                if self.stopping.load(Ordering::Acquire) {
+                    let end = Instant::now() + Duration::from_millis(150);
+                    while !self.confirmed() && !reader.is_finished() && Instant::now() < end {
+                        thread::sleep(Duration::from_millis(1))
+                    }
+                    break;
+                }
+                if self.restart.swap(false, Ordering::AcqRel)
+                    || reader.is_finished()
+                    || writer.is_finished()
+                    || if last == 0 {
+                        start.elapsed() > Duration::from_secs(5)
+                    } else {
+                        clock().0 - last as i64 >= 150000
+                    }
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(3))
+            }
+            stop.store(true, Ordering::Release);
+            // Wake an idle writer even on an unexpected process exit.
+            let _ = self.mailbox.publish(Event::Neutral);
+            // EOF lets the single writer submit neutral and drop the target.
+            // A blocked writer cannot delay independent forced retirement.
+            if self.confirmed() {
+                let end = Instant::now() + Duration::from_millis(30);
+                while Instant::now() < end && matches!(child.0.try_wait(), Ok(None)) {
+                    thread::sleep(Duration::from_millis(1))
+                }
+            }
+            if let Err(e) = child.retire() {
+                self.shutdown()?;
+                return Err(e);
+            }
+            let _ = reader.join().unwrap();
+            let _ = writer.join().unwrap();
+            Ok(())
+        })
+    }
+}

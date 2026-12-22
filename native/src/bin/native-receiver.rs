@@ -1,0 +1,178 @@
+#![forbid(unsafe_code)]
+// Supervised compatibility endpoint. Never bind outside loopback or drive
+// hardware until Windows ownership and retirement have been validated.
+use drivebench_engine::{
+    bridge,
+    control::{write, Tls},
+    pipeline::Pipeline,
+    transport::Binding,
+};
+use std::{
+    io,
+    process::Command,
+    time::{Duration, Instant},
+};
+fn main() -> io::Result<()> {
+    use drivebench_engine::controller;
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|a| a.to_str())
+    {
+        Some("--controller-dry") => return controller::serve(controller::Dry),
+        #[cfg(windows)]
+        Some("--controller") => {
+            let mut target = vigem_client::Xbox360Wired::new(
+                vigem_client::Client::connect().map_err(io::Error::other)?,
+                vigem_client::TargetId::XBOX360_WIRED,
+            );
+            target.plugin().map_err(io::Error::other)?;
+            target.wait_ready().map_err(io::Error::other)?;
+            let slot = target.get_user_index().map_err(io::Error::other)?;
+            return controller::serve(drivebench_engine::windows::VerifiedTarget::prepared(
+                target, slot,
+            )?);
+        }
+        _ => (),
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--listen")) {
+        return listen();
+    }
+    let host = std::env::args_os()
+        .nth(1)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    if !std::path::Path::new(&host).is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let (mut trust, config) = bridge::connect(io::stdin(), io::stdout())?;
+    let binding = Binding {
+        local: "127.0.0.1:0".parse().unwrap(),
+        prefix: 24,
+        usb_index: None,
+    };
+    let (listener, udp) = binding.bind(0)?;
+    let invitation = trust.invite(Instant::now() + Duration::from_secs(10))?;
+    write(
+        &mut io::stdout(),
+        &serde_json::json!({"op":"listening","port":listener.local_addr()?.port(),"token":invitation}),
+    )?;
+    let (tcp, peer) = listener.accept()?;
+    if !binding.allows(peer) || !peer.ip().is_loopback() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    tcp.set_read_timeout(Some(Duration::from_secs(3)))?;
+    tcp.set_write_timeout(Some(Duration::from_secs(3)))?;
+    tcp.set_nodelay(true)?;
+    let mut tls = Tls::new(
+        rustls::ServerConnection::new(config.into()).map_err(io::Error::other)?,
+        tcp,
+    );
+    let session = trust.authenticate(&mut tls, false, udp.local_addr()?.port())?;
+    let pipe = Pipeline::new(session)?;
+    let mut command = Command::new(host);
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null());
+    let result =
+        if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--rust-dry")) {
+            pipe.run_native_dry(&mut tls, &udp, &mut command)
+        } else {
+            pipe.run_dry(&mut tls, &udp, &mut command)
+        };
+    if !pipe.confirmed() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    match result {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+fn listen() -> io::Result<()> {
+    use std::sync::Arc;
+    let mut args = std::env::args().skip(2);
+    let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+    let local = args
+        .next()
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
+    let prefix = args
+        .next()
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
+    let index: u32 = args
+        .next()
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
+    let port = args
+        .next()
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
+    #[cfg(windows)]
+    drivebench_engine::windows::watch_supervisor(
+        args.next()
+            .ok_or_else(invalid)?
+            .parse()
+            .map_err(|_| invalid())?,
+    )?;
+    #[cfg(not(windows))]
+    let _pid = args.next();
+    let direct = match args.next().as_deref() {
+        Some("native-dry") => Some(false),
+        #[cfg(windows)]
+        Some("native") => Some(true),
+        None => None,
+        _ => return Err(invalid()),
+    };
+    let binding = Binding {
+        local,
+        prefix,
+        usb_index: (index != 0).then_some(index),
+    };
+    let (listener, udp) = binding.bind(port)?;
+    let (mut trust, config) = bridge::connect(io::stdin(), io::stdout())?;
+    trust.delegate_invitations()?;
+    let config = Arc::new(config);
+    let input = udp.local_addr()?.port();
+    write(
+        &mut io::stdout(),
+        &serde_json::json!({"op":"bound","port":listener.local_addr()?.port(),"input":input}),
+    )?;
+    loop {
+        let (tcp, peer) = listener.accept()?;
+        let started = Instant::now();
+        if !binding.allows(peer) {
+            continue;
+        }
+        #[cfg(windows)]
+        if local.is_ipv4() && index != 0 {
+            drivebench_engine::windows::pin_stream(&tcp, index)?;
+        }
+        tcp.set_read_timeout(Some(Duration::from_secs(3)))?;
+        tcp.set_write_timeout(Some(Duration::from_secs(3)))?;
+        tcp.set_nodelay(true)?;
+        let mut tls = Tls::new(
+            rustls::ServerConnection::new(config.clone()).map_err(io::Error::other)?,
+            tcp,
+        );
+        if let Ok(session) = trust.authenticate(&mut tls, index != 0, input) {
+            let pipeline = Pipeline::new(session)?;
+            let _ = pipeline.supervised(&mut tls, &udp, direct);
+        }
+        write(&mut io::stdout(), &serde_json::json!({"op":"ended"}))?;
+        std::thread::sleep(Duration::from_millis(100).saturating_sub(started.elapsed()));
+    }
+}

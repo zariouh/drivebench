@@ -18,7 +18,11 @@ public partial class MainWindow
     private int _networkRevision;
     private bool _autoPreparePending, _usbChoicePending;
     private bool _pairAfterSelection;
+#if NATIVE_EXPERIMENT
+    private NativeReceiver? _lastUsbLoss;
+#else
     private RemoteReceiver? _lastUsbLoss;
+#endif
     private int _connectionAttempt;
 
     private async Task RecoverUsbAsync(bool pair = false, bool showProgress = false)
@@ -44,7 +48,12 @@ public partial class MainWindow
         FitWorkArea();
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
         _openingTrust = OpenTrustAsync();
+#if NATIVE_EXPERIMENT
+        _controllerRequested=true;
+        _timer.Start();
+#else
         BeginController();
+#endif
         _monitorStartup = ObserveLanNetworksAsync();
         _autoPreparePending = true;
         _startup?.Preparation("identifying a local connection");
@@ -292,7 +301,7 @@ public partial class MainWindow
         if (state == null && _controllerRequested)
         {
             var availability = _output.Availability;
-            readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
+            readback = availability.Ready ? CurrentReadback : OutputReadback.Unavailable;
             state = OfflinePresentation(availability, readback);
         }
         var controllerText = state?.Controller ?? (stopped ? "Not running" : "Preparing controller");
@@ -381,7 +390,12 @@ public partial class MainWindow
         _explicitlyStopped = _editingConnection = false;
         _autoPreparePending = true;
         _connectionProblem = null;
+#if NATIVE_EXPERIMENT
+        _controllerRequested=true;
+        _timer.Start();
+#else
         BeginController();
+#endif
         UpdateStopAction(true);
         await LoadAdaptersAsync(prepareRemembered: true);
     }
@@ -454,7 +468,12 @@ public partial class MainWindow
         ++_connectionAttempt;
         RecordConnection("prepare", adapter);
         string stage = "package";
+#if NATIVE_EXPERIMENT
+        _controllerRequested=true;
+        _timer.Start();
+#else
         BeginController();
+#endif
         try
         {
             _address = adapter.Address;
@@ -465,10 +484,19 @@ public partial class MainWindow
             if (_closing) return;
             var prepared = await Task.Run(() =>
             {
+#if !NATIVE_EXPERIMENT
                 if (_testHostExecutable != null && _trust == null) return new RemoteReceiver(_output);
+#endif
                 var trust = _trust ?? throw new IOException("Saved pairing could not be opened.");
                 stage = "prepare-certificate";
+#if NATIVE_EXPERIMENT
+                var hash=typeof(MainWindow).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute),false)
+                    .Cast<System.Reflection.AssemblyMetadataAttribute>().SingleOrDefault(a=>a.Key=="NativeReceiverHash")?.Value;
+                if(string.IsNullOrWhiteSpace(hash))throw new IOException("Native receiver identity missing from this build.");
+                var receiver=new NativeReceiver(trust,_output,Path.Combine(AppContext.BaseDirectory,"native-receiver.exe"),hash,native:_testHostExecutable==null);
+#else
                 var receiver = trust.CreateListener(_output);
+#endif
                 startup?.Mark(StartupPoint.CertificatePrepared);
                 return receiver;
             });
@@ -486,8 +514,13 @@ public partial class MainWindow
                     throw new IOException("The selected local binding changed during preparation.");
                 }
             }
+#if NATIVE_EXPERIMENT
+            await Task.Run(()=>prepared.StartAsync(adapter.Address,usb:adapter.Usb,lanPrefixLength:adapter.Lan?.PrefixLength));
+            if (_closing) return;
+#else
             if (_testHostExecutable != null) _receiver.Start(adapter.Address, 0, 0);
             else _receiver.Start(adapter.Address, usb: adapter.Usb, lanPrefixLength: adapter.Lan?.PrefixLength);
+#endif
             _connectionProblem = null;
             ClearBackgroundToast("prepare-failed");
             ClearBackgroundToast("cleanup-pending");

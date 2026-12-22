@@ -34,7 +34,11 @@ public partial class MainWindow
 
     private void UpdatePreview()
     {
+#if NATIVE_EXPERIMENT
+        var sample = _receiver?.Preview;
+#else
         var sample = _host?.ReadPreviewStatus();
+#endif
         var observation = sample is { RealDriver: true } complete ? complete.Verification.Observed : null;
         PresentControls(observation, sample is { RealDriver: true, State: LeaseState.Armed } ? sample : null);
     }

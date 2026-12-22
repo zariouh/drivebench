@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);DRIVEBENCH_OUTPUT_TEST</DefineConstants>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference AdditionalProperties="NativeExperiment=true" Include="../../src/DriveBench.Transport/DriveBench.Transport.csproj"/></ItemGroup>
+  <ItemGroup><Compile Include="../../src/DriveBench.Host/HostFrameReader.cs;../../src/DriveBench.Host/GameButtonPulse.cs;../../src/DriveBench.Host/OutputLoop.cs;../../src/DriveBench.Host/MovementWakeTimer.cs;../../src/DriveBench.Host/OutputWorkerPriority.cs"/></ItemGroup>
+</Project>

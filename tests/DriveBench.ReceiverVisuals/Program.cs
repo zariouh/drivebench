@@ -47,6 +47,15 @@ internal static class Program
         if (args is ["--lan-rebind-wpf", var lanHost]) { ReceiverUiCorrections.Run(lanHost, lanRebind: true); return; }
         if (args is ["--lan-selection"]) { ReceiverLanChecks.Run(); return; }
         if (args is ["--startup-faults", var faultHost]) { ReceiverStartupChecks.Run(faultHost); return; }
+        if (args is ["--native-smoke", var dryHost])
+        {
+            if (Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
+                Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+                Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench")))
+                throw new InvalidOperationException("Disposable empty GitHub runner required");
+            ReceiverUiCorrections.Run(dryHost, nativeSmoke: true);
+            return;
+        }
         if (args is ["--functional", var packagedHost]) { ReceiverUiCorrections.Run(packagedHost); return; }
         if (args is ["--find-network", var network]) { FindNetwork(network); return; }
         if (args.Length != 1) throw new ArgumentException("Provide the native screenshot directory.");
