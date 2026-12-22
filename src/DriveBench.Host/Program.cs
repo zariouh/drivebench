@@ -31,6 +31,9 @@ try
         { Log($"Neutral initialization output-instance={pipeName} pid={Environment.ProcessId} driver file version unavailable ({ex.GetType().Name})"); }
     }
     using IBackend backend = args[1] == "vigem" ? new VigemBackend(Log) : new DryRun();
+#if DB11
+    if (backend is VigemBackend pad) pad.Timing = latency.Experiment;
+#endif
     using var output = new OutputLoop(captureGaps: latency.Compact);
     string movementWait = output.MovementWaitProfile;
     latency.SetHostMovementWait(movementWait);

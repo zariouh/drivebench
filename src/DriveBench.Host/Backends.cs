@@ -23,6 +23,9 @@ internal sealed class DryRun : IBackend
 }
 internal sealed class VigemBackend : IBackend
 {
+#if DB11
+    internal InjectionRecording? Timing { get; set; }
+#endif
     private readonly ViGEmClient _client;
     private readonly IXbox360Controller _pad;
     private int _playerIndex = -1;
@@ -74,7 +77,14 @@ internal sealed class VigemBackend : IBackend
         _pad.SetSliderValue(Xbox360Slider.LeftTrigger, report.Brake);
         _pad.SetSliderValue(Xbox360Slider.RightTrigger, report.Throttle);
         _pad.SetButtonsFull(report.ButtonMask);
+#if DB11
+        var timing = Timing;
+        if (timing != null) timing.DriverEnterUs = LatencyTrace.NowUs;
+#endif
         _pad.SubmitReport();
+#if DB11
+        if (timing != null) timing.DriverReturnUs = LatencyTrace.NowUs;
+#endif
     }
     // ViGEm.NET 1.21.256 assigns UserIndex from this same callback. Reading the
     // property before the first notification throws on every output report.

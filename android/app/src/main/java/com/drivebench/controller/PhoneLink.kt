@@ -132,7 +132,9 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         val usbLookup = usb?.let { UsbInterface.Lookup(request.endpoint.host) }
         val senderHistory = FreshnessLane(8)
         val timing=LinkTiming()
+        val wake = if (BuildConfig.CHANGE_AWARE) ChangeWake() else null
         val state=SessionCoordinator(pauses,timing) { SystemClock.elapsedRealtimeNanos() / 1000 }.apply {
+            changeWake = this@Session.wake
             freshnessClock = { SystemClock.elapsedRealtimeNanos() / 1000 }
             activationAvailabilityChanged = availabilityChanged
             if (BuildConfig.FLIGHT_RECORDER) flight=AndroidFlight.recorder
@@ -189,8 +191,14 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         }
         if (record) value.diagnosticPublicationUs = now()
         val run = latency.active
+        val wake = if (BuildConfig.CHANGE_AWARE) current?.wake else null
+        val changed = wake != null && udpRate == UdpRate.EXPERIMENT_500 && LanWire.changed(snapshot, value)
+        val beforePublish = if (run?.precision != null) now() else 0L
         snapshot = if (BuildConfig.MINIMAL_DIAGNOSTICS || run == null || !run.hasRoom || !value.enabled) value
             else value.copy(latencyStamp = latency.publish(run, now()))
+        val afterPublish = if (run?.precision != null) now() else 0L
+        if (changed) wake?.signal(movement = value.enabled)
+        run?.precision?.publication(value, beforePublish, afterPublish)
         flight?.add(FlightKind.INPUT_PUBLISHED, now(), diagnosticSession, value.recoveryEpoch,
             a=value.producedUs, b=value.steeringUs, c=value.sensorUs, d=value.armGeneration,
             flags=(if(value.enabled) 1 else 0) or (value.disabledReason.ordinal shl 1))
@@ -742,10 +750,10 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             val digitalDatagram = extended?.let { DatagramPacket(it.bytes, it.bytes.size) }
             var lastArtPublication = 0L
             try {
-                runPacedUdpSender({ udpRate }) send@{ startedNs, dueNs ->
+                runPacedUdpSender({ udpRate }, s.wake) send@{ startedNs, dueNs ->
                     val wakeUs = now()
                     if (!s.alive || current !== s) return@send false
-                    val beforeReadUs = if (!BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
+                    val beforeReadUs = if (!BuildConfig.MINIMAL_DIAGNOSTICS || BuildConfig.DB11 && latency.active != null) now() else 0L
                     val p = snapshot
                     val time = now()
                     val wakeLateUs = if (dueNs == 0L) -1L else (startedNs - dueNs) / 1000
@@ -776,7 +784,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         incident = s.state.senderFreshness
                         if (plan == null) return@send true
                         plan.disconnect?.let { end(s, it); return@send false }
-                        val encodeStarted = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
+                        val encodeStarted = if (run != null && (!BuildConfig.MINIMAL_DIAGNOSTICS || run.precision != null)) now() else 0L
                         val wireSnapshot = if (plan.withoutInput) noInteractiveInput else p
                         val rateHint = if (plan.armed) udpRate.hintFor(s.maxRateHint) else 0
                         val artEncode = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
@@ -790,7 +798,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                                 plan.armed, plan.stop, plan.suspend, plan.buttonInteractive,
                                 if (plan.extended) 0L else plan.gameTapUs, plan.postureProof, rateHint)
                             if (BuildConfig.ART_ENGINEERING) art?.elapsed(ArtLabTrace.Stage.PACKET_ENCODING, artEncode)
-                            encoded = if (run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
+                            encoded = if (run != null && (!BuildConfig.MINIMAL_DIAGNOSTICS || run.precision != null)) now() else 0L
                             if (s.state.sending(sequence, plan, time)) break
                             if (!plan.reencode) return@send true
                         }
@@ -824,6 +832,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                             a=submitted-flightSocketAt, flags=planFlags, reason=FlightReason.ACCEPTED,
                             incident=submitted-flightSocketAt>25_000)
                         if (run != null && latency.active === run && BuildConfig.MINIMAL_DIAGNOSTICS) {
+                            run.precision?.send(s.id, sequence, wireSnapshot, time, encodeStarted, encoded, socketCall, submitted, beforeReadUs)
                             run.compact?.sent(s.id, sequence, submitted, wakeLateUs, submitted - socketCall,
                                 plan.armed && !plan.stop && !plan.suspend && !plan.withoutInput)
                         } else if (run != null && latency.active === run && !plan.withoutInput) {
@@ -842,6 +851,8 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                         }
                         if (!BuildConfig.MINIMAL_DIAGNOSTICS) s.senderHistory.mark(FreshnessMark.SENDER, wakeUs, sequence, time, wakeLateUs,
                             p.publicationId, p.producedUs, p.armGeneration, submitReturnUs)
+                        if (BuildConfig.DB11 && submitReturnUs != 0L && latency.active === run)
+                            run?.precision?.pace(s.id, sequence, dueNs, startedNs, wakeUs, submitReturnUs, now())
                     }
                 }
             } catch (error: Exception) {

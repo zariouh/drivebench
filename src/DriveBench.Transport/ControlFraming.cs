@@ -48,7 +48,43 @@ public static class ControlFraming
         private byte[] _payload = [];
         internal long ReceivedUs { get; private set; }
 
-        internal async ValueTask<JsonElement> ReadAsync(Stream stream, CancellationToken token, bool timestamp = false)
+        internal readonly record struct IdleReply(long Phone2, long Phone3, long Request, string Command);
+        internal IdleReply? Idle { get; private set; }
+
+        // One sequential TLS owner. Only canonical replies for commands already
+        // processed may skip the DOM. New commands and extensions use the original parser.
+        internal static bool TryIdle(ReadOnlySpan<byte> bytes, long acknowledged, out IdleReply result)
+        {
+            result = default;
+            var json = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = 8 });
+            if (!json.Read() || json.TokenType != JsonTokenType.StartObject ||
+                !Number(ref json,"phone2"u8,out long phone2) ||
+                !Number(ref json,"phone3"u8,out long phone3) ||
+                !Property(ref json,"command"u8) || json.TokenType != JsonTokenType.String) return false;
+            string? command = json.ValueTextEquals("arm"u8) ? "arm" :
+                json.ValueTextEquals("none"u8) ? "none" :
+                json.ValueTextEquals("stop"u8) ? "stop" :
+                json.ValueTextEquals("suspend"u8) ? "suspend" :
+                json.ValueTextEquals("posture-arm"u8) ? "posture-arm" :
+                json.ValueTextEquals("posture-stop"u8) ? "posture-stop" : null;
+            if (command == null || !Number(ref json,"request"u8,out long request) || request > acknowledged ||
+                !Property(ref json,"gyro"u8) || json.TokenType is not (JsonTokenType.True or JsonTokenType.False) ||
+                !Number(ref json,"epoch"u8,out _) ||
+                !json.Read() || json.TokenType != JsonTokenType.EndObject || json.Read()) return false;
+            result = new(phone2,phone3,request,command);
+            return true;
+
+            static bool Property(ref Utf8JsonReader r,ReadOnlySpan<byte> key) =>
+                r.Read() && r.TokenType == JsonTokenType.PropertyName && r.ValueTextEquals(key) && r.Read();
+            static bool Number(ref Utf8JsonReader r,ReadOnlySpan<byte> key,out long value)
+            {
+                value = 0;
+                return Property(ref r,key) && r.TokenType == JsonTokenType.Number && r.TryGetInt64(out value);
+            }
+        }
+
+        internal async ValueTask<JsonElement> ReadAsync(Stream stream, CancellationToken token,
+            bool timestamp = false, long? acknowledged = null)
         {
             await stream.ReadExactlyAsync(_header, token);
             int length = BinaryPrimitives.ReadUInt16BigEndian(_header);
@@ -59,6 +95,15 @@ public static class ControlFraming
                 await stream.ReadExactlyAsync(_payload.AsMemory(0, length), token);
                 // Complete decrypted frame, before parsing and the caller's continuation.
                 if (timestamp) ReceivedUs = MonoClock.Us;
+#if DB11
+                using var parse=timestamp ? RemoteReceiver.Measure("tls-parse") : default;
+#endif
+                Idle = null;
+                if (acknowledged is long last && TryIdle(_payload.AsSpan(0,length),last,out var idle))
+                {
+                    Idle = idle;
+                    return default;
+                }
                 return JsonSerializer.Deserialize<JsonElement>(_payload.AsSpan(0, length), ReadOptions);
             }
             finally
@@ -84,6 +129,9 @@ public static class ControlFraming
             _json.Reset(_frame);
             try
             {
+#if DB11
+                using (RemoteReceiver.Measure("tls-encode"))
+#endif
                 JsonSerializer.Serialize(_json, value);
                 int length = _frame.WrittenCount - 2;
                 if (length > Maximum) throw new InvalidDataException("Control record too large");

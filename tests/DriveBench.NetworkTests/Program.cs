@@ -8,6 +8,9 @@ using System.Diagnostics;
 using System.Reflection;
 using DriveBench.Core;
 using DriveBench.Transport;
+#if DB11
+if (args is ["--db11-precision"]) { PrecisionChecks.Run(); return; }
+#endif
 if (args is ["--usb-binding"]) { UsbBindingChecks.Run(); return; }
 if (args is ["--db20-replacement"]) { await StatusDeliveryChecks.Replacement(); return; }
 if (args is ["--db20-progress"]) { await ProgressChecks.Run(); return; }

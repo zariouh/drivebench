@@ -430,6 +430,7 @@ class ControllerView internal constructor(
         canvas.drawText(value,x,y,paint)
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val entryNs = if (BuildConfig.DB11) SystemClock.elapsedRealtimeNanos() else 0L
         if ((!rendering && surfaceGeneration != 0L) || event.eventTime < restoredAtMs) return true
         val artStart = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
         val run = latency?.active
@@ -490,7 +491,16 @@ class ControllerView internal constructor(
         if (isPosition && !positionsAreFresh) onDelayedInput()
         val publishedControls = if (publishTouch) {
             if (touchAt != 0L) latency?.touch(touchAt)
-            onInputChanged()
+            val trace = run?.precision
+            if (trace == null) onInputChanged() else {
+                val precise = android.os.Build.VERSION.SDK_INT >= 34
+                val raw = if (android.os.Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
+                val before = SystemClock.elapsedRealtimeNanos()
+                val uptimeNs = System.nanoTime()
+                trace.begin(entryNs, raw, before - uptimeNs, SystemClock.elapsedRealtimeNanos() - uptimeNs,
+                    if (precise) 1L else 1_000_000L, event.historySize)
+                try { onInputChanged() } finally { trace.end() }
+            }
         } else null
         // Keep platform haptics after the input publication, as for the analog pads.
         if (!wasHeld && brake?.held == true) brake.engagementFeedback()

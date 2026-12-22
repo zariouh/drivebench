@@ -184,13 +184,22 @@ object LanWire {
             } else if (buttonProtocol) b.putLong(if (interactive && !stop && !suspend) gameTapUs else 0L)
             mac.sign(bytes, b.position())
         }
-
-        private fun axis(value: Float): Short =
-            (if (value.isFinite()) value else 0f).coerceIn(-1f, 1f).times(32767).roundToInt().toShort()
-
-        private fun pedal(value: Float): Short =
-            (if (value.isFinite()) value else 0f).coerceIn(0f, 1f).times(65535).roundToInt().toShort()
     }
+
+    internal fun changed(a: PhoneSnapshot, b: PhoneSnapshot): Boolean {
+        if (a.enabled != b.enabled) return true
+        if (!b.enabled) return false
+        val x = a.controls
+        val y = b.controls
+        return axis(x.steering) != axis(y.steering) || pedal(x.brake) != pedal(y.brake) ||
+            pedal(x.throttle) != pedal(y.throttle)
+    }
+
+    private fun axis(value: Float): Short =
+        (if (value.isFinite()) value else 0f).coerceIn(-1f, 1f).times(32767).roundToInt().toShort()
+
+    private fun pedal(value: Float): Short =
+        (if (value.isFinite()) value else 0f).coerceIn(0f, 1f).times(65535).roundToInt().toShort()
 
     data class Feedback(val flags: Int, val sequence: Long, val echoed: Long, val echoedUs: Long,
                         val receivedUs: Long, val sentUs: Long, val applied: Long)

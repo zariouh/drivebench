@@ -227,11 +227,14 @@ class MainActivity : Activity() {
             val nowUs = now / 1000
             val sensorUs = (sample?.timestamp ?: 0L) / 1000
             val touchUs = if (engine.mode == DrivingMode.TOUCH) pad.touchSourceUs(nowUs) else 0L
+            val precision = if (BuildConfig.DB11) latency.active?.precision else null
+            val creating = if (precision != null) inputTimeUs() else 0L
             val snapshot = engine.inputForSession(
                 connection, nowUs, touchUs, sensorUs,
                 inputAvailable, publicationId,
                 gyroPoseNeutral = sample != null && sample === lastGyroSample && gyro.measuredNeutral, gyroAngle = gyro.rawGravityAngle
             )
+            precision?.created(publicationId, creating, inputTimeUs())
             if (latency.active != null && (snapshot?.enabled != true || neutralControls)) latency.clearTouch()
             if (snapshot != null) {
                 val visible = if (neutralControls && snapshot.controls !== Controls.NEUTRAL)

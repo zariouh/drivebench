@@ -671,9 +671,9 @@
                                         <StackPanel x:Name="PreviewValues" Margin="0,16,0,0">
                                             <StackPanel Grid.Column="0" x:Name="SteeringInstrument">
                                                 <DockPanel>
-                                                    <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                    <local:MeterLabelPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
                                                         <TextBlock x:Name="SteeringText" Style="{StaticResource MeterValue}"/>
-                                                    </StackPanel>
+                                                    </local:MeterLabelPanel>
                                                     <TextBlock Text="Steering" Style="{StaticResource Supporting}" VerticalAlignment="Center"/>
                                                 </DockPanel>
                                                 <local:ReceiverMeter x:Name="SteeringPreview" Margin="0,7,0,0" Height="16" Minimum="-100" Maximum="100" Foreground="{DynamicResource AccentBrush}" Background="{DynamicResource ControlBrush}" BorderBrush="{DynamicResource DimBrush}" AutomationProperties.Name="Steering" Focusable="False" Template="{StaticResource MeterTemplate}"/>
@@ -695,18 +695,18 @@
                                                 </Grid.RowDefinitions>
                                                 <StackPanel Grid.Column="0" x:Name="ThrottleInstrument">
                                                     <DockPanel>
-                                                        <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                        <local:MeterLabelPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
                                                             <TextBlock x:Name="ThrottleText" Style="{StaticResource MeterValue}"/>
-                                                        </StackPanel>
+                                                        </local:MeterLabelPanel>
                                                         <TextBlock Text="Throttle" Style="{StaticResource Supporting}" VerticalAlignment="Center"/>
                                                     </DockPanel>
                                                     <local:ReceiverMeter x:Name="ThrottlePreview" Margin="0,7,0,0" Height="16" Minimum="0" Maximum="100" Foreground="{DynamicResource AccentBrush}" Background="{DynamicResource ControlBrush}" BorderBrush="{DynamicResource DimBrush}" AutomationProperties.Name="Throttle" Focusable="False" Template="{StaticResource MeterTemplate}"/>
                                                 </StackPanel>
                                                 <StackPanel Grid.Column="2" x:Name="BrakeInstrument">
                                                     <DockPanel>
-                                                        <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
+                                                        <local:MeterLabelPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
                                                             <TextBlock x:Name="BrakeText" Style="{StaticResource MeterValue}"/>
-                                                        </StackPanel>
+                                                        </local:MeterLabelPanel>
                                                         <TextBlock Text="Brake" Style="{StaticResource Supporting}" VerticalAlignment="Center"/>
                                                     </DockPanel>
                                                     <local:ReceiverMeter x:Name="BrakePreview" Margin="0,7,0,0" Height="16" Minimum="0" Maximum="100" Foreground="{DynamicResource WarningBrush}" Background="{DynamicResource ControlBrush}" BorderBrush="{DynamicResource DimBrush}" AutomationProperties.Name="Brake" Focusable="False" Template="{StaticResource MeterTemplate}"/>

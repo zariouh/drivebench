@@ -7,6 +7,9 @@ namespace DriveBench.Host;
 /// <summary>One device writer, a latest-movement mailbox, and a pending neutral barrier.</summary>
 internal sealed class OutputLoop : IDisposable
 {
+#if DB11_IMMEDIATE
+    private static long MovementInterval(byte hint) => 0;
+#else
     // Reserve 20% of the 2 ms period at 500 Hz and about 1 ms at 240 Hz.
     private static long MovementInterval(byte hint) => hint switch
     {
@@ -17,6 +20,7 @@ internal sealed class OutputLoop : IDisposable
         165 => Stopwatch.Frequency * 5 / 1000,
         _ => Stopwatch.Frequency * 6 / 1000
     };
+#endif
     private byte _movementRate;
     private static readonly long ProbeInterval = Stopwatch.Frequency * 40 / 1000;
     private static readonly long ExceptionalGap = Stopwatch.Frequency / 20;
@@ -599,8 +603,17 @@ internal sealed class OutputLoop : IDisposable
                 lastWake = -1;
                 lastWaitReason = default;
                 checkpointEnter = checkpointReturn = loopContinue = nextAfterWait = waitIteration = 0;
+#if DB11
+                trace.Experiment?.Record(new(LatencyTrace.Stage.HostSubmit, output.Epoch, output.Sequence, pipeName,
+                    ToUs(started), verificationStart == 0 ? 0 : ToUs(verificationStart),
+                    output.Report.Steering, output.Report.Brake, output.Report.Throttle, output.Report.ButtonMask,
+                    G: trace.Experiment.DriverEnterUs, Flags: (int)decision.Kind));
+#endif
                 trace.Add(new(LatencyTrace.Stage.HostCompleted, 0, output.Sequence, pipeName,
                     ToUs(started), submittedUs, completedUs, ToUs(selectedAt), freshRead, ToUs(eligibleAt),
+#if DB11
+                    G: trace.Experiment?.DriverReturnUs ?? 0,
+#endif
                     Flags: (int)output.State | ((int)verification.Kind << 8)));
                 if (_captureGaps)
                 {

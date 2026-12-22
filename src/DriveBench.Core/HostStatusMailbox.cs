@@ -39,6 +39,15 @@ public sealed class HostStatusMailbox : IDisposable
 
     public HostStatusMailbox? CreateReader() => _ownedMap is { } map ? new(map, ownsMap: false, readOnly: true) : null;
 
+    public HostStatusMailbox? TryCreatePreviewReader()
+    {
+        // Optional visualization must not prevent controller initialization. An
+        // unavailable view uses the existing age/epoch-checked status fallback.
+        try { return CreateReader(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
+            or NotSupportedException or System.Security.SecurityException) { return null; }
+    }
+
     public void Publish(HostStatus status)
     {
         status.Encode(_bytes.AsSpan(0, HostStatus.Size));

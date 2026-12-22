@@ -1,4 +1,5 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+val db11 = providers.gradleProperty("drivebenchDb11").orNull == "true"
 val minimalDiagnostics = providers.gradleProperty("drivebenchMinimalDiagnostics").map {
     require(it == "true" || it == "false") { "drivebenchMinimalDiagnostics must be true or false" }
     it.toBoolean()
@@ -49,6 +50,8 @@ android {
         buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")
         manifestPlaceholders["flightRecorderEnabled"] = flightRecorder.toString()
         buildConfigField("boolean", "MINIMAL_DIAGNOSTICS", minimalDiagnostics.toString())
+        buildConfigField("boolean", "DB11", db11.toString())
+        buildConfigField("boolean", "CHANGE_AWARE", "false")
         buildConfigField("boolean", "FLIGHT_RECORDER", flightRecorder.toString())
         buildConfigField("boolean", "HUD_RECORDER", "false")
         buildConfigField("boolean", "WIFI_LOW_LATENCY", wifiLowLatency.toString())
@@ -81,7 +84,7 @@ android {
     defaultConfig { manifestPlaceholders["appLabel"]="DriveBench" }
     buildTypes {
         getByName("debug") {
-            isDebuggable = !artNonDebuggable
+            isDebuggable = !artNonDebuggable && !db11
             buildConfigField("boolean", "ART_ENGINEERING", artEngineering.toString())
             applicationIdSuffix=".preview"
             buildConfigField("boolean", "HUD_RECORDER", (!minimalDiagnostics).toString())
@@ -96,7 +99,10 @@ android {
             signingConfig = signingConfigs.getByName("debug")
             manifestPlaceholders["appLabel"] = "DriveBench Preview"
             val label = if (phaseTen) "Driving profiles" else if (postureReacquisition) "Phase 8B · Gyro posture reacquisition" else if (feedbackPrecision) "Phase 7B.4 · Feedback precision" else if (gravityFeedback) "Phase 7B.3 · Gravity steering" else if (gyroInput) "Phase 7B.2 · Gyro input" else if (inputDiagnostics) "Phase 7B.1 · Input diagnostics" else "Phase 6 · Minimal diagnostics"
-            buildConfigField("String", "CANDIDATE_LABEL", "\"$label\"")
+            val early = db11 && providers.gradleProperty("drivebenchChangeAware").orNull == "true"
+            buildConfigField("boolean", "CHANGE_AWARE", early.toString())
+            val senderLabel = if (!db11) "" else if (early) " · B change-aware" else " · A fixed"
+            buildConfigField("String", "CANDIDATE_LABEL", "\"$label$senderLabel\"")
         }
     }
 }
@@ -118,4 +124,9 @@ if (providers.gradleProperty("digitalTouchFixture").isPresent) {
     tasks.withType<Test>().configureEach {
         systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
     }
+}
+
+// DB-44. Full DB-11 preview configurations must use the signed previewRelease variant.
+androidComponents.beforeVariants(androidComponents.selector().withBuildType("debug")) {
+    if (db11 && phaseSix) it.enable = false
 }

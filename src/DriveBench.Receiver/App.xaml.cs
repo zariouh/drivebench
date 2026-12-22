@@ -32,6 +32,9 @@ public partial class App : Application
         }
         startup.Mark(StartupPoint.InstanceAcquired);
         var recording = ReceiverRecording.Open(request);
+#if DB11
+        if (recording.ActiveDirectory != null) DriveBench.Transport.RemoteReceiver.InitializeDiagnostics();
+#endif
         startup.Mark(StartupPoint.RecordingConfigured);
         startup.Mark(StartupPoint.ApplicationResourcesStarted);
         Resources.MergedDictionaries.Add(new ResourceDictionary

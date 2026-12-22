@@ -49,6 +49,27 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private readonly object _gate = new();
     private readonly CancellationTokenSource _stop = new();
     private Stream? _pipe;
+#if DB11_IMMEDIATE
+    internal sealed class EventWake : IDisposable
+    {
+        private readonly AutoResetEvent _signal = new(false);
+        private readonly CancellationTokenRegistration _stopWake;
+        internal EventWake(CancellationToken stop)
+        {
+            Set();
+            Wait(0); // Prepare both paths before registering cancellation or starting the writer.
+            _stopWake = stop.UnsafeRegister(static state => ((EventWake)state!).Set(), this);
+        }
+        internal void Set() => _signal.Set();
+        internal bool Wait(int milliseconds) => _signal.WaitOne(milliseconds);
+        public void Dispose()
+        {
+            _stopWake.Dispose();
+            _signal.Dispose();
+        }
+    }
+    private EventWake? _eventWake;
+#endif
     private readonly SemaphoreSlim _changed = new(0, 1);
     private Process? _host;
     private Task[] _tasks = [];
@@ -193,7 +214,6 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         lock (_previewGate)
         {
             if (_previewRetired) return null;
-            _previewMailbox ??= _statusMailbox?.CreateReader();
             if (_previewMailbox == null || !_previewMailbox.TryRead(out sampled)) sampled = default;
         }
         lock (_gate)
@@ -234,9 +254,19 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         if (managedAssembly != null) start.ArgumentList.Add(managedAssembly);
         start.ArgumentList.Add(name); start.ArgumentList.Add(real ? "vigem" : "dry-run");
         start.ArgumentList.Add("game-buttons-v3"); // Older Hosts reject the new launch contract before opening output.
+#if DB11
+        var recording = RemoteReceiver.Latency.Experiment == null ? null : HostRecording.Prepare(start,name);
+        if (RemoteReceiver.Latency.Experiment?.Window?.SignalName is { } signal)
+            start.Environment[InterruptionWindow.SignalVariable] = signal;
+#endif
         TestHostStartup?.Invoke(start);
         _host = Process.Start(start) ?? throw new IOException("Could not start output host");
         _processId = _host.Id;
+#if DB11
+        recording?.Started(_host.Id);
+        if (RemoteReceiver.Latency.Experiment?.Window is { } window) window.Owner=recording;
+        RemoteReceiver.Latency.Experiment?.Window?.Host(_host.Id);
+#endif
         startupObserver?.Invoke(HostStartupPoint.ProcessCreated);
         FlightRecording.Record(FlightKind.HOST_STATE, FlightRecorder.NowUs, a: _host.Id, reason: FlightReason.START);
         var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -255,10 +285,22 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         _pipe = stream;
         _pipeName = pipeName;
         if (statusMailbox != null) _statusMailbox = statusMailbox;
+        // Prepare the independent read-only view before starting the pumps. A minimized
+        // Receiver may otherwise first map it while restoring during active driving.
+        lock (_previewGate)
+        {
+            if (!_previewRetired) _previewMailbox = _statusMailbox?.TryCreatePreviewReader();
+        }
         if (progressTrace != null) _progressTrace = progressTrace;
         if (workerCheckpoint != null) _workerCheckpoint = workerCheckpoint;
         _progress = Stopwatch.GetTimestamp();
         bool dedicated = IpcExecution.DedicatedWriter && OperatingSystem.IsWindows() && stream is PipeStream;
+#if DB11_IMMEDIATE
+        if (dedicated && File.Exists(Path.Combine(AppContext.BaseDirectory, "DB11-EVENT")))
+            _eventWake = new EventWake(_stop.Token);
+        RemoteReceiver.Latency.Experiment?.Window?.WriterMode(
+            !dedicated ? "async" : _eventWake != null ? "event" : "semaphore");
+#endif
         var pump = dedicated
             ? Task.Factory.StartNew(() => Pump(true), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()
             : Task.Run(() => Pump(false));
@@ -343,7 +385,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             if (!_ready || _fault || absoluteDeadlineUs <= MonoClock.Us || _status.Epoch!=_epoch || _status.State is not (LeaseState.Idle or LeaseState.Armed)) return;
             _rateHint = 0; _report = report; _deadlineUs = absoluteDeadlineUs; _netSequence = networkSequence; _sourceSession = diagnosticSession; _diagnosticAcceptedUs = acceptedUs;
         }
-        Wake();
+        Wake(networkSequence);
     }
     public bool SupportsDigital => true;
     public void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
@@ -372,7 +414,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 _digital.Merge(update);
             }
         }
-        Wake();
+        Wake(sequence);
     }
     public void PulseGameButton(long untilUs)
     {
@@ -394,11 +436,42 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         }
         Wake();
     }
-    private void Wake()
+    private void Wake(ulong network = 0)
     {
+#if DB11
+        var window = RemoteReceiver.Latency.Experiment?.Window;
+        long request = window?.SamplingIpc == true ? MonoClock.Us : 0;
+#endif
         // The mailbox is the state under _gate, not a queue of old reports. Coalesce wakeups.
-        if (_changed.CurrentCount != 0) return;
-        try { _changed.Release(); } catch (SemaphoreFullException) { }
+#if DB11_IMMEDIATE
+        if (_eventWake is { } signal)
+        {
+            try { signal.Set(); }
+            catch (ObjectDisposedException) { return; }
+            window?.Ipc("set", request, network);
+            return;
+        }
+#endif
+        if (_changed.CurrentCount != 0)
+        {
+#if DB11
+            window?.Ipc("pending", request, network);
+#endif
+            return;
+        }
+        try
+        {
+            _changed.Release();
+#if DB11
+            window?.Ipc("release", request, network);
+#endif
+        }
+        catch (SemaphoreFullException)
+        {
+#if DB11
+            window?.Ipc("raced", request, network);
+#endif
+        }
         catch (ObjectDisposedException) { /* A caller can be returning as the retired worker exits. */ }
     }
     private bool NeutralAcknowledgedLocked => _deadlineUs == 0 && _ready && !_fault &&
@@ -452,14 +525,24 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             using var native = dedicated && OperatingSystem.IsWindows()
                 ? new NativePipeIo((PipeStream)_pipe!, _stop.Token) : null;
             ulong sentNetwork = 0; uint sentEpoch = 0; long nextNeutralUs = 0;
+#if DB11
+            var worker = new InterruptionWindow.Worker();
+            var timing = dedicated ? RemoteReceiver.Latency.Experiment?.Window : null;
+#endif
             bool splitDigital = false;
             while (!_stop.IsCancellationRequested)
             {
+#if DB11
+                if (dedicated) worker.Sample(RemoteReceiver.Latency.Experiment?.Window,"ipc-writer");
+#endif
                 bool neutralFrame = false;
                 bool expectDigital;
                 InputFrame? frame = null; long waitUntil;
                 ulong traceSession = 0, traceNetwork = 0;
                 long traceAcceptedUs = 0;
+#if DB11
+                long checking = timing?.SamplingIpc == true ? MonoClock.Us : 0;
+#endif
                 lock (_gate)
                 {
                     if (_fault || _closing) return;
@@ -507,6 +590,10 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     // While armed, only NEW input can renew the source deadline. No timer resends.
                     waitUntil = neutralAcknowledged ? 0 : armed ? _deadlineUs : nextNeutralUs;
                 }
+#if DB11
+                if (checking != 0 && frame is { } chosen)
+                    timing!.Ipc("select", checking, traceNetwork, unchecked((long)chosen.Sequence));
+#endif
                 if (frame is { } value)
                 {
                     bool traceFrame = traceSession != 0 && _pipeName != null && RemoteReceiver.Latency.HasRoom;
@@ -570,7 +657,20 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     if (remaining <= 0) continue;
                     waitMs = (int)Math.Min(int.MaxValue, (remaining + 999) / 1000);
                 }
-                if (dedicated) _changed.Wait(waitMs, _stop.Token);
+                if (dedicated)
+                {
+#if DB11
+                    long start = timing?.SamplingIpc == true ? MonoClock.Us : 0;
+                    bool signaled =
+#if DB11_IMMEDIATE
+                        _eventWake is { } signal ? signal.Wait(waitMs) :
+#endif
+                        _changed.Wait(waitMs, _stop.Token);
+                    timing?.Ipc(signaled ? "signaled" : "timeout", start, detail: waitMs);
+#else
+                    _changed.Wait(waitMs, _stop.Token);
+#endif
+                }
                 else await _changed.WaitAsync(waitMs, _stop.Token);
             }
         }
@@ -907,6 +1007,9 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         }
         _workerCheckpoint?.Dispose();
         _progressTrace?.Dispose();
+#if DB11_IMMEDIATE
+        _eventWake?.Dispose();
+#endif
         _changed.Dispose();
         _host?.Dispose();
         _stop.Dispose();

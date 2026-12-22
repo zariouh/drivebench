@@ -46,6 +46,12 @@ public sealed class RemoteReceiver : IAsyncDisposable
         "BeforeOutputReplacement" => 16, _ => 255
     };
     internal static readonly LatencyTrace Latency = new("receiver");
+#if DB11
+    public static void FinalizeDiagnostics() => Latency.SaveCompact();
+    public static void InitializeDiagnostics() => Latency.RecordWorker("wpf");
+    public static bool FrozenPreview => Latency.Experiment?.Window?.FrozenPreview == true;
+    public static InterruptionWindow.Scope Measure(string role) => Latency.Experiment?.Window?.Measure(role) ?? default;
+#endif
     private sealed class Session(CancellationToken token, IPAddress address)
     {
         public readonly CancellationTokenSource Stop = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -280,6 +286,24 @@ public sealed class RemoteReceiver : IAsyncDisposable
         try
         {
             RuntimeHelpers.PrepareMethod(handler.MethodHandle);
+#if DB11_IMMEDIATE
+            // Compile dependencies before bind. Never run a synthetic packet through admission.
+            foreach (var method in new[]
+            {
+                // Both minimized DB-11 runs first compiled these on the WPF thread at restore.
+                typeof(HostConnection).GetMethod(nameof(HostConnection.ReadPreviewStatus)),
+                typeof(ReceiverView).GetProperty(nameof(ReceiverView.PhoneName))?.GetMethod,
+                typeof(RemoteReceiver).GetProperty(nameof(FrozenPreview))?.GetMethod,
+                typeof(InputPacket).GetMethod(nameof(InputPacket.TryDecode)),
+                typeof(Wire).GetMethod(nameof(Wire.Authentic)),
+                typeof(Admission).GetMethod(nameof(Admission.Accept)),
+                typeof(DigitalAdmission).GetMethod(nameof(DigitalAdmission.Observe), BindingFlags.Instance | BindingFlags.NonPublic),
+                typeof(DigitalPacket).GetMethod(nameof(DigitalPacket.Valid), BindingFlags.Instance | BindingFlags.NonPublic),
+                typeof(DigitalFrame).GetMethod(nameof(DigitalFrame.Reset)),
+                typeof(PendingDigital).GetMethod(nameof(PendingDigital.Merge))
+            })
+                if (method != null) RuntimeHelpers.PrepareMethod(method.MethodHandle);
+#endif
             return true;
         }
         catch (NotSupportedException)
@@ -387,6 +411,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 _usb = usb;
                 _listener = listener;
                 _udp = udp;
+#if DB11
+                if (Latency.Experiment?.Window is { } window) window.Port = InputPort;
+#endif
                 _ingress = new ReceiveWorker(udp, ProcessDatagram,
                     ReceiveFailed, _admissionTrace, Latency);
                 _ingress.Start();
@@ -654,6 +681,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
             while (!_stop.IsCancellationRequested)
             {
                 var client = await _listener!.AcceptTcpClientAsync(_stop.Token);
+#if DB11
+                Latency.Experiment?.Window?.Connecting();
+#endif
                 if (!_slots.Wait(0))
                 {
                     client.Dispose();
@@ -829,18 +859,28 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 tick.pc1 = pc1;
                 await controlWriter.WriteAsync(tls, tick, step.Token);
                 controlStage = 4;
-                var reply = await controlReader.ReadAsync(tls, step.Token, timestamp: true);
+                bool terminal;
+                var reply = await controlReader.ReadAsync(tls, step.Token, timestamp: true, acknowledged: session.LastCommand);
+#if DB11
+                using (Measure("tls-control"))
+                {
+#endif
                 // Preserve the recorder's historical post-parse boundary.
                 long parsed = FlightRecording.Enabled ? MonoClock.Us : 0;
-                var commandValue = reply.GetProperty("command");
-                string command = commandValue.ValueKind == JsonValueKind.String && commandValue.ValueEquals("none"u8)
-                    ? "none" : commandValue.GetString() ?? "none";
-                long id = reply.GetProperty("request").GetInt64();
-                bool terminal;
+                var idle = controlReader.Idle;
+                string command = idle?.Command ?? "none";
+                if (!idle.HasValue)
+                {
+                    var commandValue = reply.GetProperty("command");
+                    if (commandValue.ValueKind != JsonValueKind.String || !commandValue.ValueEquals("none"u8))
+                        command = commandValue.GetString() ?? "none";
+                }
+                long id = idle?.Request ?? reply.GetProperty("request").GetInt64();
                 lock (_gate)
                 {
                     if (!ReferenceEquals(_active, session)) break;
-                    ObserveClock(session, pc1, reply.GetProperty("phone2").GetInt64(), reply.GetProperty("phone3").GetInt64(), controlReader.ReceivedUs);
+                    ObserveClock(session, pc1, idle?.Phone2 ?? reply.GetProperty("phone2").GetInt64(),
+                        idle?.Phone3 ?? reply.GetProperty("phone3").GetInt64(), controlReader.ReceivedUs);
                     ExpireInput(session, MonoClock.Us);
                     if (id > session.LastCommand && !session.DisconnectRequested &&
                         !(session.AutomaticControls && session.Input.Faulted))
@@ -929,6 +969,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     ack.closeCause = session.ClosingOnPc ? "receiverClosing" : null;
                     ack.reason = ConnectionReason(session, sync, availability);
                 }
+#if DB11
+                }
+#endif
                 controlStage = 5;
                 await controlWriter.WriteAsync(tls, ack, step.Token);
                 if (terminal) break;
@@ -983,6 +1026,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private void EndControlSession(Session? session, Exception? error)
     {
         if (session == null || !ReferenceEquals(_active, session)) return;
+#if DB11
+        Latency.Experiment?.Window?.Stop();
+#endif
         var evidence = CaptureReceive();
         if (session.WelcomeSent)
         {
@@ -1092,6 +1138,11 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         else if (command == GameButtonCommand.Cancel) _output.CancelGameButton();
                     }
                 }
+#if DB11
+                if (tracePacket && update != null && Latency.Experiment is { } digitalTrace)
+                    digitalTrace.Record(new(LatencyTrace.Stage.DigitalUpdate, s.Id, packet.Sequence, null,
+                        admitted, update.Held, update.Pulses, update.Cancel, update.Begins, unchecked((long)update.Revision)));
+#endif
                 if (accepted)
                 {
                     s.AcceptedSequence = packet.Sequence;
@@ -1118,7 +1169,21 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 if (tracePacket)
                 {
                     long lower = 0, upper = 0;
-                    bool offsetValid = !Latency.Compact && s.Input.Clock.TryGetDiagnosticOffset(admitted, out lower, out upper);
+                    bool needOffset = !Latency.Compact;
+#if DB11
+                    if (Latency.Experiment is { } recording)
+                    {
+                        if (accepted && packet.Armed && s.Input.Armed && s.Endpoint is { } peer)
+                            recording.Window?.Activate(admitted, peer.Port);
+                        needOffset = true;
+                        var report = packet.Report;
+                        recording.Record(new(LatencyTrace.Stage.Empty, s.Id, packet.Sequence, null,
+                            packet.SentUs, packet.SentUs - packet.UiAgeUs, packet.SampleUs,
+                            packet.Gyro ? packet.SentUs - packet.SensorAgeUs : 0,
+                            report.Steering, report.Brake, report.Throttle, unchecked((int)packet.Epoch)));
+                    }
+#endif
+                    bool offsetValid = needOffset && s.Input.Clock.TryGetDiagnosticOffset(admitted, out lower, out upper);
                     Latency.Add(new(LatencyTrace.Stage.Receiver, s.Id, packet.Sequence, null,
                         receivedUs, waiting, entered, decoded, admitted, lower, upper,
                         Flags: (accepted ? 1 : 0) | (offsetValid ? 2 : 0) | (packet.Armed ? 4 : 0) |
@@ -1177,6 +1242,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
         var bytes = new byte[Wire.StatusSize]; // The feedback worker owns it until the send completes or drains.
         Latency.RecordFeedbackCadence(FeedbackCadence.StatusIntervalUs, FeedbackCadence.NeutralIntervalUs);
         using var preciseWait = _dedicatedFeedback ? new FeedbackDeadlineWait(_feedbackWake, stop, FeedbackNow) : null;
+#if DB11
+        var worker = new InterruptionWindow.Worker();
+#endif
         RecordFeedbackWait(preciseWait?.HighResolution == true ? 0 : 1, error: preciseWait?.InitializationError ?? 0);
         if (_dedicatedFeedback)
         {
@@ -1188,6 +1256,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
             while (!stop.IsCancellationRequested)
             {
                 Session? session;
+#if DB11
+                if (_dedicatedFeedback) worker.Sample(Latency.Experiment?.Window,"udp-feedback");
+#endif
                 FeedbackCadence.Candidate candidate;
                 CancellationToken token = default;
                 long due;
@@ -1359,6 +1430,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
     {
         if (s.Input.Clock.ExpiredAt(pc4)) ExpireInput(s, MonoClock.Us);
         s.Input.Clock.Observe(pc1, phone2, phone3, pc4);
+#if DB11
+        Latency.Experiment?.Record(new(LatencyTrace.Stage.ClockExchange, s.Id, (ulong)s.Samples, null, pc1, phone2, phone3, pc4));
+#endif
         s.Samples++;
     }
 
@@ -1384,7 +1458,16 @@ public sealed class RemoteReceiver : IAsyncDisposable
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
             while (await timer.WaitForNextTickAsync(_stop.Token))
             {
+#if DB11
+                using var measurement = Measure("usb-poll");
+                long check = LatencyTrace.NowUs;
+                bool available = usb.IsAvailable();
+                if (Latency.Experiment?.Window?.Running == true)
+                    Latency.Experiment.Record(new(LatencyTrace.Stage.UsbCheck, 0, 0, null, check, LatencyTrace.NowUs, Flags: available ? 1 : 0));
+                if (available) continue;
+#else
                 if (usb.IsAvailable()) continue;
+#endif
                 UsbInterfaceLost();
                 return;
             }
@@ -1437,7 +1520,12 @@ public sealed class RemoteReceiver : IAsyncDisposable
         {
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
             while (await timer.WaitForNextTickAsync(_stop.Token))
+            {
+#if DB11
+                using var measurement=Measure("watch");
+#endif
                 lock (_gate) { if (_active is { } s) WatchInput(s, MonoClock.Us); }
+            }
         }
         catch (OperationCanceledException) { }
     }

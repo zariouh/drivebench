@@ -19,12 +19,19 @@ public sealed class LatencyTrace
     public static long NowUs => ToUs(Stopwatch.GetTimestamp());
     public static long ToUs(long ticks) => (long)(ticks * (1_000_000d / Stopwatch.Frequency));
 
-    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport, HostGap, HostCompleted, FeedbackCoalesced, SafetyEvent, IngressTotals, HostGapAdmission, HostGapWait, HostGapPreviousWork, HostGapSelectionWork, HostGapPostWake, FeedbackProcessing, FeedbackOverwrite, HostMovementWait, FeedbackScheduler, FeedbackDeadlineWait }
+    public enum Stage { Empty, Receiver, Bridge, HostRead, HostSubmit, FeedbackSent, HostTransition, HostSlowReport, HostGap, HostCompleted, FeedbackCoalesced, SafetyEvent, IngressTotals, HostGapAdmission, HostGapWait, HostGapPreviousWork, HostGapSelectionWork, HostGapPostWake, FeedbackProcessing, FeedbackOverwrite, HostMovementWait, FeedbackScheduler, FeedbackDeadlineWait
+#if DB11
+        , ClockExchange, UsbCheck, DigitalUpdate, ReceiveGap, IngressDrop
+#endif
+    }
 
     public readonly record struct Sample(Stage Kind, ulong Session, ulong Sequence, string? Pipe,
         long A, long B = 0, long C = 0, long D = 0, long E = 0, long F = 0, long G = 0, int Flags = 0);
 
     private struct Slot { public Sample Sample; public int Committed; }
+#if DB11
+    public InjectionRecording? Experiment { get; }
+#endif
     private readonly CompactLatencyTrace? _compact;
 #if DRIVEBENCH_SOAK_WINDOWS
     private readonly SoakWindowTrace? _soak;
@@ -49,10 +56,15 @@ public sealed class LatencyTrace
 
     public void RecordWorker(string role)
     {
-        if (Compact && OperatingSystem.IsWindows()) _workers.TryAdd(role, GetCurrentThreadId());
+        if (!Compact || !OperatingSystem.IsWindows()) return;
+        int tid=GetCurrentThreadId();
+        _workers.TryAdd(role,tid);
+#if DB11
+        Experiment?.Register(role,tid);
+#endif
     }
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-    private static extern int GetCurrentThreadId();
+    internal static extern int GetCurrentThreadId();
     public void HostWorkerStarted(long ticks)
     {
         _hostWorkerStarted = ToUs(ticks);
@@ -95,7 +107,15 @@ public sealed class LatencyTrace
         }
         if (minimal)
         {
+#if DB11
+            var setup = InterruptionWindow.GcStamp.Now();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+#endif
             _compact = new CompactLatencyTrace();
+#if DB11
+            Experiment = new(source);
+            Experiment.Window?.Prepared(GC.GetAllocatedBytesForCurrentThread() - before, setup);
+#endif
 #if DRIVEBENCH_SOAK_WINDOWS
             _soak = SoakWindowTrace.Open();
 #endif
@@ -113,7 +133,16 @@ public sealed class LatencyTrace
     {
         if (_compact is { } compact)
         {
+#if DB11
+            // A sparse, nested observation. Do not add these bytes to udp-admission.
+            using var observation = sample.Kind == Stage.Receiver && (sample.Sequence & 63)==0
+                ? Experiment?.Window?.Measure("recording-sample") ?? default : default;
+#endif
             compact.Add(sample);
+#if DB11
+            if (sample.Kind is Stage.Receiver or Stage.Bridge or Stage.HostRead or Stage.HostCompleted or Stage.HostMovementWait or Stage.IngressTotals)
+                Experiment!.Record(sample);
+#endif
 #if DRIVEBENCH_SOAK_WINDOWS
             _soak?.Record(sample);
 #endif
@@ -148,6 +177,9 @@ public sealed class LatencyTrace
                 writer.WriteLine($"process,{Environment.ProcessId},{Stopwatch.Frequency},{_startedUs},{NowUs}");
                 if (transport != null) writer.WriteLine($"transport,{transport.Replace('\r', ' ').Replace('\n', ' ')}");
                 _compact.Write(writer);
+#if DB11
+                Experiment!.Write(writer);
+#endif
             }
             File.Move(partial, _path);
 #if DRIVEBENCH_SOAK_WINDOWS

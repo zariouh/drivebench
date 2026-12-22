@@ -99,6 +99,10 @@ public partial class MainWindow : Window
         _startup = startup;
         startup?.Mark(StartupPoint.WindowConstructorEntered);
         _recording = recording;
+        var machine = Environment.MachineName;
+        _usbDetails = $"Direct USB · {machine}";
+        _lanDetails = $"Wi-Fi / LAN · {machine}";
+        _pairedFooter = $"Paired to {machine}";
         _testHostExecutable = testHostExecutable;
         _tracksConnection = loadConnection;
         _preferences = ReceiverPreferences.Load(out _persistedPreferences, startup: startup);
@@ -107,6 +111,16 @@ public partial class MainWindow : Window
         _startup?.Mark(StartupPoint.ThemeApplied);
         _startup?.Mark(StartupPoint.WindowXamlStarted);
         InitializeComponent();
+        // SessionPanel begins collapsed. Prepare its fixed control templates before
+        // activation without changing visibility or measuring the window off screen.
+        Loaded += (_, _) =>
+        {
+            PrepareMeters();
+            SteeringPreview.ApplyTemplate();
+            BrakePreview.ApplyTemplate();
+            ThrottlePreview.ApplyTemplate();
+            DisconnectButton.ApplyTemplate();
+        };
         _startup?.Mark(StartupPoint.ShellConstructed);
         ReceiverCaption.Attach(this);
         ConnectionButton.IsChecked = true;
@@ -402,6 +416,9 @@ public partial class MainWindow : Window
 
     private void TickReceiver()
     {
+#if DB11
+        using var measure = DriveBench.Transport.RemoteReceiver.Measure("wpf-refresh");
+#endif
         if (_receiver is { UsbLost: true } lost && !_connectionBusy && !ReferenceEquals(lost, _lastUsbLoss))
         {
             _lastUsbLoss = lost;
@@ -608,11 +625,19 @@ public partial class MainWindow : Window
         await CleanupAsync(async () =>
         {
             await _timingWrite;
+#if DB11
+            if (receiver == null && _recording.ActiveDirectory != null)
+                await Task.Run(RemoteReceiver.FinalizeDiagnostics);
+#endif
             if (receiver == null) return;
             if (LatencyTrace.MinimalBuild)
                 await Task.Run(receiver.SaveCompactTiming);
             else await SaveReceiveTiming(receiver.ReceiveTimingReport + "\n" + (wifi?.Report ?? ""));
         }, "Timing report", errors);
+#if DB11
+        if (_recording.ActiveDirectory is { } folder)
+            await CleanupAsync(() => Task.Run(() => ReceiverRecording.Bundle(folder)), "DB-11 ZIP", errors);
+#endif
         await CleanupAsync(() => _diagnosticsExport, "Diagnostic export", errors);
         if (_flightJournal is { } journal)
             await CleanupAsync(async () => await journal.DisposeAsync(), "Diagnostic journal", errors);

@@ -64,6 +64,33 @@ internal sealed record ReceiverRecording(string? ActiveDirectory, string? SavedD
         return start;
     }
 
+#if DB11
+    internal static void Bundle(string directory)
+    {
+        HostRecording.FinalizeAll(directory);
+        string path = Path.Combine(directory, "DB11.zip");
+        using (var stream = new FileStream(path + ".partial", FileMode.CreateNew, FileAccess.Write))
+        using (var zip = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            var manifest = new List<object>();
+            foreach (var file in Directory.EnumerateFiles(directory, "drivebench-latency-*.csv*"))
+            {
+                if (!file.EndsWith(".csv") && !file.EndsWith(".partial")) continue;
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                using var input = File.OpenRead(file);
+                using var output = zip.CreateEntry(Path.GetFileName(file), System.IO.Compression.CompressionLevel.Fastest).Open();
+                input.CopyTo(output);
+                input.Position = 0;
+                manifest.Add(new { file=Path.GetFileName(file), bytes=input.Length, partial=file.EndsWith(".partial"),
+                    sha256=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(input)) });
+            }
+            using var info = zip.CreateEntry("integrity.json").Open();
+            System.Text.Json.JsonSerializer.Serialize(info, manifest);
+        }
+        File.Move(path + ".partial", path);
+    }
+#endif
+
     internal static string DescribeExport(string directory, int receiverProcess, int hostCount, bool connectionStarted, bool cleanupErrors)
     {
         try

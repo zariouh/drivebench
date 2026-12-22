@@ -13,6 +13,7 @@ internal static class DigitalSpacingChecks
             Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, directory.FullName);
             CombinedSignal();
             await Exercise(directory);
+            Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, null);
             foreach (string scenario in new[] { "cancel", "pulseExpiry", "holdExpiry", "newer",
                 "survivor", "release", "barrier", "lease", "noEdge", "real", "due", "repress" })
                 await FinalEligibility(scenario);
@@ -62,7 +63,7 @@ internal static class DigitalSpacingChecks
             if (!(keys == null ? loop.Accept(frame) : loop.AcceptExtended(frame, keys, now)))
                 throw new InvalidOperationException($"Rejected frame {seq}");
         }
-        const ushort horn = 256;
+        const ushort horn = 0x1000; // Xbox A, default Racing handbrake
         DigitalFrame Down() => new() { Begins = horn, Held = horn, HoldUntil = At(55000) };
         DigitalFrame Up() => new() { Cancel = horn };
         var tap = new DigitalFrame { Pulses = 4, Held = horn, HoldUntil = At(55000) };
@@ -72,7 +73,7 @@ internal static class DigitalSpacingChecks
             (6000, () => Send(null, Down())), (8333, () => Send(2)),
             (14333, () => Send(null, Up())), (16666, () => Send(3)),
             (20000, () => Send(4, Down())), // early combined edge starts a fresh floor
-            (21000, () => Send(5)), (22000, () => Send(6)), // latest wins at 26 ms
+            (21000, () => { Send(99); Send(5); }), (22000, () => Send(6)), // latest wins at 26 ms
             (33000, () => Send(7, Up())), // combined, ordinary movement already eligible
             (34000, () => Send(null, Down())), (35000, () => Send(null, Up())),
             (36000, () => Send(null, Down())), (37000, () => Send(8)),
@@ -102,8 +103,13 @@ internal static class DigitalSpacingChecks
         Console.WriteLine(string.Join(" ", observed));
         (long, int, int)[] expected = [
             (-6000,0,0), (0,1,0), (6000,1,horn), (8333,2,horn), (14333,2,0), (16666,3,0),
+#if DB11_IMMEDIATE
+            (20000,4,horn), (21000,5,horn), (22000,6,horn), (33000,7,0), (34000,7,horn), (35000,7,0),
+            (36000,7,horn), (37000,8,horn), (42000,8,horn|4), (55000,8,4),
+#else
             (20000,4,horn), (26000,6,horn), (33000,7,0), (34000,7,horn), (35000,7,0),
             (36000,7,horn), (39000,8,horn), (42000,8,horn|4), (55000,8,4),
+#endif
             (57000,9,4), (97000,9,4), (114000,9,0), (116000,10,0), (117000,0,0),
             (118000,11,horn), (125000,0,0)
         ];
@@ -114,8 +120,19 @@ internal static class DigitalSpacingChecks
         var rows = File.ReadAllLines(directory.GetFiles().Single().FullName);
         int Count(int metric) => rows.Single(r => r.StartsWith($"metric,HostCompleted,{metric},"))
             .Split(',').Skip(4).Sum(int.Parse);
+#if DB11
+        if (!rows.Contains("db11-policy," + InjectionRecording.Policy) ||
+            rows.Count(r => r.StartsWith("db11,HostCompleted,")) != expected.Length ||
+            rows.Count(r => r.StartsWith("db11,HostSubmit,")) != expected.Length)
+            throw new Exception("Missing DB11 policy or submissions");
+#endif
+#if DB11_IMMEDIATE
+        if (rows.Any(r => r.StartsWith("db11,HostMovementWait,")) ||
+            Count(0) != 20 || Count(1) != 11 || Count(4) != 11)
+#else
         if (Count(0) != 19 || Count(1) != 10 || Count(4) != 8)
-            throw new InvalidOperationException("Incorrect armed, fresh or eligible selection population");
+#endif
+            throw new InvalidOperationException($"Incorrect armed, fresh or eligible selection population {Count(0)} {Count(1)} {Count(4)}");
 #endif
     }
 
@@ -175,10 +192,18 @@ internal static class DigitalSpacingChecks
             if (now >= At(0)) results.Add((LatencyTrace.ToUs(now - At(0)), r.Steering, r.ButtonMask));
             if (r.Steering == 4 || now >= At(2000) && r.IsNeutral || now > At(19000)) stop.Cancel();
         }, _ => true, false, new LatencyTrace("eligibility"), "eligibility", stop.Token);
+#if DB11_IMMEDIATE
+        int spacing = 0;
+#else
         int spacing = rate switch { InputFrame.Rate500 => 1600, 240 => 3200, 200 => 4000, 165 => 5000, _ => 6000 };
+#endif
         int at = test switch
         {
             "barrier" or "real" or "release" or "survivor" or "repress" => 2000,
+#if DB11_IMMEDIATE
+            "pulseExpiry" or "holdExpiry" => 2500,
+            "due" => 6000,
+#endif
             "lease" => 2500,
             _ => Math.Max(2000, spacing)
         };
@@ -186,14 +211,15 @@ internal static class DigitalSpacingChecks
         bool neutral = test is "barrier" or "lease";
         var expected = new List<(long, int, int)> {
             (0,1,test=="release"?256:0),
-            (at,neutral?0:test=="newer"?9:2,mask)
+            (at,neutral?0:test=="newer" && spacing>0?9:2,mask)
         };
         if (!neutral)
         {
+            if (test == "newer" && spacing == 0) expected.Add((2000,9,0));
             // Input 3 arrives at 6100 and is superseded at 7000 unless already eligible.
             int third = Math.Max(at + spacing, 6100);
             if (third < 7000) expected.Add((third, 3, mask));
-            expected.Add((third < 7000 ? third + spacing : third, 4, mask));
+            expected.Add((third < 7000 ? Math.Max(7000, third + spacing) : third, 4, mask));
         }
         if (!results.SequenceEqual(expected))
             throw new InvalidOperationException(test + " " + string.Join(" ", results));

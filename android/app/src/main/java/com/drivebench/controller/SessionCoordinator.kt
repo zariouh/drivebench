@@ -81,6 +81,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private var closed=false
     private var interactive = true
     private val gameTap = GameButtonTap()
+    internal var changeWake: ChangeWake? = null
     private var digital: DigitalInput? = null
 
     private fun cancelButtons(now: Long) {
@@ -89,7 +90,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     }
 
     internal fun useDigital(enabled: Boolean, now: Long) = synchronized(gate) {
-        if (enabled && digital == null) digital = DigitalInput()
+        if (enabled && digital == null) digital = DigitalInput(changeWake)
         digital?.enable(enabled, now)
     }
 
@@ -133,7 +134,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         (view.phase == DrivePhase.DRIVING && view.armed || view.phase == DrivePhase.PAUSED && view.releaseConfirmed)
 
     internal fun tapGameButton(now: Long): Boolean = synchronized(gate) {
-        !closed && terminalReason == null && gameButtonEligible() && gameTap.tap(now, view.epoch)
+        (!closed && terminalReason == null && gameButtonEligible() && gameTap.tap(now, view.epoch)).also { if (it) changeWake?.signal() }
     }
     internal fun canTapGameButton() = synchronized(gate) { !closed && terminalReason == null && gameButtonEligible() }
     private var postureSupported = false

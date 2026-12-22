@@ -53,6 +53,7 @@ class AndroidLatencyTrace {
 
     class Run internal constructor(minimal: Boolean = false, transport: String = "", inputRateHz: Int = 60, startedUs: Long = 0) {
         internal val compact = if (minimal) CompactAndroidTrace(transport, inputRateHz, startedUs) else null
+        internal val precision = if (BuildConfig.DB11 && minimal) PrecisionTrace() else null
         // A capture never overwrites earlier data. The UDP buffer can have writers from
         // an ending session and its replacement, so each slot has a commit marker.
         private val publications = LongArray(if (minimal) 0 else CAPACITY * 3)
@@ -132,7 +133,7 @@ class AndroidLatencyTrace {
 
         /** Export the stopped run on a worker. A send still in progress at export is omitted. */
         fun write(out: Writer) {
-            compact?.let { it.write(out); return }
+            compact?.let { it.write(out); precision?.write(out); return }
             out.appendLine("drivebench-latency-v1,android")
             out.appendLine("build,${BuildConfig.VERSION_NAME},${BuildConfig.SOURCE_REVISION}")
             for (i in 0 until minOf(publicationCount, CAPACITY)) {

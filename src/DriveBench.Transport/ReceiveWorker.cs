@@ -113,6 +113,11 @@ internal sealed class ReceiveWorker
             trace?.Start(reader: true);
             var address = new SocketAddress(_socket.AddressFamily);
             int capacity = address.Size;
+#if DB11
+            var worker = new InterruptionWindow.Worker();
+            var experiment = _latency?.Experiment;
+            long previous = 0;
+#endif
             while (Volatile.Read(ref _running) != 0)
             {
                 long head = _head;
@@ -120,6 +125,10 @@ internal sealed class ReceiveWorker
                 byte[] buffer = slot.Bytes;
                 address.Size = capacity; // ReceiveFrom replaces Size with the returned sockaddr length.
                 int count;
+#if DB11
+                worker.Sample(experiment?.Window,"udp-ingress");
+                long call = experiment?.Window?.Running == true ? MonoClock.Us : 0;
+#endif
                 try { count = _socket.ReceiveFrom(buffer, SocketFlags.None, address); }
                 catch (SocketException ex) when (OperatingSystem.IsWindows() && ex.SocketErrorCode == SocketError.ConnectionReset)
                 {
@@ -134,6 +143,11 @@ internal sealed class ReceiveWorker
                     Interlocked.Increment(ref _invalid); continue;
                 }
                 long at = MonoClock.Us;
+#if DB11
+                if (call != 0 && previous != 0 && at - previous >= 5000)
+                    experiment!.Record(new(LatencyTrace.Stage.ReceiveGap, 0, 0, null, previous, call, at));
+                previous = at;
+#endif
                 Interlocked.Exchange(ref _lastReceiveUs, at); Interlocked.Increment(ref _received);
                 if (count is not (InputPacket.Size or InputPacket.ButtonSize or DigitalPacket.Size) || !DatagramSource.TryRead(address, out var endpoint))
                 {
@@ -150,6 +164,15 @@ internal sealed class ReceiveWorker
                 {
                     trace?.Reader(FlightKind.ADMISSION_READER_DROP, packet, -1, head, tail, at, flags: 2);
                     long drops = Interlocked.Increment(ref _overflow);
+#if DB11
+                    // Unauthenticated header for correlation only. Never feed into admission.
+                    if (experiment != null && drops <= 64)
+                    {
+                        var hint = AdmissionTrace.Header.Read(buffer.AsSpan(0, count));
+                        experiment.Record(new(LatencyTrace.Stage.IngressDrop, hint.Session, hint.Sequence,
+                            null, at, head, tail, drops, count));
+                    }
+#endif
                     FlightRecording.Record(FlightKind.INPUT_ARRIVAL, MonoClock.Us, a: drops,
                         reason: FlightReason.QUEUE, incident: true);
                     continue;
@@ -185,8 +208,14 @@ internal sealed class ReceiveWorker
         try
         {
             trace?.Start(reader: false);
+#if DB11
+            var worker=new InterruptionWindow.Worker();
+#endif
             while (Volatile.Read(ref _running)!=0)
             {
+#if DB11
+                worker.Sample(_latency?.Experiment?.Window,"udp-admission");
+#endif
                 long tail = _tail;
                 trace?.Ring(FlightKind.ADMISSION_RING_CHECK, Volatile.Read(ref _head), tail);
                 long head = Volatile.Read(ref _head);

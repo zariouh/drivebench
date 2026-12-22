@@ -20,7 +20,7 @@ public partial class MainWindow
     private FrameworkElement? _activeView;
     private bool _selectingNavigation;
     private bool _compactWarningLayout;
-    private string? _usbDetails, _lanDetails, _pairedFooter;
+    private readonly string _usbDetails, _lanDetails, _pairedFooter;
     private readonly System.Windows.Threading.DispatcherTimer _previewTimer = new(
         System.Windows.Threading.DispatcherPriority.Render) { Interval = TimeSpan.FromSeconds(1d / 60) };
 
@@ -34,6 +34,9 @@ public partial class MainWindow
 
     private void UpdatePreview()
     {
+#if DB11
+        using var measure = DriveBench.Transport.RemoteReceiver.Measure("wpf-preview");
+#endif
         var sample = _host?.ReadPreviewStatus();
         var observation = sample is { RealDriver: true } complete ? complete.Verification.Observed : null;
         PresentControls(observation, sample is { RealDriver: true, State: LeaseState.Armed } ? sample : null);
@@ -100,7 +103,11 @@ public partial class MainWindow
     private static extern bool SetWindowPos(IntPtr window, IntPtr after, int left, int top, int width, int height, uint flags);
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
-    private void OnWindowDpiChanged(object sender, DpiChangedEventArgs args) => Dispatcher.InvokeAsync(FitWorkArea);
+    private void OnWindowDpiChanged(object sender, DpiChangedEventArgs args) => Dispatcher.InvokeAsync(() =>
+    {
+        FitWorkArea();
+        PrepareMeters();
+    });
 
     private void ApplyCaptionAppearance()
     {
@@ -134,6 +141,7 @@ public partial class MainWindow
         _darkCaption = ReceiverAppearance.Apply(Application.Current.Resources, _preferences.Theme);
         ApplyCaptionAppearance();
         UpdateComposition();
+        PrepareMeters();
     }
 
     private void OnWindowStateChanged(object? sender, EventArgs args)
@@ -448,9 +456,9 @@ public partial class MainWindow
             Output.SetResourceReference(TextBlock.ForegroundProperty, ToneBrush(state.Tone));
         }
         SetText(PhoneLabel, view.Connected ? view.PhoneName ?? "Controller phone" : "Connecting phone");
-        SetText(Details, usb ? _usbDetails ??= $"Direct USB · {Environment.MachineName}"
-            : _lanDetails ??= $"Wi-Fi / LAN · {Environment.MachineName}");
-        SetText(ConnectionFooter, view.Connected ? _pairedFooter ??= $"Paired to {Environment.MachineName}"
+        SetText(Details, usb ? _usbDetails
+            : _lanDetails);
+        SetText(ConnectionFooter, view.Connected ? _pairedFooter
             : "Establishing trusted connection");
         SetText(SessionActionTitle, view.Armed ? "You’re connected." : "Controls activate automatically.");
         SetText(SessionActionHint, view.Armed ? (warning ? "Review the output warning before continuing." : "Minimize DriveBench and return to your game.")
@@ -536,10 +544,18 @@ public partial class MainWindow
         // A verification change must be visible even for identical axis values.
         var kind = observedOutput ? PreviewKind.Observed :
             submittedOutput ? PreviewKind.Submitted : PreviewKind.Unavailable;
+#if DB11
+        bool frozen = RemoteReceiver.FrozenPreview;
+#endif
         if (kind != _previewKind)
         {
-            SetText(PreviewSource, observedOutput ? "Observed controller output" :
-                submittedOutput ? "Last submitted report · output not verified" : "Windows controller observation unavailable");
+            string source = observedOutput ? "Observed controller output" :
+                submittedOutput ? "Last submitted report · output not verified" : "Windows controller observation unavailable";
+#if DB11
+            if (frozen && kind != PreviewKind.Unavailable)
+                source = observedOutput ? "Observed · preview frozen" : "Unverified · preview frozen";
+#endif
+            SetText(PreviewSource, source);
             SetVisible(PreviewValues, observedOutput || submittedOutput);
             SetVisible(MenuBadge, observedOutput || submittedOutput);
             SetVisible(PreviewUnavailable, !observedOutput && !submittedOutput);
@@ -550,29 +566,85 @@ public partial class MainWindow
         var report = observed is { } readback
             ? new PadReport(readback.LeftX, readback.Brake, readback.Throttle, (readback.Buttons & 0x0010) != 0)
             : submitted!.Value.Report;
+#if DB11
+        // Keep the same timer, status reads, availability and verification transitions.
+        // Hold just the graphics at neutral and explicitly identify the experimental view.
+        if (frozen) report = default;
+#endif
         var previous = _lastPreview;
+        if (previous == report) return;
         if (previous?.Steering != report.Steering)
-            UpdateMeter(SteeringPreview, SteeringText,
-                Math.Clamp(report.Steering * 100d / short.MaxValue, -100, 100), "+0;-0;0");
+        {
+            double value = Math.Clamp(report.Steering * 100d / short.MaxValue, -100, 100);
+            if (SteeringPreview.Value != value) SteeringPreview.Value = value;
+            ((MeterLabelPanel)SteeringText.Parent).Show(SteeringText, _steeringLabels[100 + (int)Math.Round(value)]);
+        }
         if (previous?.Throttle != report.Throttle)
-            UpdateMeter(ThrottlePreview, ThrottleText, report.Throttle * 100d / byte.MaxValue, "0");
+            UpdatePedal(ThrottlePreview, ThrottleText, report.Throttle);
         if (previous?.Brake != report.Brake)
-            UpdateMeter(BrakePreview, BrakeText, report.Brake * 100d / byte.MaxValue, "0");
+            UpdatePedal(BrakePreview, BrakeText, report.Brake);
         if (previous?.Start != report.Start)
-            SetText(MenuState, report.Start ? "Menu pressed" : "Menu released");
+            SetText(MenuState,
+#if DB11
+                frozen ? "Menu frozen" :
+#endif
+                report.Start ? "Menu pressed" : "Menu released");
         _lastPreview = report;
     }
-    private static void UpdateMeter(System.Windows.Controls.Primitives.RangeBase meter, TextBlock label, double value,
-        string format)
+    private readonly object[] _pedalValues = new object[256];
+    // Odd denominators (32767 and 255) rule out midpoint ties.
+    private readonly MeterLabelPanel.Label[] _steeringLabels = new MeterLabelPanel.Label[201];
+    private readonly MeterLabelPanel.Label[] _pedalLabels = new MeterLabelPanel.Label[101];
+
+    private (double Dpi, double Size, Color? Color, string Culture)? _labelStyle;
+
+    private void PrepareMeters()
     {
-        if (meter.Value != value) meter.Value = value;
-        Span<char> text = stackalloc char[32];
-        if (value.TryFormat(text[..^1], out int length, format))
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var style = (dpi.PixelsPerDip, SteeringText.FontSize,
+            (SteeringText.Foreground as SolidColorBrush)?.Color, System.Globalization.CultureInfo.CurrentCulture.Name);
+        if (_labelStyle == style) return;
+        _labelStyle = style;
+        for (int i = 0; i < _pedalValues.Length; i++)
+            _pedalValues[i] ??= i * 100d / byte.MaxValue;
+
+
+        // Shape each distinct label once with the actual WPF style, including tabular
+        // numerals. All three meters share the same style. No raster scaling.
+        var sample = new TextBlock
         {
-            text[length++] = '%';
-            if (!label.Text.AsSpan().SequenceEqual(text[..length])) label.Text = new string(text[..length]);
+            Style = SteeringText.Style, FontFamily = SteeringText.FontFamily,
+            FontSize = SteeringText.FontSize, Foreground = SteeringText.Foreground,
+            Language = SteeringText.Language, UseLayoutRounding = UseLayoutRounding
+        };
+        VisualTreeHelper.SetRootDpi(sample, dpi);
+        TextOptions.SetTextFormattingMode(sample, TextOptions.GetTextFormattingMode(SteeringText));
+        for (int i = -100; i <= 100; i++)
+        {
+            _steeringLabels[100+i] = Prepare(i.ToString("+0;-0;0") + "%");
+            if (i >= 0) _pedalLabels[i] = Prepare(i.ToString("0") + "%");
         }
-        else SetText(label, value.ToString(format) + "%");
+        _lastPreview = null;
+        if (_previewTimer.IsEnabled && WindowState != WindowState.Minimized) UpdatePreview();
+
+        MeterLabelPanel.Label Prepare(string text)
+        {
+            sample.Text = text;
+            sample.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            sample.Arrange(new Rect(sample.DesiredSize));
+            var drawing = VisualTreeHelper.GetDrawing(sample);
+            if (drawing == null || drawing.Bounds.IsEmpty || !drawing.CanFreeze)
+                return new(text, sample.DesiredSize, null); // leave rendering to the original TextBlock
+            drawing.Freeze();
+            return new(text, sample.DesiredSize, drawing);
+        }
     }
 
+    private void UpdatePedal(ReceiverMeter meter, TextBlock label, byte raw)
+    {
+        double value = raw * 100d / byte.MaxValue;
+        if (meter.Value != value)
+            meter.SetValue(ReceiverMeter.ValueProperty, _pedalValues[raw] ?? value);
+        ((MeterLabelPanel)label.Parent).Show(label, _pedalLabels[(int)Math.Round(value)]);
+    }
 }

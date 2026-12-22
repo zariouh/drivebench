@@ -9,7 +9,7 @@ internal enum class XboxKey(val bit: Int) {
 internal enum class DigitalGesture { TAP, HOLD }
 
 /** One authenticated session, serialized by SessionCoordinator.gate. No View or MotionEvent references. */
-internal class DigitalInput {
+internal class DigitalInput(private val wake: ChangeWake? = null) {
     private val fields = LanWire.DigitalFields()
     private val tickets = LongArray(14)
     private val pressedAt = LongArray(14)
@@ -50,6 +50,7 @@ internal class DigitalInput {
         tickets.fill(0)
         fields.tapsUs.fill(0)
         for (i in fields.contacts.indices) fields.contacts[i] += fields.contacts[i] and 1
+        wake?.signal()
     }
 
     // Only called by the main input owner. Check for a gap BEFORE accepting its next heartbeat.
@@ -86,6 +87,7 @@ internal class DigitalInput {
             fields.held = fields.held or key.bit
             fields.tapsUs[i] = 0
             revision++
+            wake?.signal()
         }
         return tickets[i]
     }
@@ -115,6 +117,7 @@ internal class DigitalInput {
             fields.tapsUs[i] = 0
         }
         revision++
+        wake?.signal()
     }
 
     // Explicit withdrawal can also retire a completed tap during its retry window.
@@ -128,6 +131,7 @@ internal class DigitalInput {
         committed = committed and key.bit.inv()
         fields.contacts[i] = (fields.contacts[i] and -2) + 2
         revision++
+        wake?.signal()
     }
 
     // A stale movement read must not suspend a newer publication. The caller
