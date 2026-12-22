@@ -158,6 +158,7 @@ fn exercise(broker: bool, native: bool) {
                         std::io::ErrorKind::UnexpectedEof
                             | std::io::ErrorKind::BrokenPipe
                             | std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::ConnectionAborted
                     ));
                     continue;
                 }

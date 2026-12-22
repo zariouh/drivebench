@@ -38,15 +38,25 @@ jobs:
         working-directory: native
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          $PSNativeCommandUseErrorActionPreference = $false
+          $failures = @()
           $oracle = 'oracle/bin/Release/net10.0/Oracle.dll'
           $engine = (Resolve-Path target/release/native-receiver.exe).Path
           $hostPath = (Resolve-Path ../src/DriveBench.Host/bin/Release/net10.0-windows/DriveBench.Host.exe).Path
           dotnet $oracle --trust
+          if ($LASTEXITCODE -ne 0) { $failures += "dotnet $oracle --trust" }
           dotnet $oracle --probe $engine $hostPath
+          if ($LASTEXITCODE -ne 0) { $failures += "dotnet $oracle --probe $engine $hostPath" }
           dotnet $oracle --rust-probe $engine target/release/native-host.exe
+          if ($LASTEXITCODE -ne 0) { $failures += "dotnet $oracle --rust-probe $engine target/release/native-host.exe" }
           dotnet $oracle --listener $engine $hostPath
+          if ($LASTEXITCODE -ne 0) { $failures += "dotnet $oracle --listener $engine $hostPath" }
           dotnet $oracle --listener $engine direct
+          if ($LASTEXITCODE -ne 0) { $failures += "dotnet $oracle --listener $engine direct" }
           cargo test --release --locked --tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { $failures += "cargo test --release --locked --tests -- --nocapture" }
           foreach ($check in 'bridge-sequence-map','digital-ipc','digital-lease','db20-progress','db20-replacement','usb-binding') {
             dotnet ../tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll "--$check"
+            if ($LASTEXITCODE -ne 0) { $failures += "dotnet ../tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll "--$check"" }
           }
+          if ($failures.Count) { throw "Failed checks $($failures -join ' | ')" }

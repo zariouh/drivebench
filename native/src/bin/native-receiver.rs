@@ -89,6 +89,7 @@ fn main() -> io::Result<()> {
                 io::ErrorKind::UnexpectedEof
                     | io::ErrorKind::BrokenPipe
                     | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
             ) =>
         {
             Ok(())
