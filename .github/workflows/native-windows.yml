@@ -57,6 +57,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { $failures += "cargo test --release --locked --tests -- --nocapture" }
           foreach ($check in 'bridge-sequence-map','digital-ipc','digital-lease','db20-progress','db20-replacement','usb-binding') {
             dotnet ../tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll "--$check"
-            if ($LASTEXITCODE -ne 0) { $failures += "dotnet ../tests/DriveBench.NetworkTests/bin/Release/net10.0/DriveBench.NetworkTests.dll "--$check"" }
+            if ($LASTEXITCODE -ne 0) { $failures += $check }
           }
           if ($failures.Count) { throw "Failed checks $($failures -join ' | ')" }
