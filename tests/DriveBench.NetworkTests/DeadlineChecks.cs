@@ -121,13 +121,13 @@ static class DeadlineChecks
             Require(admitted > first.SentTicks);
             var d = new DigitalFrame { Held = 256, Begins = 256, Pulses = 4, HoldUntil = admitted + Stopwatch.Frequency / 20 };
             d.Until[2] = admitted + Stopwatch.Frequency / 25;
-            slot.PublishDigital(d, new(22, 0, 2), MonoClock.Us + 180000, 22, 7, 0);
-            if (what == "cancel") slot.PublishDigital(new() { Cancel = 256 }, default, 0, 0, 0, 0);
+            slot.PublishDigital(d, new(22, 0, 2), MonoClock.Us + 180000, 22, 7);
+            if (what == "cancel") slot.PublishDigital(new() { Cancel = 256 }, default, 0, 0, 0);
             if (what == "disarm") { pipe.Revoked = true; slot.Disarm(); }
             else slot.Publish(new(23, 0, 2), MonoClock.Us + 180000, 23);
         };
         byte rate = what == "cancel" ? (byte)200 : (byte)240;
-        slot.PublishAtRate(rate, null, new(11, 0, 2), MonoClock.Us + 180000, 11, 7, 0);
+        slot.PublishAtRate(rate, null, new(11, 0, 2), MonoClock.Us + 180000, 11, 7);
         await pipe.Done.Task.WaitAsync(timeout.Token);
         if (what == "disarm") { Require(pipe.Writes.Count == 0); Console.WriteLine("disarm neutral only"); return; }
         var decoded = new DigitalFrame();

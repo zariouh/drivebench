@@ -52,21 +52,14 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         if (reuseSavedTrust) check(priorTrust?.endpoint(otherTransport) != null) {
             "First pair this Receiver using its other connection type"
         }
-        val wifiBeforePairing = link.connectionExport().wifiRequest
-        // A deliberate invalid paste exercises the Activity -> PhoneLink -> real shared ZIP path before TLS exists.
+        val wifiBeforePairing = link.wifiRequest
         runOnMainSync { cockpit.pair("private-invalid-invitation") }
-        val export = java.io.File.createTempFile("pairing-check", ".zip", targetContext.cacheDir)
-        try {
-            AndroidFlight.saveExport(export, link.connectionExport())
-            java.util.zip.ZipFile(export).use { zip ->
-                val report = zip.getInputStream(checkNotNull(zip.getEntry("connection.txt"))).bufferedReader().use { it.readText() }
-                check("stage=INVITATION" in report && "private-invalid-invitation" !in report)
-            }
-        } finally { export.delete() }
+        check(link.lastPairingFailure?.step == ConnectionStep.INVITATION)
+        check("private-invalid-invitation" !in link.connectionReport())
         val invalidAddress = pairing.replace(Regex("(?<=host=)[^&]+"), "2001:db8::1")
         check(invalidAddress != pairing)
         runOnMainSync { cockpit.pair(invalidAddress) }
-        check(link.connectionExport().lastPairingFailure?.step == ConnectionStep.ENDPOINT_VALIDATION)
+        check(link.lastPairingFailure?.step == ConnectionStep.ENDPOINT_VALIDATION)
         check(!link.connectionActive)
         // A mismatched test pin fails before the phone sends the real invitation token.
         val pin = invitation.pin
@@ -77,19 +70,19 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         val verifyWifiRequest = args.getString("wifi_stability") == "true"
         await("Failed TLS pairing retires its service and preserves its failure") {
             !link.connectionActive && !serviceRunning() &&
-                link.connectionExport().lastPairingFailure?.step == ConnectionStep.TLS_HANDSHAKE &&
+                link.lastPairingFailure?.step == ConnectionStep.TLS_HANDSHAKE &&
                 (!verifyWifiRequest || link.connectionReport().let {
                     "Active local Wi-Fi request acquired" in it && "Active local Wi-Fi request released" in it
                 })
         }
-        val failedTls = checkNotNull(link.connectionExport().lastPairingFailure)
+        val failedTls = checkNotNull(link.lastPairingFailure)
         check(failedTls.exceptionTypes.isNotEmpty())
 
         pairThroughDirectory(cockpit, pairing)
         await("Automatic activation after secure pairing and fresh UDP feedback") {
             link.view.phase == DrivePhase.DRIVING && serviceRunning()
         }
-        check(link.connectionExport().lastPairingFailure == failedTls)
+        check(link.lastPairingFailure == failedTls)
         val savedTrust = PairingVault(targetContext).load().single { it.pin == invitation.pin }
         check(savedTrust.endpoint(invitation.transport) == invitation.endpoint)
         if (priorTrust != null) {
@@ -97,11 +90,11 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             check(savedTrust.endpoint(otherTransport) == priorTrust.endpoint(otherTransport))
         }
         if (usb) {
-            val report = link.connectionExport()
+            val report = link
             check("TCP and UDP pinned; Receiver confirmed USB" in report.transportReport)
             check(report.wifiRequest == wifiBeforePairing) { "USB must never request a Wi-Fi lock" }
         }
-        val session = link.diagnosticSession
+        val session = link.currentSessionId
         if (verifyWifiRequest) {
             check(!usb)
             verifyLocalWifi(cockpit, invitation, savedTrust, link, session)
@@ -129,13 +122,13 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         recordLifecycleBoundary("Home command completed", link)
         await("Home releases controls without disconnecting") { sameReleasedConnection(link, session) }
         shell("am start --activity-reorder-to-front -n ${targetContext.packageName}/${MainActivity::class.java.name}")
-        await("Home return activates automatically") { link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING }
+        await("Home return activates automatically") { link.currentSessionId == session && link.view.phase == DrivePhase.DRIVING }
 
         val recreated = addMonitor(MainActivity::class.java.name, null, false)
         runOnMainSync { cockpit.recreate() }
         cockpit = checkNotNull(waitForMonitorWithTimeout(recreated, 10_000) as? MainActivity) { "Activity recreation timed out" }
         await("Recreation preserves session and service") {
-            link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING && serviceRunning()
+            link.currentSessionId == session && link.view.phase == DrivePhase.DRIVING && serviceRunning()
         }
 
         await("Fresh active controls before screen-off") { freshDriving(link, session) }
@@ -147,7 +140,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             systemKey(KeyEvent.KEYCODE_WAKEUP)
             shell("wm dismiss-keyguard")
         }
-        await("Screen-on activates automatically") { link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING }
+        await("Screen-on activates automatically") { link.currentSessionId == session && link.view.phase == DrivePhase.DRIVING }
 
         runOnMainSync { cockpit.finishAndRemoveTask() }
         await("Task removal stops the service and transport") { !link.connectionActive && !serviceRunning() }
@@ -164,7 +157,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         val useSavedAddress = args.getString("network_fixture") == "emulator"
         reconnectThroughDirectory(cockpit, invitation.transport, useSavedAddress)
         await("Saved PC reconnect activates a new session automatically") {
-            link.diagnosticSession != session && link.view.phase == DrivePhase.DRIVING && serviceRunning()
+            link.currentSessionId != session && link.view.phase == DrivePhase.DRIVING && serviceRunning()
         }
         runOnMainSync { cockpit.finishAndRemoveTask() }
         await("Second task removal retires the service and transport") { !link.connectionActive && !serviceRunning() }
@@ -200,7 +193,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         }
         shell("am start --activity-reorder-to-front -n ${targetContext.packageName}/${MainActivity::class.java.name}")
         await("Foreground resumes automatic activation") {
-            link.diagnosticSession == session && link.view.phase == DrivePhase.DRIVING
+            link.currentSessionId == session && link.view.phase == DrivePhase.DRIVING
         }
         runOnMainSync { link.disconnectAfterRelease() }
         await("Explicit disconnect releases the active network request") {
@@ -211,7 +204,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
         val reopened = launchFocusedCockpit(gyro = false).first
         reconnectThroughDirectory(reopened, invitation.transport, useSavedAddress = true)
         await("Saved Wi-Fi reconnect acquires a fresh request and activates") {
-            link.diagnosticSession != session && link.view.phase == DrivePhase.DRIVING && serviceRunning() &&
+            link.currentSessionId != session && link.view.phase == DrivePhase.DRIVING && serviceRunning() &&
                 link.connectionReport().lastIndexOf(acquired) > link.connectionReport().lastIndexOf(released)
         }
         try {
@@ -296,13 +289,13 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
             .any { it.service.className == PhoneConnectionService::class.java.name && it.foreground }
 
     private fun sameReleasedConnection(link: PhoneLink, session: Long) =
-        link.diagnosticSession == session && link.view.phase == DrivePhase.PAUSED && link.view.releaseConfirmed && serviceRunning()
+        link.currentSessionId == session && link.view.phase == DrivePhase.PAUSED && link.view.releaseConfirmed && serviceRunning()
 
     private fun freshDriving(link: PhoneLink, session: Long): Boolean {
         val state = link.view
         val snapshot = link.snapshot
         val now = SystemClock.elapsedRealtimeNanos() / 1_000
-        return link.diagnosticSession == session && state.phase == DrivePhase.DRIVING &&
+        return link.currentSessionId == session && state.phase == DrivePhase.DRIVING &&
             state.epoch == snapshot.recoveryEpoch && state.armGeneration == snapshot.armGeneration &&
             SenderHealth.interruption(snapshot, now, 0) == null
     }

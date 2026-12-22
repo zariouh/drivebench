@@ -13,15 +13,12 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
-        long startupEntered = Stopwatch.GetTimestamp();
         base.OnStartup(e);
-        var request = ReceiverRecording.ReadStartup();
-        var startup = new ReceiverStartup(request.IsRestart);
+        var startup = new ReceiverStartup();
         startup.Mark(StartupPoint.ApplicationStartup);
-        startup.Mark(StartupPoint.OnStartupEntered, startupEntered);
         using var user = WindowsIdentity.GetCurrent();
         _instance = new Mutex(false, $@"Local\DriveBench.Receiver.{user.User?.Value}");
-        try { _ownsInstance = _instance.WaitOne(request.IsRestart ? TimeSpan.FromSeconds(10) : TimeSpan.Zero); }
+        try { _ownsInstance = _instance.WaitOne(TimeSpan.Zero); }
         catch (AbandonedMutexException) { _ownsInstance = true; }
         if (!_ownsInstance)
         {
@@ -31,11 +28,6 @@ public partial class App : Application
             return;
         }
         startup.Mark(StartupPoint.InstanceAcquired);
-        var recording = ReceiverRecording.Open(request);
-#if DB11
-        if (recording.ActiveDirectory != null) DriveBench.Transport.RemoteReceiver.InitializeDiagnostics();
-#endif
-        startup.Mark(StartupPoint.RecordingConfigured);
         startup.Mark(StartupPoint.ApplicationResourcesStarted);
         Resources.MergedDictionaries.Add(new ResourceDictionary
         {
@@ -43,9 +35,9 @@ public partial class App : Application
         });
         startup.Mark(StartupPoint.ApplicationResourcesLoaded);
         if (Debugger.IsAttached)
-            Trace.WriteLine(WindowsExecutionProfile.Metadata("receiver", recording.ActiveDirectory != null));
+            Trace.WriteLine(WindowsExecutionProfile.Metadata("receiver"));
         startup.Mark(StartupPoint.WindowCreationStarted);
-        MainWindow = new MainWindow(recording, startup: startup);
+        MainWindow = new MainWindow(startup: startup);
         startup.Mark(StartupPoint.WindowShowStarted);
         MainWindow.Show();
     }

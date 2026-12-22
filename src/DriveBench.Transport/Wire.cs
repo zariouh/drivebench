@@ -138,16 +138,6 @@ public sealed class ClockModel
     // An older response cannot expire a newer observation. No evidence at startup is not a loss.
     internal bool ExpiredAt(long now) => _at > 0 && now >= _at && !Valid(now);
     public double Uncertainty(long now) => _uncertainty + Math.Max(0, now - _at) * .0005; // policy: 500 ppm, not a hardware measurement
-    // Read-only diagnostic estimate of PC minus phone time at this PC observation.
-    public bool TryGetDiagnosticOffset(long now, out long lowerUs, out long upperUs)
-    {
-        lowerUs = upperUs = 0;
-        if (!Valid(now)) return false;
-        double uncertainty = Uncertainty(now);
-        lowerUs = (long)Math.Floor(_offset - uncertainty);
-        upperUs = (long)Math.Ceiling(_offset + uncertainty);
-        return true;
-    }
     public bool Observe(long pc1, long phone2, long phone3, long pc4)
     {
         if (pc1 <= 0 || pc4 < pc1 || phone2 <= 0 || phone3 < phone2) return false;

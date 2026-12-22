@@ -1,3 +1,5 @@
+> Historical handover. See [the current baseline](README.md) for 0.4.0 development.
+
 # DriveBench 0.3.59 USB compatibility and portable Windows ZIP
 
 The first physical IPv4 USB attempt selected rndis0 and failed before TCP connect because the phone returned ENOPROTOOPT from SO_BINDTOIFINDEX. Receiver 0.3.35 and Android 0.3.59 default to scoped IPv6 link-local when the USB adapter has that address. IPv4 still requires a matching public USB Network or supported kernel pinning. See the [USB setup and prerequisites](WIFI-GETTING-STARTED.md#connect-by-usb).

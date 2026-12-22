@@ -34,7 +34,7 @@ internal data class ResumeEvidence(
     val pcGeneratedUs: Long = 0,
     val pcSentUs: Long = 0,
     val flags: Int = -1,
-    val echoResult: FlightReason = FlightReason.NONE,
+    val echoResult: EchoResult = EchoResult.NONE,
     val command: LinkCommand = LinkCommand(),
     val ack: Long = 0
 ) {
@@ -63,3 +63,5 @@ internal fun resumeBlock(view: LinkView, feedbackFresh: Boolean, disconnecting: 
     evidence.proofAge(sampledAtUs) > NEUTRAL_PROOF_MAX_AGE_US -> ResumeBlock.NEUTRAL_PROOF_EXPIRED
     else -> ResumeBlock.NO_ELIGIBLE_NEUTRAL_ECHO
 }
+
+internal enum class EchoResult { ACCEPTED, DUPLICATE, EXPIRED, INELIGIBLE, NONE, UNKNOWN_ECHO, WRONG_EPOCH }

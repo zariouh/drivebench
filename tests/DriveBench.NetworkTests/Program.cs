@@ -8,9 +8,7 @@ using System.Diagnostics;
 using System.Reflection;
 using DriveBench.Core;
 using DriveBench.Transport;
-#if DB11
-if (args is ["--db11-precision"]) { PrecisionChecks.Run(); return; }
-#endif
+if (args is ["--preparation"]) { PreparationChecks.Run(); return; }
 if (args is ["--usb-binding"]) { UsbBindingChecks.Run(); return; }
 if (args is ["--db20-replacement"]) { await StatusDeliveryChecks.Replacement(); return; }
 if (args is ["--db20-progress"]) { await ProgressChecks.Run(); return; }
@@ -57,20 +55,6 @@ if (args is ["--digital-ipc"]) { await DigitalChecks.CheckIpc(); return; }
 if (args is ["--digital-lease"]) { DigitalChecks.LeaseIsolation(); return; }
 if (args is ["--digital-contract"]) { await DigitalChecks.Run(); return; }
 if (args is ["--menu-contract"]) { await GameButtonChecks.Run(); return; }
-if (args is ["--android-neutral-arm"])
-{
-    AndroidArtPeer.VerifyPendingNeutral();
-    return;
-}
-
-if (args is [var artPeer, var invitationFile, var finishFile] &&
-    artPeer is "--android-art-peer" or "--android-art-lifecycle-peer" or "--android-wifi-lifecycle-peer")
-{
-    await AndroidArtPeer.Run(invitationFile, finishFile, artPeer == "--android-art-peer",
-        expectedMenuPulses: artPeer == "--android-wifi-lifecycle-peer" ? 0 : 1);
-    return;
-}
-
 if (args is ["--resource-efficiency"])
 {
     await ResourceEfficiencyChecks.Run();
@@ -94,38 +78,6 @@ if (args is ["--phase4-feedback-contention-child"])
     return;
 }
 
-if (args is ["--phase5-trial", var soakHost, var soakDir, var soakSeconds, var soakMode, var soakTrace])
-{
-    await Phase4Workload.Run(soakHost, soakDir, int.Parse(soakSeconds), "TR", "dedicated", soakTrace, 0, soakMode);
-    return;
-}
-if (args is ["--integrated-trial", var integratedHost, var integratedDir, var integratedSeconds, var integratedTrace])
-{
-    await Phase4Workload.Run(integratedHost, integratedDir, int.Parse(integratedSeconds),
-        "integrated", "dedicated", integratedTrace, 0);
-    return;
-}
-if (args is ["--phase5-worker", var childHost, var childDir, var childSeconds, var childTrace, var childWarm, var childMode])
-{
-    await Phase4Workload.Drive(childHost, childDir, int.Parse(childSeconds), childTrace == "trace", int.Parse(childWarm), childMode);
-    return;
-}
-if (args is ["--phase4-trial", var trialHost, var trialDir, var trialSeconds, var trialProfile, var trialMode, var trialEvents, var trialPrior])
-{
-    await Phase4Workload.Run(trialHost, trialDir, int.Parse(trialSeconds), trialProfile, trialMode, trialEvents, int.Parse(trialPrior));
-    return;
-}
-if (args is ["--phase4-workload", var workloadHost, var workloadDir, var duration, var traceRuntime, var warmup])
-{
-    await Phase4Workload.Drive(workloadHost, workloadDir, int.Parse(duration), traceRuntime == "trace", int.Parse(warmup));
-    return;
-}
-if (args is ["--host-long", var executable, var folder, var hostSeconds, var hertz, var idle, var warm, var collector, var hostRuntimeMode])
-{
-    await HostLongRunChecks.Run(executable, folder, int.Parse(hostSeconds), int.Parse(hertz), int.Parse(idle),
-        int.Parse(warm), collector == "-" ? null : collector, hostRuntimeMode);
-    return;
-}
 
 if (args is ["--portable-host", var packagedHost])
 {
@@ -134,24 +86,15 @@ if (args is ["--portable-host", var packagedHost])
         .GetMethod("Run", BindingFlags.Instance | BindingFlags.NonPublic)!;
     if (!run.MethodImplementationFlags.HasFlag(MethodImplAttributes.AggressiveOptimization))
         throw new Exception("Packaged OutputLoop.Run is missing its upfront optimization flag");
-    bool verifyCompact = Environment.GetEnvironmentVariable("DRIVEBENCH_REQUIRE_COMPACT_PACKAGE") == "1";
-    string timingDirectory = Path.Combine(Path.GetTempPath(), "DriveBench-packaged-timing-" + Guid.NewGuid());
     using var portableDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-    if (verifyCompact)
-    {
-        Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, null);
-        Environment.SetEnvironmentVariable("DRIVEBENCH_PRECISE_OUTPUT_WAIT", null);
         await using var failed = new HostConnection();
         await failed.StartAsync(packagedHost, false, portableDeadline.Token);
         using var previous = Process.GetProcessById(failed.ProcessId!.Value);
-        await VerifyTimerStartup(previous.Id, recording: false);
+
         previous.Kill();
         await WaitForPackaged(() => !failed.Ready);
         await failed.DisposeAsync();
         if (!previous.HasExited) throw new Exception("Previous Host did not retire before replacement");
-        Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, timingDirectory);
-        Environment.SetEnvironmentVariable("DRIVEBENCH_PRECISE_OUTPUT_WAIT", "0");
-    }
     await using (var bridge = new HostConnection())
     {
         await bridge.StartAsync(packagedHost, false, portableDeadline.Token);
@@ -159,43 +102,15 @@ if (args is ["--portable-host", var packagedHost])
         using var process = System.Diagnostics.Process.GetProcessById(pid);
         if (!string.Equals(process.MainModule?.FileName, packagedHost, StringComparison.OrdinalIgnoreCase))
             throw new Exception("An unexpected Host executable started");
-        if (verifyCompact)
-        {
-            await VerifyTimerStartup(pid, recording: true);
             await WaitForPackaged(() => bridge.CanArm);
             bridge.Publish(new PadReport(104, 0, 48), MonoClock.Us + InputTiming.SourceHoldUs, 1);
             await WaitForPackaged(() => bridge.Status.Report.Steering == 104 && bridge.AppliedNetworkSequence == 1);
             bridge.Disarm();
             await WaitForPackaged(() => bridge.CanArm && bridge.Status.Report.IsNeutral);
-        }
-        if (verifyCompact && Directory.Exists(timingDirectory))
-            throw new Exception("Packaged Host wrote latency files while running");
         await bridge.DisposeAsync();
         if (!process.HasExited) throw new Exception("Packaged Host remained after teardown");
     }
 
-    if (verifyCompact)
-    {
-        string timing = Directory.GetFiles(timingDirectory, "drivebench-latency-host-*.csv").Single();
-        string[] rows = File.ReadAllLines(timing);
-        string hostVersion = FileVersionInfo.GetVersionInfo(Path.ChangeExtension(packagedHost, ".dll")).ProductVersion!;
-        if (!rows.Any(row => row.StartsWith("host_runtime,.NET ", StringComparison.Ordinal) &&
-            row.Contains(",optimized-loop,", StringComparison.Ordinal) &&
-            row.Contains("quickjit-loops-env=default,quickjit-loops-config=false", StringComparison.OrdinalIgnoreCase)) ||
-            !rows.Any(row => row.StartsWith("host_worker_start,", StringComparison.Ordinal)))
-            throw new Exception("Package did not identify its Host runtime profile and worker start");
-        if (rows[0] != "drivebench-latency-minimal-v1,host" ||
-            !rows.Contains($"build,{hostVersion},minimal") ||
-            !rows.Contains("ipc_mode,both") ||
-            !rows.Contains("host_movement_wait,precise; high-resolution timer created") ||
-            !rows.Any(row => row.StartsWith("worker,ipc-reader,", StringComparison.Ordinal)) ||
-            !rows.Any(row => row.StartsWith("execution_profile,", StringComparison.Ordinal) &&
-                row.Contains("tiering-config=true,tiering-env=default,tiering-env-legacy=default,host-tiering=default,", StringComparison.OrdinalIgnoreCase)) ||
-            !rows.Any(row => row.StartsWith("coverage,HostCompleted,", StringComparison.Ordinal)))
-            throw new Exception("Packaged Host did not export completed reports in the expected minimal configuration");
-        Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, null);
-        Directory.Delete(timingDirectory, true);
-    }
 
     if (!File.Exists(Path.Combine(Environment.SystemDirectory, "drivers", "ViGEmBus.sys")))
     {
@@ -216,42 +131,8 @@ if (args is ["--portable-host", var packagedHost])
         while (!predicate()) await Task.Delay(2, portableDeadline.Token);
     }
 
-    async Task VerifyTimerStartup(int pid, bool recording)
-    {
-        string log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench", "host.log");
-        try { await WaitForPackaged(Recorded); }
-        catch (OperationCanceledException ex) when (portableDeadline.IsCancellationRequested)
-        {
-            throw new TimeoutException($"Packaged Host did not log creation of a high-resolution timer (pid {pid}, recording {recording})", ex);
-        }
-        Console.WriteLine($"PASS packaged Host high-resolution timer startup, recording={recording}");
-
-        bool Recorded()
-        {
-            // A successfully started Host may still be appending its startup record.
-            try
-            {
-                using var stream = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(stream);
-                while (reader.ReadLine() is { } line)
-                {
-                    if (line.Contains(" Started dry-run ", StringComparison.Ordinal) &&
-                        line.Contains($" output-pid={pid} ", StringComparison.Ordinal) &&
-                        line.Contains("movement-wait=precise; high-resolution timer created;", StringComparison.Ordinal) &&
-                        line.Contains("quickjit-loops-env=default,quickjit-loops-config=false", StringComparison.OrdinalIgnoreCase) &&
-                        line.Contains($"recording={(recording ? "on" : "off")},", StringComparison.Ordinal))
-                        return true;
-                }
-                return false;
-            }
-            catch (FileNotFoundException) { return false; }
-            catch (DirectoryNotFoundException) { return false; }
-        }
-    }
 }
 if (args is ["--allocation-contracts"]) { await AllocationChecks.Run(); return; }
-if (args is ["--compact-diagnostics"]) { await CompactDiagnosticsChecks.Run(); return; }
-if (args is ["--compact-diagnostics-cost", var diagnosticMode]) { await CompactDiagnosticsChecks.Measure(diagnosticMode == "minimal"); return; }
 if (args is ["--bridge-sequence-map"]) { await BridgeSequenceMapChecks.Run(); return; }
 if (args is ["--bridge-dry-run", var hostDll]) { await BridgeSequenceMapChecks.RealHost(hostDll); return; }
 if (args is ["--bridge-output-loop"]) { await BridgeSequenceMapChecks.RealHost(); return; }
@@ -265,17 +146,6 @@ if (args is ["--db19-confidence"]) { await SafetyFirstChecks.ClockContinuity(); 
 if (args is ["--posture"]) { await PostureChecks.Run(); return; }
 if (args is ["--persistent-trust"]) { await PersistentTrustChecks.Run(); return; }
 if (args is ["--receiver-lifecycle"]) { await ReceiverLifecycleChecks.Run(); return; }
-if (args is ["--admission-trace"]) { await AdmissionTraceChecks.Run(); return; }
-if (args is ["--admission-trace-cost"]) { AdmissionTraceChecks.MeasureCost(); return; }
-
-if (args is ["--flight-workload", var mode]) { await FlightWorkload.Run(mode); return; }
-if (args is ["--flight-check", var directory]) { await FlightChecks.Run(directory); return; }
-if (args is ["--flight-switches", var receiverFlight, var hostFlight])
-{
-    FlightChecks.CheckSwitches(bool.Parse(receiverFlight), bool.Parse(hostFlight));
-    await ReconnectLifecycleChecks.VerifyWatchdogOrdering();
-    return;
-}
 
 int checks = 0;
 void Check(bool value, string name) { if (!value) throw new Exception("FAIL: " + name); checks++; Console.WriteLine("PASS " + name); }
@@ -286,22 +156,16 @@ if (args is ["--worker-checkpoint-child", var checkpointMap])
     WorkerCheckpointChecks.HalfWrittenChild(checkpointMap);
     return;
 }
-if (args is ["--worker-checkpoint-bench"]) { WorkerCheckpointChecks.Benchmark(); return; }
-if (args is ["--idle-ipc-bench", var seconds])
-{
-    await StatusDeliveryChecks.MeasureIdleIpc(int.Parse(seconds));
-    return;
-}
 if (args is ["--fault-ordering"]) { await IdleIpcChecks.FailureOrdering(); return; }
-if (args is ["--ipc-phase2", var ipcMode])
+if (args is ["--ipc-phase2"])
 {
-    if (OperatingSystem.IsWindows()) await DedicatedIpcChecks.RunIsolated(ipcMode);
+    if (OperatingSystem.IsWindows()) await DedicatedIpcChecks.RunIsolated();
     else Console.WriteLine("Dedicated IPC validation requires Windows");
     return;
 }
-if (args is ["--ipc-phase2-child", var ipcChildMode] && OperatingSystem.IsWindows())
+if (args is ["--ipc-phase2-child"] && OperatingSystem.IsWindows())
 {
-    DedicatedIpcChecks.Run(ipcChildMode);
+    DedicatedIpcChecks.Run();
     return;
 }
 if (args is ["--ipc-starvation"]) { await IpcSchedulingChecks.RunIsolated(); return; }
@@ -312,16 +176,10 @@ if (args is ["--worker-priority-check"])
     WorkerPriorityChecks.Run();
     return;
 }
-if (args is ["--worker-priority-bench", var intervals])
-{
-    WorkerPriorityChecks.Measure(int.Parse(intervals));
-    return;
-}
 if (args is ["--feedback-deadline"]) { FeedbackDeadlineChecks.Run(); return; }
 if (args is ["--feedback-failure"]) { await FeedbackFailureChecks(); return; }
 if (args is ["--neutral-feedback"]) { await NeutralFeedbackChecks.Run(); return; }
 if (args is ["--neutral-feedback-ipv6"]) { await NeutralFeedbackChecks.Run(IPAddress.IPv6Loopback); return; }
-if (args is ["--neutral-feedback-rate"]) { await NeutralFeedbackChecks.MeasureRate(); return; }
 if (args is ["--status-delivery"]) { await StatusDeliveryChecks.Run(); return; }
 if (args is ["--status-delivery-checkpoint-off"]) { await StatusDeliveryChecks.Run(checkpointEnabled: false); return; }
 if (args is ["--idle-output"]) { await IdleOutputChecks.Run(); return; }
@@ -348,15 +206,6 @@ if (args is ["--host-retirement", var retirementDotnet, var retirementHost])
     await ReconnectLifecycleChecks.VerifyRetirementRetry(retirementDotnet, retirementHost);
     return;
 }
-if (args is ["--latency-loopback"])
-{
-    if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(LatencyTrace.DirectoryVariable)))
-        throw new ArgumentException($"Set {LatencyTrace.DirectoryVariable} to capture the loopback run");
-    await using var tracedHost = await LoopbackOutputHost.Connect("DriveBench-latency-loopback");
-    await VerifyTracedOutput(tracedHost.Bridge);
-    return;
-}
-
 if (args is ["--udp-rate-loopback"])
 {
     var rateOutput = new FakeOutput();
@@ -402,10 +251,6 @@ var clock = new ClockModel();
 Check(clock.Observe(1_000_000, 900_500, 900_600, 1_001_100) && clock.Valid(1_010_000), "bounded four-timestamp clock sample");
 InputPacket Packet(ulong sequence = 1, uint epoch = 1, ushort flags = 2, long sent = 909_000, short steer = 0, ushort throttle = 0, uint uiAge = 0) =>
     new(flags, 7, sequence, sent, sent, epoch, steer, 0, throttle, 0, uiAge);
-Check(clock.TryGetDiagnosticOffset(1_010_000, out long offsetLower, out long offsetUpper) &&
-    offsetLower <= 100_000 && offsetUpper >= 100_000 && offsetUpper - offsetLower < 4_000,
-    "diagnostic clock interval encloses true offset with independent origins");
-Check(!clock.TryGetDiagnosticOffset(11_001_101, out _, out _), "diagnostics omit expired clock evidence");
 Check(clock.Deadline(Packet(), 1_010_000, out long deadline) && deadline < 1_210_000 && deadline > 1_200_000, "deadline preserves original sender age");
 Check(!clock.Deadline(Packet(sent: 800_000), 1_010_000, out _) && !clock.Deadline(Packet(sent: 950_000), 1_010_000, out _), "stale and implausibly future input rejected");
 Check(!clock.Observe(1_020_000, 920_000, 919_000, 1_021_000), "negative phone processing interval rejected");
@@ -844,7 +689,7 @@ phone.SendInput = false;
 await phone.Wait(() => !server.View.Armed && output.Report.IsNeutral, "silence expiry");
 Check(!server.View.Armed && output.Report.IsNeutral, "live UDP silence clears throttle without TLS disconnect");
 Check(server.ReceiveFaultNumber>0 && server.ReceiveTimingReport.Contains("Recovering") &&
-    server.ReceiveTimingReport.Contains("max-gate-us="),"live expiry freezes the receive-stage report for Desktop export");
+    server.ReceiveTimingReport.Contains("overflow="),"live expiry preserves ingress and recovery status");
 Check(server.View.Recovering,"brief silence preserves intent with neutral output and a new recovery challenge");
 phone.SendInput = true;
 await phone.Wait(()=>server.View.Armed && output.Report.Throttle==255,"automatic fresh-input recovery");
@@ -897,27 +742,9 @@ if (args.Length == 2)
     bridge.CancelGameButton();
     await phone.Wait(() => bridge.CanArm && bridge.Status.Report.IsNeutral, "separate Host Xbox Start/Menu release");
     Check(bridge.Status.Report.IsNeutral, "release restores acknowledged neutral on the separate Host");
-    if (Environment.GetEnvironmentVariable(LatencyTrace.DirectoryVariable) is { Length: > 0 })
-        await VerifyTracedOutput(bridge);
 }
 Console.WriteLine($"{checks} network checks passed.");
 
-async Task VerifyTracedOutput(HostConnection bridge)
-{
-    var slot = new OutputSlot();
-    slot.Replace(bridge);
-    await using var tracedServer = new RemoteReceiver(slot);
-    tracedServer.Start(IPAddress.Loopback, 0, 0);
-    string tracedPair = tracedServer.OpenPairing(IPAddress.Loopback)!.Value.Text;
-    await using var tracedPhone = await TestPhone.Connect(tracedServer, tracedPair.Split("token=")[1], false);
-    await tracedPhone.Wait(() => tracedServer.View.Sync && tracedPhone.NeutralFeedback && bridge.CanArm,
-        "traced receiver and output ready");
-    tracedPhone.Arm();
-    await tracedPhone.Wait(() => tracedPhone.Armed && tracedServer.View.Armed, "traced receiver armed");
-    tracedPhone.Throttle = 32768;
-    await tracedPhone.Wait(() => bridge.Status.Report.Throttle == 128, "traced UDP through output bridge");
-    Check(bridge.AppliedNetworkSequence > 0, "traced receiver and bridge deliver authenticated UDP");
-}
 
 async Task FeedbackFailureChecks()
 {
@@ -983,7 +810,7 @@ sealed class FakeOutput : IOutputOwner
     private int _gameButtonPulses, _gameButtonCancels;
     public bool SupportsDigital { get; init; }
     public volatile int DigitalHeld;
-    public void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
+    public void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session)
     {
         if (sequence != 0) Publish(report, deadline, sequence);
         DigitalHeld = update.Held;
@@ -1039,7 +866,6 @@ sealed class TestPhone : IAsyncDisposable
     public readonly record struct FeedbackObservation(ulong Session, uint Epoch, ulong Input, ulong Feedback,
         long OriginalUs, long ReceiptUs, ushort Flags, long ReceiverProducedUs, long ReceiverEncodedUs);
     public Action<FeedbackObservation>? FeedbackObserved;
-    public Action<ulong,long,long,long,long>? InputObserved;
     public volatile bool NeutralFeedback;
     public volatile bool AutoActivate;
     public volatile bool SendInput = true;
@@ -1216,15 +1042,7 @@ sealed class TestPhone : IAsyncDisposable
                 }
                 slot = (now - origin) * rate / Stopwatch.Frequency + 1;
                 if (!SendInput) continue;
-                if (InputObserved is { } observe)
-                {
-                    long beforeEncode = MonoClock.Us;
-                    var bytes = CreateInput(++sequence);
-                    long submit = MonoClock.Us;
-                    _udp!.Client.Send(bytes);
-                    observe(sequence, LatencyTrace.ToUs(due), beforeEncode, submit, MonoClock.Us);
-                }
-                else _udp!.Client.Send(CreateInput(++sequence));
+                _udp!.Client.Send(CreateInput(++sequence));
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException or ObjectDisposedException) { }

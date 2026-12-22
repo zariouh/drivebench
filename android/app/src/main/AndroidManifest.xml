@@ -14,11 +14,6 @@
     <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="false" />
     <application android:allowBackup="false" android:label="${appLabel}" android:icon="@mipmap/ic_launcher"
         android:theme="@style/AppTheme" android:supportsRtl="true">
-        <provider android:name=".DiagnosticFileProvider"
-            android:enabled="${flightRecorderEnabled}"
-            android:authorities="${applicationId}.diagnostics" android:exported="false" android:grantUriPermissions="true">
-            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/flight_exports" />
-        </provider>
         <service android:name=".PhoneConnectionService"
             android:foregroundServiceType="connectedDevice" android:stopWithTask="false" android:exported="false" />
         <activity android:name=".PairScannerActivity" android:exported="false" android:screenOrientation="sensorLandscape" />

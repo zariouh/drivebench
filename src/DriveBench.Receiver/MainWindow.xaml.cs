@@ -19,10 +19,8 @@ public partial class MainWindow : Window
     private readonly ReceiverStartup? _startup;
     private bool UsbSelected => UsbChoice.IsChecked == true;
     private Task _monitorStartup = Task.CompletedTask;
-    private Task _timingWrite = Task.CompletedTask;
     private Task _startupCleanup = Task.CompletedTask;
     private bool _startingOutput;
-    private long _savedReceiveFault = -1;
     private HostConnection? _host;
     private readonly OutputSlot _output = new();
     private readonly RecoveryPolicy _recovery = new();
@@ -40,65 +38,22 @@ public partial class MainWindow : Window
     private bool _pairingPage;
     private long _qrUntil;
     private bool _closing, _closed;
-    private FlightJournal? _flightJournal;
-    private readonly AdmissionTrace? _admissionTrace;
-    private bool _reportedAdmissionIncident;
     private Task _diagnosticsExport = Task.CompletedTask;
-    private IntPtr _powerNotification;
-    private HwndSource? _powerSource;
     private static readonly Guid ConsoleDisplayState = new("6FE69556-704A-47A0-8F24-C28D936FDA47");
 
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
         ApplyCaptionAppearance();
-        RegisterFlightPowerNotifications();
     }
 
-    [Conditional("DRIVEBENCH_FLIGHT_RECORDER")]
-    private void RegisterFlightPowerNotifications()
-    {
-        _powerSource = PresentationSource.FromVisual(this) as HwndSource;
-        if (_powerSource == null) return;
-        _powerSource.AddHook(PowerMessage);
-        var setting = ConsoleDisplayState;
-        _powerNotification = RegisterPowerSettingNotification(_powerSource.Handle, ref setting, 0);
-        FlightRecording.Record(FlightKind.POWER, FlightRecorder.NowUs, flags: _powerNotification != IntPtr.Zero ? 1 : 0,
-            reason: FlightReason.START);
-    }
-    private IntPtr PowerMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
-    {
-        if (message != 0x0218) return IntPtr.Zero;
-        var reason = wParam.ToInt64() switch
-        {
-            0x0004 => FlightReason.SYSTEM_SUSPEND, 0x0012 => FlightReason.SYSTEM_RESUME,
-            0x000A => FlightReason.POWER_STATUS, _ => FlightReason.NONE
-        };
-        long value = 0;
-        if (wParam.ToInt64() == 0x8013 && lParam != IntPtr.Zero &&
-            Marshal.PtrToStructure<Guid>(lParam) == ConsoleDisplayState && Marshal.ReadInt32(lParam, 16) == 4)
-        {
-            reason = FlightReason.DISPLAY;
-            value = Marshal.ReadInt32(lParam, 20);
-        }
-        if (reason != FlightReason.NONE)
-            FlightRecording.Record(FlightKind.POWER, FlightRecorder.NowUs, a: value, reason: reason,
-                incident: reason is FlightReason.SYSTEM_SUSPEND or FlightReason.SYSTEM_RESUME);
-        return IntPtr.Zero;
-    }
 
-    [DllImport("user32.dll")]
-    private static extern IntPtr RegisterPowerSettingNotification(IntPtr recipient, ref Guid setting, uint flags);
-    [DllImport("user32.dll")]
-    private static extern bool UnregisterPowerSettingNotification(IntPtr notification);
+    public MainWindow() : this(loadConnection: true) { }
 
-    public MainWindow() : this(new(null, null, null)) { }
-
-    internal MainWindow(ReceiverRecording recording, bool loadConnection = true, string? testHostExecutable = null, ReceiverStartup? startup = null)
+    internal MainWindow(bool loadConnection = true, string? testHostExecutable = null, ReceiverStartup? startup = null)
     {
         _startup = startup;
         startup?.Mark(StartupPoint.WindowConstructorEntered);
-        _recording = recording;
         var machine = Environment.MachineName;
         _usbDetails = $"Direct USB · {machine}";
         _lanDetails = $"Wi-Fi / LAN · {machine}";
@@ -136,22 +91,11 @@ public partial class MainWindow : Window
             Loaded += OnLoaded;
             Closed += (_, _) => NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
         }
-        if (recording.StartupNotice is { } notice)
-            ShowToast(ToastTone.Information, notice);
-        if (FlightRecording.Enabled && Environment.GetEnvironmentVariable(AdmissionTrace.EnvironmentVariable) == "1")
-        {
-            _admissionTrace = new AdmissionTrace();
-            ShowToast(ToastTone.Information, "Admission recording is on", "Export diagnostics after a delay.");
-        }
-        _flightJournal = FlightRecording.Enabled ? new FlightJournal(FlightRecorder.Receiver,
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench", "flight"),
-            () => Volatile.Read(ref _host)?.FlightSnapshot()) : null;
         if (_preferences.UseUsb) UsbChoice.IsChecked = true;
         else LocalChoice.IsChecked = true;
         UpdateSetup();
         _timer.Tick += (_, _) => TickReceiver();
         _previewTimer.Tick += (_, _) => UpdatePreview();
-        if (recording.StartupNotice != null) ShowPage(HelpPanel);
         _startup?.Mark(StartupPoint.WindowInitialized);
     }
 
@@ -241,7 +185,6 @@ public partial class MainWindow : Window
                     HostStartupPoint.IpcConnected => StartupPoint.IpcConnected,
                     _ => StartupPoint.ControllerReported
                 })));
-            if (_recording.ActiveDirectory != null) _recordingHostCount++;
             _lifetime.Token.ThrowIfCancellationRequested();
             if (!_controllerRequested) return;
             if (!_stopping && _receiver is { UsbLost: false } receiver) receiver.InstallOutput(host);
@@ -416,9 +359,6 @@ public partial class MainWindow : Window
 
     private void TickReceiver()
     {
-#if DB11
-        using var measure = DriveBench.Transport.RemoteReceiver.Measure("wpf-refresh");
-#endif
         if (_receiver is { UsbLost: true } lost && !_connectionBusy && !ReferenceEquals(lost, _lastUsbLoss))
         {
             _lastUsbLoss = lost;
@@ -437,16 +377,6 @@ public partial class MainWindow : Window
             if (_controllerRequested && _recovery.TryBegin(MonoClock.Us, false, _output.Availability))
                 _ = RecoverAutomatically();
             return null;
-        }
-        if (!_reportedAdmissionIncident && _admissionTrace?.HasIncident == true)
-        {
-            _reportedAdmissionIncident = true;
-            ShowToast(ToastTone.Information, "Admission delay captured", "Export diagnostics after driving.", "admission-captured");
-        }
-        if (!LatencyTrace.MinimalBuild && _timingWrite.IsCompleted && _savedReceiveFault != _receiver.ReceiveFaultNumber)
-        {
-            _savedReceiveFault = _receiver.ReceiveFaultNumber;
-            _timingWrite = SaveReceiveTiming(_receiver.ReceiveTimingReport + "\n" + (_wifiLatency?.Report ?? ""));
         }
         var view = _receiver.ReadView(out var availability);
         if (_preferLanAfterDisconnect && !view.Connected && view.PairingExpiresUs <= MonoClock.Us)
@@ -553,15 +483,6 @@ public partial class MainWindow : Window
         UpdateSetup(state: state, readback: readback);
     }
 
-    private Task SaveReceiveTiming(string report) => Task.Run(() =>
-    {
-        try
-        {
-            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DriveBench-receiver-timing.log");
-            File.WriteAllText(path, report);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Debug.WriteLine("Receive timing report unavailable: " + ex.Message); }
-    });
     private static async Task CleanupAsync(Func<Task> cleanup, string name, List<string> errors)
     {
         try { await cleanup(); }
@@ -609,7 +530,6 @@ public partial class MainWindow : Window
         }
         await _startupCleanup;
         var receiver = _receiver;
-        var wifi = _wifiLatency;
         // Start disarming and closing sockets before waiting for any Host replacement in flight.
         var networkCleanup = StopNetworkAsync(errors, closingWindow: true);
         await _controllerGate.WaitAsync();
@@ -622,30 +542,7 @@ public partial class MainWindow : Window
         finally { _controllerGate.Release(); }
         await networkCleanup;
         await _controllerStartup;
-        await CleanupAsync(async () =>
-        {
-            await _timingWrite;
-#if DB11
-            if (receiver == null && _recording.ActiveDirectory != null)
-                await Task.Run(RemoteReceiver.FinalizeDiagnostics);
-#endif
-            if (receiver == null) return;
-            if (LatencyTrace.MinimalBuild)
-                await Task.Run(receiver.SaveCompactTiming);
-            else await SaveReceiveTiming(receiver.ReceiveTimingReport + "\n" + (wifi?.Report ?? ""));
-        }, "Timing report", errors);
-#if DB11
-        if (_recording.ActiveDirectory is { } folder)
-            await CleanupAsync(() => Task.Run(() => ReceiverRecording.Bundle(folder)), "DB-11 ZIP", errors);
-#endif
         await CleanupAsync(() => _diagnosticsExport, "Diagnostic export", errors);
-        if (_flightJournal is { } journal)
-            await CleanupAsync(async () => await journal.DisposeAsync(), "Diagnostic journal", errors);
-        _flightJournal = null;
-        if (_powerNotification != IntPtr.Zero) UnregisterPowerSettingNotification(_powerNotification);
-        _powerNotification = IntPtr.Zero;
-        _powerSource?.RemoveHook(PowerMessage);
-        _powerSource = null;
         if (_host != null || _receiver != null || _wifiLatency != null || _discovery != null)
         {
             Status.Text = "Shutdown is incomplete. Close this window again to retry. " + string.Join(" ", errors);
@@ -656,16 +553,6 @@ public partial class MainWindow : Window
         await CleanupAsync(() => _trustWrite, "Saving phones", errors);
         _trust?.Dispose();
         _trust = null;
-        if (_recordingRestart && !await RestartAfterCleanup(errors.Count != 0))
-        {
-            SetText(Status, "Receiver stopped");
-            SetText(StatusHint, "Close this window and reopen DriveBench.exe.");
-            SetText(Output, "Controller released");
-            SetControllerSummary("Controller released");
-            SetText(Details, "Phone disconnected");
-            _closing = false;
-            return;
-        }
         if (errors.Count != 0) Debug.WriteLine(string.Join("\n", errors));
         _controllerGate.Dispose();
         _lifetime.Dispose();

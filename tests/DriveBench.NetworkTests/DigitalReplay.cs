@@ -104,7 +104,6 @@ internal static class DigitalReplay
         phone.AutoActivate = false;
         phone.Stop();
         await phone.Wait(() => !phone.Armed && bridge.Status.Report.IsNeutral && bridge.CanArm, "neutral");
-        receiver.SaveCompactTiming();
         if (!transitions.SequenceEqual(new[] {0,256,0x8104,256,768,256,0,256,0,16,0}) ||
             !sawBrake || interruptions != 0 || hornChanges < 2 || !end.Armed || end.AppliedSequence <= first)
             throw new Exception("Inspect replay evidence");

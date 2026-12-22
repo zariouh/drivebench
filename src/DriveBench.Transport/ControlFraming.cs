@@ -95,9 +95,6 @@ public static class ControlFraming
                 await stream.ReadExactlyAsync(_payload.AsMemory(0, length), token);
                 // Complete decrypted frame, before parsing and the caller's continuation.
                 if (timestamp) ReceivedUs = MonoClock.Us;
-#if DB11
-                using var parse=timestamp ? RemoteReceiver.Measure("tls-parse") : default;
-#endif
                 Idle = null;
                 if (acknowledged is long last && TryIdle(_payload.AsSpan(0,length),last,out var idle))
                 {
@@ -129,9 +126,6 @@ public static class ControlFraming
             _json.Reset(_frame);
             try
             {
-#if DB11
-                using (RemoteReceiver.Measure("tls-encode"))
-#endif
                 JsonSerializer.Serialize(_json, value);
                 int length = _frame.WrittenCount - 2;
                 if (length > Maximum) throw new InvalidDataException("Control record too large");

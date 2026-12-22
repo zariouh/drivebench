@@ -1,4 +1,4 @@
-param([string] $Destination = 'artifacts/portable', [switch] $StartupCandidates, [switch] $SkipReadyToRun, [switch] $ReceiverReadyToRunOnly)
+param([string] $Destination = 'artifacts/portable')
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
@@ -12,18 +12,17 @@ try {
     }
     New-Item -ItemType Directory -Path $publishRoot | Out-Null
 
-    foreach ($component in 'Receiver', 'Host', 'Capture') {
+    foreach ($component in 'Receiver', 'Host') {
         dotnet publish "src/DriveBench.$component" -c Release -r win-x64 --self-contained true -o (Join-Path $publishRoot $component) `
-            -p:RuntimeFrameworkVersion=10.0.14 -p:DriveBenchExecutionLab=false -p:DriveBenchSoakWindows=false `
-            -p:DriveBenchMinimalDiagnostics=true -p:DriveBenchFlightRecorder=false -p:DriveBenchHostFlightRecorder=false
+            -p:RuntimeFrameworkVersion=10.0.14
         if ($LASTEXITCODE -ne 0) { throw "$component publish failed." }
     }
     $stage = Join-Path $publishRoot 'stage'
-    foreach ($relative in 'app', 'tools', 'docs', 'licenses') {
+    foreach ($relative in 'app', 'docs', 'licenses') {
         New-Item -ItemType Directory -Path (Join-Path $stage $relative) -Force | Out-Null
     }
     $app = Join-Path $stage 'app'
-    foreach ($component in 'Receiver', 'Host', 'Capture') {
+    foreach ($component in 'Receiver', 'Host') {
         $root = Join-Path $publishRoot $component
         Get-ChildItem -LiteralPath $root -File -Recurse | ForEach-Object {
             $relative = [IO.Path]::GetRelativePath($root, $_.FullName)
@@ -49,7 +48,6 @@ try {
 
     Copy-Item tools/windows/README.txt $stage
     Copy-Item WIFI-GETTING-STARTED.md,WIFI_PROTOCOL.md,docs/WINDOWS-ARCHITECTURE.md (Join-Path $stage 'docs')
-    Copy-Item tools/latency/Run-DriveBench-Application-Trace.cmd,tools/latency/Start-DriveBench-Application-Trace.ps1,tools/latency/report.py (Join-Path $stage 'tools')
     Copy-Item LICENSE,VIGEMCLIENT-LICENSE.txt,QRCODER-LICENSE.txt,LICENSE.dotnet.txt,THIRD-PARTY-NOTICES.dotnet.txt,THIRD-PARTY-NOTICES.md (Join-Path $stage 'licenses')
     Copy-Item src/DriveBench.Receiver/Assets/Fonts/OFL.txt,src/DriveBench.Receiver/Assets/Lucide-LICENSE.txt (Join-Path $stage 'licenses')
 
@@ -57,15 +55,15 @@ try {
     if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[a-f0-9]{40}$') { throw 'Source revision unavailable.' }
     if ($env:GITHUB_SHA -and $revision -ne $env:GITHUB_SHA) { throw 'Source revision differs from the workflow commit.' }
     $versions = @{}
-    foreach ($component in 'Receiver', 'Host', 'Capture', 'Core', 'Transport') {
+    foreach ($component in 'Receiver', 'Host', 'Core', 'Transport') {
         $name = "DriveBench.$component"
-        [xml]$project = Get-Content "src/$name/$name.csproj"
+        [xml]$project = Get-Content "Directory.Build.props"
         $declared = ($project.Project.PropertyGroup.Version | Where-Object { $_ }) -split '-'
         $dll = Join-Path $app "$name.dll"
         $actual = [Reflection.AssemblyName]::GetAssemblyName($dll).Version
         $product = [Diagnostics.FileVersionInfo]::GetVersionInfo($dll).ProductVersion
         if ($actual.ToString() -ne "$($declared[0]).0" -or $product -notlike "*+$revision" -or
-            ($component -in 'Receiver', 'Host', 'Capture' -and !(Test-Path -LiteralPath (Join-Path $app "$name.exe")))) {
+            ($component -in 'Receiver', 'Host' -and !(Test-Path -LiteralPath (Join-Path $app "$name.exe")))) {
             throw "The packaged $component does not match the declared version and source revision."
         }
         $versions[$component] = $actual.ToString(3)
@@ -95,39 +93,27 @@ try {
     }
 
     $stem = "DriveBench-Windows-Receiver-$($versions.Receiver)-Host-$($versions.Host)"
-    if ($StartupCandidates -or $ReceiverReadyToRunOnly) {
-        if ($ReceiverReadyToRunOnly -and $SkipReadyToRun) { throw 'Conflicting ReadyToRun options' }
-        if (!$ReceiverReadyToRunOnly) { Write-PortableZip "$stem-Conventional-x64.zip" }
-        if ($SkipReadyToRun) {
-            $revision | Set-Content -Encoding ascii (Join-Path $releaseRoot 'WINDOWS_SOURCE_COMMIT.txt')
-            return
+    $readyToRun = Join-Path $publishRoot 'ReadyToRun'
+    dotnet publish src/DriveBench.Receiver -c Release -r win-x64 --self-contained true -o $readyToRun `
+        -p:RuntimeFrameworkVersion=10.0.14 `
+        -p:DriveBenchReceiverReadyToRun=true -p:PublishReadyToRun=true -p:PublishReadyToRunComposite=false
+    if ($LASTEXITCODE -ne 0) { throw 'Receiver-only ReadyToRun publish failed.' }
+    # Verify the SDK's actual output before composing the portable ZIP.
+    $normalReceiver = Join-Path $publishRoot 'Receiver'
+    Get-ChildItem -LiteralPath $readyToRun -File -Recurse -Filter '*.dll' | ForEach-Object {
+        $relative = [IO.Path]::GetRelativePath($readyToRun, $_.FullName)
+        if ($relative -ne 'DriveBench.Receiver.dll' -and
+            (Get-FileHash -LiteralPath $_.FullName).Hash -ne (Get-FileHash -LiteralPath (Join-Path $normalReceiver $relative)).Hash) {
+            throw "ReadyToRun publish changed a shared DLL: $relative"
         }
-        $experiment = Join-Path $publishRoot 'ReadyToRun'
-        dotnet publish src/DriveBench.Receiver -c Release -r win-x64 --self-contained true -o $experiment `
-            -p:RuntimeFrameworkVersion=10.0.14 -p:DriveBenchExecutionLab=false -p:DriveBenchSoakWindows=false `
-            -p:DriveBenchMinimalDiagnostics=true -p:DriveBenchFlightRecorder=false -p:DriveBenchHostFlightRecorder=false `
-            -p:DriveBenchReceiverReadyToRun=true -p:PublishReadyToRun=true -p:PublishReadyToRunComposite=false
-        if ($LASTEXITCODE -ne 0) { throw 'Receiver-only ReadyToRun publish failed.' }
-        # Verify the SDK's actual output before composing the experimental ZIP.
-        $normalReceiver = Join-Path $publishRoot 'Receiver'
-        Get-ChildItem -LiteralPath $experiment -File -Recurse -Filter '*.dll' | ForEach-Object {
-            $relative = [IO.Path]::GetRelativePath($experiment, $_.FullName)
-            if ($relative -ne 'DriveBench.Receiver.dll' -and
-                (Get-FileHash -LiteralPath $_.FullName).Hash -ne (Get-FileHash -LiteralPath (Join-Path $normalReceiver $relative)).Hash) {
-                throw "ReadyToRun publish changed a shared DLL: $relative"
-            }
-        }
-        $image = Join-Path $experiment 'DriveBench.Receiver.dll'
-        if ([Reflection.AssemblyName]::GetAssemblyName($image).Version.ToString(3) -ne $versions.Receiver -or
-            [Diagnostics.FileVersionInfo]::GetVersionInfo($image).ProductVersion -notlike "*+$revision") {
-            throw 'ReadyToRun Receiver version or source mismatch.'
-        }
-        Copy-Item -LiteralPath $image -Destination $app -Force
-        if ($ReceiverReadyToRunOnly) { Write-PortableZip "$stem-Receiver-ReadyToRun-x64.zip" }
-        else { Write-PortableZip "$stem-Receiver-ReadyToRun-Experiment-x64.zip" }
-    } else {
-        Write-PortableZip "$stem-x64.zip"
     }
+    $image = Join-Path $readyToRun 'DriveBench.Receiver.dll'
+    if ([Reflection.AssemblyName]::GetAssemblyName($image).Version.ToString(3) -ne $versions.Receiver -or
+        [Diagnostics.FileVersionInfo]::GetVersionInfo($image).ProductVersion -notlike "*+$revision") {
+        throw 'ReadyToRun Receiver version or source mismatch.'
+    }
+    Copy-Item -LiteralPath $image -Destination $app -Force
+    Write-PortableZip "$stem-x64.zip"
     $revision | Set-Content -Encoding ascii (Join-Path $releaseRoot 'WINDOWS_SOURCE_COMMIT.txt')
 } finally {
     if (Test-Path -LiteralPath $publishRoot) { Remove-Item -LiteralPath $publishRoot -Recurse -Force }

@@ -23,11 +23,11 @@ internal static class DecisionTimeChecks
         public HostStatus Status => default;
         public ulong AppliedNetworkSequence { get; private set; }
         public byte Rate;
-        public void PublishAtRate(byte rate, DigitalFrame? update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
+        public void PublishAtRate(byte rate, DigitalFrame? update, PadReport report, long deadline, ulong sequence, ulong session)
         {
             Rate = rate;
             if (update == null) Publish(report, deadline, sequence);
-            else PublishDigital(update, report, deadline, sequence, session, admitted);
+            else PublishDigital(update, report, deadline, sequence, session);
         }
         public long Deadline;
         public ushort Held;
@@ -59,7 +59,7 @@ internal static class DecisionTimeChecks
             AppliedNetworkSequence = sequence;
             Deadline = deadline;
         }
-        public void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
+        public void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session)
         {
             if (sequence != 0) Publish(report, deadline, sequence);
             Held = update.Held;

@@ -287,7 +287,7 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
         sectionViews[index]?.visibility = VISIBLE
     }
 
-    fun showReport(title: String, content: String, copy: () -> Unit, export: (() -> Unit)?) {
+    fun showReport(title: String, content: String, copy: () -> Unit) {
         if (dismissed || report != null) return
         builder.pause()
         previousReportFocus = findFocus()
@@ -307,9 +307,6 @@ internal class ControlCenterPanel(context: Context, private val ui: Handler, pri
                 addView(LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(16), dp(8), dp(16), dp(16))
-                    if (export != null) addView(ControlCenterStyle.button(context,
-                        context.getString(R.string.control_center_export_diagnostics), action = export),
-                        LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
                     addView(TextView(context).apply {
                         text = content
                         textSize = 14f

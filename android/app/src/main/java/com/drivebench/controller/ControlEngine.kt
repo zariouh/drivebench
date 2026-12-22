@@ -199,12 +199,6 @@ class RotationSample private constructor(private val x: Double, private val y: D
         }
     }
 
-    // Written by the sensor worker before the volatile mailbox store.
-    internal var capture: CompactInputDiagnostics? = null
-    internal var callbackUs = 0L
-    internal var captureOrdinal = 0L
-    internal var firstCaptureOrdinal = 0L
-    internal var subscription = 0L
     companion object {
         internal fun fromSensor(values: FloatArray, timestamp: Long, previousTimestamp: Long): RotationSample? {
             if (values.size < 3 || timestamp <= previousTimestamp) return null
@@ -304,10 +298,7 @@ class GyroSteering {
         reset(GyroCalibrationReason.DISPLAY_ROTATION)
         return true
     }
-    fun sample(sample: RotationSample?, now: Long): Float = sample(sample, now, null)
-
-    internal fun sample(sample: RotationSample?, now: Long, observation: GyroFilterObservation?): Float {
-        observation?.begin()
+    fun sample(sample: RotationSample?, now: Long): Float {
         if (!calibrated) return 0f
         if (sample == null || now - sample.timestamp !in 0..100_000_000L) { reset(GyroCalibrationReason.INVALID_MEASUREMENT); return 0f }
         if (!sample.projectionValid) { reset(GyroCalibrationReason.INVALID_MEASUREMENT); return 0f }
@@ -316,11 +307,6 @@ class GyroSteering {
         val squared = x*x + y*y
         gravityReference = if (squared < if (referenceUsable) LOSS_SQUARED else ACQUIRE_SQUARED)
             GravityReference.FLAT_SAMPLE else GravityReference.USABLE
-        if (observation != null) {
-            observation.gravityReference = gravityReference
-            observation.sampleProjection = sqrt(squared)
-            observation.centerProjection = sqrt(centerSquared)
-        }
         if (!referenceUsable) {
             clearMotion()
             return 0f
@@ -338,18 +324,6 @@ class GyroSteering {
         val dt = raw.coerceIn(.001, .05)
         lastFrame = now
         filtered += (target-filtered) * (1-exp(-dt / SMOOTHING_SECONDS))
-        if (observation != null) {
-            observation.rawDegrees = angle
-            observation.target = target
-            observation.output = filtered
-            observation.timeStep = when {
-                first -> 1
-                raw < .001 -> 2
-                raw > .05 -> 3
-                else -> 0
-            }
-            observation.valid = true
-        }
         return filtered.toFloat()
     }
 }

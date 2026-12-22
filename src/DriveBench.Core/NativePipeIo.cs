@@ -7,21 +7,10 @@ namespace DriveBench.Core;
 
 public static class IpcExecution
 {
-    public const string EnvironmentVariable = "DRIVEBENCH_IPC_MODE";
-#if DRIVEBENCH_EXECUTION_LAB
-    public static string Mode => Environment.GetEnvironmentVariable(EnvironmentVariable) switch
-    {
-        "reader" => "reader",
-        "writer" => "writer",
-        "both" => "both",
-        _ => "async"
-    };
-#else
     public static string Mode => OperatingSystem.IsWindows() ? "both" : "async";
-#endif
 
-    public static bool DedicatedReader => Mode is "reader" or "both";
-    public static bool DedicatedWriter => Mode is "writer" or "both";
+    public static bool DedicatedReader => OperatingSystem.IsWindows();
+    public static bool DedicatedWriter => OperatingSystem.IsWindows();
 }
 
 /// <summary>One direction, one owner, one outstanding overlapped operation on a Windows pipe.</summary>

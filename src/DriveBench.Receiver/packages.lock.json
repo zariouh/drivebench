@@ -14,10 +14,9 @@
       "drivebench.transport": {
         "type": "Project",
         "dependencies": {
-          "DriveBench.Core": "[0.3.10, )"
+          "DriveBench.Core": "[0.4.0, )"
         }
       }
-    },
-    "net10.0-windows7.0/win-x64": {}
+    }
   }
 }

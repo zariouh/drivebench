@@ -300,42 +300,6 @@
                 </Border>
                 <Border Style="{StaticResource Panel}" Padding="16,13" Margin="{StaticResource PanelGap}">
                     <StackPanel>
-                        <DockPanel>
-                            <StackPanel DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center">
-                                <Border Style="{StaticResource Badge}" x:Name="RecordingIndicator">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="Recording" Style="{StaticResource BadgeText}"/>
-                                    </StackPanel>
-                                </Border>
-                            </StackPanel>
-                            <DockPanel>
-                                <local:ReceiverIcon Content="{StaticResource FileTextIcon}" Width="24" Height="24" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left" Margin="8,0,24,0"/>
-                                <StackPanel>
-                                    <TextBlock Text="Record an issue" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock x:Name="RecordingStatus" Text="Capture compact timing for a troubleshooting session." Style="{StaticResource Supporting}" Margin="0,4,0,0"/>
-                                </StackPanel>
-                            </DockPanel>
-                        </DockPanel>
-                        <Border Margin="0,8,0,0" Padding="0,7,0,0" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="{StaticResource TopRule}">
-                            <Grid x:Name="RecordingActions">
-                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="20"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                <TextBlock Text="Starting or stopping recording restarts Receiver and disconnects the phone." Style="{StaticResource CaptionText}" MaxWidth="260" HorizontalAlignment="Left" VerticalAlignment="Center"/>
-                                <WrapPanel x:Name="RecordingButtons" Grid.Column="2" VerticalAlignment="Center">
-                                <Button Content="Start recording" x:Name="RecordingButton" Click="OnRecording" Margin="0,0,10,8"/>
-                                <Button AutomationProperties.Name="Recordings folder" Click="OnOpenRecordings" Margin="0,0,0,8">
-                                    <StackPanel Orientation="Horizontal">
-                                        <local:ReceiverIcon Content="{StaticResource FolderOpenIcon}" Width="18" Height="18" Margin="0,0,9,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                                        <AccessText Text="Recordings folder" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                </Button>
-                                </WrapPanel>
-                            </Grid>
-                        </Border>
-                    </StackPanel>
-                </Border>
-                <Border Style="{StaticResource Panel}" Padding="16,13" Margin="{StaticResource PanelGap}">
-                    <StackPanel>
                         <TextBlock Text="Troubleshooting tools" Style="{StaticResource SectionTitle}"/>
                         <TextBlock Text="Export connection and controller information for troubleshooting." Style="{StaticResource CaptionText}" Margin="0,3,0,10"/>
                         <WrapPanel>
@@ -765,7 +729,7 @@
                 <Grid x:Name="ToastOverlay" Visibility="Hidden" HorizontalAlignment="Center"
                       MaxWidth="456" Margin="16,12,16,0">
                 <Grid.RenderTransform><TranslateTransform x:Name="ToastOffset"/></Grid.RenderTransform>
-                <Border CornerRadius="13" Background="#18080F17" IsHitTestVisible="False">
+                <Border CornerRadius="13" Background="{StaticResource ToastShadowBrush}" IsHitTestVisible="False">
                     <Border.RenderTransform><TranslateTransform Y="2"/></Border.RenderTransform>
                 </Border>
                 <Border Style="{StaticResource ToastSurface}"/>

@@ -45,7 +45,7 @@ internal static class WorkerPriorityChecks
             if (++submissions != 1) return;
             started.Set();
             Check(resumeFirstSubmit.Wait(3_000), "startup callback remained blocked");
-        }, _ => true, false, new LatencyTrace("worker-priority-check"), "worker-priority-check", stop.Token,
+        }, _ => true, false, stop.Token,
             completedStatus: published, checkpoint: writer, logWorkerStartup: detail => startup = detail);
         bool Status(Func<HostStatus, bool> match) => statusReader.TryRead(out var state) && match(state);
         ulong sequence = 0;
@@ -98,101 +98,4 @@ internal static class WorkerPriorityChecks
         Console.WriteLine($"PASS worker-priority={expected}: startup, pending signals, idle wake, expiry, epoch, Stop, cancellation");
     }
 
-    public static void Measure(int intervals)
-    {
-        using var stop = new CancellationTokenSource();
-        using var output = new OutputLoop();
-        using var phaseMap = MemoryMappedFile.CreateNew(null, HostWorkerCheckpoint.Size);
-        using var checkpoint = new HostWorkerCheckpoint(phaseMap, writer: true);
-        using var map = MemoryMappedFile.CreateNew(null, HostStatusMailbox.Size);
-        using var published = new HostStatusMailbox(map, ownsMap: false);
-        var intervalsMs = new double[intervals];
-        long previous = 0, startCpu = 0, allocations = 0, lastCpu = 0, lastAllocation = 0;
-        int probes = 0;
-        const int warmup = 10;
-        ThreadCpuNs();
-        Task run = output.RunAsync(_ =>
-        {
-            if (probes == warmup)
-            {
-                startCpu = ThreadCpuNs();
-                allocations = GC.GetAllocatedBytesForCurrentThread();
-            }
-            if (probes++ != warmup + intervals) return;
-            lastAllocation = GC.GetAllocatedBytesForCurrentThread();
-            lastCpu = ThreadCpuNs();
-            stop.Cancel();
-        }, _ =>
-        {
-            long now = Stopwatch.GetTimestamp();
-            if (probes > warmup + 1) intervalsMs[probes - warmup - 2] =
-                Stopwatch.GetElapsedTime(previous, now).TotalMilliseconds;
-            previous = now;
-            return true;
-        }, false, new LatencyTrace("worker-priority-bench"), "worker-priority-bench", stop.Token,
-            completedStatus: published, checkpoint: checkpoint);
-        run.WaitAsync(TimeSpan.FromSeconds(40)).GetAwaiter().GetResult();
-        Array.Sort(intervalsMs);
-        double Percentile(double percentile) => intervalsMs[(int)Math.Ceiling(intervals * percentile) - 1];
-        int beyond150 = intervalsMs.Count(x => x > 150);
-        Console.WriteLine(FormattableString.Invariant(
-            $"windows={OperatingSystem.IsWindows()} n={intervals} median={Percentile(.5):F3} p95={Percentile(.95):F3} p99={Percentile(.99):F3} max={intervalsMs[^1]:F3} worker-cpu-ms={(lastCpu - startCpu) / 1e6:F3} bytes={lastAllocation - allocations} probes-per-second={1000 / intervalsMs.Average():F3} intervals-over-150={beyond150}"));
-        MeasureInputWake(200);
-    }
-
-    private static void MeasureInputWake(int samples)
-    {
-        using var output = new OutputLoop();
-        using var map = MemoryMappedFile.CreateNew(null, HostWorkerCheckpoint.Size);
-        using var writer = new HostWorkerCheckpoint(map, writer: true);
-        using var reader = new HostWorkerCheckpoint(map, writer: false);
-        using var stop = new CancellationTokenSource();
-        using var firstSubmit = new AutoResetEvent(false);
-        var latencies = new double[samples];
-        long submitted = 0;
-        var worker = output.RunAsync(report =>
-        {
-            if (report.IsNeutral) return;
-            long tick = Stopwatch.GetTimestamp();
-            if (Interlocked.CompareExchange(ref submitted, tick, 0) == 0) firstSubmit.Set();
-        }, _ => true, false, new LatencyTrace("priority-wake"), "priority-wake", stop.Token, checkpoint: writer);
-        try
-        {
-            ulong sequence = 0;
-            for (int i = 0; i < samples; i++)
-            {
-                uint epoch = (uint)(i + 2);
-                long now = Stopwatch.GetTimestamp();
-                Check(output.Accept(new(++sequence, now, now + Stopwatch.Frequency / 5, epoch, false, default)), "wake benchmark neutral");
-                Observe(() => output.Status is { State: LeaseState.Idle, Report.IsNeutral: true } s && s.Epoch == epoch &&
-                    reader.Read(out var phase) == HostWorkerCheckpoint.ReadResult.Stable && phase.Phase == HostWorkerPhase.WaitEnter,
-                    "wake benchmark idle wait");
-                Interlocked.Exchange(ref submitted, 0);
-                long sent = Stopwatch.GetTimestamp();
-                Check(output.Accept(new(++sequence, sent, sent + Stopwatch.Frequency / 5, epoch, true, new(0, 0, 80))), "wake benchmark armed input");
-                Check(firstSubmit.WaitOne(1_000), "wake benchmark first movement");
-                latencies[i] = Stopwatch.GetElapsedTime(sent, Interlocked.Read(ref submitted)).TotalMilliseconds;
-            }
-        }
-        finally
-        {
-            stop.Cancel();
-            try { worker.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult(); }
-            catch (OperationCanceledException) { }
-        }
-        Array.Sort(latencies);
-        double Percentile(double p) => latencies[(int)Math.Ceiling(samples * p) - 1];
-        Console.WriteLine(FormattableString.Invariant(
-            $"idle-to-active from before Accept to synthetic submit n={samples} median={Percentile(.5):F3} p95={Percentile(.95):F3} p99={Percentile(.99):F3} max={latencies[^1]:F3}"));
-    }
-
-    private static long ThreadCpuNs() =>
-        OperatingSystem.IsLinux() && ClockGetTime(3, out var time) == 0
-            ? time.Seconds * 1_000_000_000 + time.Nanoseconds : 0;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Timespec { public long Seconds, Nanoseconds; }
-
-    [DllImport("libc", EntryPoint = "clock_gettime")]
-    private static extern int ClockGetTime(int clock, out Timespec time);
 }

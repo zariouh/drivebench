@@ -23,20 +23,18 @@ public interface IOutputOwner
     HostStatus Status { get; }
     ulong AppliedNetworkSequence { get; }
     void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence);
-    void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession)
+    void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong sourceSession)
         => Publish(report, absoluteDeadlineUs, networkSequence);
-    void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession, long acceptedUs)
-        => Publish(report, absoluteDeadlineUs, networkSequence, diagnosticSession);
-    void PublishAtRate(byte rate, DigitalFrame? update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
+    void PublishAtRate(byte rate, DigitalFrame? update, PadReport report, long deadline, ulong sequence, ulong session)
     {
-        if (update != null) PublishDigital(update, report, deadline, sequence, session, admitted);
-        else Publish(report, deadline, sequence, session, admitted);
+        if (update != null) PublishDigital(update, report, deadline, sequence, session);
+        else Publish(report, deadline, sequence, session);
     }
     bool SupportsDigital => false;
     // The update is borrowed. Implementations copy it before returning.
-    void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
+    void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session)
     {
-        if (sequence != 0) Publish(report, deadline, sequence, session, admitted);
+        if (sequence != 0) Publish(report, deadline, sequence, session);
     }
     void PulseGameButton(long untilUs) { }
     void CancelGameButton() { }
@@ -49,7 +47,6 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private readonly object _gate = new();
     private readonly CancellationTokenSource _stop = new();
     private Stream? _pipe;
-#if DB11_IMMEDIATE
     internal sealed class EventWake : IDisposable
     {
         private readonly AutoResetEvent _signal = new(false);
@@ -69,14 +66,12 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         }
     }
     private EventWake? _eventWake;
-#endif
     private readonly SemaphoreSlim _changed = new(0, 1);
     private Process? _host;
     private Task[] _tasks = [];
     private readonly SemaphoreSlim _retirement = new(1);
     private readonly TaskCompletionSource _failureFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private Task _cancelCallbacks = Task.CompletedTask, _flightPreservation = Task.CompletedTask;
-    internal Action? TestPreserveFailure { get; set; }
+    private Task _cancelCallbacks = Task.CompletedTask;
     internal Action<ProcessStartInfo>? TestHostStartup { get; set; }
     internal Action<InputFrame>? BeforeIpcWriteForTest { get; set; }
     internal Action<InputFrame>? AfterIpcWriteForTest { get; set; }
@@ -85,47 +80,9 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private string _failureAvailabilityReason = " · Click Restart controller on PC";
     private uint _epoch = 1;
     private ulong _sequence, _netSequence, _applied, _sourceSession;
-    private long _diagnosticAcceptedUs;
     private string? _pipeName;
     private int? _processId;
     internal int? ProcessId => _processId;
-    private HostProgressTrace? _progressTrace;
-    private int _flightFrozen;
-    private string _hostBuild = "unknown";
-    public HostFlightSnapshot? FlightSnapshot(string reason = "CURRENT")
-    {
-        string? instance = _pipeName;
-        if (instance == null) return null;
-        long now = Stopwatch.GetTimestamp();
-        HostStatus status;
-        HostStatus[] changes;
-        lock (_gate) { status = _status; changes = _verificationChanges.ToArray(); }
-        int unavailable = 0;
-        var trace = _progressTrace;
-        var events = trace?.ReadOutput(1024, out unavailable) ?? [];
-        return new(_hostBuild, instance, _processId ?? 0, FlightRecorder.NowUs, status.Epoch, reason,
-            Identity + trace?.Describe(now), WatchdogTiming, events, unavailable,
-            new HostVerificationHistory(status, changes));
-    }
-    [Conditional("DRIVEBENCH_FLIGHT_RECORDER")]
-    private void ReadHostBuild(string path)
-    {
-        try { _hostBuild = FileVersionInfo.GetVersionInfo(path).ProductVersion ?? "unknown"; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception) { }
-    }
-
-    [Conditional("DRIVEBENCH_HOST_FLIGHT_RECORDER")]
-    private void EnableHostFlight(ProcessStartInfo start) =>
-        start.Environment[HostProgressTrace.EnvironmentVariable] = "1";
-
-    [Conditional("DRIVEBENCH_FLIGHT_RECORDER")]
-    private void PreserveFlight(string reason)
-    {
-        if (Interlocked.Exchange(ref _flightFrozen, 1) != 0) return;
-        try { if (FlightSnapshot(reason) is { } snapshot) HostFlightHistory.Keep(snapshot); }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException or OutOfMemoryException)
-        { /* A diagnostics failure must not prevent process termination. */ }
-    }
     private HostStatusMailbox? _statusMailbox, _previewMailbox;
     private readonly object _previewGate = new();
     private bool _previewRetired;
@@ -135,7 +92,6 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     private static readonly long ProgressLimit = Stopwatch.Frequency * 150 / 1000;
     private long _deadlineUs, _progress, _completed, _statusReceived;
     private long _verificationSince;
-    private readonly Queue<HostStatus> _verificationChanges = new(32);
     private OutputReadback _observedReadback = OutputReadback.Unavailable;
     public string? WatchdogTiming { get; private set; }
     public string Identity => $"output-instance={_pipeName ?? "unassigned"} output-pid={_processId?.ToString() ?? "none"} completion-source={(_sharedStatusObserved ? "shared-report" : "pipe")}";
@@ -240,35 +196,19 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     {
         string name = "DriveBench-" + Guid.NewGuid().ToString("N");
         _pipeName = name;
-        ReadHostBuild(managedAssembly ?? executable);
-        _progressTrace = HostProgressTrace.TryOpen(name, supervisor: true, enabled: FlightRecording.HostEnabled);
         _statusMailbox = HostStatusMailbox.TryOpen(name, supervisor: true);
         _workerCheckpoint = HostWorkerCheckpoint.TryOpen(name, supervisor: true);
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
-        EnableHostFlight(start);
         WindowsExecutionProfile.ConfigureHost(start);
-#if !DRIVEBENCH_EXECUTION_LAB
         start.Environment.Remove("DOTNET_TC_QuickJitForLoops");
         start.Environment.Remove("COMPlus_TC_QuickJitForLoops");
-#endif
         if (managedAssembly != null) start.ArgumentList.Add(managedAssembly);
         start.ArgumentList.Add(name); start.ArgumentList.Add(real ? "vigem" : "dry-run");
         start.ArgumentList.Add("game-buttons-v3"); // Older Hosts reject the new launch contract before opening output.
-#if DB11
-        var recording = RemoteReceiver.Latency.Experiment == null ? null : HostRecording.Prepare(start,name);
-        if (RemoteReceiver.Latency.Experiment?.Window?.SignalName is { } signal)
-            start.Environment[InterruptionWindow.SignalVariable] = signal;
-#endif
         TestHostStartup?.Invoke(start);
         _host = Process.Start(start) ?? throw new IOException("Could not start output host");
         _processId = _host.Id;
-#if DB11
-        recording?.Started(_host.Id);
-        if (RemoteReceiver.Latency.Experiment?.Window is { } window) window.Owner=recording;
-        RemoteReceiver.Latency.Experiment?.Window?.Host(_host.Id);
-#endif
         startupObserver?.Invoke(HostStartupPoint.ProcessCreated);
-        FlightRecording.Record(FlightKind.HOST_STATE, FlightRecorder.NowUs, a: _host.Id, reason: FlightReason.START);
         var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         try { await pipe.ConnectAsync(10_000, token); }
         catch { pipe.Dispose(); throw; }
@@ -278,7 +218,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     }
     // The same pump/status/watchdog can be exercised over a test duplex stream without a virtual driver.
     internal async Task AttachAsync(Stream stream, CancellationToken token, string? pipeName = null,
-        HostStatusMailbox? statusMailbox = null, HostProgressTrace? progressTrace = null,
+        HostStatusMailbox? statusMailbox = null,
         HostWorkerCheckpoint? workerCheckpoint = null)
     {
         if (_pipe != null) throw new InvalidOperationException("Output already attached");
@@ -291,16 +231,11 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         {
             if (!_previewRetired) _previewMailbox = _statusMailbox?.TryCreatePreviewReader();
         }
-        if (progressTrace != null) _progressTrace = progressTrace;
         if (workerCheckpoint != null) _workerCheckpoint = workerCheckpoint;
         _progress = Stopwatch.GetTimestamp();
         bool dedicated = IpcExecution.DedicatedWriter && OperatingSystem.IsWindows() && stream is PipeStream;
-#if DB11_IMMEDIATE
-        if (dedicated && File.Exists(Path.Combine(AppContext.BaseDirectory, "DB11-EVENT")))
+        if (dedicated)
             _eventWake = new EventWake(_stop.Token);
-        RemoteReceiver.Latency.Experiment?.Window?.WriterMode(
-            !dedicated ? "async" : _eventWake != null ? "event" : "semaphore");
-#endif
         var pump = dedicated
             ? Task.Factory.StartNew(() => Pump(true), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()
             : Task.Run(() => Pump(false));
@@ -376,21 +311,19 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     }
     public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence)
         => Publish(report, absoluteDeadlineUs, networkSequence, 0);
-    public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession)
-        => Publish(report, absoluteDeadlineUs, networkSequence, diagnosticSession, 0);
-    public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong diagnosticSession, long acceptedUs)
+    public void Publish(PadReport report, long absoluteDeadlineUs, ulong networkSequence, ulong sourceSession)
     {
         lock (_gate)
         {
             if (!_ready || _fault || absoluteDeadlineUs <= MonoClock.Us || _status.Epoch!=_epoch || _status.State is not (LeaseState.Idle or LeaseState.Armed)) return;
-            _rateHint = 0; _report = report; _deadlineUs = absoluteDeadlineUs; _netSequence = networkSequence; _sourceSession = diagnosticSession; _diagnosticAcceptedUs = acceptedUs;
+            _rateHint = 0; _report = report; _deadlineUs = absoluteDeadlineUs; _netSequence = networkSequence; _sourceSession = sourceSession;
         }
-        Wake(networkSequence);
+        Wake();
     }
     public bool SupportsDigital => true;
-    public void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
-        => PublishAtRate(0, update, report, deadline, sequence, session, admitted);
-    public void PublishAtRate(byte rate, DigitalFrame? update, PadReport report, long deadline, ulong sequence, ulong session, long admitted)
+    public void PublishDigital(DigitalFrame update, PadReport report, long deadline, ulong sequence, ulong session)
+        => PublishAtRate(0, update, report, deadline, sequence, session);
+    public void PublishAtRate(byte rate, DigitalFrame? update, PadReport report, long deadline, ulong sequence, ulong session)
     {
         lock (_gate)
         {
@@ -399,7 +332,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             if (sequence != 0 && deadline > MonoClock.Us)
             {
                 _rateHint = rate; _report = report; _deadlineUs = deadline; _netSequence = sequence;
-                _sourceSession = session; _diagnosticAcceptedUs = admitted;
+                _sourceSession = session;
             }
             else if (sequence != 0)
             {
@@ -414,7 +347,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 _digital.Merge(update);
             }
         }
-        Wake(sequence);
+        Wake();
     }
     public void PulseGameButton(long untilUs)
     {
@@ -436,41 +369,25 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         }
         Wake();
     }
-    private void Wake(ulong network = 0)
+    private void Wake()
     {
-#if DB11
-        var window = RemoteReceiver.Latency.Experiment?.Window;
-        long request = window?.SamplingIpc == true ? MonoClock.Us : 0;
-#endif
         // The mailbox is the state under _gate, not a queue of old reports. Coalesce wakeups.
-#if DB11_IMMEDIATE
         if (_eventWake is { } signal)
         {
             try { signal.Set(); }
             catch (ObjectDisposedException) { return; }
-            window?.Ipc("set", request, network);
             return;
         }
-#endif
         if (_changed.CurrentCount != 0)
         {
-#if DB11
-            window?.Ipc("pending", request, network);
-#endif
             return;
         }
         try
         {
             _changed.Release();
-#if DB11
-            window?.Ipc("release", request, network);
-#endif
         }
         catch (SemaphoreFullException)
         {
-#if DB11
-            window?.Ipc("raced", request, network);
-#endif
         }
         catch (ObjectDisposedException) { /* A caller can be returning as the retired worker exits. */ }
     }
@@ -511,7 +428,6 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
 
     private async Task Pump(bool dedicated)
     {
-        if (dedicated) RemoteReceiver.Latency.RecordWorker("ipc-writer");
         try
         {
             // This writer must progress before the installed Host can acknowledge
@@ -525,24 +441,12 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             using var native = dedicated && OperatingSystem.IsWindows()
                 ? new NativePipeIo((PipeStream)_pipe!, _stop.Token) : null;
             ulong sentNetwork = 0; uint sentEpoch = 0; long nextNeutralUs = 0;
-#if DB11
-            var worker = new InterruptionWindow.Worker();
-            var timing = dedicated ? RemoteReceiver.Latency.Experiment?.Window : null;
-#endif
             bool splitDigital = false;
             while (!_stop.IsCancellationRequested)
             {
-#if DB11
-                if (dedicated) worker.Sample(RemoteReceiver.Latency.Experiment?.Window,"ipc-writer");
-#endif
                 bool neutralFrame = false;
                 bool expectDigital;
                 InputFrame? frame = null; long waitUntil;
-                ulong traceSession = 0, traceNetwork = 0;
-                long traceAcceptedUs = 0;
-#if DB11
-                long checking = timing?.SamplingIpc == true ? MonoClock.Us : 0;
-#endif
                 lock (_gate)
                 {
                     if (_fault || _closing) return;
@@ -570,9 +474,6 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                                 _mapping.Remove(_mappedSequences.Dequeue());
                             _mappedSequences.Enqueue(_sequence);
                             _mapping.Add(_sequence, _netSequence);
-                            traceSession = _sourceSession;
-                            traceNetwork = _netSequence;
-                            traceAcceptedUs = _diagnosticAcceptedUs;
                         }
                     }
                     splitDigital = false;
@@ -590,20 +491,12 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                     // While armed, only NEW input can renew the source deadline. No timer resends.
                     waitUntil = neutralAcknowledged ? 0 : armed ? _deadlineUs : nextNeutralUs;
                 }
-#if DB11
-                if (checking != 0 && frame is { } chosen)
-                    timing!.Ipc("select", checking, traceNetwork, unchecked((long)chosen.Sequence));
-#endif
                 if (frame is { } value)
                 {
-                    bool traceFrame = traceSession != 0 && _pipeName != null && RemoteReceiver.Latency.HasRoom;
                     // Pump is the sole writer and awaits each write before reusing the frame.
                     // Extended encoding writes its own header. Avoid preparing a discarded
                     // plain frame when digital work is already pending at selection.
                     if (!expectDigital) value.Encode(bytes);
-                    FlightRecording.Record(FlightKind.HOST_BRIDGE, FlightRecorder.NowUs, traceSession,
-                        value.Epoch, traceNetwork, a: (long)value.Sequence, b: _processId ?? 0,
-                        flags: value.Armed ? 1 : 0);
                     BeforeIpcWriteForTest?.Invoke(value);
                     byte[] message = bytes;
                     // A preempted pump may resume with a revoked or expired private copy.
@@ -639,16 +532,12 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                         }
                         else if (expectDigital) value.Encode(bytes); // Never send stale scratch bytes.
                     }
-                    long writeUs = traceFrame ? MonoClock.Us : 0;
                     if (native != null && OperatingSystem.IsWindows()) native.Write(message);
                     else await _pipe!.WriteAsync(message, _stop.Token);
                     AfterIpcWriteForTest?.Invoke(value);
-                    if (traceFrame)
-                        RemoteReceiver.Latency.Add(new(LatencyTrace.Stage.Bridge, traceSession, traceNetwork,
-                            _pipeName, unchecked((long)value.Sequence), writeUs, MonoClock.Us, traceAcceptedUs));
                     continue; // Re-check time after a possibly delayed pipe write, before waiting.
                 }
-                // Publish and Disarm signal this semaphore. Pipe readers and the completed-output
+                // Publish and Disarm signal the writer. Pipe readers and the completed-output
                 // supervisor remain active while no input frames are needed.
                 int waitMs = Timeout.Infinite;
                 if (waitUntil != 0)
@@ -659,17 +548,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 }
                 if (dedicated)
                 {
-#if DB11
-                    long start = timing?.SamplingIpc == true ? MonoClock.Us : 0;
-                    bool signaled =
-#if DB11_IMMEDIATE
-                        _eventWake is { } signal ? signal.Wait(waitMs) :
-#endif
-                        _changed.Wait(waitMs, _stop.Token);
-                    timing?.Ipc(signaled ? "signaled" : "timeout", start, detail: waitMs);
-#else
-                    _changed.Wait(waitMs, _stop.Token);
-#endif
+                    _eventWake!.Wait(waitMs);
                 }
                 else await _changed.WaitAsync(waitMs, _stop.Token);
             }
@@ -735,11 +614,6 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
                 _verificationSince = observation.SinceTicks;
             else if (changed) _verificationSince = status.CompletedTicks;
             var readback = ClassifyReadback(status, _verificationSince);
-            if (changed || readback != _observedReadback)
-            {
-                if (_verificationChanges.Count == 32) _verificationChanges.Dequeue();
-                _verificationChanges.Enqueue(status);
-            }
             _observedReadback = readback;
             _completed = _progress = status.CompletedTicks; _status = status; _ready = true;
             _statusReceived = received;
@@ -857,17 +731,17 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         try
         {
             string timing = ready
-                ? $"host-completion-age-ms={HostProgressTrace.Ms(now - progress)} last-status-received-age-ms={HostProgressTrace.Ms(now - statusReceived)} " +
-                  $"completion-age-at-receipt-ms={HostProgressTrace.Ms(statusReceived - progress)} supervisor-gap-ms={HostProgressTrace.Ms(now - lastCheck)}"
-                : $"host-startup-age-ms={HostProgressTrace.Ms(now - start)} supervisor-gap-ms={HostProgressTrace.Ms(now - lastCheck)}";
-            WatchdogTiming = timing + $" {Identity} pipe-status-received-age-ms={(pipeStatusReceived == 0 ? "missing" : HostProgressTrace.Ms(now - pipeStatusReceived))}" +
-                $" pipe-completion-age-ms={(pipeCompleted == 0 ? "missing" : HostProgressTrace.Ms(now - pipeCompleted))}" +
+                ? $"host-completion-age-ms={Ms(now - progress)} last-status-received-age-ms={Ms(now - statusReceived)} " +
+                  $"completion-age-at-receipt-ms={Ms(statusReceived - progress)} supervisor-gap-ms={Ms(now - lastCheck)}"
+                : $"host-startup-age-ms={Ms(now - start)} supervisor-gap-ms={Ms(now - lastCheck)}";
+            WatchdogTiming = timing + $" {Identity} pipe-status-received-age-ms={(pipeStatusReceived == 0 ? "missing" : Ms(now - pipeStatusReceived))}" +
+                $" pipe-completion-age-ms={(pipeCompleted == 0 ? "missing" : Ms(now - pipeCompleted))}" +
                 $" final-mailbox={mailboxOutcome} final-mailbox-completion-qpc={mailboxTicks}" +
                 $" final-mailbox-sample-qpc={mailboxReadAt} accepted-completion-qpc={status.CompletedTicks}" +
                 $" host-lease-present={hasOutputLease} last-completed-state={status.State}" +
                 DescribeWorker(now, status.CompletedTicks, checkpointResult, phase, checkpointSample);
         }
-        finally { NotifyFailure(reason, watchdog: true, status, now - progress, now - lastCheck); }
+        finally { NotifyFailure(reason); }
         return true;
     }
 
@@ -881,7 +755,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         string freshness = phase.Ticks < observedCompletion ? "predates-completion" : "current";
         return $" worker-checkpoint={freshness} worker-format={HostWorkerCheckpoint.FormatVersion}" +
             $" worker-tid={phase.ThreadId} worker-phase={phase.Phase} worker-seq={phase.Sequence}" +
-            $" worker-phase-age-ms={HostProgressTrace.Ms(sampled - phase.Ticks)} worker-phase-qpc={phase.Ticks}" +
+            $" worker-phase-age-ms={Ms(sampled - phase.Ticks)} worker-phase-qpc={phase.Ticks}" +
             $" worker-published-completion-qpc={phase.LastPublishedTicks}" +
             $" worker-publish-return-qpc={phase.PublishReturnTicks} watchdog-poll-qpc={pollTicks}" +
             $" checkpoint-sample-qpc={sampled} qpc-frequency={Stopwatch.Frequency}";
@@ -921,48 +795,13 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
         catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
     }
 
-    private void NotifyFailure(string reason, bool watchdog = false, HostStatus status = default,
-        long progressAge = 0, long supervisorGap = 0)
+    private static string Ms(long ticks) => (ticks * (1000d / Stopwatch.Frequency)).ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
+    private void NotifyFailure(string reason)
     {
-        try
-        {
-            QueueFlightPreservation(watchdog ? "WATCHDOG" : "FAILURE", () =>
-            {
-                TestPreserveFailure?.Invoke();
-                if (watchdog)
-                {
-                    FlightRecording.Record(FlightKind.HOST_WATCHDOG, FlightRecorder.NowUs, epoch: status.Epoch,
-                        input: status.AppliedSequence, a: _processId ?? 0, b: LatencyTrace.ToUs(progressAge),
-                        c: LatencyTrace.ToUs(supervisorGap), flags: _sharedStatusObserved ? 1 : 0,
-                        reason: FlightReason.WATCHDOG, incident: true);
-                    if (RemoteReceiver.Latency.Compact)
-                        RemoteReceiver.Latency.Add(new(LatencyTrace.Stage.SafetyEvent, 0, status.AppliedSequence,
-                            _pipeName, MonoClock.Us, _processId ?? 0, Flags: 6));
-                }
-                FlightRecording.Record(FlightKind.HOST_STATE, FlightRecorder.NowUs,
-                    a: _processId ?? 0, reason: FlightReason.END, incident: !watchdog);
-            });
-        }
-        finally
-        {
             _failureFinished.TrySetResult();
             Interrupted?.Invoke(reason);
-        }
     }
 
-    private void QueueFlightPreservation(string reason, Action? record = null)
-    {
-        if (!FlightRecording.Enabled && record == null) return;
-        _flightPreservation = Task.Run(() =>
-        {
-            try
-            {
-                record?.Invoke();
-                PreserveFlight(reason);
-            }
-            catch (Exception ex) { Debug.WriteLine(ex); }
-        });
-    }
 
     public ValueTask DisposeAsync() => DisposeAsync(EnsureProcessStoppedAsync);
 
@@ -983,8 +822,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             }
             StopCommunication(kill: false);
             if (_host is { } process) await retireProcess(process);
-            if (!failed) QueueFlightPreservation("CLOSED");
-            // A running diagnostic or cancellation callback can outlive retirement. Hold its
+            // A running cancellation callback can outlive retirement. Hold its
             // resources until the task ends, without delaying replacement of an exited process.
             Task workers = Task.WhenAll(_tasks.Append(_cancelCallbacks));
             try { await workers.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
@@ -998,7 +836,6 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
     {
         try { await workers; } catch { }
         if (failed) await _failureFinished.Task;
-        await _flightPreservation;
         lock (_previewGate)
         {
             _previewRetired = true;
@@ -1006,10 +843,7 @@ public sealed class HostConnection : IOutputOwner, IAsyncDisposable
             _statusMailbox?.Dispose();
         }
         _workerCheckpoint?.Dispose();
-        _progressTrace?.Dispose();
-#if DB11_IMMEDIATE
         _eventWake?.Dispose();
-#endif
         _changed.Dispose();
         _host?.Dispose();
         _stop.Dispose();

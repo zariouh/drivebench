@@ -7,7 +7,6 @@ internal static class ReconnectLifecycleChecks
 {
     public static async Task Run()
     {
-        VerifyProgressTrace();
         await VerifyWatchdogOrdering();
         await VerifyIdleAndMissingStatus();
         await VerifyProcessExit();
@@ -18,33 +17,6 @@ internal static class ReconnectLifecycleChecks
     {
         if (!condition) throw new InvalidOperationException(reason);
     }
-    private static void VerifyProgressTrace()
-    {
-        string variable = HostProgressTrace.EnvironmentVariable;
-        string? old = Environment.GetEnvironmentVariable(variable);
-        try
-        {
-            Environment.SetEnvironmentVariable(variable, "1");
-            string instance = "DriveBench-" + Guid.NewGuid().ToString("N");
-            using var supervisor = HostProgressTrace.TryOpen(instance, supervisor: true);
-            using var writer = HostProgressTrace.TryOpen(instance, supervisor: false);
-            if (!OperatingSystem.IsWindows() || !FlightRecording.HostEnabled)
-            {
-                Check(supervisor == null && writer == null, "unavailable progress map must use ordinary watchdog diagnostics");
-                Console.WriteLine("PASS watchdog trace fallback when Host recording is off or the platform does not support the map");
-                return;
-            }
-            Check(supervisor != null && writer != null, "could not open the optional Windows progress map");
-            long now = Stopwatch.GetTimestamp();
-            writer!.Mark(HostProgressTrace.Point.SubmitStarted, now - Stopwatch.Frequency / 10);
-            string report = supervisor!.Describe(now);
-            Check(report.Contains("host-submit-start-age-ms=100.0") &&
-                report.Contains("host-submit-return-age-ms=missing"), "shared progress markers were not observed");
-            Console.WriteLine("PASS optional Windows progress map distinguishes submit entry from return");
-        }
-        finally { Environment.SetEnvironmentVariable(variable, old); }
-    }
-
     internal static async Task VerifyWatchdogOrdering()
     {
         long Ms(int ms) => Stopwatch.Frequency * ms / 1000;

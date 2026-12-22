@@ -152,11 +152,10 @@ internal static class DigitalChecks
         bad[4] = 99;
         byte[] stream = [..header.Encode(), ..ext, ..header.Encode(), ..bad];
         using var loop = new OutputLoop(false);
-        var latency = new LatencyTrace("buttons");
         async Task Reject(byte[] data, bool negotiated, Type error)
         {
             using var source = new Fragmented(data);
-            try { await HostFrameReader.ReadAsync(source, loop, latency, "buttons", true, default, digitalSupported: negotiated); }
+            try { await HostFrameReader.ReadAsync(source, loop, true, default, digitalSupported: negotiated); }
             catch (Exception e) when (e.GetType() == error)
             {
                 Check(source.Position == (negotiated ? data.Length : InputFrame.Size), "reader boundary");
@@ -189,7 +188,6 @@ internal static class DigitalChecks
     private static async Task NativeReject(byte[] stream, bool negotiated, string expected)
     {
         using var loop = new OutputLoop(false);
-        var latency = new LatencyTrace("buttons");
         string name = "DriveBench-" + Guid.NewGuid().ToString("N");
         using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
         using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
@@ -197,7 +195,7 @@ internal static class DigitalChecks
         var connected = server.WaitForConnectionAsync(stop.Token);
         await client.ConnectAsync(stop.Token);
         await connected;
-        Task reader = Task.Factory.StartNew(() => HostFrameReader.ReadDedicated(server, loop, latency, name,
+        Task reader = Task.Factory.StartNew(() => HostFrameReader.ReadDedicated(server, loop,
             true, stop.Token, digitalSupported: negotiated), stop.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         foreach (var part in stream.Chunk(7)) await client.WriteAsync(part, stop.Token);
         try { await reader; }
@@ -214,10 +212,10 @@ internal static class DigitalChecks
         long end = now + Stopwatch.Frequency / 10;
         Check(loop.Accept(new(1, now, end, 1, false, default)) && wake.WaitOne(0), "neutral wake");
         var edge = new DigitalFrame { Revision = 1, Held = 256, Begins = 256, HoldUntil = now + Stopwatch.Frequency / 20 };
-        Check(loop.AcceptExtended(new(2, now, end, 1, true, new(1,0,0)), edge, now)
+        Check(loop.AcceptExtended(new(2, now, end, 1, true, new(1,0,0)), edge)
             && wake.WaitOne(0), "combined wake");
         Check(loop.AcceptExtended(new(3, now, end, 1, false, default),
-            new() { Revision = 2, Cancel = 256 }, now) && wake.WaitOne(0), "independent release wake");
+            new() { Revision = 2, Cancel = 256 }) && wake.WaitOne(0), "independent release wake");
         await Readers();
         await Writer();
         Console.WriteLine("PASS combined and independent wakes, fragmented IPC and writer cancellation");
@@ -233,8 +231,8 @@ internal static class DigitalChecks
         Check(loop.Accept(new(2, now, end, 1, true, new(42, 0, 22))), "movement");
         var digital = new DigitalFrame { Revision = 1, Held = 256, Begins = 256, HoldUntil = now + Stopwatch.Frequency / 20 };
         var frame = new InputFrame(3, now, now + Stopwatch.Frequency / 10, 1, false, default);
-        Check(loop.AcceptExtended(frame, digital, now), "digital-only hold");
-        Check(!loop.AcceptExtended(frame, digital, now), "duplicate digital frame");
+        Check(loop.AcceptExtended(frame, digital), "digital-only hold");
+        Check(!loop.AcceptExtended(frame, digital), "duplicate digital frame");
         Check(lease.State == LeaseState.Armed && lease.DeadlineTicks == end && lease.CurrentSequence == 2 &&
             lease.LastAppliedSequence == 0 && lease.Sample(now).Steering == 42, "digital input altered movement");
         Check(lease.Sample(end).IsNeutral && lease.State == LeaseState.Expired, "original movement expiry");
@@ -281,9 +279,9 @@ internal static class DigitalChecks
             host.BeforeIpcWriteForTest = null;
             update.Reset();
             update.Cancel = 256;
-            slot.PublishDigital(update, default, 0, 0, 0, 0);
+            slot.PublishDigital(update, default, 0, 0, 0);
         };
-        slot.PublishDigital(update, new(101, 0, 33), MonoClock.Us + 190000, 12, 7, 0);
+        slot.PublishDigital(update, new(101, 0, 33), MonoClock.Us + 190000, 12, 7);
         var message = await pipe.Written.Task.WaitAsync(stop.Token);
         var decoded = new DigitalFrame();
         var frame = decoded.Decode(message);

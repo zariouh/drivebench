@@ -61,7 +61,7 @@ internal static class BridgeSequenceMapChecks
             _sender = sender;
             _host = host;
             _stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-            _tasks = [_loop.RunAsync(_ => { }, _ => true, false, new LatencyTrace("host"), "DriveBench-loop", _stop.Token),
+            _tasks = [_loop.RunAsync(_ => { }, _ => true, false, _stop.Token),
                 Read(), Write()];
         }
 

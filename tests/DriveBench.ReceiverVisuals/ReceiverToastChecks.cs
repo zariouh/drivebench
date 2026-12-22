@@ -18,7 +18,7 @@ internal static class ReceiverToastChecks
         {
             Source = new Uri("/DriveBench.Receiver;component/Themes/Controls.xaml", UriKind.Relative)
         });
-        var window = new MainWindow(new(null, null, null), loadConnection: false);
+        var window = new MainWindow(loadConnection: false);
         window.Show();
 
         T Element<T>(string name) => (T)window.FindName(name);
@@ -87,7 +87,7 @@ internal static class ReceiverToastChecks
             var contentBefore = frame.RenderSize;
             foreach (var (tone, heading, detail) in new[]
             {
-                (MainWindow.ToastTone.Information, "Recording available", "You can export the recording in Diagnostics."),
+                (MainWindow.ToastTone.Information, "Diagnostics ready", "The Windows diagnostics ZIP was saved."),
                 (MainWindow.ToastTone.Success, "Diagnostics ready", "The Windows diagnostics ZIP was saved."),
                 (MainWindow.ToastTone.Warning, "Connection needs confirmation", "Review the local network before connecting."),
                 (MainWindow.ToastTone.Error, "Receiver couldn’t listen", "Check the local connection and try again.")

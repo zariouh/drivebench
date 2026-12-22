@@ -20,7 +20,6 @@ public enum HostWorkerPhase
 /// <summary>One latest checkpoint, separate from the functional completion mailbox.</summary>
 public sealed unsafe class HostWorkerCheckpoint : IDisposable
 {
-    public const string DisableVariable = "DRIVEBENCH_DISABLE_WORKER_CHECKPOINT";
     public const int FormatVersion = 1;
     internal const int Size = 48;
     private readonly MemoryMappedViewAccessor _view;
@@ -51,7 +50,6 @@ public sealed unsafe class HostWorkerCheckpoint : IDisposable
     public static HostWorkerCheckpoint? TryOpen(string instance, bool supervisor)
     {
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) return null;
-        if (supervisor && Environment.GetEnvironmentVariable(DisableVariable) == "1") return null;
         try { return OpenWindows(instance, supervisor); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
             or NotSupportedException or System.Security.SecurityException or OutOfMemoryException) { return null; }

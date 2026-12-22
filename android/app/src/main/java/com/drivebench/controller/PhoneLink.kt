@@ -18,16 +18,7 @@ import java.util.concurrent.Executors
 import javax.net.ssl.*
 
 /** Lifecycle-scoped sockets. The worker never renews a stale UI/sensor snapshot. */
-class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = AndroidLatencyTrace()) {
-    internal val freshness = InputFreshnessDiagnostics()
-    private val flight = if (BuildConfig.FLIGHT_RECORDER) AndroidFlight.recorder else null
-    internal val diagnosticSession get() = current?.id ?: 0L
-    private fun failureReason(error: Exception) = when (error) {
-        is SocketTimeoutException -> FlightReason.TIMEOUT
-        is SSLException -> FlightReason.AUTHENTICATION
-        is IOException -> FlightReason.SOCKET
-        else -> FlightReason.REJECTED
-    }
+class PhoneLink(context: Context) {
     private val connectivity = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     @Volatile private var connectionView = LinkView()
     val view get() = current?.state?.view ?: connectionView
@@ -60,10 +51,10 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     }
 
     // One process-local failure survives teardown and a subsequent successful connection.
-    private var lastPairingFailure: PairingFailure? = null
-    internal fun connectionExport() = synchronized(connectionGate) {
-        ConnectionExport(lastPairingFailure, wifi.report(), transportReport)
-    }
+    @Volatile internal var lastPairingFailure: PairingFailure? = null
+        private set
+    internal val currentSessionId get() = current?.id ?: 0L
+    internal val wifiRequest get() = wifi.report()
     internal fun parseInvitation(text: String): PairInfo = try {
         PairInfo.parse(text)
     } catch (error: Exception) {
@@ -100,27 +91,29 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     private val wifi = WifiLatency(context)
     @Volatile internal var transport = ConnectionTransport.WIFI
         private set
-    @Volatile private var transportReport = "Transport: no connection attempted"
+    @Volatile internal var transportReport = "Transport: no connection attempted"
+        private set
     private val attempt = ConnectionAttempt({ if (transport == ConnectionTransport.WIFI) wifi.beginPairing() }) { reason ->
         wifi.endConnection(reason)
         closeWifiMonitoring()
     }
     internal val connectionActive get() = attempt.isActive
     private var wifiMonitoring: WifiConnectionMonitoring? = null
-    @Volatile private var lastTiming=""
     @Volatile private var pcVersion="not reported by this receiver"
     fun connectionReport(contactResets: List<ContactReset> = snapshot.contactResets): String {
+        val pairing = lastPairingFailure?.let {
+            "Last pairing failure: stage=${it.step.name} outcome=${it.outcome.name}" +
+                " ${it.exceptionTypes.joinToString(" -> ")} ${it.socketCode.orEmpty()}\n"
+        }.orEmpty()
         val history=pauses.report()
         val contacts="Touch resets (last 8 actual contact clears): "+contactResets.joinToString { "#${it.sequence} ${it.reason} (${it.contacts} contacts)" }
-        val timing = if (BuildConfig.MINIMAL_DIAGNOSTICS) "Minimal timing is exported from Control Center after stopping a capture."
-            else "Timing scope: current traffic session; pause history can include earlier sessions\n" + (current?.timing?.report(now()) ?: lastTiming)
         val session=current?.state
         val sessionDiagnostics=session?.let {
             "PC fresh-input recoveries (current session): ${it.acceptedRecoveries}\n${it.neutralProofReport()}\n" +
                 "Control preparation: ${cockpitConnection().activationBlock()}\n"
         }.orEmpty()
-        return (trace.report(BuildConfig.VERSION_NAME + " · " + BuildConfig.CANDIDATE_LABEL)+"\nPC receiver version: $pcVersion\nSource hold: ${SessionCoordinator.SOURCE_HOLD_US/1000} ms\nUDP transmission target: ${udpRate.hz} Hz\n"+sessionDiagnostics+contacts+"\n"+history+"\n"+timing).take(12_000) +
-            "\n\n" + transportReport + "\n" + wifi.report() + "\n\n" + freshness.report()
+        return (trace.report(BuildConfig.VERSION_NAME)+"\nPC receiver version: $pcVersion\nSource hold: ${SessionCoordinator.SOURCE_HOLD_US/1000} ms\nUDP transmission target: ${udpRate.hz} Hz\n"+pairing+sessionDiagnostics+contacts+"\n"+history).take(12_000) +
+            "\n\n" + transportReport + "\n" + wifi.report()
     }
     private class Session(val request: PairingRequest, val network: Network?, val usb: UsbInterface?, val trace: ConnectionTrace, pauses: PauseHistory,
         availabilityChanged: (() -> Unit)?) {
@@ -130,15 +123,10 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         @Volatile var tls: SSLSocket? = null
         @Volatile var udp: DatagramSocket? = null
         val usbLookup = usb?.let { UsbInterface.Lookup(request.endpoint.host) }
-        val senderHistory = FreshnessLane(8)
-        val timing=LinkTiming()
-        val wake = if (BuildConfig.CHANGE_AWARE) ChangeWake() else null
-        val state=SessionCoordinator(pauses,timing) { SystemClock.elapsedRealtimeNanos() / 1000 }.apply {
+        val wake = ChangeWake()
+        val state=SessionCoordinator(pauses) { SystemClock.elapsedRealtimeNanos() / 1000 }.apply {
             changeWake = this@Session.wake
-            freshnessClock = { SystemClock.elapsedRealtimeNanos() / 1000 }
             activationAvailabilityChanged = availabilityChanged
-            if (BuildConfig.FLIGHT_RECORDER) flight=AndroidFlight.recorder
-            if (BuildConfig.HUD_RECORDER) hud=AndroidFlight.hud
             stage(LinkStage.CONNECTING, if (usb == null) "Preparing Wi-Fi…" else "Preparing USB…")
         }
         @Volatile var disconnectRequested = false
@@ -157,8 +145,6 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 if (wifiMonitoring !== owner) return@synchronized
                 current?.takeIf { it.usb == null && it.network == network }?.let {
                     it.trace.event("Selected Wi-Fi Network removed · closing bound session")
-                    flight?.add(FlightKind.WIFI, now(), it.id, it.state.view.epoch,
-                        reason=FlightReason.END, incident=true)
                     end(it, "Wi-Fi changed · Reconnect", outcome = PairingOutcome.NETWORK_LOST)
                 }
             }
@@ -181,27 +167,17 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             connection.copy(inputBlock = snapshot.activationInputBlock(connection.sampledAtUs, connection.view.epoch))
         else CockpitConnection(connectionView,false,sampledAtUs=at)
     }
-    fun publish(value: PhoneSnapshot) = publish(value, false)
 
-    internal fun publish(value: PhoneSnapshot, record: Boolean, inputOwner: Any? = null) {
+    internal fun publish(value: PhoneSnapshot, inputOwner: Any? = null) {
         if (inputOwner != null && ui?.digital == true) synchronized(connectionGate) {
             val session = current
             if (ui?.owner === inputOwner && session?.digitalProtocol == true)
                 session.state.publishDigital(value)
         }
-        if (record) value.diagnosticPublicationUs = now()
-        val run = latency.active
-        val wake = if (BuildConfig.CHANGE_AWARE) current?.wake else null
+        val wake = current?.wake
         val changed = wake != null && udpRate == UdpRate.EXPERIMENT_500 && LanWire.changed(snapshot, value)
-        val beforePublish = if (run?.precision != null) now() else 0L
-        snapshot = if (BuildConfig.MINIMAL_DIAGNOSTICS || run == null || !run.hasRoom || !value.enabled) value
-            else value.copy(latencyStamp = latency.publish(run, now()))
-        val afterPublish = if (run?.precision != null) now() else 0L
+        snapshot = value
         if (changed) wake?.signal(movement = value.enabled)
-        run?.precision?.publication(value, beforePublish, afterPublish)
-        flight?.add(FlightKind.INPUT_PUBLISHED, now(), diagnosticSession, value.recoveryEpoch,
-            a=value.producedUs, b=value.steeringUs, c=value.sensorUs, d=value.armGeneration,
-            flags=(if(value.enabled) 1 else 0) or (value.disabledReason.ordinal shl 1))
     }
     internal fun connectInvitation(invitation: PairInfo) = synchronized(connectionGate) {
         if (connectionActive) return@synchronized
@@ -444,9 +420,7 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     }
     internal fun suspendStaleTouch() {
         val s = current ?: return
-        val decision = s.state.suspendStaleTouch(now(), snapshot) ?: return
-        latency.active?.compact?.input?.incident(s.id, decision)
-        if (!BuildConfig.MINIMAL_DIAGNOSTICS) freshness.preserve(s.id, decision, null, s.senderHistory)
+        s.state.suspendStaleTouch(now())
     }
     fun disconnectAfterRelease() {
         val session = current
@@ -460,13 +434,10 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
     }
     fun disconnect(reason: String = "Disconnected · Tap Reconnect", stage: LinkStage = LinkStage.DISCONNECTED) {
         synchronized(connectionGate) {
-            if (BuildConfig.FLIGHT_RECORDER) current?.let { flight?.add(FlightKind.SESSION, now(), it.id, it.state.view.epoch,
-                reason=FlightReason.CANCELLED) }
             val requestEnd = if (current?.state?.view?.connected == true) "disconnected" else "pairing cancelled"
             current?.let {
                 it.trace.event("Session ended · $requestEnd")
                 it.close()
-                lastTiming = it.timing.report(now())
             }
             connectionView = LinkView(reason = reason, stage = stage)
             current = null
@@ -486,8 +457,6 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             if (current === s && s.alive && !s.state.view.connected)
                 lastPairingFailure = PairingFailure.capture(now(), s.step, outcome, error)
         }
-        flight?.add(FlightKind.SESSION, now(), s.id, s.state.view.epoch, a=s.step.ordinal.toLong(),
-            reason=FlightReason.END, incident=stage==LinkStage.FAILED)
         val scope = if (s.state.view.connected) "connection" else if (s.request.resume) "reconnect" else "pairing"
         val requestEnd = when {
             timedOut -> "$scope timed out at ${s.step}"
@@ -501,7 +470,6 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         synchronized(connectionGate) {
             if (current === s) {
                 s.trace.event("Session ended · $requestEnd")
-                lastTiming = s.timing.report(now())
                 connectionView = LinkView(reason = reason, stage = stage)
                 current = null
                 if (s.usb != null) transportReport += if (s.step == ConnectionStep.USB_LOST)
@@ -517,7 +485,6 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         s.step=value
         if(current===s && s.alive) {
             s.trace.event(value.name)
-            flight?.add(FlightKind.CONTROL, now(), s.id, s.state.view.epoch, a=value.ordinal.toLong())
         }
     }
     private fun now()=SystemClock.elapsedRealtimeNanos()/1000
@@ -613,17 +580,12 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             }
             s.trace.event(if (s.buttonProtocol) "Xbox Start/Menu negotiated (input v4)" else "Xbox Start/Menu unavailable (input v1)")
             s.id=welcome.getLong("session"); require(s.id>0)
-            if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER) s.state.flightSession=s.id
-            flight?.add(FlightKind.SESSION, now(), s.id, s.state.view.epoch, flags=if(s.request.resume) 1 else 0,
-                reason=FlightReason.START)
             pcVersion=welcome.optString("receiverVersion").takeIf { it.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")) } ?: "not reported by this receiver"
             fun trafficMac(field: String): LanWire.PacketMac {
-                val started = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
                 val key = Base64.getDecoder().decode(welcome.getString(field))
                 welcome.remove(field)
                 try {
                     val mac = LanWire.PacketMac(key)
-                    if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.INPUT_MAC_SETUP, started)
                     return mac
                 } finally { key.fill(0) }
             }
@@ -713,8 +675,6 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
             }
         } catch (error: Exception) {
             if (s.alive) {
-                flight?.add(FlightKind.CONTROL, now(), s.id, s.state.view.epoch, a=s.step.ordinal.toLong(),
-                    reason=failureReason(error), incident=true)
                 if (s.usb != null && !usbStillPresent(s)) step(s, ConnectionStep.USB_LOST)
                 s.trace.fail(s.step,error)
                 val reason = if (s.step == ConnectionStep.USB_TCP_BIND || s.step == ConnectionStep.USB_UDP_BIND) {
@@ -742,124 +702,36 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         val planBuffer = SendPlan(0, false, false)
         val extended = if (s.digitalProtocol) LanWire.InputEncoder(inputMac, true, planBuffer.digitalStorage) else null
         var sequence=0L
-        var previousRun: AndroidLatencyTrace.Run? = null
-        var previousWake = 0L
-        var lastDiagnosticWake = 0L
         s.sender.execute {
             val datagram = DatagramPacket(encoder.bytes, encoder.bytes.size)
             val digitalDatagram = extended?.let { DatagramPacket(it.bytes, it.bytes.size) }
-            var lastArtPublication = 0L
             try {
-                runPacedUdpSender({ udpRate }, s.wake) send@{ startedNs, dueNs ->
-                    val wakeUs = now()
+                runPacedUdpSender({ udpRate }, s.wake) send@{ _, _ ->
                     if (!s.alive || current !== s) return@send false
-                    val beforeReadUs = if (!BuildConfig.MINIMAL_DIAGNOSTICS || BuildConfig.DB11 && latency.active != null) now() else 0L
                     val p = snapshot
                     val time = now()
-                    val wakeLateUs = if (dueNs == 0L) -1L else (startedNs - dueNs) / 1000
-                    val art = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active else null
-                    if (BuildConfig.ART_ENGINEERING) art?.add(ArtLabTrace.Stage.SENDER_WAKE_LATENESS, wakeUs, wakeLateUs)
-                    var submitReturnUs = 0L
-                    val nextSequence = sequence + 1
-                    var incident: FreshnessDecision? = null
-                    val run = latency.active?.takeIf { it.hasRoom }
-                    val diagnostics = run?.compact?.input
-                    diagnostics?.selected(s.id, time)
-                    try {
-                        if (!BuildConfig.MINIMAL_DIAGNOSTICS) s.timing.wake(time, p)
-                        if (BuildConfig.FLIGHT_RECORDER) {
-                            val gap = if(lastDiagnosticWake == 0L) 0 else time-lastDiagnosticWake
-                            lastDiagnosticWake = time
-                            flight?.add(FlightKind.SENDER_WAKE, time, s.id, s.state.view.epoch, sequence+1,
-                                a=gap, b=p.producedUs, c=p.steeringUs, d=p.sensorUs,
-                                flags=(if(p.enabled) 1 else 0) or (p.disabledReason.ordinal shl 1),
-                                reason=if(gap>35_000) FlightReason.SENDER_LATE else FlightReason.NONE, incident=gap>35_000)
-                        }
-                        val wakeGap = if (run != null && run === previousRun) time - previousWake else 0L
-                        previousRun = run
-                        previousWake = time
-                        val artPlan = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
-                        val plan = s.state.planInto(planBuffer, p, time, s.state.lastFeedbackUs, latestInput)
-                        if (BuildConfig.ART_ENGINEERING) art?.elapsed(ArtLabTrace.Stage.SENDER_PLAN, artPlan)
-                        incident = s.state.senderFreshness
-                        if (plan == null) return@send true
-                        plan.disconnect?.let { end(s, it); return@send false }
-                        val encodeStarted = if (run != null && (!BuildConfig.MINIMAL_DIAGNOSTICS || run.precision != null)) now() else 0L
-                        val wireSnapshot = if (plan.withoutInput) noInteractiveInput else p
-                        val rateHint = if (plan.armed) udpRate.hintFor(s.maxRateHint) else 0
-                        val artEncode = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
-                        ++sequence
-                        var encoded: Long
-                        // A concurrent cancellation only prunes actions. Each retry removes at
-                        // least one key or drops the extension. Never resample movement or time.
-                        while (true) {
-                            val packet = if (plan.extended) checkNotNull(extended) else encoder
-                            packet.encode(s.id, sequence, plan.epoch, wireSnapshot, time,
-                                plan.armed, plan.stop, plan.suspend, plan.buttonInteractive,
-                                if (plan.extended) 0L else plan.gameTapUs, plan.postureProof, rateHint)
-                            if (BuildConfig.ART_ENGINEERING) art?.elapsed(ArtLabTrace.Stage.PACKET_ENCODING, artEncode)
-                            encoded = if (run != null && (!BuildConfig.MINIMAL_DIAGNOSTICS || run.precision != null)) now() else 0L
-                            if (s.state.sending(sequence, plan, time)) break
-                            if (!plan.reencode) return@send true
-                        }
-                        if (!s.alive || current !== s) return@send false
-                        val start = if (BuildConfig.MINIMAL_DIAGNOSTICS) 0L else now()
-                        val planFlags=if (BuildConfig.FLIGHT_RECORDER)
-                            (if(plan.armed) 1 else 0) or (if(plan.stop) 16 else 0) or (if(plan.suspend) 32 else 0) else 0
-                        flight?.add(FlightKind.INPUT_PLAN, start, s.id, plan.epoch, sequence,
-                            a=time, b=p.producedUs, c=p.armGeneration, d=p.recoveryEpoch, flags=planFlags)
-                        val flightSocketAt=if (BuildConfig.FLIGHT_RECORDER) now() else 0L
-                        flight?.add(FlightKind.INPUT_SEND_START, flightSocketAt, s.id, plan.epoch, sequence,
-                            a=time, b=flightSocketAt-start, flags=planFlags)
-                        val socketCall = if (run != null) now() else 0L
-                        val suspendDecision = if (BuildConfig.MINIMAL_DIAGNOSTICS) null else plan.freshness?.takeIf { it.socket == null }
-                        if (suspendDecision != null)
-                            suspendDecision.socket = FreshnessSocket(sequence, plan.epoch, now())
-                        val artSend = if (BuildConfig.ART_ENGINEERING && art != null) now() else 0L
-                        s.udp!!.send(if (plan.extended) checkNotNull(digitalDatagram) else datagram)
-                        val submitted = now()
-                        if (BuildConfig.ART_ENGINEERING && art != null) {
-                            art.add(ArtLabTrace.Stage.SOCKET_SEND, submitted, submitted - artSend)
-                            if (plan.armed && !plan.withoutInput && p.publicationId > lastArtPublication) {
-                                lastArtPublication = p.publicationId
-                                art.add(ArtLabTrace.Stage.FIRST_SNAPSHOT_TO_SEND, artSend, artSend - p.producedUs)
-                            }
-                        }
-                        submitReturnUs = submitted
-                        suspendDecision?.let { it.socket = it.socket?.copy(returnedUs = submitted) }
-                        if (!BuildConfig.MINIMAL_DIAGNOSTICS) s.timing.sent(start, submitted)
-                        flight?.add(FlightKind.INPUT_SEND_END, submitted, s.id, plan.epoch, sequence,
-                            a=submitted-flightSocketAt, flags=planFlags, reason=FlightReason.ACCEPTED,
-                            incident=submitted-flightSocketAt>25_000)
-                        if (run != null && latency.active === run && BuildConfig.MINIMAL_DIAGNOSTICS) {
-                            run.precision?.send(s.id, sequence, wireSnapshot, time, encodeStarted, encoded, socketCall, submitted, beforeReadUs)
-                            run.compact?.sent(s.id, sequence, submitted, wakeLateUs, submitted - socketCall,
-                                plan.armed && !plan.stop && !plan.suspend && !plan.withoutInput)
-                        } else if (run != null && latency.active === run && !plan.withoutInput) {
-                            val stamp = p.latencyStamp?.takeIf { it.run === run }
-                            val source = minOf(p.producedUs, p.steeringUs, if (p.gyro) p.sensorUs else p.producedUs)
-                            run.sent(s.id, sequence, stamp, time, wakeGap, encodeStarted, encoded, socketCall, submitted,
-                                p.producedUs, source, plan.armed && !plan.stop && !plan.suspend)
-                        }
-                        diagnostics?.sent(s.id, sequence, time, submitted, wireSnapshot, plan)
-                        true
-                    } finally {
-                        if (incident != null) diagnostics?.incident(s.id, incident, wakeUs, nextSequence, wakeLateUs)
-                        if (!BuildConfig.MINIMAL_DIAGNOSTICS) incident?.let { decision ->
-                            freshness.preserve(s.id, decision, FreshnessRead(wakeUs, beforeReadUs, time, wakeLateUs, nextSequence),
-                                s.senderHistory)
-                        }
-                        if (!BuildConfig.MINIMAL_DIAGNOSTICS) s.senderHistory.mark(FreshnessMark.SENDER, wakeUs, sequence, time, wakeLateUs,
-                            p.publicationId, p.producedUs, p.armGeneration, submitReturnUs)
-                        if (BuildConfig.DB11 && submitReturnUs != 0L && latency.active === run)
-                            run?.precision?.pace(s.id, sequence, dueNs, startedNs, wakeUs, submitReturnUs, now())
+                    val plan = s.state.planInto(planBuffer, p, time, s.state.lastFeedbackUs, latestInput)
+                    if (plan == null) return@send true
+                    plan.disconnect?.let { end(s, it); return@send false }
+                    val wireSnapshot = if (plan.withoutInput) noInteractiveInput else p
+                    val rateHint = if (plan.armed) udpRate.hintFor(s.maxRateHint) else 0
+                    ++sequence
+                    // A concurrent cancellation only prunes actions. Each retry removes at
+                    // least one key or drops the extension. Never resample movement or time.
+                    while (true) {
+                        val packet = if (plan.extended) checkNotNull(extended) else encoder
+                        packet.encode(s.id, sequence, plan.epoch, wireSnapshot, time,
+                            plan.armed, plan.stop, plan.suspend, plan.buttonInteractive,
+                            if (plan.extended) 0L else plan.gameTapUs, plan.postureProof, rateHint)
+                        if (s.state.sending(sequence, plan, time)) break
+                        if (!plan.reencode) return@send true
                     }
+                    if (!s.alive || current !== s) return@send false
+                    s.udp!!.send(if (plan.extended) checkNotNull(digitalDatagram) else datagram)
+                    true
                 }
             } catch (error: Exception) {
                 if (s.alive) {
-                    latency.active?.compact?.failed(s.id, sequence, now())
-                    flight?.add(FlightKind.INPUT_SEND_END, now(), s.id, s.state.view.epoch, sequence,
-                        reason=failureReason(error), incident=true)
                     s.trace.fail(ConnectionStep.UDP_SEND, error)
                     end(s, s.trace.guidance(ConnectionStep.UDP_SEND))
                 }
@@ -867,7 +739,6 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
         }
         Thread({
             var last=0L
-            var lastReceipt=0L
             val buffer=ByteArray(256)
             val datagram = DatagramPacket(buffer, buffer.size) // Larger than a status packet, so truncation cannot pass.
             val feedback = LanWire.FeedbackDecoder(buffer, s.id, feedbackMac)
@@ -875,49 +746,19 @@ class PhoneLink(context: Context, private val latency: AndroidLatencyTrace = And
                 try {
                     datagram.length = buffer.size
                     s.udp!!.receive(datagram)
-                    val run = latency.active
-                    val receipt = now() // Preview already stamps the socket boundary even when detailed capture is off.
+                    val receipt = now()
                     val valid = feedback.decode(datagram.offset, datagram.length)
-                    if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.FEEDBACK_AUTHENTICATION, receipt)
                     if(!valid) {
-                        flight?.add(FlightKind.FEEDBACK_VALIDATED, now(), s.id, s.state.view.epoch,
-                            a=receipt, reason=FlightReason.AUTHENTICATION)
                         continue
                     }
-                    val validated=if (BuildConfig.FLIGHT_RECORDER || run != null && !BuildConfig.MINIMAL_DIAGNOSTICS) now() else 0L
-                    val epoch=if (BuildConfig.FLIGHT_RECORDER) s.state.view.epoch else 0L
                     if (feedback.sequence<=last || !s.alive || current!==s) {
-                        flight?.add(FlightKind.FEEDBACK_RECEIPT, receipt, s.id, epoch, feedback.echoed,
-                            feedback.sequence, a=feedback.sentUs, b=feedback.receivedUs, c=feedback.echoedUs, flags=feedback.flags)
-                        flight?.add(FlightKind.FEEDBACK_VALIDATED, validated, s.id, epoch, feedback.echoed,
-                            feedback.sequence, a=validated-receipt, flags=feedback.flags,
-                            reason=if(feedback.sequence<=last) FlightReason.DUPLICATE else FlightReason.SESSION_CHANGED)
                         continue
                     }
-                    val previous=if (BuildConfig.FLIGHT_RECORDER) last else 0L
                     last=feedback.sequence; val time=now()
                     s.state.feedback(feedback.echoed,feedback.flags,time,feedback.sequence,receipt,feedback.receivedUs,feedback.sentUs,feedback.echoedUs)
-                    if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.FEEDBACK_STATE, time)
-                    val processed=if (BuildConfig.FLIGHT_RECORDER || run != null) now() else 0L
-                    run?.event(AndroidLatencyTrace.Event.feedback, s.id, feedback.sequence, receipt,
-                        validated, processed, feedback.echoed, feedback.flags)
-                    if (!BuildConfig.MINIMAL_DIAGNOSTICS) s.timing.feedback(time,feedback.echoedUs,feedback.receivedUs,feedback.sentUs)
-                    flight?.add(FlightKind.FEEDBACK_RECEIPT, receipt, s.id, epoch, feedback.echoed,
-                        feedback.sequence, a=feedback.sentUs, b=feedback.receivedUs, c=feedback.echoedUs, flags=feedback.flags)
-                    if (BuildConfig.FLIGHT_RECORDER) {
-                        val gap=if(lastReceipt==0L) 0 else receipt-lastReceipt
-                        lastReceipt=receipt
-                        flight?.add(FlightKind.FEEDBACK_VALIDATED, processed, s.id, epoch, feedback.echoed,
-                            feedback.sequence, a=validated-receipt, b=processed-time, c=gap,
-                            d=if(previous==0L) 0 else feedback.sequence-previous-1, flags=feedback.flags,
-                            reason=if(gap>120_000) FlightReason.FEEDBACK_GAP else FlightReason.ACCEPTED,
-                            incident=gap>120_000)
-                    }
                 } catch (_: SocketTimeoutException) { /* return feedback is diagnostic; PC owns forward-source expiry */ }
                 catch (error: Exception) {
                     if (s.alive) {
-                        flight?.add(FlightKind.FEEDBACK_VALIDATED, now(), s.id, s.state.view.epoch,
-                            reason=failureReason(error), incident=true)
                         s.trace.fail(ConnectionStep.UDP_FEEDBACK, error)
                         end(s, s.trace.guidance(ConnectionStep.UDP_FEEDBACK))
                     }

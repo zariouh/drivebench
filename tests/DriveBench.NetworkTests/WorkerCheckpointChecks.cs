@@ -163,7 +163,7 @@ internal static class WorkerCheckpointChecks
                 if (failure == "submit") throw new InvalidOperationException("injected backend error");
                 probe.Set();
             }, _ => failure == "readback" ? throw new InvalidOperationException("injected backend error") : false,
-                false, new LatencyTrace("checkpoint-test"), "checkpoint-test", stop.Token,
+                false, stop.Token,
                 checkpoint: writer);
             if (!abort)
             {
@@ -195,95 +195,6 @@ internal static class WorkerCheckpointChecks
         Check(mailbox.TryRead(out _, out var stable) && stable == HostStatusMailbox.ReadOutcome.Stable, "stable mailbox outcome");
         Console.WriteLine("PASS functional mailbox read outcome classification");
     }
-
-    public static void Benchmark()
-    {
-        using var map = MemoryMappedFile.CreateNew(null, Size);
-        using var writer = new HostWorkerCheckpoint(map, writer: true);
-        writer.Start();
-        const int samples = 2_000_000;
-        ThreadCpuMs(); // Warm the platform CPU sample before measuring the first worker.
-        MeasureMarks(null, 100_000);
-        MeasureMarks(writer, 100_000);
-        for (int run = 0; run < 5; run++)
-        {
-            bool enabledFirst = (run & 1) != 0;
-            MeasureMarks(enabledFirst ? writer : null, samples);
-            MeasureMarks(enabledFirst ? null : writer, samples);
-        }
-        MeasureLoop(enabled: false, probes: 12);
-        MeasureLoop(enabled: true, probes: 12);
-        for (int run = 0; run < 4; run++)
-        {
-            bool enabledFirst = (run & 1) != 0;
-            MeasureLoop(enabledFirst, probes: 100);
-            MeasureLoop(!enabledFirst, probes: 100);
-        }
-    }
-
-    private static void MeasureMarks(HostWorkerCheckpoint? checkpoint, int samples)
-    {
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        long start = Stopwatch.GetTimestamp();
-        for (int i = 1; i <= samples; i++)
-            checkpoint?.Mark(i % 10 == 0 ? HostWorkerPhase.CompletionPublishReturn : HostWorkerPhase.WaitEnter,
-                i % 10 == 0 ? start : 0);
-        long elapsed = Stopwatch.GetTimestamp() - start;
-        long allocation = GC.GetAllocatedBytesForCurrentThread() - before;
-        Check(allocation == 0, "checkpoint hot path allocated memory");
-        Console.WriteLine($"MARK enabled={checkpoint != null} count={samples} ns={elapsed * (1e9 / Stopwatch.Frequency) / samples:F3} bytes={allocation}");
-    }
-
-    private static void MeasureLoop(bool enabled, int probes)
-    {
-        const int warmupProbes = 8;
-        using var map = MemoryMappedFile.CreateNew(null, Size);
-        using var writer = new HostWorkerCheckpoint(map, writer: true);
-        using var mailboxMap = MemoryMappedFile.CreateNew(null, HostStatusMailbox.Size);
-        using var mailbox = new HostStatusMailbox(mailboxMap, ownsMap: false);
-        using var stop = new CancellationTokenSource();
-        using var output = new OutputLoop();
-        var intervals = new double[probes - 1];
-        long startAllocation = 0, endAllocation = 0, previous = 0;
-        double startCpu = 0, endCpu = 0;
-        int index = 0;
-        var task = output.RunAsync(report =>
-        {
-            Check(report.IsNeutral, "idle benchmark emitted movement");
-            long now = Stopwatch.GetTimestamp();
-            if (index == warmupProbes)
-            {
-                startCpu = ThreadCpuMs();
-                startAllocation = GC.GetAllocatedBytesForCurrentThread();
-            }
-            else if (index > warmupProbes)
-                intervals[index - warmupProbes - 1] = (now - previous) * (1000d / Stopwatch.Frequency);
-            previous = now;
-            if (++index != probes + warmupProbes) return;
-            endAllocation = GC.GetAllocatedBytesForCurrentThread();
-            endCpu = ThreadCpuMs();
-            stop.Cancel();
-        }, _ => true, false, new LatencyTrace("checkpoint-bench"), "checkpoint-bench", stop.Token,
-            completedStatus: mailbox, checkpoint: enabled ? writer : null);
-        task.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
-        var allocation = endAllocation - startAllocation;
-        Check(allocation == 0, $"warmed idle output loop allocated {allocation} bytes (enabled={enabled})");
-        Check(intervals.Max() < 150, "unexpected synthetic idle completion stall");
-        Array.Sort(intervals);
-        Console.WriteLine($"IDLE enabled={enabled} intervals={intervals.Length} cpu-ms={endCpu - startCpu:F3} " +
-            $"mean-ms={intervals.Average():F3} p95-ms={intervals[(int)Math.Ceiling(intervals.Length * .95) - 1]:F3} " +
-            $"max-ms={intervals[^1]:F3} bytes={allocation}");
-    }
-
-    private static double ThreadCpuMs() =>
-        OperatingSystem.IsLinux() && ClockGetTime(3, out var seconds) == 0
-            ? seconds.Seconds * 1000d + seconds.Nanoseconds / 1_000_000d : double.NaN;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Timespec { public long Seconds, Nanoseconds; }
-
-    [DllImport("libc", EntryPoint = "clock_gettime")]
-    private static extern int ClockGetTime(int clock, out Timespec time);
 
     private sealed class QuietOutputStream : MemoryStream
     {

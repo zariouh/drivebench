@@ -9,8 +9,8 @@ public sealed partial class TrustedDeviceStore
     private long _revision;
     private string? _recent;
 
-    public RemoteReceiver CreateListener(IOutputOwner output, AdmissionTrace? trace = null) =>
-        new(output, this, trace, borrowTrust: true);
+    public RemoteReceiver CreateListener(IOutputOwner output) =>
+        new(output, this, borrowTrust: true);
 
     internal System.Security.Cryptography.X509Certificates.X509Certificate2 Attach(RemoteReceiver receiver)
     {

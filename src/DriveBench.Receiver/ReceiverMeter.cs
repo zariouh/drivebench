@@ -14,9 +14,6 @@ public sealed class ReceiverMeter : ProgressBar
 
     protected override void OnRender(DrawingContext drawing)
     {
-#if DB11
-        using var scope = DriveBench.Transport.RemoteReceiver.Measure(Minimum < 0 ? "steering-draw" : "pedal-draw");
-#endif
         var width = ActualWidth;
         var middle = ActualHeight / 2;
         drawing.DrawRoundedRectangle(Background, null, new Rect(0, middle - 4, width, 8), 4, 4);
@@ -66,9 +63,6 @@ public sealed class MeterLabelPanel : StackPanel
         var child = (TextBlock)Children[0];
         _cached = label.Drawing != null && constraint.Width >= label.Size.Width &&
             !System.Windows.Automation.Peers.AutomationPeer.ListenerExists(System.Windows.Automation.Peers.AutomationEvents.PropertyChanged);
-#if DB11
-        using var scope = DriveBench.Transport.RemoteReceiver.Measure(_cached ? "label-cached" : "label-native");
-#endif
         child.Text = _cached ? string.Empty : label.Text;
         if (!_cached) return base.MeasureOverride(constraint);
         child.Measure(constraint);

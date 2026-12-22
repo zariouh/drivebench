@@ -165,18 +165,6 @@ internal static class ReceiverLifecycleChecks
         Require(host.Readback == OutputReadback.VerificationUnavailable, "legacy false is unclassified");
         Complete(9, new(VerificationKind.DryRun), real: false);
         Require(host.Readback == OutputReadback.DryRun, "dry run remains distinct");
-        using var export = new MemoryStream();
-        FlightRecorder.Receiver.WriteZip(export, 1, null, null, null, null);
-        export.Position = 0;
-        using var zip = new ZipArchive(export);
-        using var manifest = JsonDocument.Parse(zip.GetEntry("manifest.json")!.Open());
-        var entry = Assembly.GetEntryAssembly()!;
-        Require(manifest.RootElement.GetProperty("build").GetString() ==
-            entry.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
-            "diagnostic build comes from the process entry assembly");
-        Require(manifest.RootElement.GetProperty("source_revision").GetString() ==
-            entry.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "SourceRevision")?.Value,
-            "diagnostic revision comes from packaged metadata");
         Console.WriteLine("PASS busy-port retry, delayed Receiver shutdown, and XInput readback status");
     }
 

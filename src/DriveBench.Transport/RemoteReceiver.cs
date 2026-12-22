@@ -37,21 +37,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
     public static string Version { get; } = System.Reflection.Assembly.GetEntryAssembly()?.GetName() is
         { Name: "DriveBench.Receiver", Version: { } version } ? version.ToString(3) :
         typeof(RemoteReceiver).Assembly.GetName().Version!.ToString(3);
-    private static int RejectionCode(string reason) => reason switch
-    {
-        "None" => 0, "Session" => 1, "Sequence" => 2, "Stop" => 3, "Epoch" => 4,
-        "Suspended" => 5, "PhoneAge" => 6, "Released" => 7, "NotNeutral" => 8,
-        "RecoverySource" => 9, "HostNeutral" => 10, "NotArmedOrMode" => 11,
-        "PacketAge" => 12, "Clock" => 13, "SourceAge" => 14, "Future" => 15,
-        "BeforeOutputReplacement" => 16, _ => 255
-    };
-    internal static readonly LatencyTrace Latency = new("receiver");
-#if DB11
-    public static void FinalizeDiagnostics() => Latency.SaveCompact();
-    public static void InitializeDiagnostics() => Latency.RecordWorker("wpf");
-    public static bool FrozenPreview => Latency.Experiment?.Window?.FrozenPreview == true;
-    public static InterruptionWindow.Scope Measure(string role) => Latency.Experiment?.Window?.Measure(role) ?? default;
-#endif
     private sealed class Session(CancellationToken token, IPAddress address)
     {
         public readonly CancellationTokenSource Stop = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -95,12 +80,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
             try { _feedbackWake.Release(); } catch (SemaphoreFullException) { }
     }
 
-    private void RecordScheduler(int category, ulong session, ulong sequence = 0, long a = 0, long b = 0,
-        long c = 0, long d = 0, long e = -1, long f = -1)
-    {
-        if (Latency.Compact) Latency.Add(new(LatencyTrace.Stage.FeedbackScheduler, session, sequence,
-            null, a, b, c, d, e, f, Flags: category));
-    }
 
     internal int FeedbackThreadId { get; private set; }
     private readonly object _gate;
@@ -118,12 +97,11 @@ public sealed class RemoteReceiver : IAsyncDisposable
         _pairUntil = 0;
     }
 
-    internal RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust, AdmissionTrace? trace, bool borrowTrust)
-        : this(output, null, trust, trace)
+    internal RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust, bool borrowTrust)
+        : this(output, null, trust)
     {
         _borrowedTrust = borrowTrust;
     }
-    private readonly AdmissionTrace? _admissionTrace;
     private readonly Func<CancellationToken, Task>? _beforeFeedbackSend;
     private readonly List<Task> _clients = [];
     private TcpListener? _listener;
@@ -143,32 +121,14 @@ public sealed class RemoteReceiver : IAsyncDisposable
     internal string? LastHandshakeFailure { get; private set; }
     internal bool ControlClientsDrained => _slots.CurrentCount == 2;
     public long ReceiveFaultNumber => Interlocked.Read(ref _faultNumber);
-    public void SaveCompactTiming()
-    {
-        if (!Latency.Compact) return;
-        if (_ingress is { } ingress)
-            Latency.Add(new(LatencyTrace.Stage.IngressTotals, 0, 0, null, ingress.Received, ingress.Overflow, ingress.Invalid,
-                _retiredSuspensions, _retiredRecoveries));
-        Latency.SaveCompact(TransportReport);
-    }
 
-#if DRIVEBENCH_SOAK_WINDOWS
-    // Sampled by the engineering workload at interval boundaries only.
-    internal (long Read, long Overflow, long Invalid, long Suspended, long Recovered) SoakCounters()
-    {
-        lock (_gate)
-            return (_ingress?.Received ?? 0, _ingress?.Overflow ?? 0, _ingress?.Invalid ?? 0,
-                _retiredSuspensions + (_active?.Input.SuspensionCount ?? 0),
-                _retiredRecoveries + (_active?.Input.RecoveryCount ?? 0));
-    }
-#endif
 
     public string ReceiveTimingReport
     {
-        get { lock (_gate) return $"DriveBench Receiver{Version} receive timing — worker checkpoint, 150 ms watchdog\nLocal processing measurements, not radio-only. Times in microseconds. Maxima cover this receiver lifetime.\n" +
+        get { lock (_gate) return $"DriveBench Receiver {Version} connection status and watchdog events\n" +
             TransportReport + "\n" + (_ingress?.Report() ?? "not started") +
             $"\nCurrent session input sequence: accepted={_active?.AcceptedSequence ?? 0}, last submitted movement={_output.AppliedNetworkSequence}. Zero means no sequence recorded.\n" +
-            $"Recovery lifetime: suspensions={_retiredSuspensions+(_active?.Input.SuspensionCount ?? 0)}, completed={_retiredRecoveries+(_active?.Input.RecoveryCount ?? 0)}; active-recovering={_active?.Input.Recovering ?? false}; window-us={Admission.RecoveryWindowUs}, policy={Admission.RecoveryPolicy}, source-hold-us={InputTiming.SourceHoldUs}\nGC collection counts: {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} (counts do not identify a pause cause)\n" + string.Join("\n",_receiveFaults); }
+            $"Recovery lifetime: suspensions={_retiredSuspensions+(_active?.Input.SuspensionCount ?? 0)}, completed={_retiredRecoveries+(_active?.Input.RecoveryCount ?? 0)}; active-recovering={_active?.Input.Recovering ?? false}; window-us={Admission.RecoveryWindowUs}, policy={Admission.RecoveryPolicy}, source-hold-us={InputTiming.SourceHoldUs}\n" + string.Join("\n",_receiveFaults); }
     }
     // Under _gate. Keep the evidence from the original epoch without invoking formatters.
     private readonly record struct ReceiveEvidence(DateTimeOffset Utc, long Now, ulong Id, uint Epoch,
@@ -204,8 +164,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private void Retire(Session s)
     {
         if(s.Retired) return;
-        int invalidated = s.FeedbackCadence.Invalidate(0, false);
-        for (int i = 0; i < invalidated; i++) RecordScheduler(4, s.Id);
+        s.FeedbackCadence.Invalidate(0, false);
         s.Retired=true;_retiredSuspensions+=s.Input.SuspensionCount;_retiredRecoveries+=s.Input.RecoveryCount;
     }
     // One sequential TLS pump owns these wire objects. Each write completes
@@ -286,14 +245,12 @@ public sealed class RemoteReceiver : IAsyncDisposable
         try
         {
             RuntimeHelpers.PrepareMethod(handler.MethodHandle);
-#if DB11_IMMEDIATE
             // Compile dependencies before bind. Never run a synthetic packet through admission.
             foreach (var method in new[]
             {
-                // Both minimized DB-11 runs first compiled these on the WPF thread at restore.
+                // Prepare preview access before driving, including for a minimized launch.
                 typeof(HostConnection).GetMethod(nameof(HostConnection.ReadPreviewStatus)),
                 typeof(ReceiverView).GetProperty(nameof(ReceiverView.PhoneName))?.GetMethod,
-                typeof(RemoteReceiver).GetProperty(nameof(FrozenPreview))?.GetMethod,
                 typeof(InputPacket).GetMethod(nameof(InputPacket.TryDecode)),
                 typeof(Wire).GetMethod(nameof(Wire.Authentic)),
                 typeof(Admission).GetMethod(nameof(Admission.Accept)),
@@ -303,7 +260,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 typeof(PendingDigital).GetMethod(nameof(PendingDigital.Merge))
             })
                 if (method != null) RuntimeHelpers.PrepareMethod(method.MethodHandle);
-#endif
             return true;
         }
         catch (NotSupportedException)
@@ -312,19 +268,15 @@ public sealed class RemoteReceiver : IAsyncDisposable
         }
     });
 
-    public RemoteReceiver(IOutputOwner output) : this(output, null, null, null) { }
-    public RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust) : this(output, null, trust, null) { }
-    public RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust, AdmissionTrace? admissionTrace)
-        : this(output, null, trust, admissionTrace) { }
-    internal RemoteReceiver(IOutputOwner output, Func<CancellationToken, Task>? beforeFeedbackSend,
-        AdmissionTrace? admissionTrace = null)
-        : this(output, beforeFeedbackSend, null, admissionTrace) { }
+    public RemoteReceiver(IOutputOwner output) : this(output, null, null) { }
+    public RemoteReceiver(IOutputOwner output, TrustedDeviceStore trust) : this(output, null, trust) { }
+    internal RemoteReceiver(IOutputOwner output, Func<CancellationToken, Task>? beforeFeedbackSend)
+        : this(output, beforeFeedbackSend, null) { }
     private RemoteReceiver(IOutputOwner output, Func<CancellationToken, Task>? beforeFeedbackSend,
-        TrustedDeviceStore? trust, AdmissionTrace? admissionTrace)
+        TrustedDeviceStore? trust)
     {
         _ = DatagramHandlerPrepared.Value;
         _output = output; _beforeFeedbackSend=beforeFeedbackSend; _trust = trust;
-        _admissionTrace = admissionTrace;
         _gate = trust?.Gate ?? new object();
         if (trust != null) { _certificate = trust.Attach(this); Fingerprint = Pin(_certificate); return; }
         // Windows Schannel needs an OS-backed temporary user key; an EphemeralKeySet import cannot serve TLS there.
@@ -411,11 +363,8 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 _usb = usb;
                 _listener = listener;
                 _udp = udp;
-#if DB11
-                if (Latency.Experiment?.Window is { } window) window.Port = InputPort;
-#endif
                 _ingress = new ReceiveWorker(udp, ProcessDatagram,
-                    ReceiveFailed, _admissionTrace, Latency);
+                    ReceiveFailed);
                 _ingress.Start();
                 Task feedback = _dedicatedFeedback
                     ? Task.Factory.StartNew(FeedbackLoop, CancellationToken.None, TaskCreationOptions.LongRunning,
@@ -617,8 +566,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
         session.Input.InvalidateNeutral(now, clockLoss);
         if (session.GameButton.Retire(now) && clockLoss) _output.Disarm();
         session.FeedbackGeneration++;
-        int invalidated = session.FeedbackCadence.Invalidate(0, false);
-        for (int i = 0; i < invalidated; i++) RecordScheduler(4, session.Id);
+        session.FeedbackCadence.Invalidate(0, false);
         if (!clockLoss) Notify(session);
     }
 
@@ -681,9 +629,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
             while (!_stop.IsCancellationRequested)
             {
                 var client = await _listener!.AcceptTcpClientAsync(_stop.Token);
-#if DB11
-                Latency.Experiment?.Window?.Connecting();
-#endif
                 if (!_slots.Wait(0))
                 {
                     client.Dispose();
@@ -727,7 +672,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
         X509Certificate2? serverCertificate = null;
         int controlStage = 1;
         long invitationAttempt = 0;
-        FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, a: controlStage, reason: FlightReason.START);
         try
         {
             client.NoDelay = true;
@@ -754,7 +698,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
             await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
             { ServerCertificate = serverCertificate, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13, ClientCertificateRequired = false }, auth.Token);
             controlStage = 2;
-            FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, a: controlStage, reason: FlightReason.ACCEPTED);
             var controlReader = new ControlFraming.Reader();
             JsonElement hello = await controlReader.ReadAsync(tls, auth.Token);
             if (hello.GetProperty("v").GetInt32() != 1 || !hello.TryGetProperty("recovery", out var recovery) || recovery.GetInt32() != 4)
@@ -832,8 +775,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 session = new Session(_stop.Token, address) { PhoneName = string.IsNullOrWhiteSpace(phoneName) ? null : TrustedDeviceStore.FriendlyName(phoneName), ButtonProtocol = buttons, Digital = digital ? new() : null, AutomaticControls = automatic, PostureProtocol = posture, Resuming = resume }; session.Input.RecoveryEnabled = true; if (session.Id == 0) session.Id = 1;
                 _active = session; _output.Disarm();
                 FreezeReceive((resume ? "Phone reconnected" : "Phone paired") + (_usb == null ? "" : " over USB"));
-                FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch,
-                    flags: resume ? 1 : 0, reason: FlightReason.START);
             }
             controlStage = 3;
             await ControlFraming.WriteAsync(tls, new { type = "welcome", v = 1, session = session.Id, inputPort = InputPort,
@@ -861,12 +802,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 controlStage = 4;
                 bool terminal;
                 var reply = await controlReader.ReadAsync(tls, step.Token, timestamp: true, acknowledged: session.LastCommand);
-#if DB11
-                using (Measure("tls-control"))
-                {
-#endif
-                // Preserve the recorder's historical post-parse boundary.
-                long parsed = FlightRecording.Enabled ? MonoClock.Us : 0;
                 var idle = controlReader.Idle;
                 string command = idle?.Command ?? "none";
                 if (!idle.HasValue)
@@ -947,12 +882,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     terminal = session.DisconnectRequested || session.AutomaticControls && session.Input.Faulted;
                     bool sync = session.Samples >= 8 && valid;
                     while(session.Changed.Wait(0)) { } // This ACK includes all transitions observed under the gate.
-                    FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, session.Id, session.Input.Epoch,
-                        a: id, b: parsed - pc1, c: session.Input.RecoveryCount, d: session.LastCommand,
-                        flags: (session.Input.Armed ? 1 : 0) | (session.Input.Recovering ? 2 : 0) |
-                            (sync ? 4 : 0) | (availability.Ready ? 8 : 0),
-                        reason: command switch { "arm" => FlightReason.ARM, "stop" => FlightReason.STOP,
-                            "suspend" => FlightReason.SUSPEND, _ => FlightReason.NONE });
                     // Even a fast replacement must expose the release before it can grant readiness.
                     bool released = session.OutputReleasePending;
                     session.OutputReleasePending = false;
@@ -969,9 +898,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     ack.closeCause = session.ClosingOnPc ? "receiverClosing" : null;
                     ack.reason = ConnectionReason(session, sync, availability);
                 }
-#if DB11
-                }
-#endif
                 controlStage = 5;
                 await controlWriter.WriteAsync(tls, ack, step.Token);
                 if (terminal) break;
@@ -994,15 +920,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
             }
             bool intentional = _stop.IsCancellationRequested || session?.Stop.IsCancellationRequested == true;
             if (!intentional) RecordConnectionEvent(controlStage < 4 ? $"control-{controlStage}" : "authenticated-control-failure", ex);
-            FlightRecording.Record(FlightKind.CONTROL, MonoClock.Us, session?.Id ?? 0, a: controlStage,
-                reason: ex switch
-                {
-                    AuthenticationException => FlightReason.AUTHENTICATION,
-                    SocketException or IOException when ex is not EndOfStreamException => FlightReason.SOCKET,
-                    OperationCanceledException or TimeoutException => intentional ? FlightReason.CANCELLED : FlightReason.TIMEOUT,
-                    EndOfStreamException => FlightReason.END,
-                    _ => FlightReason.REJECTED
-                }, incident: !intentional);
         }
         finally
         {
@@ -1026,9 +943,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
     private void EndControlSession(Session? session, Exception? error)
     {
         if (session == null || !ReferenceEquals(_active, session)) return;
-#if DB11
-        Latency.Experiment?.Window?.Stop();
-#endif
         var evidence = CaptureReceive();
         if (session.WelcomeSent)
         {
@@ -1041,26 +955,18 @@ public sealed class RemoteReceiver : IAsyncDisposable
         _message = "Phone disconnected · Reconnect on the phone";
         string endReason = error?.GetType().Name ?? "retired";
         FreezeReceive("Phone control session ended (" + endReason + ")", evidence);
-        FlightRecording.Record(FlightKind.SESSION, MonoClock.Us, session.Id, session.Input.Epoch, reason: FlightReason.END);
     }
 
     private void ProcessDatagram(byte[] buffer, DatagramSource endpoint, long receivedUs)
     {
         bool wakeFeedback = false;
-        long waiting = MonoClock.Us, entered=waiting, decoded=waiting, admitted=waiting, published=waiting;
-        _admissionTrace?.ProcessEntered(waiting);
-        _ingress!.Stage("gate");
         lock (_gate)
         {
-            entered = MonoClock.Us; decoded=admitted=published=entered;
             var s = _active;
-            _ingress.Stage("auth");
             if (s != null && !s.DisconnectRequested && !(s.AutomaticControls && s.Input.Faulted) &&
                 (endpoint with { Port = 0 }) == s.PeerAddress &&
                 (s.Endpoint == null || s.Endpoint.Value.Port == endpoint.Port) && (buffer.Length != DigitalPacket.Size || s.Digital != null) && InputPacket.TryDecode(buffer, s.InKey, out var packet) && packet.ButtonProtocol == s.ButtonProtocol && (!packet.PostureProof || s.PostureProtocol))
             {
-                decoded = MonoClock.Us;
-                _ingress.Stage("admission");
                 uint before = s.Input.Epoch; bool wasArmed = s.Input.Armed, wasRecovering = s.Input.Recovering;
                 bool firstPostureProof = packet.PostureProof && !s.Input.HasPostureProof;
                 // Output gates can block. Use one snapshot for movement and buttons,
@@ -1068,7 +974,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
                 var availability = _output.Availability;
                 long now = MonoClock.Us;
                 bool accepted = s.Input.Accept(packet, s.Id, now, out long deadline, availability.CanArm);
-                admitted = MonoClock.Us;
                 bool changedEpoch = before != s.Input.Epoch;
                 if (changedEpoch)
                 {
@@ -1076,35 +981,15 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     Notify(s);
                 }
                 if (accepted && firstPostureProof) Notify(s);
-                FlightRecording.Record(FlightKind.INPUT_ARRIVAL, receivedUs, s.Id, packet.Epoch, packet.Sequence,
-                    a: packet.SentUs, b: packet.SampleUs, c: packet.UiAgeUs, d: packet.SensorAgeUs, flags: packet.Flags);
-                FlightRecording.Record(FlightKind.INPUT_ADMISSION, admitted, s.Id, s.Input.Epoch, packet.Sequence,
-                    a: waiting - receivedUs, b: entered - waiting, c: decoded - entered, d: admitted - decoded,
-                    flags: RejectionCode(s.Input.LastRejection),
-                    reason: accepted ? FlightReason.ACCEPTED : FlightReason.REJECTED,
-                    incident: admitted - receivedUs > 25_000);
                 if (changedEpoch)
                 {
-                    if (Latency.Compact)
-                        Latency.Add(new(LatencyTrace.Stage.SafetyEvent, s.Id, packet.Sequence, null, admitted,
-                            before, s.Input.Epoch, Flags: packet.Stop ? 2 : s.Input.Recovering ? 3 : 4));
-                    FlightRecording.Record(FlightKind.RECOVERY, admitted, s.Id, s.Input.Epoch, packet.Sequence,
-                        a: before, b: deadline, flags: RejectionCode(s.Input.LastRejection),
-                        reason: packet.Stop ? FlightReason.STOP : s.Input.Recovering ? FlightReason.SUSPEND : FlightReason.EXPIRED,
-                        incident: wasArmed && !packet.Stop);
                     if(wasArmed) FreezeReceive(s.Input.Reason + $" packet={packet.Sequence} socket-us={receivedUs}");
                     if(s.Input.Faulted) s.Input.AnnotateInterruption(s.Diagnostics.Explain(s.Input.Reason,now));
                 }
                 if(!wasArmed && s.Input.Armed) {
-                    if (Latency.Compact)
-                        Latency.Add(new(LatencyTrace.Stage.SafetyEvent, s.Id, packet.Sequence, null, admitted, Flags: 5));
-                    FlightRecording.Record(FlightKind.RECOVERY, admitted, s.Id, s.Input.Epoch, packet.Sequence,
-                        reason: FlightReason.RECOVERED);
                     FreezeReceive("Automatically recovered from fresh input");Notify(s);
                 }
                 s.Diagnostics.Observe(now,accepted,s.Input.LastRejection);
-                _ingress.Stage("output");
-                bool tracePacket = packet.Session == s.Id && Latency.HasRoom;
                 DigitalFrame? update = null;
                 if (s.ButtonProtocol && packet.Session == s.Id && packet.Epoch == s.Input.Epoch)
                 {
@@ -1138,11 +1023,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         else if (command == GameButtonCommand.Cancel) _output.CancelGameButton();
                     }
                 }
-#if DB11
-                if (tracePacket && update != null && Latency.Experiment is { } digitalTrace)
-                    digitalTrace.Record(new(LatencyTrace.Stage.DigitalUpdate, s.Id, packet.Sequence, null,
-                        admitted, update.Held, update.Pulses, update.Cancel, update.Begins, unchecked((long)update.Revision)));
-#endif
                 if (accepted)
                 {
                     s.AcceptedSequence = packet.Sequence;
@@ -1152,73 +1032,29 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         if (packet.RateHint != 0)
                         {
                             _output.PublishAtRate(packet.RateHint, update, packet.Report, deadline, packet.Sequence,
-                                s.Id, Latency.Compact ? admitted : 0);
+                                s.Id);
                             update = null;
                         }
                         else if (update != null)
                         {
-                            _output.PublishDigital(update, packet.Report, deadline, packet.Sequence, s.Id, Latency.Compact ? admitted : 0);
+                            _output.PublishDigital(update, packet.Report, deadline, packet.Sequence, s.Id);
                             update = null;
                         }
-                        else if (Latency.Compact) _output.Publish(packet.Report, deadline, packet.Sequence, s.Id, admitted);
                         else _output.Publish(packet.Report, deadline, packet.Sequence, s.Id);
                     }
-                    published = MonoClock.Us;
                 }
-                if (update != null) _output.PublishDigital(update, default, 0, 0, 0, 0);
-                if (tracePacket)
-                {
-                    long lower = 0, upper = 0;
-                    bool needOffset = !Latency.Compact;
-#if DB11
-                    if (Latency.Experiment is { } recording)
-                    {
-                        if (accepted && packet.Armed && s.Input.Armed && s.Endpoint is { } peer)
-                            recording.Window?.Activate(admitted, peer.Port);
-                        needOffset = true;
-                        var report = packet.Report;
-                        recording.Record(new(LatencyTrace.Stage.Empty, s.Id, packet.Sequence, null,
-                            packet.SentUs, packet.SentUs - packet.UiAgeUs, packet.SampleUs,
-                            packet.Gyro ? packet.SentUs - packet.SensorAgeUs : 0,
-                            report.Steering, report.Brake, report.Throttle, unchecked((int)packet.Epoch)));
-                    }
-#endif
-                    bool offsetValid = needOffset && s.Input.Clock.TryGetDiagnosticOffset(admitted, out lower, out upper);
-                    Latency.Add(new(LatencyTrace.Stage.Receiver, s.Id, packet.Sequence, null,
-                        receivedUs, waiting, entered, decoded, admitted, lower, upper,
-                        Flags: (accepted ? 1 : 0) | (offsetValid ? 2 : 0) | (packet.Armed ? 4 : 0) |
-                            (RejectionCode(s.Input.LastRejection) << 8)));
-                }
+                if (update != null) _output.PublishDigital(update, default, 0, 0, 0);
                 bool paused = !s.Input.Armed && !s.Input.Recovering;
-                int invalidated = s.FeedbackCadence.Invalidate(s.Input.Epoch, paused);
-                for (int i = 0; i < invalidated; i++) RecordScheduler(4, s.Id);
+                s.FeedbackCadence.Invalidate(s.Input.Epoch, paused);
                 if (s.Endpoint != null && packet.Session == s.Id && packet.Epoch == s.Input.Epoch)
                 {
                     bool neutral = paused && accepted && !packet.Armed && !packet.Stop && !packet.Suspend && packet.Neutral;
                     var candidate = new FeedbackCadence.Candidate(packet.Sequence, packet.Epoch, packet.SentUs,
                         now, MonoClock.Us, accepted, neutral);
-                    wakeFeedback = s.FeedbackCadence.Offer(candidate, out bool coalesced);
-                    RecordScheduler(neutral ? 1 : 0, s.Id, packet.Sequence);
-                    if (coalesced)
-                    {
-                        RecordScheduler(5, s.Id, packet.Sequence);
-                        if (Latency.Compact)
-                            Latency.Add(new(LatencyTrace.Stage.FeedbackOverwrite, s.Id, packet.Sequence, null, 0));
-                    }
+                    wakeFeedback = s.FeedbackCadence.Offer(candidate, out _);
                 }
-                published = MonoClock.Us;
-            }
-            else
-            {
-                decoded=admitted=published=MonoClock.Us;
-                if (Latency.Compact)
-                    Latency.Add(new(LatencyTrace.Stage.SafetyEvent, s?.Id ?? 0, 0, null, receivedUs, waiting, entered, decoded,
-                        Flags: 1)); // Foreign or invalid input at the authentication boundary.
-                FlightRecording.Record(FlightKind.INPUT_ADMISSION, admitted, s?.Id ?? 0, a: waiting - receivedUs,
-                    b: entered - waiting, c: decoded - entered, reason: FlightReason.AUTHENTICATION);
             }
         }
-        _ingress.Stages(entered-waiting, decoded-entered, admitted-decoded, published-admitted);
         if (wakeFeedback) WakeFeedback();
     }
     private ushort FeedbackFlags(Session s, long now, bool accepted) => (ushort)((s.Input.Armed ? 1 : 0) |
@@ -1227,12 +1063,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
 
     private static long FeedbackNow() => MonoClock.Us;
 
-    private void RecordFeedbackWait(int category, ulong session = 0, ulong sequence = 0,
-        long entered = 0, long due = 0, long woke = 0, int error = 0)
-    {
-        if (Latency.Compact) Latency.Add(new(LatencyTrace.Stage.FeedbackDeadlineWait, session, sequence,
-            null, entered, due, woke, error, Flags: category));
-    }
 
     private async Task FeedbackLoop()
     {
@@ -1240,25 +1070,16 @@ public sealed class RemoteReceiver : IAsyncDisposable
         using var native = _dedicatedFeedback && OperatingSystem.IsWindows() ? new NativeFeedbackSend(_udp!) : null;
         var key = new byte[32];
         var bytes = new byte[Wire.StatusSize]; // The feedback worker owns it until the send completes or drains.
-        Latency.RecordFeedbackCadence(FeedbackCadence.StatusIntervalUs, FeedbackCadence.NeutralIntervalUs);
         using var preciseWait = _dedicatedFeedback ? new FeedbackDeadlineWait(_feedbackWake, stop, FeedbackNow) : null;
-#if DB11
-        var worker = new InterruptionWindow.Worker();
-#endif
-        RecordFeedbackWait(preciseWait?.HighResolution == true ? 0 : 1, error: preciseWait?.InitializationError ?? 0);
         if (_dedicatedFeedback)
         {
             FeedbackThreadId = Environment.CurrentManagedThreadId;
-            Latency.RecordWorker("udp-feedback");
         }
         try
         {
             while (!stop.IsCancellationRequested)
             {
                 Session? session;
-#if DB11
-                if (_dedicatedFeedback) worker.Sample(Latency.Experiment?.Window,"udp-feedback");
-#endif
                 FeedbackCadence.Candidate candidate;
                 CancellationToken token = default;
                 long due;
@@ -1279,7 +1100,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     }
                     else
                     {
-                        int previousFailure = preciseWait?.Failure ?? 0;
                         FeedbackDeadlineWait.Wake wake;
                         if (preciseWait != null) wake = preciseWait.Wait(due);
                         else
@@ -1292,10 +1112,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
                             catch (OperationCanceledException) when (stop.IsCancellationRequested)
                             { wake = FeedbackDeadlineWait.Wake.Cancelled; }
                         }
-                        long woke = MonoClock.Us;
-                        RecordFeedbackWait(2 + (int)wake, session!.Id, candidate.Sequence, now, due, woke);
-                        if (preciseWait is { Failure: not 0 } && previousFailure == 0)
-                            RecordFeedbackWait(7, session.Id, candidate.Sequence, error: preciseWait.Failure);
                     }
                     continue;
                 }
@@ -1312,19 +1128,13 @@ public sealed class RemoteReceiver : IAsyncDisposable
                     ushort flags;
                     uint generation;
                     ulong sequence, applied;
-                    long picked, proofAgeLow = -1, proofAgeHigh = -1;
                     lock (_gate)
                     {
                         if (_active != session || stop.IsCancellationRequested || token.IsCancellationRequested) continue;
                         candidate = PendingFeedback(session, out due);
-                        picked = MonoClock.Us;
+                        long picked = MonoClock.Us;
                         if (candidate.Sequence == 0 || picked < due) continue;
-                        if (session!.FeedbackCadence.Take(candidate))
-                        {
-                            RecordScheduler(5, session.Id, candidate.Sequence);
-                            if (Latency.Compact)
-                                Latency.Add(new(LatencyTrace.Stage.FeedbackCoalesced, session.Id, candidate.Sequence, null, 0));
-                        }
+                        session!.FeedbackCadence.Take(candidate);
                         destination = session.Endpoint!.Value.Address;
                         flags = FeedbackFlags(session, picked, candidate.Accepted);
                         generation = session.FeedbackGeneration;
@@ -1333,16 +1143,12 @@ public sealed class RemoteReceiver : IAsyncDisposable
                         session.OutKey.CopyTo(key, 0);
                     }
 
-                    long encoding = MonoClock.Us;
                     try
                     {
                         Wire.WriteStatus(bytes, session.Id, sequence, flags, candidate.Sequence, candidate.SentUs,
                             candidate.AdmittedUs, applied, key);
                     }
                     finally { CryptographicOperations.ZeroMemory(key); }
-                    long encoded = MonoClock.Us;
-                    FlightRecording.Record(FlightKind.FEEDBACK_ENCODED, encoded, session.Id, candidate.Epoch,
-                        candidate.Sequence, sequence, b: encoded - encoding, c: BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(48)));
                     long attempted;
                     lock (_gate)
                     {
@@ -1350,54 +1156,32 @@ public sealed class RemoteReceiver : IAsyncDisposable
                             token.IsCancellationRequested || stop.IsCancellationRequested || session.Input.Epoch != candidate.Epoch || generation != session.FeedbackGeneration ||
                             FeedbackFlags(session, MonoClock.Us, candidate.Accepted) != flags)
                         {
-                            RecordScheduler(4, session.Id, candidate.Sequence);
                             continue;
                         }
                         attempted = MonoClock.Us;
-                        var next = session.FeedbackCadence.Peek(attempted, out long nextDue, out bool expired);
-                        if (expired) RecordScheduler(4, session.Id);
+                        var next = session.FeedbackCadence.Peek(attempted, out long nextDue, out _);
                         if (!candidate.Neutral && next.Neutral && attempted >= nextDue)
                         {
-                            RecordScheduler(5, session.Id, candidate.Sequence);
                             continue;
                         }
                         if (candidate.Neutral && attempted - candidate.AdmittedUs >= FeedbackCadence.MaximumProofResidenceUs)
                         {
-                            RecordScheduler(4, session.Id, candidate.Sequence);
                             continue;
-                        }
-                        if (candidate.Neutral && Latency.Compact &&
-                            session.Input.Clock.TryGetDiagnosticOffset(attempted, out long lower, out long upper))
-                        {
-                            proofAgeLow = attempted - candidate.SentUs - upper;
-                            proofAgeHigh = attempted - candidate.SentUs - lower;
                         }
                         session.FeedbackCadence.StartAttempt(candidate, attempted);
                     }
 
                     token.ThrowIfCancellationRequested();
-                    FlightRecording.Record(FlightKind.FEEDBACK_SEND_START, attempted, session.Id, candidate.Epoch,
-                        candidate.Sequence, sequence, a: due, c: attempted - due, d: attempted - candidate.AdmittedUs, flags: flags);
                     if (OperatingSystem.IsWindows() && native != null)
                         native.Send(bytes, destination, token);
                     else if (_dedicatedFeedback)
                         _udp!.SendTo(bytes, SocketFlags.None, destination);
                     else
                         await _udp!.SendToAsync(bytes, SocketFlags.None, destination, token).ConfigureAwait(false);
-                    long sent = MonoClock.Us;
-                    if (Latency.HasRoom)
-                        Latency.Add(new(LatencyTrace.Stage.FeedbackSent, session.Id, sequence, null,
-                            candidate.AdmittedUs, attempted, sent, (long)candidate.Sequence, (long)applied, due, Flags: flags));
-                    RecordScheduler(candidate.Neutral ? 3 : 2, session.Id, sequence,
-                        attempted - candidate.OfferedUs, due - candidate.OfferedUs, attempted - due,
-                        encoded - encoding, proofAgeLow, proofAgeHigh);
-                    FlightRecording.Record(FlightKind.FEEDBACK_SEND_END, sent, session.Id, candidate.Epoch,
-                        candidate.Sequence, sequence, a: sent - attempted, reason: FlightReason.ACCEPTED);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested || stop.IsCancellationRequested) { }
                 catch (SocketException ex)
                 {
-                    RecordScheduler(6, session!.Id, candidate.Sequence);
                     lock (_gate)
                         if (_active == session && !stop.IsCancellationRequested)
                             FreezeReceive($"PC return feedback send failed ({ex.SocketErrorCode}); forward source deadline unchanged");
@@ -1416,11 +1200,9 @@ public sealed class RemoteReceiver : IAsyncDisposable
         due = 0;
         if (session is null || session.Retired || session.DisconnectRequested ||
             session.Stop.IsCancellationRequested || session.AutomaticControls && session.Input.Faulted) return default;
-        int invalidated = session.FeedbackCadence.Invalidate(session.Input.Epoch,
+        session.FeedbackCadence.Invalidate(session.Input.Epoch,
             !session.Input.Armed && !session.Input.Recovering);
-        for (int i = 0; i < invalidated; i++) RecordScheduler(4, session.Id);
-        var candidate = session.FeedbackCadence.Peek(MonoClock.Us, out due, out bool expired);
-        if (expired) RecordScheduler(4, session.Id);
+        var candidate = session.FeedbackCadence.Peek(MonoClock.Us, out due, out _);
         return candidate;
     }
     // Serialized with UDP admission and supervision. Continuity is decided at
@@ -1430,9 +1212,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
     {
         if (s.Input.Clock.ExpiredAt(pc4)) ExpireInput(s, MonoClock.Us);
         s.Input.Clock.Observe(pc1, phone2, phone3, pc4);
-#if DB11
-        Latency.Experiment?.Record(new(LatencyTrace.Stage.ClockExchange, s.Id, (ulong)s.Samples, null, pc1, phone2, phone3, pc4));
-#endif
         s.Samples++;
     }
 
@@ -1447,7 +1226,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
         }
         if(!s.Input.Expire(now)) return;
         _output.Disarm();Notify(s);
-        FlightRecording.Record(FlightKind.RECOVERY, now, s.Id, s.Input.Epoch, reason: FlightReason.EXPIRED, incident: true);
         FreezeReceive(s.Input.Reason);
         s.Input.AnnotateInterruption(s.Diagnostics.Explain(s.Input.Reason,now));
     }
@@ -1458,16 +1236,7 @@ public sealed class RemoteReceiver : IAsyncDisposable
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
             while (await timer.WaitForNextTickAsync(_stop.Token))
             {
-#if DB11
-                using var measurement = Measure("usb-poll");
-                long check = LatencyTrace.NowUs;
-                bool available = usb.IsAvailable();
-                if (Latency.Experiment?.Window?.Running == true)
-                    Latency.Experiment.Record(new(LatencyTrace.Stage.UsbCheck, 0, 0, null, check, LatencyTrace.NowUs, Flags: available ? 1 : 0));
-                if (available) continue;
-#else
                 if (usb.IsAvailable()) continue;
-#endif
                 UsbInterfaceLost();
                 return;
             }
@@ -1521,9 +1290,6 @@ public sealed class RemoteReceiver : IAsyncDisposable
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
             while (await timer.WaitForNextTickAsync(_stop.Token))
             {
-#if DB11
-                using var measurement=Measure("watch");
-#endif
                 lock (_gate) { if (_active is { } s) WatchInput(s, MonoClock.Us); }
             }
         }

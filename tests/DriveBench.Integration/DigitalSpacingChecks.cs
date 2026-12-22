@@ -6,28 +6,17 @@ internal static class DigitalSpacingChecks
 {
     internal static async Task Run()
     {
-        var directory = Directory.CreateTempSubdirectory("DriveBench-spacing-");
-        var previous = Environment.GetEnvironmentVariable(LatencyTrace.DirectoryVariable);
-        try
-        {
-            Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, directory.FullName);
-            CombinedSignal();
-            await Exercise(directory);
-            Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, null);
-            foreach (string scenario in new[] { "cancel", "pulseExpiry", "holdExpiry", "newer",
-                "survivor", "release", "barrier", "lease", "noEdge", "real", "due", "repress" })
-                await FinalEligibility(scenario);
-            foreach (byte rate in new byte[] { 165, 200, 240, InputFrame.Rate500 })
-                foreach (string scenario in new[] { "noEdge", "cancel", "release", "lease", "barrier" })
-                    await FinalEligibility(scenario, rate);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(LatencyTrace.DirectoryVariable, previous);
-            directory.Delete(true);
-        }
+        CombinedSignal();
+        await Exercise();
+        foreach (string scenario in new[] { "cancel", "pulseExpiry", "holdExpiry", "newer",
+            "survivor", "release", "barrier", "lease", "noEdge", "real", "due", "repress" })
+            await FinalEligibility(scenario);
+        foreach (byte rate in new byte[] { 165, 200, 240, InputFrame.Rate500 })
+            foreach (string scenario in new[] { "noEdge", "cancel", "release", "lease", "barrier" })
+                await FinalEligibility(scenario, rate);
     }
 
+    private static long ToUs(long ticks) => ticks * 1_000_000 / Stopwatch.Frequency;
     private static void CombinedSignal()
     {
         using var loop = new OutputLoop(false);
@@ -41,26 +30,25 @@ internal static class DigitalSpacingChecks
         loop.TestClock = () => wake.WaitOne(0) ? throw new Exception("Premature combined wake") : now;
         var keys = new DigitalFrame { Revision = 1, Cancel = XboxButtons.All };
         frame = frame with { Sequence = 2, Armed = true };
-        if (!loop.AcceptExtended(frame, keys, now) || !wake.WaitOne(0))
+        if (!loop.AcceptExtended(frame, keys) || !wake.WaitOne(0))
             throw new Exception("Missing combined wake");
         now = frame.DeadlineTicks;
-        if (loop.AcceptExtended(frame with { Sequence = 3 }, keys, now) || !wake.WaitOne(0))
+        if (loop.AcceptExtended(frame with { Sequence = 3 }, keys) || !wake.WaitOne(0))
             throw new Exception("Unchanged digital revision masked lease expiry");
     }
 
-    private static async Task Exercise(DirectoryInfo directory)
+    private static async Task Exercise()
     {
         static long At(long us) => Stopwatch.Frequency + us * Stopwatch.Frequency / 1_000_000;
         long now = At(-6000);
-        using var loop = new OutputLoop(false, true) { TestClock = () => now };
+        using var loop = new OutputLoop(false) { TestClock = () => now };
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        var trace = new LatencyTrace("digital-spacing");
         ulong seq = 0;
         void Send(short? steer, DigitalFrame? keys = null, int expires = 190000)
         {
             var frame = new InputFrame(++seq, now, At(expires), 1, steer.HasValue, new(steer ?? 0, 0, 0));
             if (keys != null) keys.Revision = seq;
-            if (!(keys == null ? loop.Accept(frame) : loop.AcceptExtended(frame, keys, now)))
+            if (!(keys == null ? loop.Accept(frame) : loop.AcceptExtended(frame, keys)))
                 throw new InvalidOperationException($"Rejected frame {seq}");
         }
         const ushort horn = 0x1000; // Xbox A, default Racing handbrake
@@ -72,8 +60,8 @@ internal static class DigitalSpacingChecks
             (0, () => Send(1)),
             (6000, () => Send(null, Down())), (8333, () => Send(2)),
             (14333, () => Send(null, Up())), (16666, () => Send(3)),
-            (20000, () => Send(4, Down())), // early combined edge starts a fresh floor
-            (21000, () => { Send(99); Send(5); }), (22000, () => Send(6)), // latest wins at 26 ms
+            (20000, () => Send(4, Down())), // combined edge and movement
+            (21000, () => { Send(99); Send(5); }), (22000, () => Send(6)), // latest wins at selection
             (33000, () => Send(7, Up())), // combined, ordinary movement already eligible
             (34000, () => Send(null, Down())), (35000, () => Send(null, Up())),
             (36000, () => Send(null, Down())), (37000, () => Send(8)),
@@ -97,43 +85,19 @@ internal static class DigitalSpacingChecks
         var observed = new List<(long Us, int Steering, int Buttons)>();
         await loop.RunAsync(report =>
         {
-            observed.Add((LatencyTrace.ToUs(now - At(0)), report.Steering, report.ButtonMask));
+            observed.Add((ToUs(now - At(0)), report.Steering, report.ButtonMask));
             if (now >= At(125000)) stop.Cancel();
-        }, _ => true, false, trace, "spacing", stop.Token);
+        }, _ => true, false, stop.Token);
         Console.WriteLine(string.Join(" ", observed));
         (long, int, int)[] expected = [
             (-6000,0,0), (0,1,0), (6000,1,horn), (8333,2,horn), (14333,2,0), (16666,3,0),
-#if DB11_IMMEDIATE
             (20000,4,horn), (21000,5,horn), (22000,6,horn), (33000,7,0), (34000,7,horn), (35000,7,0),
             (36000,7,horn), (37000,8,horn), (42000,8,horn|4), (55000,8,4),
-#else
-            (20000,4,horn), (26000,6,horn), (33000,7,0), (34000,7,horn), (35000,7,0),
-            (36000,7,horn), (39000,8,horn), (42000,8,horn|4), (55000,8,4),
-#endif
             (57000,9,4), (97000,9,4), (114000,9,0), (116000,10,0), (117000,0,0),
             (118000,11,horn), (125000,0,0)
         ];
         if (!observed.SequenceEqual(expected) || loop.Status.State != LeaseState.Expired)
             throw new InvalidOperationException("Incorrect movement, edge, probe or safety deadline");
-#if DRIVEBENCH_MINIMAL_DIAGNOSTICS
-        trace.SaveCompact();
-        var rows = File.ReadAllLines(directory.GetFiles().Single().FullName);
-        int Count(int metric) => rows.Single(r => r.StartsWith($"metric,HostCompleted,{metric},"))
-            .Split(',').Skip(4).Sum(int.Parse);
-#if DB11
-        if (!rows.Contains("db11-policy," + InjectionRecording.Policy) ||
-            rows.Count(r => r.StartsWith("db11,HostCompleted,")) != expected.Length ||
-            rows.Count(r => r.StartsWith("db11,HostSubmit,")) != expected.Length)
-            throw new Exception("Missing DB11 policy or submissions");
-#endif
-#if DB11_IMMEDIATE
-        if (rows.Any(r => r.StartsWith("db11,HostMovementWait,")) ||
-            Count(0) != 20 || Count(1) != 11 || Count(4) != 11)
-#else
-        if (Count(0) != 19 || Count(1) != 10 || Count(4) != 8)
-#endif
-            throw new InvalidOperationException($"Incorrect armed, fresh or eligible selection population {Count(0)} {Count(1)} {Count(4)}");
-#endif
     }
 
     private static async Task FinalEligibility(string test, byte rate = 0)
@@ -149,7 +113,7 @@ internal static class DigitalSpacingChecks
                 { RateHint = x.HasValue ? rate : (byte)0 };
             f = InputFrame.Decode(f.Encode());
             if (d != null) d.Revision = n;
-            if (!(d == null ? loop.Accept(f) : loop.AcceptExtended(f, d, now))) throw new Exception("input " + n);
+            if (!(d == null ? loop.Accept(f) : loop.AcceptExtended(f, d))) throw new Exception("input " + n);
         }
         var held = new DigitalFrame { Held = 256, Begins = 256, HoldUntil = At(test == "holdExpiry" ? 2500 : 45000) };
         var pulse = new DigitalFrame { Pulses = 4 }; pulse.Until[2] = At(2500);
@@ -189,21 +153,15 @@ internal static class DigitalSpacingChecks
         var results = new List<(long, int, int)>();
         await loop.RunAsync(r =>
         {
-            if (now >= At(0)) results.Add((LatencyTrace.ToUs(now - At(0)), r.Steering, r.ButtonMask));
+            if (now >= At(0)) results.Add((ToUs(now - At(0)), r.Steering, r.ButtonMask));
             if (r.Steering == 4 || now >= At(2000) && r.IsNeutral || now > At(19000)) stop.Cancel();
-        }, _ => true, false, new LatencyTrace("eligibility"), "eligibility", stop.Token);
-#if DB11_IMMEDIATE
+        }, _ => true, false, stop.Token);
         int spacing = 0;
-#else
-        int spacing = rate switch { InputFrame.Rate500 => 1600, 240 => 3200, 200 => 4000, 165 => 5000, _ => 6000 };
-#endif
         int at = test switch
         {
             "barrier" or "real" or "release" or "survivor" or "repress" => 2000,
-#if DB11_IMMEDIATE
             "pulseExpiry" or "holdExpiry" => 2500,
             "due" => 6000,
-#endif
             "lease" => 2500,
             _ => Math.Max(2000, spacing)
         };

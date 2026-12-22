@@ -34,8 +34,6 @@ internal static class IdleOutputChecks
         using var workerFinished = new ManualResetEventSlim();
         using var stop = new CancellationTokenSource();
         using var output = new OutputLoop(preciseMovementWait: mode == "precise");
-        var traceMap = MemoryMappedFile.CreateNew(null, HostProgressTrace.Size);
-        using var progress = new HostProgressTrace(traceMap, traceMap.CreateViewAccessor());
         int submissions = 0, outputThread = 0, allowMovement = 0;
         bool poolWriter = false;
         Task? run = null;
@@ -77,7 +75,7 @@ internal static class IdleOutputChecks
                 }
                 Check(outputThread == id, "output work changed threads under the blocked pool");
                 Interlocked.Increment(ref submissions);
-            }, _ => true, false, new LatencyTrace("host"), "DriveBench-idle-output-check", stop.Token, progress);
+            }, _ => true, false, stop.Token);
 
             var startup = Stopwatch.StartNew();
             while (output.Status.CompletedTicks == 0 && startup.ElapsedMilliseconds < 3_000)
@@ -112,10 +110,6 @@ internal static class IdleOutputChecks
             // No async continuation may be needed for the candidate to honor cancellation.
             if (!expectLegacyStall)
             {
-                string timing = progress.Describe(Stopwatch.GetTimestamp());
-                Check(timing.Contains("host-wait-reason=IdleProbe") &&
-                    timing.Contains("host-last-wake=Timeout") &&
-                    !timing.Contains("host-iteration-gap-ms=missing"), "idle timing markers missing");
                 Volatile.Write(ref allowMovement, 1);
                 long now = Stopwatch.GetTimestamp();
                 long deadline = now + Stopwatch.Frequency / 8;

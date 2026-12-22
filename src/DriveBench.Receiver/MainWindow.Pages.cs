@@ -51,11 +51,6 @@ public partial class MainWindow
     private Border HealthOutputBadge = null!;
     private TextBlock HealthOutputValue = null!;
     private TextBlock HealthOutputDetail = null!;
-    private Border RecordingIndicator = null!;
-    private TextBlock RecordingStatus = null!;
-    private Grid RecordingActions = null!;
-    private WrapPanel RecordingButtons = null!;
-    private Button RecordingButton = null!;
     private Button DiagnosticsButton = null!;
     private Button RestartButton = null!;
     private TextBlock HelpControllerStatus = null!;
@@ -134,19 +129,12 @@ public partial class MainWindow
                 HealthOutputBadge = ConnectPageElement<Border>(content, nameof(HealthOutputBadge));
                 HealthOutputValue = ConnectPageElement<TextBlock>(content, nameof(HealthOutputValue));
                 HealthOutputDetail = ConnectPageElement<TextBlock>(content, nameof(HealthOutputDetail));
-                RecordingIndicator = ConnectPageElement<Border>(content, nameof(RecordingIndicator));
-                RecordingStatus = ConnectPageElement<TextBlock>(content, nameof(RecordingStatus));
-                RecordingActions = ConnectPageElement<Grid>(content, nameof(RecordingActions));
-                RecordingButtons = ConnectPageElement<WrapPanel>(content, nameof(RecordingButtons));
-                RecordingButton = ConnectPageElement<Button>(content, nameof(RecordingButton));
                 DiagnosticsSubtitle = ConnectPageElement<TextBlock>(content, nameof(DiagnosticsSubtitle));
                 DiagnosticsOperation = ConnectPageElement<TextBlock>(content, nameof(DiagnosticsOperation));
                 DiagnosticsButton = ConnectPageElement<Button>(content, nameof(DiagnosticsButton));
                 RestartButton = ConnectPageElement<Button>(content, nameof(RestartButton));
                 HelpControllerStatus = ConnectPageElement<TextBlock>(content, nameof(HelpControllerStatus));
-                InitDiagnostics();
                 RenderHealth();
-                UpdateRecordingAction(!_connectionBusy);
                 break;
             case nameof(SettingsPanel):
                 AppearanceOptions = ConnectPageElement<UniformGrid>(content, nameof(AppearanceOptions));

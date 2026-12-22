@@ -10,18 +10,6 @@ internal static class FeedbackDeadlineChecks
 
     internal static void Run()
     {
-        var trace = new CompactLatencyTrace();
-        trace.Add(new(LatencyTrace.Stage.FeedbackDeadlineWait, 1, 1, null, 10, 100, 90, Flags: 2));
-        trace.Add(new(LatencyTrace.Stage.FeedbackDeadlineWait, 1, 2, null, 10, 100, 125, Flags: 3));
-        trace.Add(new(LatencyTrace.Stage.FeedbackDeadlineWait, 1, 3, null, 10, 100, 200, Flags: 4));
-        trace.Add(new(LatencyTrace.Stage.FeedbackDeadlineWait, 1, 4, null, 10, 100, 900, Flags: 5));
-        using var csv = new StringWriter();
-        trace.Write(csv);
-        var rows = csv.ToString().Split(Environment.NewLine);
-        Check(rows.Any(row => row.StartsWith("metric,FeedbackDeadlineWait,0,25,")) &&
-            rows.Any(row => row.StartsWith("metric,FeedbackDeadlineWait,1,100,")) &&
-            rows.Contains("category,FeedbackDeadlineWait,5,1"), "wait categories or overshoot accounting");
-
         using var work = new SemaphoreSlim(0, 1);
         using var stop = new CancellationTokenSource();
         long clock = 100;

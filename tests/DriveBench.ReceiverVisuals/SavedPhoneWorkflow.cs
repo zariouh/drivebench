@@ -183,7 +183,7 @@ internal static class SavedPhoneWorkflow
 
     private static MainWindow Open(TrustedDeviceStore store, string host)
     {
-        var window = new MainWindow(new(null, null, null), false, host);
+        var window = new MainWindow(false, host);
         Field("_trust").SetValue(window, store);
         window.Show();
         ((RadioButton)window.FindName("SavedPhonesButton")).IsChecked = true;

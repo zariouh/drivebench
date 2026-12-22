@@ -73,7 +73,7 @@ class PausedHudReproductionTest {
             val status = rig.link.cockpitConnection(rig.now)
             assertTrue(status.feedbackFresh)
             val allowed = age <= 150_000
-            assertEquals(if (allowed) FlightReason.ACCEPTED else FlightReason.EXPIRED, status.evidence.echoResult)
+            assertEquals(if (allowed) EchoResult.ACCEPTED else EchoResult.EXPIRED, status.evidence.echoResult)
             assertEquals(allowed, rig.link.activateAt(rig.now, epoch = 1))
             if (!allowed) assertEquals(LinkCommand(), rig.link.command())
         }

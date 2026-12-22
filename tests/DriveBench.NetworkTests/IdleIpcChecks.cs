@@ -131,30 +131,19 @@ internal static class IdleIpcChecks
         host.Publish(new PadReport(1, 0, 0), MonoClock.Us + InputTiming.SourceHoldUs, 1);
         InputFrame frame;
         do { frame = await stream.Next(timeout.Token); } while (!frame.Armed);
-        using var releaseDiagnostics = new ManualResetEventSlim();
-        var collecting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        host.TestPreserveFailure = () =>
-        {
-            collecting.TrySetResult();
-            releaseDiagnostics.Wait(timeout.Token);
-            throw new IOException("Injected diagnostic failure after retirement");
-        };
         int interruptions = 0;
         host.Interrupted += _ => Interlocked.Increment(ref interruptions);
-        try
         {
             long now = completed + Stopwatch.Frequency / 5;
             Check(host.CheckWatchdog(now, completed, completed), "watchdog did not retire stale output");
-            await collecting.Task.WaitAsync(timeout.Token);
-            Check(!host.Ready && interruptions == 1 && stream.Closed, "diagnostics ran before revocation and pipe closure");
+            Check(!host.Ready && interruptions == 1 && stream.Closed, "watchdog failed to revoke and close pipe");
             host.ObserveStatus(new(now + 1, frame.Sequence, neutral.Epoch, frame.Report, LeaseState.Armed, false, true), now + 1);
             Check(!host.CheckWatchdog(now + 2, completed, now) && !host.Ready && interruptions == 1,
                 "late progress or pipe failure duplicated or reversed retirement");
             await host.DisposeAsync().AsTask().WaitAsync(timeout.Token);
-            Check(stream.WriteCancelled, "blocked IPC did not cancel while diagnostics were held");
+            Check(stream.WriteCancelled, "blocked IPC did not cancel");
         }
-        finally { releaseDiagnostics.Set(); }
-        Console.WriteLine("PASS watchdog revokes the owner and closes blocked IPC before diagnostic work; throwing diagnostics cannot hold retirement");
+        Console.WriteLine("PASS watchdog revocation, IPC cancellation and retirement");
     }
 
     private static long Ack(HostConnection host, uint epoch, PadReport report, LeaseState state)

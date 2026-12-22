@@ -28,11 +28,11 @@ class GyroGeometryTest {
     private fun grip(heading: Double, elevation: Double, steering: Double) =
         roll(heading) * pitch(elevation) * roll(steering)
 
-    private fun compare(gyro: GyroSteering, q: Quaternion, at: Long = now): GyroFilterObservation =
-        GyroFilterObservation().also {
-            it.periodic = true
-            gyro.sample(RotationSample(q, at), at, it)
-        }
+    private data class Pose(val rawDegrees: Double, val output: Double, val valid: Boolean, val gravityReference: GravityReference)
+    private fun compare(gyro: GyroSteering, q: Quaternion, at: Long = now): Pose {
+        val output = gyro.sample(RotationSample(q, at), at)
+        return Pose(gyro.rawGravityAngle, output.toDouble(), gyro.referenceUsable, gyro.gravityReference)
+    }
 
     @Test fun worldYawAndViewingAngleExposeTwistCrosstalkWhileGravityKeepsNeutral() {
         val gyro = GyroSteering()
@@ -112,31 +112,6 @@ class GyroGeometryTest {
         assertTrue(gyro.measuredNeutral)
         assertEquals(generation, gyro.calibrationGeneration)
         assertTrue(compare(gyro, pitch(16.0), now + 40_000_000).valid)
-    }
-
-    @Test fun compactExportSamplesPoseAndRetainsValidityTransitionsBetweenTicks() {
-        val gyro = GyroSteering()
-        val trace = CompactInputDiagnostics(now / 1_000)
-        assertTrue(gyro.center(RotationSample(pitch(65.0), now), now))
-        trace.calibration(now / 1_000, gyro)
-        fun record(at: Long, q: Quaternion) {
-            val sample = RotationSample(q, at)
-            gyro.sample(sample, at, trace.observeFilter(at))
-            trace.evaluated(sample, at, 4, armed = true)
-        }
-        record(now, grip(60.0, 65.0, 0.0))
-        record(now + 10_000_000, grip(60.0, 65.0, 0.0))
-        record(now + 20_000_000, pitch(8.0))
-        record(now + 30_000_000, pitch(65.0))
-        trace.stop((now + 31_000_000) / 1_000)
-        val rows = StringWriter().also(trace::write).toString().lines()
-        assertTrue(rows.contains("input_gyro_calibration,1000000,1,1,1"))
-        val poses = rows.filter { it.startsWith("input_gyro_pose,") }.map { it.split(',') }
-        assertEquals(listOf("1000000", "1020000", "1030000"), poses.map { it[1] })
-        assertEquals(listOf("1", "3", "1"), poses.map { it[4] })
-        assertEquals("0", poses.first()[5])
-        assertEquals(Long.MIN_VALUE.toString(), poses.first()[7])
-        assertEquals(Long.MIN_VALUE.toString(), poses[1][7])
     }
 
     @Test fun flatDrivingPoseCannotProveNeutral() {

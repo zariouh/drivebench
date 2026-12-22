@@ -81,18 +81,18 @@ internal class ChangeWake {
     }
 }
 
-internal fun runPacedUdpSender(rate: () -> UdpRate, wake: ChangeWake? = null, sendNext: PacedSend) {
+internal fun runPacedUdpSender(rate: () -> UdpRate, wake: ChangeWake = ChangeWake(), sendNext: PacedSend) {
     val thread = Thread.currentThread()
     var priorDeadline = 0L
     while (!thread.isInterrupted) {
-        wake?.consume() // Before snapshot selection so publications during encoding survive.
+        wake.consume() // Before snapshot selection so publications during encoding survive.
         val started = System.nanoTime()
         if (!sendNext.send(started, priorDeadline)) return
         val completed = System.nanoTime()
         val selected = rate()
         val due = completed + selected.delayAfterSend(completed - started)
-        wake?.schedule(selected, completed, due)
-        if (wake != null && selected == UdpRate.EXPERIMENT_500) {
+        wake.schedule(selected, completed, due)
+        if (selected == UdpRate.EXPERIMENT_500) {
             priorDeadline = wake.await(thread, rate)
             continue
         }

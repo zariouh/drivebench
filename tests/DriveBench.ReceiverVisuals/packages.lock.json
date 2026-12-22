@@ -13,20 +13,20 @@
       "drivebench.networktests": {
         "type": "Project",
         "dependencies": {
-          "DriveBench.Transport": "[0.3.18, )"
+          "DriveBench.Transport": "[0.4.0, )"
         }
       },
       "drivebench.receiver": {
         "type": "Project",
         "dependencies": {
-          "DriveBench.Transport": "[0.3.18, )",
+          "DriveBench.Transport": "[0.4.0, )",
           "QRCoder": "[1.8.1, 1.8.1]"
         }
       },
       "drivebench.transport": {
         "type": "Project",
         "dependencies": {
-          "DriveBench.Core": "[0.3.13, )"
+          "DriveBench.Core": "[0.4.0, )"
         }
       }
     }

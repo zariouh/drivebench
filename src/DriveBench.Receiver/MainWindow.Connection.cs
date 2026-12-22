@@ -468,7 +468,7 @@ public partial class MainWindow
                 if (_testHostExecutable != null && _trust == null) return new RemoteReceiver(_output);
                 var trust = _trust ?? throw new IOException("Saved pairing could not be opened.");
                 stage = "prepare-certificate";
-                var receiver = trust.CreateListener(_output, _admissionTrace);
+                var receiver = trust.CreateListener(_output);
                 startup?.Mark(StartupPoint.CertificatePrepared);
                 return receiver;
             });
@@ -493,7 +493,6 @@ public partial class MainWindow
             ClearBackgroundToast("cleanup-pending");
             if (adapter.Usb != null) ClearBackgroundToast("usb-unavailable");
             startup?.Mark(StartupPoint.ListenerReady);
-            _recordingConnectionStarted = _recording.ActiveDirectory != null;
             _boundAdapter = adapter;
             RecordConnection("listening", adapter, _receiver.ControlPort);
             stage = "prepare-connection";
@@ -579,15 +578,9 @@ public partial class MainWindow
     {
         TransportPicker.IsEnabled = Adapters.IsEnabled = RefreshAdapters.IsEnabled = ChooseAdapterButton.IsEnabled = enabled;
         StartButton.IsEnabled = enabled && !_connectionNeedsCleanup && _selectedAdapter != null;
-        UpdateRecordingAction(enabled);
         UpdateStopAction(enabled);
     }
 
-    private void UpdateRecordingAction(bool enabled)
-    {
-        if (RecordingButton != null)
-            RecordingButton.IsEnabled = enabled && !_recordingRestart && !_connectionNeedsCleanup && !_closing;
-    }
 
     private void UpdateStopAction(bool enabled)
     {

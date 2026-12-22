@@ -196,7 +196,7 @@ internal static partial class SafetyFirstChecks
         var initial = await pipe.NeutralAfter(0,token);
         Check(loop.Accept(initial), "Host startup neutral");
         var output = loop.RunAsync(report => Check(report.IsNeutral, "nonneutral backend"),
-            _ => true, false, new LatencyTrace("test"), "test", token, completedStatus:writer);
+            _ => true, false, token, completedStatus:writer);
         try
         {
             await attached;
@@ -227,7 +227,7 @@ internal static partial class SafetyFirstChecks
         long now = MonoClock.Us;
         var digital = new DigitalFrame { Held=256, Begins=256, Pulses=4, HoldUntil=MonoClock.Ticks(now+50000) };
         digital.Until[2] = MonoClock.Ticks(now+40000);
-        slot.PublishDigital(digital, new(100,0,20), now+190000, 2, 7, now);
+        slot.PublishDigital(digital, new(100,0,20), now+190000, 2, 7);
         await prepared.Task.WaitAsync(token);
         void Withdraw()
         {

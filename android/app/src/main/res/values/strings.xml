@@ -11,7 +11,6 @@
     <string name="control_center_connection">Connection</string>
     <string name="control_center_advanced">Advanced &amp; Diagnostics</string>
     <string name="control_center_advanced_short">Advanced</string>
-    <string name="control_center_export_diagnostics">Export Diagnostics</string>
     <string name="control_center_diagnostics">Input diagnostics</string>
     <string name="control_center_steering_mode">Steering mode</string>
     <string name="control_center_steering_travel">Steering calibration</string>
@@ -29,8 +28,7 @@
     <string name="control_center_pedal_down_help">Start high and slide down from your touch point to accelerate.</string>
     <string name="control_center_pedal_crossover_help">Slide left to brake and right to return to throttle. Keep your thumb down at the same height.</string>
     <string name="control_center_report">Input and connection log</string>
-    <string name="control_center_diagnostics_description">Review touch resets, pauses, connection steps and input timing.</string>
-    <string name="control_center_latency">Latency capture</string>
+    <string name="control_center_diagnostics_description">Review touch resets, pauses and connection steps.</string>
     <string name="control_center_help">Help &amp; About</string>
     <string name="control_center_about">About DriveBench</string>
     <string name="control_center_version">DriveBench %1$s</string>
@@ -82,11 +80,6 @@
     <string name="haptic_duration">Vibration duration: %1$d ms</string>
     <string name="haptic_duration_accessibility">Vibration duration, 10 to 30 milliseconds</string>
     <string name="test_pedal_vibration">Test vibration</string>
-    <string name="latency_start">Start latency capture</string>
-    <string name="latency_stop">Stop latency capture</string>
-    <string name="latency_export">Export latency trace</string>
-    <string name="latency_saved">Latency trace saved</string>
-    <string name="latency_save_failed">Could not save latency trace</string>
     <string name="udp_rate_title">Control update rate</string>
     <string name="udp_rate_hint">Higher rates can make controls feel more responsive but may use more battery.</string>
     <string name="udp_rate_default">%1$d Hz (default)</string>

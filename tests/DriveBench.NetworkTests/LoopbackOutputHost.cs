@@ -29,7 +29,7 @@ internal sealed class LoopbackOutputHost : IAsyncDisposable
         _hostStream = _server.GetStream();
         _tasks=[Task.Run(Read),Task.Run(Status)];
     }
-    public static async Task<LoopbackOutputHost> Connect(string? tracePipeName = null, HostProgressTrace? progressTrace = null)
+    public static async Task<LoopbackOutputHost> Connect(string? tracePipeName = null)
     {
         var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
         var client=new TcpClient();
@@ -39,7 +39,7 @@ internal sealed class LoopbackOutputHost : IAsyncDisposable
             var test=new LoopbackOutputHost(client,await listener.AcceptTcpClientAsync());
             try
             {
-                await test.Bridge.AttachAsync(test._client.GetStream(),test._stop.Token,tracePipeName, progressTrace: progressTrace);
+                await test.Bridge.AttachAsync(test._client.GetStream(),test._stop.Token,tracePipeName);
                 await test.Wait(()=>test.Bridge.CanArm,"neutral handshake");
                 return test;
             }

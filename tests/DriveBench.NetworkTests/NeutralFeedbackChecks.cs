@@ -97,32 +97,4 @@ internal static class NeutralFeedbackChecks
         Console.WriteLine("PASS authenticated 60 Hz loopback held feedback writer, selected latest neutral on unblock, and required explicit Resume/Stop");
     }
 
-    internal static async Task MeasureRate()
-    {
-        await using var receiver = new RemoteReceiver(new FakeOutput());
-        receiver.Start(IPAddress.Loopback, 0, 0);
-        await using var phone = await TestPhone.Connect(receiver,
-            receiver.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1], false);
-        phone.SendPeriodUs = 16_667;
-        await phone.Wait(() => phone.Ready && phone.NeutralFeedback && receiver.View.Sync, "rate ready");
-        using var process = Process.GetCurrentProcess();
-        int replies = 0;
-        phone.FeedbackObserved = _ => Interlocked.Increment(ref replies);
-        foreach (bool arm in new[] { false, true })
-        {
-            if (arm) { phone.Arm(); await phone.Wait(() => receiver.View.Armed && phone.Armed, "rate armed"); }
-            await Task.Delay(1200);
-            var cpu = process.TotalProcessorTime;
-            var bytes = GC.GetTotalAllocatedBytes();
-            var clock = Stopwatch.StartNew();
-            var inputs = receiver.View.ReceivedSequence;
-            var feedback = Volatile.Read(ref replies);
-            await Task.Delay(4000);
-            var elapsed = clock.Elapsed.TotalSeconds;
-            Console.WriteLine($"{(arm ? "armed" : "paused")} input/s={(receiver.View.ReceivedSequence - inputs) / elapsed:F2} " +
-                $"feedback/s={(Volatile.Read(ref replies) - feedback) / elapsed:F2} " +
-                $"process-cpu-ms/s={(process.TotalProcessorTime - cpu).TotalMilliseconds / elapsed:F2} " +
-                $"process-allocated-B/s={(GC.GetTotalAllocatedBytes() - bytes) / elapsed:F0}");
-        }
-    }
 }

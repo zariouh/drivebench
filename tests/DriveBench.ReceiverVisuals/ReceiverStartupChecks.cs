@@ -38,7 +38,7 @@ internal static class ReceiverStartupChecks
         // The workflow supplies a disposable extraction, separate from the release ZIP.
         string backup = host + ".missing-host-test";
         File.Move(host, backup);
-        var startup = new ReceiverStartup(recordingRestart: false);
+        var startup = new ReceiverStartup();
         var window = Open(host, startup);
         try
         {
@@ -60,7 +60,7 @@ internal static class ReceiverStartupChecks
     private static async Task VerifyHostFailure()
     {
         string brokenExecutable = Path.GetTempFileName();
-        var startup = new ReceiverStartup(recordingRestart: false);
+        var startup = new ReceiverStartup();
         var window = Open(brokenExecutable, startup);
         try
         {
@@ -79,7 +79,7 @@ internal static class ReceiverStartupChecks
 
     private static async Task VerifyCloseDuringPreparation(string host)
     {
-        var startup = new ReceiverStartup(recordingRestart: false);
+        var startup = new ReceiverStartup();
         var window = Open(host, startup);
         var preparing = Prepare(window);
         foreach (string name in new[] { "HelpPanel", "TrustedPanel", "SettingsPanel", "ConnectionPanel", "SettingsPanel" })
@@ -97,7 +97,7 @@ internal static class ReceiverStartupChecks
 
     private static MainWindow Open(string host, ReceiverStartup startup)
     {
-        var window = new MainWindow(new(null, null, null), loadConnection: false, Path.GetFullPath(host), startup);
+        var window = new MainWindow(loadConnection: false, Path.GetFullPath(host), startup);
         GetField("_autoPreparePending").SetValue(window, true);
         window.Show();
         return window;

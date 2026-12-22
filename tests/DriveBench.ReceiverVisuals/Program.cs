@@ -41,8 +41,6 @@ internal static class Program
                 throw new InvalidOperationException("Wrong retained credentials");
             return;
         }
-        if (args is ["--lifecycle-sample", var sampleHost, var sampleDirectory]) { LifecycleSample.Run(sampleHost, sampleDirectory); return; }
-        if (args is ["--drive", var host, var results]) { ReceiverUiWorkload.Run(host, results); return; }
         if (args is ["--toast-check", var screenshots]) { ReceiverToastChecks.Run(screenshots); return; }
         if (args is ["--saved-workflow", var storePath, var hostPath]) { SavedPhoneWorkflow.Run(storePath, hostPath); return; }
         if (args is ["--preferences"]) { ReceiverPreferenceChecks.Run(); return; }
@@ -50,11 +48,6 @@ internal static class Program
         if (args is ["--lan-selection"]) { ReceiverLanChecks.Run(); return; }
         if (args is ["--startup-faults", var faultHost]) { ReceiverStartupChecks.Run(faultHost); return; }
         if (args is ["--functional", var packagedHost]) { ReceiverUiCorrections.Run(packagedHost); return; }
-        if (args is ["--profile-connection", var profileHost, var profileDirectory])
-        {
-            ReceiverUiCorrections.Run(profileHost, profileDirectory);
-            return;
-        }
         if (args is ["--find-network", var network]) { FindNetwork(network); return; }
         if (args.Length != 1) throw new ArgumentException("Provide the native screenshot directory.");
 
@@ -66,7 +59,7 @@ internal static class Program
         {
             Source = new Uri("/DriveBench.Receiver;component/Themes/Controls.xaml", UriKind.Relative)
         });
-        var window = new MainWindow(new(null, null, null), loadConnection: false);
+        var window = new MainWindow(loadConnection: false);
         foreach (var name in new[] { "PairPanel", "TrustedPanel", "HelpPanel", "SettingsPanel" })
             if (window.FindName(name) is not ContentPresenter { Content: null })
                 throw new InvalidOperationException($"{name} was built before first use.");
@@ -198,7 +191,6 @@ internal static class Program
             Set("StatusHint", "Check the selected connection and try again.");
             Capture(prefix + "preparation-error");
             window.DismissToast();
-            CaptureDialog(prefix + "dialog-recording", "Restart to record timing?", "The Receiver restarts to enable compact timing. Controls are released and the phone disconnects. Reconnect from DriveBench on your phone when the Receiver is ready.", "Restart and record");
             CaptureDialog(prefix + "dialog-forget", "Forget this phone?", "This phone will need to scan a new pairing code before it can reconnect.", "Forget phone", true);
             CaptureDialog(prefix + "dialog-forget-all", "Forget all saved phones?", "Each phone will need to scan a new pairing code. This PC’s pairing identity is kept.", "Forget all phones", true);
             CaptureDialog(prefix + "dialog-renew", "Renew pairing identity?", "This replaces the Receiver’s pairing identity and removes all saved phones. Every phone will need to pair again.", "Renew identity", true);

@@ -11,20 +11,7 @@ namespace DriveBench.Receiver;
 
 public partial class MainWindow
 {
-    private readonly ReceiverRecording _recording;
     private readonly Queue<string> _controllerHistory = new();
-    private bool _recordingRestart, _recordingConnectionStarted;
-    private int _recordingHostCount;
-    private string? _recordingDestination;
-
-    private void InitDiagnostics()
-    {
-        bool active = _recording.ActiveDirectory != null;
-        SetVisible(RecordingIndicator, active);
-        RecordingButton.Content = active ? "Stop and save" : "Start recording";
-        SetText(RecordingStatus, active ? "Recording is on. Stop and save to finish the Windows timing files."
-            : "Recording is off. Capture compact Windows timing for a troubleshooting session.");
-    }
 
     private Task<string>? _buildDetails;
 
@@ -36,7 +23,7 @@ public partial class MainWindow
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         { hostVersion = "Unavailable"; }
         return $"Receiver {RemoteReceiver.Version} · Host {hostVersion}\n{WindowsExecutionProfile.Runtime}\n" +
-            $"Source {WindowsExecutionProfile.Source}\n{(LatencyTrace.MinimalBuild ? "Minimal diagnostics" : "Full diagnostics")}";
+            $"Source {WindowsExecutionProfile.Source}";
     });
 
     private async void OnCopyBuild(object sender, RoutedEventArgs e)
@@ -45,64 +32,6 @@ public partial class MainWindow
         if (_closing) return;
         try { System.Windows.Clipboard.SetText(build); ShowToast(ToastTone.Success, "Build information copied"); }
         catch (System.Runtime.InteropServices.ExternalException) { ShowToast(ToastTone.Warning, "Windows clipboard is busy", "Try again."); }
-    }
-
-    private void OnRecording(object sender, RoutedEventArgs e)
-    {
-        if (_closing || _connectionBusy || _recordingRestart) return;
-        bool stop = _recording.ActiveDirectory != null;
-        bool connected = _receiver?.View.Connected == true;
-        string reason = stop ? "Receiver must restart to finish and save the timing files." :
-            "Receiver must restart to enable compact Windows timing.";
-        string effect = connected ? " The phone will disconnect. Reconnect it from DriveBench on Android when Receiver is ready." :
-            " Saved pairing and connection settings will be retained.";
-        if (!Confirm(stop ? "Stop and save timing?" : "Restart to record timing?", reason + effect,
-            stop ? "Stop, save and restart" : "Restart and record")) return;
-        try
-        {
-            if (!stop) _recordingDestination = ReceiverRecording.CreateDestination();
-            _ = ReceiverRecording.CreateRelaunch(_recordingDestination, null, null);
-            _recordingRestart = true;
-            RecordingButton.IsEnabled = false;
-            SetText(RecordingStatus, "Closing the current connection before restarting Receiver…");
-            Close();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        { ShowToast(ToastTone.Error, "Couldn’t prepare the restart", "Check the portable package and recordings folder."); }
-    }
-
-    private async Task<bool> RestartAfterCleanup(bool errors)
-    {
-        string? saved = _recording.ActiveDirectory;
-        string? result = saved == null ? null : await Task.Run(() => ReceiverRecording.DescribeExport(saved,
-            Environment.ProcessId, _recordingHostCount, _recordingConnectionStarted, errors));
-        try
-        {
-            using var child = Process.Start(ReceiverRecording.CreateRelaunch(_recordingDestination, saved, result))
-                ?? throw new IOException("Could not start Receiver.");
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
-        {
-            _recordingRestart = false;
-            SetText(RecordingStatus, "Receiver stopped. Close this window and reopen DriveBench.exe.");
-            ShowToast(ToastTone.Error, result ?? "Receiver couldn’t restart", saved == null ? null : "The recording remains in the recordings folder.");
-            MessageBox.Show(this, "Receiver stopped safely but could not restart. Close this window and reopen DriveBench.exe.",
-                "DriveBench", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return false;
-        }
-    }
-
-    private void OnOpenRecordings(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            string path = _recording.ActiveDirectory ?? _recording.SavedDirectory ?? ReceiverRecording.Root;
-            Directory.CreateDirectory(path);
-            using var opened = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
-        { ShowToast(ToastTone.Error, "Couldn’t open the recordings folder"); }
     }
 
     private void RecordControllerEvent(string state)
@@ -145,7 +74,7 @@ public partial class MainWindow
         var view = receiver?.View;
         var availability = _output.Availability;
         var readback = availability.Ready ? _host?.Readback ?? OutputReadback.Unavailable : OutputReadback.Unavailable;
-        return WindowsExecutionProfile.Metadata("receiver", _recording.ActiveDirectory != null) + "\n" +
+        return WindowsExecutionProfile.Metadata("receiver") + "\n" +
             $"Exported UTC: {DateTimeOffset.UtcNow:O}; monotonic-us={MonoClock.Us}\n" +
             $"Listener: {(listener == null ? "not listening" : listener.ToString())}\n" +
             $"LAN selection: {(LanSettings.ManualAdapterId == null ? "automatic" : "manual override")}; {_lanSharingReport}\n" +
@@ -157,7 +86,7 @@ public partial class MainWindow
             "The phone's saved TCP destination and pre-TLS failures are available in the Android report.\n" +
             "\nConnection history (up to 24 events)\n" + string.Join('\n', _connectionHistory) +
             "\n" + (receiver?.ConnectionEvents ?? "") + "\n\nController history\n" + string.Join('\n', _controllerHistory) +
-            (_startup == null ? "" : "\n\n" + _startup.Report(_recording.ActiveDirectory != null));
+            (_startup == null ? "" : "\n\n" + _startup.Report());
     }
 
     internal void SetExportBusy(bool busy)
@@ -178,24 +107,18 @@ public partial class MainWindow
         if (picker.ShowDialog(this) != true) return;
         EnsurePage(HelpPanel);
         SetExportBusy(true);
-        var journal = _flightJournal;
         string summary = WindowsSummary();
         try
         {
             _diagnosticsExport = Task.Run(() =>
             {
-                if (journal != null)
-                    journal.Export(picker.FileName, zip => { _admissionTrace?.WriteZipEntries(zip); AddSummary(zip); });
-                else
+                string partial = picker.FileName + $".{Guid.NewGuid():N}.partial";
+                try
                 {
-                    string partial = picker.FileName + $".{Guid.NewGuid():N}.partial";
-                    try
-                    {
-                        using (var zip = ZipFile.Open(partial, ZipArchiveMode.Create)) AddSummary(zip);
-                        File.Move(partial, picker.FileName, overwrite: true);
-                    }
-                    finally { if (File.Exists(partial)) File.Delete(partial); }
+                    using (var zip = ZipFile.Open(partial, ZipArchiveMode.Create)) AddSummary(zip);
+                    File.Move(partial, picker.FileName, overwrite: true);
                 }
+                finally { if (File.Exists(partial)) File.Delete(partial); }
             });
             await _diagnosticsExport;
             ShowToast(ToastTone.Success, "Diagnostics ready", "The Windows diagnostics ZIP was saved.");
@@ -207,7 +130,7 @@ public partial class MainWindow
         void AddSummary(ZipArchive zip)
         {
             using var writer = new StreamWriter(zip.CreateEntry("windows-summary.txt").Open());
-            writer.WriteLine("Windows Receiver diagnostics. Android recordings are exported separately on the phone.");
+            writer.WriteLine("Windows Receiver connection and controller information.");
             writer.WriteLine(summary);
         }
     }

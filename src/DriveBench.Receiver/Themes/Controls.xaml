@@ -7,6 +7,7 @@
         <ResourceDictionary Source="Layout.xaml"/>
         <ResourceDictionary Source="Icons.xaml"/>
     </ResourceDictionary.MergedDictionaries>
+    <SolidColorBrush x:Key="ToastShadowBrush" Color="#18080F17"/>
     <Style x:Key="ModalShade" TargetType="Border"><Setter Property="Background" Value="#B8050A12"/></Style>
     <ControlTemplate x:Key="MeterTemplate" TargetType="{x:Type local:ReceiverMeter}"><Grid/></ControlTemplate>
     <Style TargetType="TextBlock">

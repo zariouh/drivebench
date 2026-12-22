@@ -15,7 +15,7 @@ internal class WifiLatency(context: Context) {
 
     private val app = context.applicationContext
     private val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-    private val enabled = BuildConfig.WIFI_LOW_LATENCY
+    private val enabled = true
     private val lease = ScopedWifiLease(enabled, supported, ::createLock,
         { SystemClock.elapsedRealtimeNanos() / 1000 }, { Log.i(LOG_TAG, it) })
     fun beginPairing() = lease.beginPairing()

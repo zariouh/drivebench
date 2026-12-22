@@ -85,11 +85,11 @@ internal static class IpcSchedulingChecks
         using var stop = new CancellationTokenSource();
         using var loop = new OutputLoop();
         using var applied = new ManualResetEventSlim();
-        var reader = HostFrameReader.ReadAsync(server, loop, new LatencyTrace("ipc-test"), name, true, stop.Token);
+        var reader = HostFrameReader.ReadAsync(server, loop, true, stop.Token);
         var writer = loop.RunAsync(report =>
         {
             if (report.Steering == 73) applied.Set();
-        }, _ => true, false, new LatencyTrace("ipc-test"), name, stop.Token);
+        }, _ => true, false, stop.Token);
         try
         {
             using (new PoolHold())

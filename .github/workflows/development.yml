@@ -1,0 +1,31 @@
+name: Development checks
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [stable/drivebench-development]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet build src/DriveBench.Receiver -c Release
+      - run: dotnet build src/DriveBench.Host -c Release
+      - run: dotnet run --project tests/DriveBench.Tests -c Release
+      - run: ./verification/check-windows-input.ps1
+      - run: dotnet run --project tests/DriveBench.NetworkTests -c Release --no-build -- --preparation
+      - run: dotnet run --project tests/DriveBench.Integration -c Release --no-build -- --movement-wait
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - working-directory: android
+        run: bash gradlew :app:compileDebugAndroidTestKotlin :app:testPreviewReleaseUnitTest --tests '*ChangeWakeTest' --tests '*DigitalInputTest' --tests '*InputFreshnessTest' --tests '*LanWireTest' --tests '*UdpPacingTest'

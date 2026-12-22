@@ -21,7 +21,7 @@ internal static class OutputLoopChecks
             {
                 beforeSubmit?.Invoke(report);
                 Reports.Enqueue((report, Stopwatch.GetTimestamp()));
-            }, readback ?? (_ => true), false, new LatencyTrace("host"), "DriveBench-test", _stop.Token));
+            }, readback ?? (_ => true), false, _stop.Token));
         }
 
         public (bool Accepted, long Deadline) Send(short steer, bool armed = true, uint epoch = 1,
@@ -132,12 +132,9 @@ internal static class OutputLoopChecks
             var output = host.Reports.ToArray().SkipWhile(item => item.Report.Steering != 100).Take(3).ToArray();
             Check(output.Select(item => item.Report.Steering).SequenceEqual(new short[] { 100, 0, 240 }),
                 "movement coalesces while neutral barrier is submitted before the latest movement");
-            // Backend callbacks are sampled after commit. Keep the 1 ms sampling tolerance;
-            // MovementWaitChecks verifies the exact submission floor with a controlled clock.
-            Check(output[2].At - output[1].At >= Stopwatch.Frequency * 5 / 1000, "movement respects the 6 ms burst cap");
             Console.WriteLine(disarm
-                ? "PASS blocked backend, burst coalescing, Stop/new-epoch barrier and movement cap"
-                : "PASS rapid movement, same-epoch neutral edge and movement cap");
+                ? "PASS blocked backend, burst coalescing, Stop/new-epoch barrier"
+                : "PASS rapid movement, same-epoch neutral edge");
         }
 
         using (var entered = new ManualResetEventSlim())

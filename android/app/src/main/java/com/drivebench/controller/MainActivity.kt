@@ -67,8 +67,6 @@ class MainActivity : Activity() {
     private lateinit var practiceLabel: TextView
     private lateinit var hudMessage: TextView
     private val cockpitHud = CockpitHud()
-    private val latency = PhoneConnection.latency
-    private var stoppedLatency: AndroidLatencyTrace.Run? = null
     private lateinit var link: PhoneLink
     private var controlCenter: ControlCenterPanel? = null
     private var profile = DrivingProfile.STANDARD
@@ -98,16 +96,8 @@ class MainActivity : Activity() {
     }
     private val inputHandler=Handler(Looper.getMainLooper())
     private val inputCadence = InputPublicationCadence()
-    private var nextPublicationId = 0L
     private var fallbackDueUptimeMs = 0L
     private var fallbackQueued = false
-    private val inputDiagnostics get() = latency.active?.compact?.input
-    private fun inputBoundary(kind: InputBoundary, value: Long, more: Long = 0) {
-        inputDiagnostics?.boundary(kind, inputTimeUs(), value, more)
-    }
-    private fun recordCalibration() {
-        inputDiagnostics?.calibration(inputTimeUs(), gyro)
-    }
     private fun inputTimeUs() = SystemClock.elapsedRealtimeNanos() / 1000
     private val prefs by lazy { getSharedPreferences("controls", Context.MODE_PRIVATE) }
     private val hapticPreferences by lazy { NeutralHapticPreferences(prefs) }
@@ -117,13 +107,9 @@ class MainActivity : Activity() {
     private val inputPulse = Runnable {
         fallbackQueued = false
         if (needsInputPulse()) {
-            val entered = inputTimeUs()
             val uptime = SystemClock.uptimeMillis()
             val remaining = inputCadence.fallbackDelayMs(uptime)
-            if (!BuildConfig.MINIMAL_DIAGNOSTICS) link.freshness.main.mark(FreshnessMark.FALLBACK_ENTER,
-                entered, fallbackDueUptimeMs, uptime, remaining)
-            inputDiagnostics?.fallback(entered, uptime, fallbackDueUptimeMs, remaining == 0L)
-            if (remaining == 0L) publishInput(PublicationSource.FALLBACK)
+            if (remaining == 0L) publishInput()
             syncInputPulse()
         }
     }
@@ -158,110 +144,66 @@ class MainActivity : Activity() {
         val uptime = SystemClock.uptimeMillis()
         fallbackDueUptimeMs = uptime + inputCadence.fallbackDelayMs(uptime)
         fallbackQueued = enqueueInputPulse()
-        if (!BuildConfig.MINIMAL_DIAGNOSTICS)
-            link.freshness.main.mark(FreshnessMark.FALLBACK_QUEUED, inputTimeUs(), fallbackDueUptimeMs)
     }
 
-    private fun publishInput(source: PublicationSource, neutralControls: Boolean = controlCenter != null || connectionHub != null,
+    private fun publishInput(neutralControls: Boolean = controlCenter != null || connectionHub != null,
                              render: Boolean = true): Controls? {
-        val diagnostics = inputDiagnostics
-        val entered = if (diagnostics != null) inputTimeUs() else 0L
         if (!inputAvailable) {
             if (render) pad.publishRenderState()
-            diagnostics?.publication(source, entered, inputTimeUs(), null)
             return null
         }
-        val artPublish = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
-        val publicationId = ++nextPublicationId
-        val history = if (BuildConfig.MINIMAL_DIAGNOSTICS) null else link.freshness.main
-        history?.mark(FreshnessMark.PUBLISH_START, inputTimeUs(), publicationId, source.ordinal.toLong(), engine.mode.ordinal.toLong())
-        var published = false
-        var recordedSnapshot: PhoneSnapshot? = null
-        if (!BuildConfig.MINIMAL_DIAGNOSTICS) Trace.beginSection("DriveBench.input")
-        return try {
-            val sample = motionInput?.latest?.takeIf { it.timestamp >= maxOf(inputAvailableSinceNs, gyroPoseSinceNs) }
-            val now = SystemClock.elapsedRealtimeNanos()
-            // Use the new sensor sample once. Re-evaluate a held sample at the existing
-            // interval so touch bursts cannot repeatedly advance the gyro filter.
-            val invalidAt = motionInput?.invalidMeasurementNs ?: 0L
-            val stateBeforeSample = link.view
-            val restoringPosture = stateBeforeSample.posturePending || stateBeforeSample.postureGrant && engine.paused
-            if (restoringPosture && (sample == null || now - sample.timestamp !in 0..50_000_000L ||
-                    invalidAt > observedInvalidGyroNs)) {
-                link.prepareControls(if (invalidAt > observedInvalidGyroNs) PauseCause.GYRO_MEASUREMENT_INVALID else PauseCause.GYRO_DELAY)
-            }
-            observedInvalidGyroNs = maxOf(observedInvalidGyroNs, invalidAt)
-            if (engine.mode == DrivingMode.GYRO && sample != null &&
-                now - sample.timestamp in 0..50_000_000L &&
-                gyroEvaluationDue(sample, lastGyroSample, now, lastGyroEvaluationNs)
-            ) {
-                val artGyro = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
-                val calculationStart = if (diagnostics != null) inputTimeUs() else 0L
-                val wasUsable = gyro.referenceUsable
-                engine.gyroSteering = gyro.sample(sample, now, diagnostics?.observeFilter(now))
-                if (diagnostics != null) {
-                    val duration = inputTimeUs() - calculationStart
-                    val state = link.view
-                    diagnostics.evaluated(sample, now, duration, state.phase == DrivePhase.DRIVING && state.armed)
-                    diagnostics.calibration(now / 1000, gyro)
-                }
-                if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.GYRO_CALCULATION, artGyro)
-                if (wasUsable && !gyro.referenceUsable && link.view.connected) {
-                    // Use a full release rather than the fast freshness recovery, which can
-                    // otherwise resume with held controls. Preserve the manually chosen center.
-                    if (gyro.gravityReference == GravityReference.FLAT_SAMPLE && !neutralControls)
-                        link.suspendGyroPosture()
-                    else link.prepareControls(gyro.gravityReference.lossCause())
-                    engine.setPaused(true)
-                    engine.releaseAll()
-                }
-                lastGyroSample = sample
-                lastGyroEvaluationNs = now
-            }
-            engine.gyroReady=gyro.calibrated && gyro.referenceUsable
-            if (stateBeforeSample.postureGrant && engine.paused && engine.mode == DrivingMode.GYRO &&
-                link.view.postureGrant && !engine.gyroReady) {
-                link.prepareControls(if (gyro.needsUpright) PauseCause.GYRO_REFERENCE_FLAT else PauseCause.GYRO_DELAY)
-            }
-            val connection = link.view
-            val nowUs = now / 1000
-            val sensorUs = (sample?.timestamp ?: 0L) / 1000
-            val touchUs = if (engine.mode == DrivingMode.TOUCH) pad.touchSourceUs(nowUs) else 0L
-            val precision = if (BuildConfig.DB11) latency.active?.precision else null
-            val creating = if (precision != null) inputTimeUs() else 0L
-            val snapshot = engine.inputForSession(
-                connection, nowUs, touchUs, sensorUs,
-                inputAvailable, publicationId,
-                gyroPoseNeutral = sample != null && sample === lastGyroSample && gyro.measuredNeutral, gyroAngle = gyro.rawGravityAngle
-            )
-            precision?.created(publicationId, creating, inputTimeUs())
-            if (latency.active != null && (snapshot?.enabled != true || neutralControls)) latency.clearTouch()
-            if (snapshot != null) {
-                val visible = if (neutralControls && snapshot.controls !== Controls.NEUTRAL)
-                    snapshot.copy(controls = Controls.NEUTRAL) else snapshot
-                if (diagnostics != null) {
-                    visible.diagnosticSensorNs = sample?.timestamp ?: 0L
-                    if (sample?.capture === diagnostics) visible.diagnosticSensorCallbackUs = sample.callbackUs
-                    if (sample != null && sample === lastGyroSample)
-                        visible.diagnosticSensorConsumedUs = lastGyroEvaluationNs / 1000
-                    recordedSnapshot = visible
-                }
-                link.publish(visible, diagnostics != null, if (neutralControls) null else this)
-                if (BuildConfig.ART_ENGINEERING && source == PublicationSource.GYRO && sample != null)
-                    ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.GYRO_SAMPLE_TO_PUBLICATION, sample.timestamp / 1_000)
-                history?.mark(FreshnessMark.PUBLISH_VISIBLE, inputTimeUs(), publicationId, snapshot.producedUs,
-                    snapshot.armGeneration, snapshot.recoveryEpoch, snapshot.disabledReason.ordinal.toLong())
-                published = true
-            }
-            inputCadence.published(SystemClock.uptimeMillis())
-            if (render) pad.publishRenderState(snapshot?.controls ?: engine.output())
-            snapshot?.controls
-        } finally {
-            if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.INPUT_PUBLICATION, artPublish)
-            if (!BuildConfig.MINIMAL_DIAGNOSTICS) Trace.endSection()
-            diagnostics?.publication(source, entered, inputTimeUs(), recordedSnapshot)
-            history?.mark(FreshnessMark.PUBLISH_END, inputTimeUs(), publicationId, if (published) 1 else 0)
+        val sample = motionInput?.latest?.takeIf { it.timestamp >= maxOf(inputAvailableSinceNs, gyroPoseSinceNs) }
+        val now = SystemClock.elapsedRealtimeNanos()
+        // Use the new sensor sample once. Re-evaluate a held sample at the existing
+        // interval so touch bursts cannot repeatedly advance the gyro filter.
+        val invalidAt = motionInput?.invalidMeasurementNs ?: 0L
+        val stateBeforeSample = link.view
+        val restoringPosture = stateBeforeSample.posturePending || stateBeforeSample.postureGrant && engine.paused
+        if (restoringPosture && (sample == null || now - sample.timestamp !in 0..50_000_000L ||
+                invalidAt > observedInvalidGyroNs)) {
+            link.prepareControls(if (invalidAt > observedInvalidGyroNs) PauseCause.GYRO_MEASUREMENT_INVALID else PauseCause.GYRO_DELAY)
         }
+        observedInvalidGyroNs = maxOf(observedInvalidGyroNs, invalidAt)
+        if (engine.mode == DrivingMode.GYRO && sample != null &&
+            now - sample.timestamp in 0..50_000_000L &&
+            gyroEvaluationDue(sample, lastGyroSample, now, lastGyroEvaluationNs)
+        ) {
+            val wasUsable = gyro.referenceUsable
+            engine.gyroSteering = gyro.sample(sample, now)
+            if (wasUsable && !gyro.referenceUsable && link.view.connected) {
+                // Use a full release rather than the fast freshness recovery, which can
+                // otherwise resume with held controls. Preserve the manually chosen center.
+                if (gyro.gravityReference == GravityReference.FLAT_SAMPLE && !neutralControls)
+                    link.suspendGyroPosture()
+                else link.prepareControls(gyro.gravityReference.lossCause())
+                engine.setPaused(true)
+                engine.releaseAll()
+            }
+            lastGyroSample = sample
+            lastGyroEvaluationNs = now
+        }
+        engine.gyroReady=gyro.calibrated && gyro.referenceUsable
+        if (stateBeforeSample.postureGrant && engine.paused && engine.mode == DrivingMode.GYRO &&
+            link.view.postureGrant && !engine.gyroReady) {
+            link.prepareControls(if (gyro.needsUpright) PauseCause.GYRO_REFERENCE_FLAT else PauseCause.GYRO_DELAY)
+        }
+        val connection = link.view
+        val nowUs = now / 1000
+        val sensorUs = (sample?.timestamp ?: 0L) / 1000
+        val touchUs = if (engine.mode == DrivingMode.TOUCH) pad.touchSourceUs(nowUs) else 0L
+        val snapshot = engine.inputForSession(
+            connection, nowUs, touchUs, sensorUs,
+            inputAvailable,
+            gyroPoseNeutral = sample != null && sample === lastGyroSample && gyro.measuredNeutral, gyroAngle = gyro.rawGravityAngle
+        )
+        if (snapshot != null) {
+            val visible = if (neutralControls && snapshot.controls !== Controls.NEUTRAL)
+                snapshot.copy(controls = Controls.NEUTRAL) else snapshot
+            link.publish(visible, if (neutralControls) null else this)
+        }
+        inputCadence.published(SystemClock.uptimeMillis())
+        if (render) pad.publishRenderState(snapshot?.controls ?: engine.output())
+        return snapshot?.controls
     }
     private val readoutSchedule = CockpitReadoutSchedule(::inputTimeUs, { task, delay -> inputHandler.postDelayed(task, delay) },
         { inputHandler.removeCallbacks(it) }) { if (resumed) refreshReadout() }
@@ -281,7 +223,6 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        if (BuildConfig.FLIGHT_RECORDER) AndroidFlight.start(applicationContext)
         link = PhoneConnection.link(this)
         link.udpRate = UdpRate.fromHz(prefs.getInt(UDP_RATE_PREFERENCE, UdpRate.DEFAULT.hz))
         inputCadence.useRate(link.udpRate)
@@ -390,11 +331,10 @@ class MainActivity : Activity() {
                     onControlCancelled(cause)
                 }
             },
-            onDelayedInput = link::suspendStaleTouch, latency = latency,
-            freshness = if (BuildConfig.MINIMAL_DIAGNOSTICS) null else link.freshness.touch,
+            onDelayedInput = link::suspendStaleTouch,
             surfaceAvailabilityChanged = ::surfaceAvailabilityChanged,
             onInputChanged = {
-                if (inputAvailable && link.view.connected) publishInput(PublicationSource.TOUCH, render = false) else null
+                if (inputAvailable && link.view.connected) publishInput(render = false) else null
             }).apply {
             neutralHapticSettings=hapticPreferences.load()
             setThrottleDirection(this@MainActivity.engine.throttleDirection)
@@ -471,10 +411,8 @@ class MainActivity : Activity() {
         link.prepareControls(PauseCause.MODE_CHANGED); if (link.view.connected) engine.setPaused(true)
         pad.handbrake?.cancel()
         PhoneConnection.mode = mode
-        inputBoundary(InputBoundary.MODE, mode.ordinal.toLong())
         engine.setMode(mode)
         gyro.reset(GyroCalibrationReason.MODE_CHANGE)
-        recordCalibration()
         updateSensorSubscription(); refreshReadout(); pad.publishRenderState()
     }
     private fun centerGyro() {
@@ -490,8 +428,6 @@ class MainActivity : Activity() {
         // Center changes the reference. Only a steering evaluation can establish readiness.
         engine.gyroSteering = 0f
         engine.gyroReady = false
-        recordCalibration()
-        inputBoundary(InputBoundary.CALIBRATION, if (success) 1 else 0)
         if (success) {
             cockpitHud.centered(SystemClock.uptimeMillis())
             centerButton.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -506,8 +442,6 @@ class MainActivity : Activity() {
         val invalidated = gyro.invalidateForDisplayRotation(rotation)
         if (changed || invalidated) gyroPoseSinceNs = SystemClock.elapsedRealtimeNanos()
         if (!invalidated) return
-        recordCalibration()
-        inputBoundary(InputBoundary.CALIBRATION, 0)
         // Sensor coordinates stay fixed to the device when Android reverses the display.
         link.prepareControls(PauseCause.GYRO_DISPLAY_ROTATION)
         if (link.view.connected) engine.setPaused(true)
@@ -684,14 +618,6 @@ class MainActivity : Activity() {
         val visibility = if (notice == null) View.GONE else View.VISIBLE
         val visibilityChanged = hudMessage.visibility != visibility
         if (visibilityChanged) hudMessage.visibility = visibility
-        if (BuildConfig.MINIMAL_DIAGNOSTICS) {
-            val warning = notice?.takeIf { resumed && visible && it.warning }?.state
-            latency.active?.connectionWarning(warning, link.diagnosticSession, inputTimeUs())
-        } else latency.active?.warning(resumed && visible && notice?.state == HudState.FEEDBACK_DELAY,
-            link.diagnosticSession, inputTimeUs())
-        if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.rendered(status, notice?.state ?: HudState.HIDDEN,
-            gyroReady, resumed, visible, badgeChanged || textChanged || inkChanged || visibilityChanged,
-            textChanged = textChanged)
         if (resumed) readoutSchedule.schedule()
     }
     private fun setIfChanged(view: TextView,value: String) { if(view.text!=value) view.text=value }
@@ -709,7 +635,6 @@ class MainActivity : Activity() {
             runConnectionAction(action)
         }, { value -> pair(value) })
         connectionHub = hub
-        inputBoundary(InputBoundary.OVERLAY, 1, 1)
         cockpitRoot.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         cockpitRoot.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         fun updatePadBounds() {
@@ -724,7 +649,6 @@ class MainActivity : Activity() {
         hub.onDismiss = {
             pad.removeOnLayoutChangeListener(padLayout)
             cockpitHost.removeView(hub); connectionHub = null
-            inputBoundary(InputBoundary.OVERLAY, 1, 0)
             cockpitRoot.importantForAccessibility = previous
             cockpitRoot.descendantFocusability = focusability
             previousFocus?.requestFocus()
@@ -812,12 +736,9 @@ class MainActivity : Activity() {
         if (panel == null) {
             val dialog = AlertDialog.Builder(this).setTitle(title).setMessage(report)
                 .setPositiveButton(R.string.control_center_copy) { _, _ -> copyReport() }
-            if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER)
-                dialog.setNeutralButton("Export Diagnostics") { _, _ -> AndroidFlight.share(this, link.connectionExport()) }
             dialog.setNegativeButton("Close", null).show()
         } else {
-            val export: (() -> Unit)? = if (BuildConfig.FLIGHT_RECORDER || BuildConfig.HUD_RECORDER) ({ AndroidFlight.share(this, link.connectionExport()) }) else null
-            panel.showReport(getString(title), report, ::copyReport, export)
+            panel.showReport(getString(title), report, ::copyReport)
         }
     }
     internal fun reconnectSavedPc() = showConnection()
@@ -843,7 +764,6 @@ class MainActivity : Activity() {
         engine.gyroSteering = 0f
         engine.gyroReady = false
         gyro.reset(GyroCalibrationReason.CONNECTION)
-        recordCalibration()
         motionInput?.clear()
         if (PhoneConnection.start(this, connect)) requestConnectionNotifications()
         pad.publishRenderState()
@@ -861,27 +781,6 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int,resultCode: Int,data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode==71 && resultCode==RESULT_OK) data?.getStringExtra("pairing")?.let { pair(it) }
-        if (requestCode == 72 && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
-            val run = stoppedLatency ?: return
-            Thread({
-                val saved = runCatching {
-                    checkNotNull(contentResolver.openOutputStream(uri)).bufferedWriter().use(run::write)
-                }.isSuccess
-                runOnUiThread {
-                    Toast.makeText(this, if (saved) R.string.latency_saved else R.string.latency_save_failed,
-                        Toast.LENGTH_SHORT).show()
-                }
-            }, "DriveBenchLatencyExport").start()
-        }
-    }
-    @Suppress("DEPRECATION") // Native document picker through the existing Activity result bridge.
-    private fun exportLatency() {
-        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "text/csv"
-            putExtra(Intent.EXTRA_TITLE, if (BuildConfig.MINIMAL_DIAGNOSTICS) "drivebench-latency-android-minimal.csv" else "drivebench-latency-android.csv")
-        }, 72)
     }
     private fun showControlCenter() {
         if (controlCenter != null) return
@@ -1132,32 +1031,6 @@ class MainActivity : Activity() {
             }, settingsActionLayout())
             yield(Unit)
 
-            lateinit var captureButton: Button
-            val exportButton = ControlCenterStyle.button(context, getString(R.string.latency_export)) { exportLatency() }
-            fun refreshLatencyButtons() {
-                captureButton.setText(if (latency.active == null) R.string.latency_start else R.string.latency_stop)
-                exportButton.isEnabled = stoppedLatency != null && latency.active == null
-            }
-            captureButton = ControlCenterStyle.button(context, getString(R.string.latency_start), primary = true) {
-                if (latency.active == null) {
-                    stoppedLatency = null
-                    latency.start(link.connectionExport().transportReport, link.udpRate.hz, atUs = inputTimeUs())
-                    describeSensor()
-                    describeFallback()
-                    inputBoundary(InputBoundary.MODE, engine.mode.ordinal.toLong())
-                    inputBoundary(InputBoundary.INTERACTIVE, if (inputAvailable) 1 else 0)
-                    inputBoundary(InputBoundary.ACTIVITY, if (resumed) 1 else 0)
-                    inputBoundary(InputBoundary.OVERLAY, 2, 1)
-                    inputBoundary(InputBoundary.SENSOR, if (motionInput != null) 1 else 0)
-                    inputBoundary(InputBoundary.CALIBRATION, if (gyro.calibrated) 1 else 0)
-                    recordCalibration()
-                } else stoppedLatency = latency.stop(inputTimeUs())
-                refreshLatencyButtons()
-            }
-            refreshLatencyButtons()
-            val capturePanel = settingsGroup(advanced, R.string.control_center_latency)
-            capturePanel.addView(ControlCenterPair(context, captureButton, exportButton))
-            yield(Unit)
 
             addUdpRateSettings(settingsGroup(advanced, R.string.udp_rate_title, experimental = true))
         }
@@ -1274,7 +1147,6 @@ class MainActivity : Activity() {
         val previousFocusability = cockpitRoot.descendantFocusability
         controlCenter = panel
         requeueInputPulseForModalChange()
-        inputBoundary(InputBoundary.OVERLAY, 2, 1)
         cockpitRoot.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         cockpitRoot.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         previousFocus?.clearFocus()
@@ -1295,7 +1167,6 @@ class MainActivity : Activity() {
             refreshPanelConnection = null
             controlCenter = null
             requeueInputPulseForModalChange()
-            inputBoundary(InputBoundary.OVERLAY, 2, 0)
             refreshReadout()
             pad.publishRenderState()
             if (resumed && !isFinishing && !isDestroyed) afterClose?.invoke()
@@ -1329,7 +1200,7 @@ class MainActivity : Activity() {
             cancel.recycle()
             cancelingSettingsTouches = false
         }
-        if (resumed) publishInput(PublicationSource.SETTINGS, neutralControls = true) else pad.publishRenderState()
+        if (resumed) publishInput(neutralControls = true) else pad.publishRenderState()
     }
 
     private fun interactiveWindow() =
@@ -1357,7 +1228,7 @@ class MainActivity : Activity() {
         updateInputAvailability()
         // A real owner publication, disabled and ineligible for activation.
         // No new touch or sensor sample is implied by losing the surface.
-        engine.inputForSession(link.view, inputTimeUs(), 0, 0, false, ++nextPublicationId)
+        engine.inputForSession(link.view, inputTimeUs(), 0, 0, false)
             ?.let { link.publish(it) }
         pad.publishRenderState()
     }
@@ -1371,14 +1242,12 @@ class MainActivity : Activity() {
         if (!available) {
             truckStrip?.cancelTouches()
             pad.clearInteractiveInput()
-            latency.clearTouch()
             if (link.view.connected) engine.setPaused(true)
             engine.gyroSteering = 0f
             engine.gyroReady = false
             gyro.clearMotion()
             lastGyroSample = null
         }
-        inputBoundary(InputBoundary.INTERACTIVE, if (available) 1 else 0)
         syncInputPulse()
     }
 
@@ -1483,7 +1352,6 @@ class MainActivity : Activity() {
                     inputCadence.useRate(rate)
                     prefs.edit { putInt(UDP_RATE_PREFERENCE,rate.hz) }
                     if (resumed && engine.mode == DrivingMode.GYRO) updateSensorSubscription()
-                    else describeSensor()
                     describeFallback()
                     syncInputPulse(reschedule = true)
                 }
@@ -1584,16 +1452,11 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume(); resumed=true
-        inputBoundary(InputBoundary.ACTIVITY, 1)
         link.attachUi(this, ::requestStatusRefresh)
         if (digitalCockpit) link.useDigital(this, true)
         getSystemService(DisplayManager::class.java).registerDisplayListener(gyroDisplayListener, inputHandler)
         updateGyroDisplay()
         onInteractionChanged()
-        if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.lifecycle(HudEvent.FOREGROUND, link.cockpitConnection())
-        if (BuildConfig.FLIGHT_RECORDER)
-            AndroidFlight.recorder.add(FlightKind.LIFECYCLE, AndroidFlight.now(), link.diagnosticSession,
-                link.view.epoch, reason=FlightReason.FOREGROUND)
         engine.bindConnection(link.view)
         updateSensorSubscription()
         syncInputPulse()
@@ -1611,28 +1474,15 @@ class MainActivity : Activity() {
         }
     }
     private fun describeFallback() {
-        inputBoundary(InputBoundary.FALLBACK_RATE, inputCadence.intervalMs, GYRO_HELD_EVALUATION_MS)
     }
 
-    private fun describeSensor() {
-        val diagnostics = inputDiagnostics ?: return
-        sensor?.let {
-            val rate = link.udpRate
-            val request = rate.gyroRequestUs(it.minDelay)
-            diagnostics.capabilities(it.type, it.minDelay, it.maxDelay, it.fifoReservedEventCount,
-                it.fifoMaxEventCount, it.reportingMode, request)
-            inputBoundary(InputBoundary.SENSOR_RATE, rate.gyroTargetUs.toLong(), request.toLong())
-        }
-    }
 
     private fun updateSensorSubscription() {
         val previous = motionInput
         motionInput = null
-        link.freshness.gyro = null
         previous?.let {
             it.retire()
             manager.unregisterListener(it)
-            inputBoundary(InputBoundary.SENSOR, 0, it.diagnosticId)
             // The sensor can rebase world heading. A gravity center is invariant to that.
             // Discard filtering and all previous neutral evidence; the new registration must
             // supply a fresh sample and the normal Receiver proof before activation.
@@ -1654,15 +1504,11 @@ class MainActivity : Activity() {
                     sensorThread = it
                 }
                 val listener = MotionInput()
-                describeSensor()
                 if (manager.registerListener(listener, it, link.udpRate.gyroRequestUs(it.minDelay), 0,
                         Handler(worker.looper))) {
                     motionInput = listener
-                    inputBoundary(InputBoundary.SENSOR, 1, listener.diagnosticId)
-                    link.freshness.gyro = listener.history
                 } else {
                     listener.retire()
-                    inputBoundary(InputBoundary.SENSOR, -1, listener.diagnosticId)
                 }
             }
         }
@@ -1673,7 +1519,6 @@ class MainActivity : Activity() {
     }
 
     private inner class MotionInput : SensorEventListener {
-        val diagnosticId = SystemClock.elapsedRealtimeNanos()
         private val samples = GyroSampleMailbox()
         val latest get() = samples.latest
         val invalidMeasurementNs get() = samples.invalidMeasurementNs
@@ -1682,55 +1527,21 @@ class MainActivity : Activity() {
             samples.retire()
             inputHandler.removeCallbacks(deliver)
         }
-        val history = FreshnessLane(8)
         private val queued = AtomicBoolean()
-        @Volatile private var requestUs = 0L
-        private var previousArtSensorUs = 0L
         private val deliver = Runnable {
-            val entered = if (BuildConfig.MINIMAL_DIAGNOSTICS) 0L else inputTimeUs()
-            val request = if (BuildConfig.MINIMAL_DIAGNOSTICS) 0L else requestUs
             // Clear before reading the mailbox, so a concurrent arrival can queue another pass.
             queued.set(false)
             val sample = latest
             val eligible = motionInput === this && inputAvailable && gyro.calibrated && sample != null && sample !== lastGyroSample
-            if (!BuildConfig.MINIMAL_DIAGNOSTICS && motionInput === this) link.freshness.main.mark(FreshnessMark.GYRO_DELIVERY, entered,
-                (sample?.timestamp ?: 0L) / 1000, if (eligible) 1 else 0, request)
-            if (eligible) publishInput(PublicationSource.GYRO)
+            if (eligible) publishInput()
         }
 
         override fun onSensorChanged(event: SensorEvent) {
             if (samples.retired) return
             val callbackNs = SystemClock.elapsedRealtimeNanos()
-            val callback = callbackNs / 1000
-            val timestamp = event.timestamp / 1000
-            if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.add(ArtLabTrace.Stage.SENSOR_DELIVERY, callback, callback - timestamp)
-            if (!BuildConfig.MINIMAL_DIAGNOSTICS) history.mark(FreshnessMark.GYRO_CALLBACK, callback, timestamp)
-            samples.receive(event.values, event.timestamp, callbackNs) { sample ->
-                if (BuildConfig.ART_ENGINEERING) {
-                    ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.SENSOR_CALLBACK, callback)
-                    if (sample != null && ArtLabTrace.active != null) {
-                        if (previousArtSensorUs != 0L)
-                            ArtLabTrace.active?.add(ArtLabTrace.Stage.SENSOR_SAMPLE_GAP, timestamp, timestamp - previousArtSensorUs)
-                        previousArtSensorUs = timestamp
-                    }
-                }
-                if (!BuildConfig.MINIMAL_DIAGNOSTICS) latency.active?.event(AndroidLatencyTrace.Event.gyro, link.diagnosticSession, timestamp,
-                    callback, flags = if (sample != null) 1 else 0)
-                inputDiagnostics?.let { diagnostics ->
-                    val state = link.view
-                    diagnostics.sensor(callback, diagnosticId, event.timestamp, sample,
-                        state.phase == DrivePhase.DRIVING && state.armed)
-                }
-            } ?: return
-            if (BuildConfig.FLIGHT_RECORDER) {
-                val at = AndroidFlight.now()
-                AndroidFlight.recorder.add(FlightKind.INPUT_CAPTURE, at, link.diagnosticSession,
-                    a=at-event.timestamp/1000, reason=FlightReason.GYRO)
-            }
+            samples.receive(event.values, event.timestamp, callbackNs) {} ?: return
             if (!samples.retired && gyro.calibrated && queued.compareAndSet(false, true)) {
-                if (!BuildConfig.MINIMAL_DIAGNOSTICS) requestUs = inputTimeUs()
                 inputHandler.post(deliver)
-                if (!BuildConfig.MINIMAL_DIAGNOSTICS) history.mark(FreshnessMark.GYRO_QUEUED, requestUs, event.timestamp / 1000)
             }
         }
 
@@ -1745,13 +1556,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(gyroDisplayListener)
         connectionHub?.dismiss()
-        if (BuildConfig.HUD_RECORDER) AndroidFlight.hud.lifecycle(HudEvent.BACKGROUND, link.cockpitConnection())
-        if (BuildConfig.FLIGHT_RECORDER)
-            AndroidFlight.recorder.add(FlightKind.LIFECYCLE, AndroidFlight.now(), link.diagnosticSession,
-                link.view.epoch, reason=FlightReason.BACKGROUND)
         resumed = false
-        inputBoundary(InputBoundary.ACTIVITY, 0)
-        latency.active?.warning(false, link.diagnosticSession, inputTimeUs())
         onInteractionChanged()
         link.detachUi(this)
         controlCenter?.dismiss()
@@ -1760,13 +1565,10 @@ class MainActivity : Activity() {
         syncInputPulse();readoutSchedule.stop()
         updateSensorSubscription()
         engine.releaseAll(); engine.gyroSteering=0f; engine.gyroReady=false
-        if (BuildConfig.FLIGHT_RECORDER) AndroidFlight.persistOnPause()
         super.onPause()
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (BuildConfig.FLIGHT_RECORDER && ::link.isInitialized) AndroidFlight.recorder.add(FlightKind.LIFECYCLE, AndroidFlight.now(),
-            link.diagnosticSession, link.view.epoch, flags=if(hasFocus) 1 else 0, reason=FlightReason.FOCUS)
         if (::pad.isInitialized) {
             if (hasFocus) updateGyroDisplay()
             onInteractionChanged()

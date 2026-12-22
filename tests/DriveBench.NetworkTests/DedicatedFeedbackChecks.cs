@@ -7,18 +7,16 @@ internal static class DedicatedFeedbackChecks
 {
     internal static async Task RunIsolated()
     {
-        foreach (string mode in new[] { "async", "dedicated" })
         {
             var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
             if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
                 start.ArgumentList.Add(typeof(DedicatedFeedbackChecks).Assembly.Location);
             start.ArgumentList.Add("--phase4-feedback-contention-child");
-            start.Environment[WindowsExecutionProfile.FeedbackVariable] = mode;
             using var child = Process.Start(start) ?? throw new IOException("Could not start contention trial");
             try
             {
                 await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
-                Check(child.ExitCode == 0, $"Feedback contention failed in {mode}");
+                Check(child.ExitCode == 0, $"Feedback contention failed in {WindowsExecutionProfile.FeedbackMode}");
             }
             finally { if (!child.HasExited) child.Kill(); }
         }

@@ -6,7 +6,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
-import android.os.Trace
 import android.view.*
 import kotlin.math.*
 
@@ -16,8 +15,6 @@ class ControllerView internal constructor(
     private val calibrated: () -> Boolean,
     private val onCancel: (PauseCause) -> Unit = {},
     private val onDelayedInput: () -> Unit = {},
-    private val latency: AndroidLatencyTrace? = null,
-    private val freshness: FreshnessLane? = null,
     private val surfaceAvailabilityChanged: ((Boolean) -> Unit)? = null,
     private val pedalDisplay: PedalDisplay? = null,
     private val showPedalHints: Boolean = false,
@@ -168,7 +165,6 @@ class ControllerView internal constructor(
     private fun drawCurrentFrame(target: SurfaceHolder): Boolean {
         val state = renderState
         if (!target.surface.isValid || state.width <= 0 || state.height <= 0) return false
-        Trace.beginSection("DriveBench.render")
         try {
             val canvas = target.lockCanvas() ?: return false
             try { drawPad(canvas, state) }
@@ -176,7 +172,7 @@ class ControllerView internal constructor(
         } catch (error: RuntimeException) {
             if (error !is IllegalArgumentException && error !is IllegalStateException) throw error
             return true
-        } finally { Trace.endSection() }
+        }
         return false
     }
     private fun displayUnavailable(generation: Long) {
@@ -430,13 +426,7 @@ class ControllerView internal constructor(
         canvas.drawText(value,x,y,paint)
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val entryNs = if (BuildConfig.DB11) SystemClock.elapsedRealtimeNanos() else 0L
         if ((!rendering && surfaceGeneration != 0L) || event.eventTime < restoredAtMs) return true
-        val artStart = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
-        val run = latency?.active
-        val csv = run?.hasRoom == true
-        val callbackUs = if (csv || freshness != null) SystemClock.elapsedRealtimeNanos()/1000 else 0L
-        val touchAt = if (csv) callbackUs else 0L
         val hadContacts = engine.hasContacts
         val action=when(event.actionMasked) {
             MotionEvent.ACTION_DOWN->TouchAction.DOWN
@@ -452,19 +442,8 @@ class ControllerView internal constructor(
         // Read elapsed before uptime: scheduling delay between these calls can only make the mapped source older.
         val elapsedBeforeUs=SystemClock.elapsedRealtimeNanos()/1000
         val uptime = SystemClock.uptimeMillis()
-        if (BuildConfig.ART_ENGINEERING && artStart > 0)
-            ArtLabTrace.active?.add(ArtLabTrace.Stage.TOUCH_EVENT_AGE, elapsedBeforeUs, (uptime - event.eventTime) * 1_000)
         val positionsAreFresh=if(isPosition || action==TouchAction.POINTER_UP)
             dispatchProgress.position(event.eventTime,uptime,elapsedBeforeUs) else true
-        freshness?.mark(FreshnessMark.TOUCH, callbackUs, event.eventTime, uptime - event.eventTime,
-            action.ordinal.toLong(), if (positionsAreFresh) 1 else 0)
-        if (BuildConfig.FLIGHT_RECORDER) {
-            val eventAgeUs=(SystemClock.uptimeMillis()-event.eventTime)*1000
-            AndroidFlight.recorder.add(FlightKind.INPUT_CAPTURE, elapsedBeforeUs,
-                a=eventAgeUs, b=action.ordinal.toLong(), flags=event.pointerCount,
-                reason=if(eventAgeUs>50_000) FlightReason.INPUT_DELAY else FlightReason.NONE,
-                incident=eventAgeUs>50_000)
-        }
         eventPointers.event = event
         val acquired = try {
             touchInput.dispatch(action, event.actionIndex, eventPointers, positionsAreFresh)
@@ -480,28 +459,14 @@ class ControllerView internal constructor(
         // CANCEL/OUTSIDE keep their existing Stop path below.
         val publishTouch = when (action) {
             TouchAction.CANCEL, TouchAction.OUTSIDE -> {
-                if (touchAt != 0L) latency?.clearTouch()
                 false
             }
             TouchAction.UP, TouchAction.POINTER_UP -> hadContacts
             else -> positionsAreFresh && (hadContacts || acquired)
         }
-        run?.compact?.input?.touch(callbackUs, (uptime - event.eventTime) * 1_000,
-            SystemClock.elapsedRealtimeNanos() / 1000 - callbackUs, isPosition && !positionsAreFresh, publishTouch)
         if (isPosition && !positionsAreFresh) onDelayedInput()
-        val publishedControls = if (publishTouch) {
-            if (touchAt != 0L) latency?.touch(touchAt)
-            val trace = run?.precision
-            if (trace == null) onInputChanged() else {
-                val precise = android.os.Build.VERSION.SDK_INT >= 34
-                val raw = if (android.os.Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
-                val before = SystemClock.elapsedRealtimeNanos()
-                val uptimeNs = System.nanoTime()
-                trace.begin(entryNs, raw, before - uptimeNs, SystemClock.elapsedRealtimeNanos() - uptimeNs,
-                    if (precise) 1L else 1_000_000L, event.historySize)
-                try { onInputChanged() } finally { trace.end() }
-            }
-        } else null
+        val publishedControls = if (publishTouch) onInputChanged() else null
+
         // Keep platform haptics after the input publication, as for the analog pads.
         if (!wasHeld && brake?.held == true) brake.engagementFeedback()
         if (acquired) {
@@ -525,7 +490,6 @@ class ControllerView internal constructor(
             neutralPedalHaptics.position(engine,output,hapticsAvailable(),SystemClock.elapsedRealtime())
         else neutralPedalHaptics.synchronize(engine,hapticsAvailable())
         captureRenderState(output)
-        if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.TOUCH_DISPATCH, artStart)
         return true
     }
     override fun performClick(): Boolean {super.performClick();return true}

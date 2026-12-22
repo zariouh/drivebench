@@ -243,8 +243,6 @@ internal static partial class StatusDeliveryChecks
         public volatile bool StallOutput, StallReadback, StallIdle;
         public volatile bool Interrupted;
         public long FramesRead, FramesAtStall;
-        public Action<InputFrame>? OnFrame;
-        public Action<PadReport>? OnReadback;
 
         private Fixture(TcpClient client, TcpClient server, bool precise, bool blockedStatus, bool pauseStatus, bool checkpointEnabled)
         {
@@ -267,9 +265,8 @@ internal static partial class StatusDeliveryChecks
                 }, report =>
                 {
                     if (StallOutput && StallReadback && !report.IsNeutral) Stall();
-                    OnReadback?.Invoke(report);
                     return true;
-                }, false, new LatencyTrace("host"), "DriveBench-status-check", _stop.Token,
+                }, false, _stop.Token,
                     completedStatus: _writer, checkpoint: _checkpointWriter))];
         }
 
@@ -318,10 +315,9 @@ internal static partial class StatusDeliveryChecks
                     bool extended = DigitalFrame.Extended(bytes.AsSpan(0, InputFrame.Size), true);
                     if (extended) await Reverse.ReadExactlyAsync(bytes.AsMemory(InputFrame.Size), _stop.Token);
                     var frame = extended ? buttons.Decode(bytes) : InputFrame.Decode(bytes.AsSpan(0, InputFrame.Size));
-                    if (extended) Output.AcceptExtended(frame, buttons, 0);
+                    if (extended) Output.AcceptExtended(frame, buttons);
                     else Output.Accept(frame);
                     Interlocked.Increment(ref FramesRead);
-                    OnFrame?.Invoke(frame);
                 }
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }

@@ -41,11 +41,8 @@ data class PhoneSnapshot(val controls: Controls = Controls.NEUTRAL, val produced
     val steeringUs: Long = 0, val sensorUs: Long = 0, val gyro: Boolean = false,
     val enabled: Boolean = false, val armGeneration: Long = 0, val sensorReady: Boolean = true, val disabledReason: DisabledReason = DisabledReason.NONE, val recoveryEpoch: Long = 0,
     val contactResets: List<ContactReset> = emptyList(),
-    val latencyStamp: AndroidLatencyTrace.Stamp? = null,
-    val publicationId: Long = 0, val gyroPoseNeutral: Boolean = false, val gyroAngle: Double = 0.0,
+    val gyroPoseNeutral: Boolean = false, val gyroAngle: Double = 0.0,
     // Set only by the main publisher before the snapshot is made visible.
-    internal var diagnosticPublicationUs: Long = 0, internal var diagnosticSensorNs: Long = 0,
-    internal var diagnosticSensorCallbackUs: Long = 0, internal var diagnosticSensorConsumedUs: Long = 0,
     // Local publication identity only. Never serialized.
     internal val movementAuthority: Any? = null)
 
@@ -111,12 +108,10 @@ object LanWire {
         }
 
         fun sign(bytes: ByteArray, prefix: Int) {
-            val start = if (BuildConfig.ART_ENGINEERING) ArtLabTrace.nowUs() else 0L
             try {
                 digest(bytes, 0, prefix)
                 digest.copyInto(bytes, prefix, 0, TAG_SIZE)
             } finally { digest.fill(0) }
-            if (BuildConfig.ART_ENGINEERING) ArtLabTrace.active?.elapsed(ArtLabTrace.Stage.INPUT_AUTHENTICATION, start)
         }
 
         fun authentic(bytes: ByteArray, offset: Int, prefix: Int): Boolean {

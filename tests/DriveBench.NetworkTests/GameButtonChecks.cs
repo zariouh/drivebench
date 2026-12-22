@@ -77,7 +77,7 @@ internal static class GameButtonChecks
         using var loop = new OutputLoop();
         using var stop = new CancellationTokenSource();
         var reports = new ConcurrentQueue<PadReport>();
-        var worker = loop.RunAsync(reports.Enqueue, _ => true, false, new LatencyTrace("start-test"), "start-test", stop.Token);
+        var worker = loop.RunAsync(reports.Enqueue, _ => true, false, stop.Token);
         ulong sequence = 0;
         InputFrame Frame(uint epoch, bool armed = false, PadReport report = default, GameButtonCommand command = GameButtonCommand.None,
             int milliseconds = 30)

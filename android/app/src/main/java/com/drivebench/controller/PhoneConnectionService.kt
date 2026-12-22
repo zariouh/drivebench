@@ -16,14 +16,13 @@ import androidx.core.content.ContextCompat
 
 /** Process-local handoff between the cockpit and the started service. All calls are on the main thread. */
 internal object PhoneConnection {
-    val latency = AndroidLatencyTrace()
     val gyro = GyroSteering()
     var mode = DrivingMode.TOUCH
     private var link: PhoneLink? = null
     private var pending: (PhoneLink.() -> Unit)? = null
 
     fun link(context: Context): PhoneLink =
-        link ?: PhoneLink(context.applicationContext, latency).also { link = it }
+        link ?: PhoneLink(context.applicationContext).also { link = it }
 
     fun start(context: Context, connect: PhoneLink.() -> Unit): Boolean {
         val phone = link(context)

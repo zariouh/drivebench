@@ -34,9 +34,6 @@ public partial class MainWindow
 
     private void UpdatePreview()
     {
-#if DB11
-        using var measure = DriveBench.Transport.RemoteReceiver.Measure("wpf-preview");
-#endif
         var sample = _host?.ReadPreviewStatus();
         var observation = sample is { RealDriver: true } complete ? complete.Verification.Observed : null;
         PresentControls(observation, sample is { RealDriver: true, State: LeaseState.Armed } ? sample : null);
@@ -190,7 +187,6 @@ public partial class MainWindow
             QrRegion.Padding = ActualWidth < 900 ? new Thickness(0, 24, 0, 0) : new Thickness(24, 0, 0, 0);
             QrRegion.BorderThickness = ActualWidth < 900 ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
         }
-        if (RecordingActions != null) Reflow(RecordingActions, RecordingButtons, ActualWidth < 960);
         Reflow(ConnectionCardGrid, SetupController, narrow);
         SetupController.BorderThickness = narrow ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
         SetupController.Margin = narrow ? new Thickness(24, 18, 24, 0) : default;
@@ -544,17 +540,10 @@ public partial class MainWindow
         // A verification change must be visible even for identical axis values.
         var kind = observedOutput ? PreviewKind.Observed :
             submittedOutput ? PreviewKind.Submitted : PreviewKind.Unavailable;
-#if DB11
-        bool frozen = RemoteReceiver.FrozenPreview;
-#endif
         if (kind != _previewKind)
         {
             string source = observedOutput ? "Observed controller output" :
                 submittedOutput ? "Last submitted report · output not verified" : "Windows controller observation unavailable";
-#if DB11
-            if (frozen && kind != PreviewKind.Unavailable)
-                source = observedOutput ? "Observed · preview frozen" : "Unverified · preview frozen";
-#endif
             SetText(PreviewSource, source);
             SetVisible(PreviewValues, observedOutput || submittedOutput);
             SetVisible(MenuBadge, observedOutput || submittedOutput);
@@ -566,11 +555,6 @@ public partial class MainWindow
         var report = observed is { } readback
             ? new PadReport(readback.LeftX, readback.Brake, readback.Throttle, (readback.Buttons & 0x0010) != 0)
             : submitted!.Value.Report;
-#if DB11
-        // Keep the same timer, status reads, availability and verification transitions.
-        // Hold just the graphics at neutral and explicitly identify the experimental view.
-        if (frozen) report = default;
-#endif
         var previous = _lastPreview;
         if (previous == report) return;
         if (previous?.Steering != report.Steering)
@@ -585,9 +569,6 @@ public partial class MainWindow
             UpdatePedal(BrakePreview, BrakeText, report.Brake);
         if (previous?.Start != report.Start)
             SetText(MenuState,
-#if DB11
-                frozen ? "Menu frozen" :
-#endif
                 report.Start ? "Menu pressed" : "Menu released");
         _lastPreview = report;
     }

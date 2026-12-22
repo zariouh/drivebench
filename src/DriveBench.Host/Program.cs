@@ -8,7 +8,6 @@ using Nefarius.ViGEm.Client.Exceptions;
 if (args.Length is not (2 or 3) || (args.Length == 3 && args[2] is not ("game-start-v2" or "game-buttons-v3")) || !args[0].StartsWith("DriveBench-", StringComparison.Ordinal) ||
     args[0].Length > 80 || args[1] is not ("dry-run" or "vigem")) return 2;
 string pipeName = args[0];
-var latency = new LatencyTrace("host");
 string logPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DriveBench", "host.log");
 Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
 void Log(string text) { try { File.AppendAllText(logPath, $"{DateTimeOffset.Now:O} {text}{Environment.NewLine}"); } catch { } }
@@ -31,19 +30,13 @@ try
         { Log($"Neutral initialization output-instance={pipeName} pid={Environment.ProcessId} driver file version unavailable ({ex.GetType().Name})"); }
     }
     using IBackend backend = args[1] == "vigem" ? new VigemBackend(Log) : new DryRun();
-#if DB11
-    if (backend is VigemBackend pad) pad.Timing = latency.Experiment;
-#endif
-    using var output = new OutputLoop(captureGaps: latency.Compact);
+    using var output = new OutputLoop();
     string movementWait = output.MovementWaitProfile;
-    latency.SetHostMovementWait(movementWait);
     string runtime = $"{RuntimeInformation.FrameworkDescription},{OutputLoop.RuntimeProfile}," +
         $"tiering-env={Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "default"}," +
         $"pgo-env={Environment.GetEnvironmentVariable("DOTNET_TieredPGO") ?? "default"}," +
         $"quickjit-loops-env={Environment.GetEnvironmentVariable("DOTNET_TC_QuickJitForLoops") ?? "default"}," +
         $"quickjit-loops-config={AppContext.GetData("System.Runtime.TieredCompilation.QuickJitForLoops") ?? "default"}";
-    latency.SetHostRuntime(runtime);
-    using var progress = HostProgressTrace.TryOpen(pipeName, supervisor: false);
     using var completedStatus = HostStatusMailbox.TryOpen(pipeName, supervisor: false);
     using var workerCheckpoint = HostWorkerCheckpoint.TryOpen(pipeName, supervisor: false);
     async Task ReadFrames()
@@ -51,9 +44,9 @@ try
         try
         {
             if (IpcExecution.DedicatedReader && OperatingSystem.IsWindows())
-                HostFrameReader.ReadDedicated(pipe, output, latency, pipeName, args.Length == 3, lifetime.Token, progress, args.Length == 3 && args[2] == "game-buttons-v3");
+                HostFrameReader.ReadDedicated(pipe, output, args.Length == 3, lifetime.Token, args.Length == 3 && args[2] == "game-buttons-v3");
             else
-                await HostFrameReader.ReadAsync(pipe, output, latency, pipeName, args.Length == 3, lifetime.Token, progress, args.Length == 3 && args[2] == "game-buttons-v3");
+                await HostFrameReader.ReadAsync(pipe, output, args.Length == 3, lifetime.Token, args.Length == 3 && args[2] == "game-buttons-v3");
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException or ObjectDisposedException)
         { output.Disconnect(); lifetime.Cancel(); }
@@ -73,25 +66,22 @@ try
             {
                 HostStatus status = output.Status;
                 if (status.CompletedTicks == 0) continue;
-                progress?.Mark(HostProgressTrace.Point.StatusCarriedCompletion, status.CompletedTicks);
-                progress?.Mark(HostProgressTrace.Point.StatusStarted, Stopwatch.GetTimestamp());
                 status.Encode(bytes);
                 await pipe.WriteAsync(bytes, lifetime.Token);
-                progress?.Mark(HostProgressTrace.Point.StatusCompleted, Stopwatch.GetTimestamp());
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException) { lifetime.Cancel(); }
     });
     Log($"Started {args[1]} on {Environment.OSVersion}; {RuntimeInformation.OSArchitecture}; " +
-        $"execution-profile={WindowsExecutionProfile.Metadata("host", latency.HasRoom)}; runtime={runtime}; ipc={IpcExecution.Mode}; movement-wait={movementWait}; " +
-        $"output-instance={pipeName} output-pid={Environment.ProcessId} watchdog-trace={progress != null} shared-status={completedStatus != null} worker-checkpoint={workerCheckpoint != null}");
+        $"execution-profile=host; runtime={runtime}; ipc={IpcExecution.Mode}; movement-wait={movementWait}; " +
+        $"output-instance={pipeName} output-pid={Environment.ProcessId} shared-status={completedStatus != null} worker-checkpoint={workerCheckpoint != null}");
     try
     {
         TaskCompletionSource<string>? startup = OperatingSystem.IsWindows()
             ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
         Action<string>? reportStartup = startup == null ? null : detail => startup.TrySetResult(detail);
-        Task worker = output.RunAsync(backend.Submit, backend.ReadbackMatches, backend.Real, latency, pipeName,
-            lifetime.Token, progress, completedStatus, workerCheckpoint,
+        Task worker = output.RunAsync(backend.Submit, backend.ReadbackMatches, backend.Real,
+            lifetime.Token, completedStatus, workerCheckpoint,
             logWorkerStartup: reportStartup, observe: backend.Observe);
         // Write the once-per-worker diagnostic from the startup continuation, off the output thread.
         if (startup != null)
@@ -117,7 +107,6 @@ try
             catch (Exception ex) when (ex is IOException or OperationCanceledException or TimeoutException) { }
         }
         string finalMovementWait = output.MovementWaitProfile;
-        latency.SetHostMovementWait(finalMovementWait);
         if (finalMovementWait != movementWait)
             Log($"Movement timer fallback output-instance={pipeName} output-pid={Environment.ProcessId} movement-wait={finalMovementWait}");
     }

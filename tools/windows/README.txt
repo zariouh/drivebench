@@ -14,10 +14,7 @@ tethering. Open Connect on Android and select this PC, or use Pair a phone
 to issue a new QR code. Saved phones can be managed offline. Stop Receiver
 in Settings pauses automatic startup until you restart it or reopen the app.
 
-Optional compact timing is under Help & diagnostics. Start recording and
-Stop and save both restart Receiver. Reconnect the phone after a restart.
-Open recordings folder shows the saved files. The external recording tool
-remains available at tools/Run-DriveBench-Application-Trace.cmd.
+Open Diagnostics for connection and controller troubleshooting.
 
 Trust and essential diagnostic history stay in your Windows user profile.
 To switch builds, close Receiver and open the other extracted package.

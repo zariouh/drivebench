@@ -227,7 +227,7 @@ class DrivingProfileTest {
                 main.idleFor(7, java.util.concurrent.TimeUnit.MILLISECONDS)
                 assertSame(start, link.snapshot)
                 main.idleFor(1, java.util.concurrent.TimeUnit.MILLISECONDS)
-                assertTrue("neutral publication blocked by traversal", link.snapshot.publicationId > start.publicationId)
+                assertTrue("neutral publication blocked by traversal", link.snapshot !== start)
                 assertEquals(Controls.NEUTRAL, link.snapshot.controls)
                 assertSame(start.movementAuthority, link.snapshot.movementAuthority)
                 val last = link.snapshot
@@ -237,8 +237,9 @@ class DrivingProfileTest {
             } finally {
                 remove.invoke(queue, token)
             }
+            val beforeIdle = link.snapshot
             main.idle()
-            assertTrue(link.snapshot.publicationId > start.publicationId + 1)
+            assertNotSame(beforeIdle, link.snapshot)
         }
 
     @Test fun racingOwnerNegotiatesAndWithdrawsForSettings() =
@@ -256,7 +257,7 @@ class DrivingProfileTest {
             pad.layoutAt(1200, 500)
             org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(4))
             val now = SystemClock.elapsedRealtimeNanos() / 1000
-            link.publish(engine.inputForSession(link.view, now, now, 0, true)!!, false, activity)
+            link.publish(engine.inputForSession(link.view, now, now, 0, true)!!, activity)
             val at = SystemClock.uptimeMillis()
             val event = MotionEvent.obtain(at, at, MotionEvent.ACTION_DOWN, 120f, 460f, 0)
             try { pad.onTouchEvent(event) } finally { event.recycle() }

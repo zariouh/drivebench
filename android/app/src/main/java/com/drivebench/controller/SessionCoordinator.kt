@@ -31,7 +31,6 @@ class SendPlan(epoch: Long, armed: Boolean, stop: Boolean,
     internal var digitalRevision = 0L
     internal var extended = false
     internal var reencode = false
-    internal var freshness: FreshnessDecision? = null
     internal var physicalNeutralEligible = true
     internal var postureProof = false
     internal var postureBoundary = 0L
@@ -52,7 +51,6 @@ class SendPlan(epoch: Long, armed: Boolean, stop: Boolean,
         movementAuthority = null
         extended = false
         reencode = false
-        freshness = null
         physicalNeutralEligible = true
         postureProof = false
         postureBoundary = 0
@@ -61,7 +59,7 @@ class SendPlan(epoch: Long, armed: Boolean, stop: Boolean,
 }
 
 /** Serializes intent and authenticated PC state. No socket/UI work under this lock. */
-class SessionCoordinator(private val pauses: PauseHistory, private val timing: LinkTiming = LinkTiming(),
+class SessionCoordinator(private val pauses: PauseHistory,
                          private val digitalClock: java.util.function.LongSupplier? = null) {
     companion object {
         const val SOURCE_HOLD_US=200_000L
@@ -199,8 +197,6 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private var lastExpiredProofAgeUs=0L
     private var feedbackReceivedUs=0L
     private val sentPlans = SentInputHistory()
-    internal var flight: FlightRecorder? = null
-    internal var hud: HudTransitionRecorder? = null
     internal var activationAvailabilityChanged: (() -> Unit)? = null
     private var feedbackSequence = 0L
     private var echoedSequence = 0L
@@ -210,38 +206,8 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     private var pcGeneratedUs = 0L
     private var pcSentUs = 0L
     private var feedbackFlags = -1
-    private var echoResult = FlightReason.NONE
-    private var lastHudBlock: ResumeBlock? = null
-    private var lastHudProof = false
-    private var lastHudFresh = false
-    internal var freshnessClock: (() -> Long)? = null
-    private var freshnessDecision: FreshnessDecision? = null
-    internal var senderFreshness: FreshnessDecision? = null
-        private set
-    internal var flightSession = 0L
+    private var echoResult = EchoResult.NONE
     private var proofSequence = 0L
-    private var lastEligibility: FlightReason? = null
-    private fun eligibility(value: LinkView, at: Long, feedbackUs: Long): FlightReason = when {
-        !value.connected -> FlightReason.SESSION_CHANGED
-        value.phase == DrivePhase.STOP_PENDING -> FlightReason.RELEASE_NOT_ACKNOWLEDGED
-        value.armed || value.phase != DrivePhase.PAUSED -> FlightReason.ACTIVE
-        !value.releaseConfirmed -> FlightReason.RELEASE_NOT_ACKNOWLEDGED
-        !value.ready || !value.sync -> FlightReason.NOT_READY
-        !feedbackFresh(at, feedbackUs) -> FlightReason.FEEDBACK_STALE
-        !value.neutralConfirmed && neutralEpoch != value.epoch -> FlightReason.WRONG_EPOCH
-        !value.neutralConfirmed && neutralAt > 0 && at - neutralAt > NEUTRAL_PROOF_MAX_AGE_US -> FlightReason.EXPIRED
-        !value.neutralConfirmed -> FlightReason.INELIGIBLE
-        else -> FlightReason.ACCEPTED
-    }
-    private fun traceEligibility(next: LinkView, recorder: FlightRecorder) {
-        val reason = eligibility(next, neutralCheckedUs, feedbackReceivedUs)
-        if (reason == lastEligibility) return
-        lastEligibility = reason
-        recorder.add(FlightKind.RESUME_ELIGIBILITY, neutralCheckedUs, flightSession, next.epoch,
-            proofSequence, a = neutralAt, b = neutralCheckedUs - neutralAt,
-            c = neutralCheckedUs - feedbackReceivedUs, d = command.id,
-            flags = if (reason == FlightReason.ACCEPTED) 1 else 0, reason = reason)
-    }
     fun stage(stage: LinkStage, reason: String)=synchronized(gate) {
         if(!closed) publish(view.copy(stage=stage,reason=reason))
     }
@@ -251,7 +217,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             activationAfter = now
             publish(LinkView(connected=true,reason="Paired · preparing the controls…",stage=LinkStage.SYNCHRONIZING,
                 movementAuthority = movementAuthority),
-                HudEvent.SESSION_OPEN, now)
+                now)
         }
     }
     fun command(): LinkCommand=synchronized(gate) { command }
@@ -271,24 +237,19 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         return !closed && !armed && neutralEpoch==epoch && neutralAt>0 &&
             neutralCheckedUs-neutralAt in 0..NEUTRAL_PROOF_MAX_AGE_US
     }
-    private fun publish(next: LinkView, event: HudEvent = HudEvent.PUBLICATION, now: Long = neutralCheckedUs,
-                        overrideBlock: ResumeBlock? = null) {
+    private fun publish(next: LinkView, now: Long = neutralCheckedUs) {
         val prior=publication
         val previous=prior.view
-        if (previous.phase == DrivePhase.RECOVERING && next.phase != DrivePhase.RECOVERING) {
-            freshnessDecision = null
-        }
         val grant = postureGrant && next.phase == DrivePhase.DRIVING
         val display = if (next.posturePending == posture && next.postureGrant == grant) next
             else next.copy(posturePending = posture, postureGrant = grant)
         val visible=if(previous==display) previous else display
-        flight?.let { traceEligibility(visible, it) }
         val old = prior.evidence
         val changed = visible !== previous || pauseReason != prior.pauseReason ||
             neutralAt != old.proofSentUs || feedbackReceivedUs != old.feedbackUs || proofSequence != old.proofSequence ||
             echoedSequence != old.echo || feedbackSequence != old.feedbackSequence || echoResult != old.echoResult ||
             command != old.command || lastAck != old.ack
-        if (!changed && event != HudEvent.ARM && event != HudEvent.STOP) return
+        if (!changed) return
         val age=neutralCheckedUs-neutralAt
         if(previous.neutralConfirmed && !next.neutralConfirmed &&
             previous.phase==DrivePhase.PAUSED && next.phase==DrivePhase.PAUSED &&
@@ -296,9 +257,6 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             pausedProofExpirations++
             lastProofExpiryUs=neutralCheckedUs
             lastExpiredProofAgeUs=age
-            flight?.add(FlightKind.PROOF, neutralCheckedUs, flightSession, next.epoch, proofSequence,
-                a=neutralAt, b=age, c=neutralCheckedUs-feedbackReceivedUs,
-                reason=FlightReason.EXPIRED, incident=true)
         }
         val current = if (changed) Publication(visible,
             ResumeEvidence(old.revision + 1, neutralAt, neutralEpoch, proofSequence, feedbackReceivedUs,
@@ -314,28 +272,12 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             if (previous.connected != visible.connected || before != after ||
                 after && old.activationCutoffUs() <= at && at < current.evidence.activationCutoffUs()) notify()
         }
-        hud?.let { recorder ->
-            val fresh = visible.connected && feedbackFresh(at, feedbackReceivedUs)
-            val block = resumeBlock(visible, fresh, false, at, current.evidence)
-            if (block != lastHudBlock || visible.neutralConfirmed != lastHudProof || fresh != lastHudFresh ||
-                event == HudEvent.STOP || event == HudEvent.ARM ||
-                event == HudEvent.SESSION_OPEN || event == HudEvent.SESSION_CLOSE ||
-                (event == HudEvent.CONTROL_ACK && (previous.epoch != visible.epoch || old.ack != lastAck ||
-                    previous.phase != visible.phase || previous.ready != visible.ready || previous.sync != visible.sync ||
-                    previous.releaseConfirmed != visible.releaseConfirmed || previous.armed != visible.armed)) ||
-                (event == HudEvent.FEEDBACK && !visible.armed && (old.echoResult != echoResult || old.flags != feedbackFlags))) {
-                recorder.publication(event, cockpitConnection(current, at, false, flightSession), overrideBlock ?: block)
-            }
-            lastHudBlock = block
-            lastHudProof = visible.neutralConfirmed
-            lastHudFresh = fresh
-        }
     }
-    private fun refreshNeutral(now: Long, feedbackDelayed: Boolean=view.feedbackDelayed, event: HudEvent = HudEvent.PUBLICATION) {
+    private fun refreshNeutral(now: Long, feedbackDelayed: Boolean=view.feedbackDelayed) {
         val confirmed=neutralConfirmed(view.armed,view.epoch,now)
         val current=view
         publish(if(current.neutralConfirmed==confirmed && current.feedbackDelayed==feedbackDelayed) current
-            else current.copy(neutralConfirmed=confirmed,feedbackDelayed=feedbackDelayed), event, now)
+            else current.copy(neutralConfirmed=confirmed,feedbackDelayed=feedbackDelayed), now)
     }
     private fun feedbackFresh(at: Long, feedbackUs: Long) =
         feedbackUs>0 && at-feedbackUs in 0..FEEDBACK_MAX_AGE_US
@@ -387,19 +329,18 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
     fun feedback(echoed: Long, flags: Int, now: Long, feedbackSequence: Long = 0,
                  socketReceiptUs: Long = 0, pcGeneratedUs: Long = 0, pcSentUs: Long = 0, inputSentUs: Long = 0)=synchronized(gate) {
         if(closed) return@synchronized
-        val previousFeedback = if (flight != null) feedbackReceivedUs else 0L
         feedbackReceivedUs=now
         val sent = sentPlans.find(echoed)
         val reason = when {
-            sent == null -> FlightReason.UNKNOWN_ECHO
-            echoed <= lastEcho -> FlightReason.DUPLICATE
-            inputSentUs != 0L && inputSentUs != sent.sentUs -> FlightReason.UNKNOWN_ECHO
-            sent.epoch != view.epoch -> FlightReason.WRONG_EPOCH
-            sent.armed || sent.stop || sent.suspend || (!sent.physicalNeutralEligible && !sent.postureProof) || sent.withoutInput || flags and 33 != 0 -> FlightReason.INELIGIBLE
-            now-sent.sentUs !in 0..NEUTRAL_PROOF_MAX_AGE_US -> FlightReason.EXPIRED
-            else -> FlightReason.ACCEPTED
+            sent == null -> EchoResult.UNKNOWN_ECHO
+            echoed <= lastEcho -> EchoResult.DUPLICATE
+            inputSentUs != 0L && inputSentUs != sent.sentUs -> EchoResult.UNKNOWN_ECHO
+            sent.epoch != view.epoch -> EchoResult.WRONG_EPOCH
+            sent.armed || sent.stop || sent.suspend || (!sent.physicalNeutralEligible && !sent.postureProof) || sent.withoutInput || flags and 33 != 0 -> EchoResult.INELIGIBLE
+            now-sent.sentUs !in 0..NEUTRAL_PROOF_MAX_AGE_US -> EchoResult.EXPIRED
+            else -> EchoResult.ACCEPTED
         }
-        if (sent != null && reason == FlightReason.ACCEPTED) {
+        if (sent != null && reason == EchoResult.ACCEPTED) {
             lastEcho = echoed
             if (sent.postureProof) {
                 if (posture && sent.postureBoundary == postureLostAt && sent.sentUs > postureLostAt && sent.sentUs > activationAfter) postureProofAt = sent.sentUs
@@ -408,10 +349,6 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                 proofSequence = echoed
             }
         }
-        if (!view.armed || sent?.armed == false) flight?.add(FlightKind.PROOF, now, flightSession, view.epoch,
-            echoed, feedbackSequence, a=sent?.sentUs ?: 0, b=sent?.let { now-it.sentUs } ?: -1,
-            c=if(previousFeedback > 0) now-previousFeedback else 0, d=sent?.epoch ?: 0,
-            flags=flags, reason=reason)
         this.feedbackSequence = feedbackSequence
         echoedSequence = echoed
         echoedSentUs = sent?.sentUs ?: 0
@@ -421,7 +358,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         this.pcSentUs = pcSentUs
         feedbackFlags = flags
         echoResult = reason
-        refreshNeutral(now, event = HudEvent.FEEDBACK)
+        refreshNeutral(now)
     }
     private fun activateWhenReady(snapshot: PhoneSnapshot, now: Long) {
         if (posture) {
@@ -437,10 +374,9 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             requestedEpoch = view.epoch
             pendingSince = now
             cancelButtons(now)
-            timing.beginArm()
             pauses.transient("Posture reacquisition requested", now)
             publish(view.copy(phase = DrivePhase.ARM_PENDING, releaseConfirmed = false,
-                reason = "Preparing controls · waiting for PC"), HudEvent.ARM, now)
+                reason = "Preparing controls · waiting for PC"), now)
             return
         }
         if (!interactive || disconnecting || view.phase != DrivePhase.PAUSED ||
@@ -452,11 +388,9 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         command = LinkCommand(command.id + 1, "arm", snapshot.gyro)
         requestedEpoch = view.epoch
         pendingSince = now
-        flight?.add(FlightKind.RESUME_REQUEST, now, flightSession, view.epoch, proofSequence,
-            a=neutralAt, b=now-neutralAt, c=now-feedbackReceivedUs, d=command.id, reason=FlightReason.ACCEPTED)
-        pauses.resume(); pauseReason=null; timing.beginArm(); pcRecovering=false
+        pauses.resume(); pauseReason=null; pcRecovering=false
         publish(view.copy(phase=DrivePhase.ARM_PENDING,releaseConfirmed=false,reason="Preparing controls · waiting for PC"),
-            HudEvent.ARM, now, ResumeBlock.NONE)
+            now)
     }
 
     internal fun setInteractive(available: Boolean, now: Long) = synchronized(gate) {
@@ -493,7 +427,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         pcRecovering = false
         pauses.transient(reason, now)
         publish(view.copy(phase=DrivePhase.STOP_PENDING,releaseConfirmed=false,
-            reason="Releasing controls · waiting for PC acknowledgement"), HudEvent.STOP, now)
+            reason="Releasing controls · waiting for PC acknowledgement"), now)
     }
 
     private fun fail(reason: String, now: Long): String {
@@ -505,26 +439,17 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         capture(reason, now)
         return failure
     }
-    internal fun suspendStaleTouch(now: Long, snapshot: PhoneSnapshot): FreshnessDecision? = synchronized(gate) {
-        suspendLocked(PauseCause.UI_DELAY, now, "", FreshnessReason.TOUCH_EVENT_AGE, snapshot)
+    internal fun suspendStaleTouch(now: Long) = synchronized(gate) {
+        suspendLocked(PauseCause.UI_DELAY, now, "")
     }
-    private fun suspendLocked(cause: PauseCause, now: Long, detail: String, reason: FreshnessReason,
-                              snapshot: PhoneSnapshot): FreshnessDecision? {
-        if(closed || view.phase!=DrivePhase.DRIVING) return null
+    private fun suspendLocked(cause: PauseCause, now: Long, detail: String) {
+        if (closed || view.phase != DrivePhase.DRIVING) return
         clearPosture(now, cause.message)
         cancelButtons(now)
-        val detectedAt = freshnessClock?.invoke() ?: 0
-        val before = view
         recoverySince=now;recoveryBaseEpoch=view.epoch;challengeObserved=0;pcRecovering=false
-        pauses.transient(cause.message,now,detail);timing.pause(now,"Temporary neutral: "+cause.message,view.phase,view.armGeneration,command.id)
+        pauses.transient(cause.message,now,detail)
         command=LinkCommand(command.id+1,"suspend",command.gyro)
-        flight?.add(FlightKind.RECOVERY, now, flightSession, view.epoch, a=cause.ordinal.toLong(),
-            d=command.id, reason=FlightReason.SUSPEND, incident=true)
         publish(view.copy(phase=DrivePhase.RECOVERING,releaseConfirmed=false,reason="Recovering · output neutral"))
-        return if (detectedAt == 0L) null else FreshnessDecision(
-            reason, now, detectedAt, before.epoch, before.armGeneration, command.id, grantedSince,
-            snapshot.copy(contactResets = emptyList(), latencyStamp = null)
-        ).also { freshnessDecision = it }
     }
     fun ack(ack: ControlAck, now: Long, snapshot: PhoneSnapshot? = null)=synchronized(gate) {
         if(closed) return@synchronized
@@ -614,7 +539,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                     postureGrant = false
                     require(ack.epoch>view.epoch)
                     recoverySince=now;recoveryBaseEpoch=view.epoch;challengeObserved=now;pcRecovering=true
-                    pauses.transient("PC: "+ack.reason,now);timing.pause(now,"Temporary neutral: "+ack.reason,view.phase,view.armGeneration,command.id)
+                    pauses.transient("PC: "+ack.reason,now)
                     phase=DrivePhase.RECOVERING
                 }
                 !ack.armed -> { fail(ack.reason, now); return@synchronized }
@@ -661,12 +586,7 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             phase,confirmed,neutralConfirmed(ack.armed,ack.epoch,now),view.feedbackDelayed,
             movementAuthority = view.movementAuthority)
         lastRecoveries=ack.recoveries
-        flight?.add(FlightKind.CONTROL, now, flightSession, ack.epoch, a=ack.command,
-            b=phase.ordinal.toLong(), c=generation, d=ack.recoveries,
-            flags=(if(ack.armed) 1 else 0) or (if(ack.recovering) 2 else 0) or
-                (if(ack.sync) 4 else 0) or (if(ack.ready) 8 else 0) or (if(confirmed) 16 else 0),
-            reason=if(progressed) FlightReason.RECOVERED else FlightReason.ACCEPTED)
-        publish(next, HudEvent.CONTROL_ACK, now)
+        publish(next, now)
         if (!interactive && phase == DrivePhase.DRIVING)
             releaseLocked("Interactive controls suspended", now)
 
@@ -676,7 +596,6 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
 
     internal fun planInto(destination: SendPlan, snapshot: PhoneSnapshot, now: Long, feedbackUs: Long,
                           latestInput: (() -> PhoneSnapshot)? = null): SendPlan? = synchronized(gate) {
-        senderFreshness = null
         if(closed || !view.connected) return@synchronized null
         terminalReason?.let { return@synchronized destination.reset(view.epoch, false, false, disconnect = it) }
         if((view.phase==DrivePhase.STOP_PENDING || view.phase==DrivePhase.ARM_PENDING) && now-pendingSince>2_000_000) {
@@ -745,11 +664,9 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
             else if(view.phase==DrivePhase.DRIVING) {
                 if(snapshot.armGeneration!=view.armGeneration) {
                     if(now-grantedSince<=50_000) return@synchronized null
-                    senderFreshness = suspendLocked(PauseCause.UI_DELAY, now, "fresh control generation not published in 50 ms",
-                        FreshnessReason.ARM_GENERATION, snapshot)
+                    suspendLocked(PauseCause.UI_DELAY, now, "fresh control generation not published in 50 ms")
                 } else if(health!=null) {
-                    val reason = if (health == PauseCause.UI_DELAY) FreshnessReason.SNAPSHOT_AGE else FreshnessReason.GYRO_SAMPLE
-                    senderFreshness = suspendLocked(health, now, SenderHealth.detail(health,snapshot,now,feedbackUs), reason, snapshot)
+                    suspendLocked(health, now, SenderHealth.detail(health,snapshot,now,feedbackUs))
                 }
             }
         }
@@ -762,7 +679,6 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
                     snapshot.recoveryEpoch==view.epoch && snapshot.producedUs>challengeObserved
                 return@synchronized destination.reset(view.epoch,fresh,false,suspend=!fresh,phase=view.phase).also {
                     it.movementAuthority = snapshot.movementAuthority
-                    if (!fresh) it.freshness = freshnessDecision?.takeIf { decision -> decision.command == command.id }
                 }
             }
         }
@@ -788,10 +704,10 @@ class SessionCoordinator(private val pauses: PauseHistory, private val timing: L
         closed=true;sentPlans.clear();pcRecovering=false
         cancelButtons(now)
         publish(view.copy(connected=false,armed=false,phase=DrivePhase.PAUSED,releaseConfirmed=false,neutralConfirmed=false),
-            HudEvent.SESSION_CLOSE, now)
+            now)
     }
     private fun capture(message: String, now: Long, detail: String="") {
-        if(pauses.capture(message,now,detail)) timing.pause(now,message,view.phase,view.armGeneration,command.id)
+        pauses.capture(message,now,detail)
         pauseReason = pauses.reason
     }
 }

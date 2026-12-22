@@ -26,7 +26,6 @@ if ($ExtractedHost) {
     $ExtractedHost = (Get-Item -LiteralPath $ExtractedHost).FullName
     $app = Split-Path $ExtractedHost
     Copy-Item "$app/DriveBench.Core.dll","$app/DriveBench.Transport.dll" $bin -Force
-    $env:DRIVEBENCH_REQUIRE_COMPACT_PACKAGE = '1'
     $env:DOTNET_TC_QuickJitForLoops = '1'
     $env:COMPlus_TC_QuickJitForLoops = '1'
     foreach ($case in 'portable-host','candidate-ownership') {
