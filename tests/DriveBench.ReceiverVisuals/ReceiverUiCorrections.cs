@@ -66,6 +66,13 @@ internal static class ReceiverUiCorrections
                     "native invitation opens from WPF");
                 Element<Button>("CancelPairingButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert(!Element<FrameworkElement>("PairPanel").IsVisible, "native invitation closes");
+#if NATIVE_EXPERIMENT
+                Invoke("OnHelp", window, new RoutedEventArgs());
+                var capture = Field<Button>("captureButton");
+                Assert(capture.IsEnabled && capture.IsVisible, "Diagnostics recording available");
+                capture.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await MinimizedRecording.Check(window, (NativeReceiver)listener!, Field<TrustedDeviceStore>("_trust"));
+#endif
                 return;
             }
             var receiver = Field<RemoteReceiver>("_receiver");
