@@ -24,6 +24,7 @@ static class ReceiverCheck
         await rx.StartAsync(IPAddress.Loopback,0,0);
         if (direct && (rx.Availability.Phase != NativePhase.WaitingForPhone || rx.HostPid != 0))
             throw new Exception("Idle listener claimed controller ownership");
+        if(direct && !rx.BeginRecording(Path.GetTempPath())) throw new Exception("Capture did not arm");
         string id=Wire.Token(),secret=Wire.Token();
         string invite=rx.OpenPairing(IPAddress.Loopback)!.Value.Text.Split("token=")[1];
         using var anchor=store.LoadCertificate();
@@ -74,7 +75,17 @@ static class ReceiverCheck
                 long phone2=MonoClock.Us;
                 if(epoch!=0){
                     await Packet(epoch,0,false);
-                    await udp.ReceiveAsync(ct);
+                    // A movement echo from before replacement may still be queued.
+                    // Wait for the specific neutral proof before sending arm.
+                    while (true) {
+                        var feedback = (await udp.ReceiveAsync(ct)).Buffer;
+                        if (feedback.Length != 80 || BitConverter.ToUInt64(feedback,8)!=session)
+                            throw new InvalidDataException("Invalid feedback session");
+                        var signed = (byte[])feedback.Clone();
+                        Wire.Sign(signed,welcome.GetProperty("statusKey").GetBytesFromBase64(),64);
+                        if (!signed.SequenceEqual(feedback)) throw new InvalidDataException("Invalid feedback signature");
+                        if (BitConverter.ToUInt64(feedback,24)==seq) break;
+                    }
                 }
                 await Send(new{phone2,phone3=MonoClock.Us,request,command=epoch==0?"none":"arm",epoch,gyro=false});
                 return await Read();
@@ -95,6 +106,40 @@ static class ReceiverCheck
                 rx.DisconnectPhone();
                 do {ack=await Tick();}while(!ack.GetProperty("terminal").GetBoolean());
                 await Until(()=>!rx.View.Connected&&(direct||slot.CanArm));
+                if(direct){
+                    var zip=await rx.Export.WaitAsync(ct) ?? throw new Exception("Missing DB11 archive");
+                    using(var z=System.IO.Compression.ZipFile.OpenRead(zip)){
+                        foreach(var role in new[]{"receiver","host"}){
+                            using var csv=new StreamReader(z.Entries.Single(e=>e.Name.Contains("-"+role+"-")).Open());
+                            var data=csv.ReadToEnd();
+                            foreach (var stage in role=="receiver" ? new[]{"Phone","Receiver","ClockExchange","Bridge","DigitalUpdate"} : new[]{"HostRead","HostSubmit","HostCompleted"})
+                                if(!data.Contains("db11,"+stage+","))throw new Exception("Missing "+stage);
+                            if (!data.Contains("db11-tail-coverage,0,0")) throw new Exception("Unexpected tail");
+                            if (OperatingSystem.IsWindows() && !data.Contains("db11-cpu,")) throw new Exception("Missing CPU observation");
+                            if (role=="host") {
+                                if (!data.Contains("db11-native-coalesced,")) throw new Exception("Missing status coverage");
+                                string[]? pending=null;
+                                foreach(var line in data.Split('\n')) {
+                                    if(line.StartsWith("db11,HostSubmit,")) pending=line.Split(',');
+                                    if(!line.StartsWith("db11,HostCompleted,")) continue;
+                                    var completed=line.Split(',');
+                                    if(pending==null || pending.Length!=13 || completed.Length!=13 ||
+                                        !pending.Skip(2).Take(4).SequenceEqual(completed.Skip(2).Take(4)))
+                                        throw new Exception("DB-11 session, sequence, pipe or submit start mismatch");
+                                    pending=null;
+                                }
+                                if(pending!=null)throw new Exception("Unpaired submission");
+                            } else {
+                                foreach(var stage in new[]{"accepted","authenticated","capture-ready","first-udp","first-output","first-armed","first-fresh"})
+                                    if(!data.Contains("db11-connection,"+stage+","))throw new Exception("Missing "+stage);
+                            }
+                            if(data.Contains(Convert.ToBase64String(key)) || data.Contains(secret))throw new Exception("Unexpected credential");
+                        }
+                    }
+                    if(Environment.GetEnvironmentVariable("DRIVEBENCH_KEEP_FIXTURE")=="1")Console.WriteLine(zip);
+                    else File.Delete(zip);
+                    Console.WriteLine("DB11 dry capture exported");
+                }
             }else{
                 if(direct){
                     await Until(()=>rx.View.Armed && rx.HostPid>0);
@@ -118,6 +163,7 @@ static class ReceiverCheck
                         {
                             ack=await Tick();
                             if (ack.GetProperty("armed").GetBoolean()) throw new Exception("Rearmed without proof");
+                            if (ack.GetProperty("epoch").GetUInt32()!=3) throw new Exception("Unexpected PC control state while paused");
                         }
                         if (rx.HostPid<=0 || !previous.HasExited || !Status().Report.IsNeutral)
                             throw new Exception("Missing new neutral controller");

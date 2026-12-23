@@ -298,6 +298,16 @@
                         </DockPanel>
                     </StackPanel>
                 </Border>
+                <Border x:Name="CapturePanel" Visibility="Collapsed" Style="{StaticResource Panel}" Padding="16,13" Margin="{StaticResource PanelGap}">
+                    <StackPanel>
+                        <TextBlock Text="Packet timing recorder" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock x:Name="CaptureStatus" TextWrapping="Wrap" Style="{StaticResource Supporting}" Margin="0,4,0,10"/>
+                        <WrapPanel>
+                            <Button x:Name="CaptureButton" Content="Start recording" Margin="0,0,10,6"/>
+                            <Button x:Name="CaptureFolder" Content="Recordings folder" Margin="0,0,0,6"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
                 <Border Style="{StaticResource Panel}" Padding="16,13" Margin="{StaticResource PanelGap}">
                     <StackPanel>
                         <TextBlock Text="Troubleshooting tools" Style="{StaticResource SectionTitle}"/>

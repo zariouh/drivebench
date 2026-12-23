@@ -67,6 +67,11 @@ pub struct Session<'a> {
     pub status_key: [u8; 32],
     pub id: u64,
 }
+impl Session<'_> {
+    pub fn take_capture(&mut self) -> Option<std::path::PathBuf> {
+        self._exclusive.broker.as_mut()?.1.take()
+    }
+}
 impl Drop for Session<'_> {
     fn drop(&mut self) {
         self.input.close();

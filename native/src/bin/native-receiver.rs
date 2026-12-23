@@ -27,6 +27,12 @@ fn main() -> io::Result<()> {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             if mode == "--controller-dry" {
+                // Keep the supervised dry fixture on the same startup framing.
+                use std::io::Write;
+                let mut out = io::stdout().lock();
+                out.write_all(&[51, 52, 53, 54, 55, 56, 57])?;
+                out.flush()?;
+                drop(out);
                 return controller::serve(controller::Dry);
             }
             #[cfg(windows)]
@@ -159,6 +165,7 @@ fn listen() -> io::Result<()> {
     )?;
     loop {
         let (tcp, peer) = listener.accept()?;
+        let accepted = drivebench_engine::host::clock().0;
         let started = Instant::now();
         if !binding.allows(peer) {
             continue;
@@ -174,11 +181,26 @@ fn listen() -> io::Result<()> {
             rustls::ServerConnection::new(config.clone()).map_err(io::Error::other)?,
             tcp,
         );
-        if let Ok(session) = trust.authenticate(&mut tls, index != 0, input) {
-            let pipeline = Pipeline::new(session)?;
+        let mut saved = false;
+        if let Ok(mut session) = trust.authenticate(&mut tls, index != 0, input) {
+            let authenticated = drivebench_engine::host::clock().0;
+            let destination = session.take_capture().filter(|_| direct.is_some());
+            let id = session.id;
+            let mut pipeline = Pipeline::new(session)?;
+            if destination.is_some() {
+                let mut capture = drivebench_engine::capture::Capture::new(id);
+                capture.connection(accepted, authenticated);
+                pipeline.capture = Some(capture);
+            }
             let _ = pipeline.supervised(&mut tls, &udp, direct);
+            if let (Some(trace), Some(path)) = (pipeline.capture.take(), destination) {
+                saved = trace.save(&path).is_ok();
+            }
         }
-        write(&mut io::stdout(), &serde_json::json!({"op":"ended"}))?;
+        write(
+            &mut io::stdout(),
+            &serde_json::json!({"op":"ended","recorded":saved}),
+        )?;
         std::thread::sleep(Duration::from_millis(100).saturating_sub(started.elapsed()));
     }
 }

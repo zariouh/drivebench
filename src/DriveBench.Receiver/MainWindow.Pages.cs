@@ -52,6 +52,49 @@ public partial class MainWindow
     private TextBlock HealthOutputValue = null!;
     private TextBlock HealthOutputDetail = null!;
     private Button DiagnosticsButton = null!;
+#if NATIVE_EXPERIMENT
+    private Button? captureButton;
+    private TextBlock? captureStatus;
+    private void RefreshRecording()
+    {
+        if (captureButton == null || captureStatus == null) return;
+        var rx = _receiver;
+        bool recording = rx?.Recording == true;
+        bool connected = rx?.View.Connected == true;
+        captureButton.Content = recording ? connected ? "Stop and disconnect" : "Cancel recording" : "Start recording";
+        captureButton.IsEnabled = rx != null && (recording || !connected && rx.CanRecord);
+        SetText(captureStatus, rx == null ? "Start Receiver to record." :
+            connected && !recording ? "Disconnect before starting a recording." : rx.RecordingStatus);
+    }
+
+    private void PrepareRecording(FrameworkElement content)
+    {
+        ConnectPageElement<Border>(content, "CapturePanel").Visibility = Visibility.Visible;
+        captureStatus = ConnectPageElement<TextBlock>(content, "CaptureStatus");
+        captureButton = ConnectPageElement<Button>(content, "CaptureButton");
+        captureButton.Click += (_, _) => {
+            try {
+                if (_receiver is { } rx) {
+                    if (rx.Recording) rx.StopRecording();
+                    else rx.BeginRecording();
+                }
+                RefreshRecording();
+            } catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) {
+                MessageBox.Show(this, "Cannot create the recordings folder.", "DriveBench");
+            }
+        };
+        ConnectPageElement<Button>(content, "CaptureFolder").Click += (_, _) => {
+            try {
+                var path = DriveBench.Transport.NativeReceiver.RecordingsFolder;
+                System.IO.Directory.CreateDirectory(path);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute=true });
+            } catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) {
+                MessageBox.Show(this, "Cannot open the recordings folder.", "DriveBench");
+            }
+        };
+        RefreshRecording();
+    }
+#endif
     private Button RestartButton = null!;
     private TextBlock HelpControllerStatus = null!;
     private UniformGrid AppearanceOptions = null!;
@@ -120,6 +163,9 @@ public partial class MainWindow
                 TrustStatus = ConnectPageElement<TextBlock>(content, nameof(TrustStatus));
                 break;
             case nameof(HelpPanel):
+#if NATIVE_EXPERIMENT
+                PrepareRecording(content);
+#endif
                 HealthPhoneBadge = ConnectPageElement<Border>(content, nameof(HealthPhoneBadge));
                 HealthPhoneValue = ConnectPageElement<TextBlock>(content, nameof(HealthPhoneValue));
                 HealthPhoneDetail = ConnectPageElement<TextBlock>(content, nameof(HealthPhoneDetail));

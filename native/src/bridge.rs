@@ -17,12 +17,19 @@ fn blob(input: &mut impl Read) -> io::Result<Vec<u8>> {
     input.read_exact(&mut b)?;
     Ok(b)
 }
-pub struct Broker(Box<dyn FnMut(&Value) -> io::Result<bool> + Send>);
+pub struct Broker(
+    Box<dyn FnMut(&Value) -> io::Result<Value> + Send>,
+    pub(crate) Option<std::path::PathBuf>,
+);
 impl Broker {
     pub fn request(&mut self, v: &Value) -> io::Result<()> {
-        if !(self.0)(v)? {
+        let response = (self.0)(v)?;
+        self.1 = None;
+        if response["ok"] != true {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        // Capture destination comes exclusively from the local supervisor.
+        self.1 = response["record"].as_str().map(std::path::PathBuf::from);
         Ok(())
     }
 }
@@ -45,9 +52,12 @@ pub fn connect(
             .map_err(io::Error::other)?;
     let mut trust = Trust::new(&anchor);
     write(&mut output, &json!({"op":"ready","pin":trust.pin}))?;
-    trust.broker = Some(Broker(Box::new(move |v| {
-        write(&mut output, v)?;
-        Ok(read(&mut input)?["ok"] == true)
-    })));
+    trust.broker = Some(Broker(
+        Box::new(move |v| {
+            write(&mut output, v)?;
+            read(&mut input)
+        }),
+        None,
+    ));
     Ok((trust, config))
 }

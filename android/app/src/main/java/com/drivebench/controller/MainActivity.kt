@@ -191,12 +191,16 @@ class MainActivity : Activity() {
         val nowUs = now / 1000
         val sensorUs = (sample?.timestamp ?: 0L) / 1000
         val touchUs = if (engine.mode == DrivingMode.TOUCH) pad.touchSourceUs(nowUs) else 0L
+        val trace = if (BuildConfig.DB11) LatencyCapture.active else null
+        val id = if (trace != null) ++LatencyCapture.publication else 0L
+        val creating = if (trace != null) inputTimeUs() else 0L
         val snapshot = engine.inputForSession(
             connection, nowUs, touchUs, sensorUs,
-            inputAvailable,
+            inputAvailable, publicationId = id,
             gyroPoseNeutral = sample != null && sample === lastGyroSample && gyro.measuredNeutral, gyroAngle = gyro.rawGravityAngle
         )
         if (snapshot != null) {
+            trace?.created(id, creating, inputTimeUs())
             val visible = if (neutralControls && snapshot.controls !== Controls.NEUTRAL)
                 snapshot.copy(controls = Controls.NEUTRAL) else snapshot
             link.publish(visible, if (neutralControls) null else this)
@@ -780,6 +784,21 @@ class MainActivity : Activity() {
     @Deprecated("Activity result bridge for the isolated scanner")
     override fun onActivityResult(requestCode: Int,resultCode: Int,data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if (BuildConfig.DB11 && requestCode == 72) {
+            val capture = LatencyCapture.exporting ?: return
+            LatencyCapture.exporting = null
+            val uri = data?.data ?: return
+            if (resultCode != RESULT_OK) return
+            val ctx = applicationContext
+            Thread({
+                val ok = runCatching {
+                    checkNotNull(ctx.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use(capture::write)
+                }.isSuccess
+                inputHandler.post { android.widget.Toast.makeText(ctx,
+                    if (ok) "Latency CSV saved" else "Could not save latency CSV", android.widget.Toast.LENGTH_SHORT).show() }
+            }, "DriveBenchLatencyExport").start()
+            return
+        }
         if(requestCode==71 && resultCode==RESULT_OK) data?.getStringExtra("pairing")?.let { pair(it) }
     }
     private fun showControlCenter() {
@@ -1032,6 +1051,45 @@ class MainActivity : Activity() {
             yield(Unit)
 
 
+            if (BuildConfig.DB11) {
+                val group = settingsGroup(advanced, R.string.control_center_latency)
+                val export = ControlCenterStyle.button(context, "Export latency CSV") {
+                    val capture = LatencyCapture.saved
+                    if (capture != null) {
+                        LatencyCapture.exporting = capture
+                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "text/csv"
+                            putExtra(Intent.EXTRA_TITLE, "drivebench-latency-android-minimal.csv")
+                        }
+                        try { startActivityForResult(intent, 72) }
+                        catch (_: android.content.ActivityNotFoundException) {
+                            LatencyCapture.exporting = null
+                            android.widget.Toast.makeText(context,"No document picker available",android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                lateinit var toggle: android.widget.Button
+                fun refreshCapture() {
+                    toggle.text = if (LatencyCapture.active == null) "Start capture" else "Stop capture"
+                    export.isEnabled = LatencyCapture.saved != null && LatencyCapture.active == null
+                }
+                toggle = ControlCenterStyle.button(context, "Start capture", primary = true) {
+                    val run = LatencyCapture.active
+                    if (run == null) {
+                        LatencyCapture.saved = null
+                        LatencyCapture.active = PrecisionTrace()
+                    } else {
+                        LatencyCapture.active = null
+                        LatencyCapture.saved = run
+                    }
+                    refreshCapture()
+                }
+                group.addView(toggle,settingsActionLayout())
+                group.addView(export,settingsActionLayout())
+                refreshCapture()
+                yield(Unit)
+            }
             addUdpRateSettings(settingsGroup(advanced, R.string.udp_rate_title, experimental = true))
         }
 

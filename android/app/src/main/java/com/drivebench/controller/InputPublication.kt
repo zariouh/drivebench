@@ -3,7 +3,7 @@ package com.drivebench.controller
 /** Applies session boundaries on the input owner and publishes only to an established session. */
 internal fun ControlEngine.inputForSession(connection: LinkView, nowUs: Long, touchUs: Long,
                                             sensorUs: Long, focused: Boolean,
-                                            gyroPoseNeutral: Boolean = false, gyroAngle: Double = 0.0): PhoneSnapshot? {
+                                            gyroPoseNeutral: Boolean = false, gyroAngle: Double = 0.0, publicationId: Long = 0): PhoneSnapshot? {
     bindConnection(connection)
     if (!connection.connected) return null
 
@@ -17,11 +17,22 @@ internal fun ControlEngine.inputForSession(connection: LinkView, nowUs: Long, to
     return PhoneSnapshot(output(), nowUs, if (gyro) sensorUs else touchUs, sensorUs,
         gyro, disabled == DisabledReason.NONE, connection.armGeneration, gyroReady,
         disabled, connection.epoch, contactResets, gyroPoseNeutral = gyroPoseNeutral, gyroAngle = gyroAngle,
-        movementAuthority = connection.movementAuthority)
+        movementAuthority = connection.movementAuthority, publicationId = publicationId)
 }
 
 /** Immutable, detached copies: the renderer never reads or mutates the control engine. */
 data class RenderContact(val id: Int, val role: Role, val originX: Float, val originY: Float, val x: Float, val y: Float)
+// Two-thumb snapshots need no ArrayList backing array. Both contacts stay detached.
+private class TwoContacts(private val first: RenderContact, private val second: RenderContact) :
+    AbstractList<RenderContact>(), RandomAccess {
+    override val size get() = 2
+    override fun get(index: Int) = when (index) {
+        0 -> first
+        1 -> second
+        else -> throw IndexOutOfBoundsException()
+    }
+}
+
 data class ControlRenderState(val controls: Controls = Controls.NEUTRAL, val mode: DrivingMode = DrivingMode.TOUCH,
     val paused: Boolean = true, val ready: Boolean = false, val needsNeutral: Boolean = false,
     val contacts: List<RenderContact> = emptyList(), val width: Int = 0, val height: Int = 0,
@@ -52,6 +63,8 @@ data class ControlRenderState(val controls: Controls = Controls.NEUTRAL, val mod
                 count == 0 -> emptyList()
                 sameContacts -> priorContacts!!
                 count == 1 -> listOf(detach(engine.contactAt(0), priorContacts?.firstOrNull()))
+                count == 2 -> TwoContacts(detach(engine.contactAt(0), priorContacts?.getOrNull(0)),
+                    detach(engine.contactAt(1), priorContacts?.getOrNull(1)))
                 else -> List(count) { i -> detach(engine.contactAt(i), priorContacts?.getOrNull(i)) }
             }
             return ControlRenderState(controls, engine.mode, engine.paused, ready, needsNeutral,

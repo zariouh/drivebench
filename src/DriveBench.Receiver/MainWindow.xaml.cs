@@ -454,6 +454,9 @@ public partial class MainWindow : Window
     private void Refresh((ReceiverView View, OutputAvailability Availability)? sample = null)
     {
         if (_closing || _stopping || _connectionNeedsCleanup || WindowState == WindowState.Minimized) return;
+#if NATIVE_EXPERIMENT
+        if (HelpPanel.IsVisible) RefreshRecording();
+#endif
         if (_receiver == null)
         {
             RefreshOffline();

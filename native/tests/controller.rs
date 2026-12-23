@@ -132,3 +132,17 @@ fn armed_analog_barrier_preserves_independent_hold() {
     );
     assert_eq!(c.select(T + 2).unwrap().seq, 4);
 }
+
+#[test]
+fn cold_start_still_requires_a_fresh_neutral_barrier() {
+    let mut c = Controller::default();
+    let mut buf = [0; 176];
+    let old = ipc::encode(&mut buf, &Event::Neutral, 1, 1, T, F).unwrap();
+    let boot = T + 400_000;
+    assert!(!c.accept(old, boot, F).unwrap());
+    let first = c.select(boot).unwrap();
+    assert_eq!((first.epoch, first.state, first.seq), (0, 0, 0));
+    assert!(submit(&mut c, &Event::Neutral, 2, 1, boot));
+    let fresh = c.select(boot).unwrap();
+    assert_eq!((fresh.epoch, fresh.state, fresh.buttons), (1, 0, 0));
+}

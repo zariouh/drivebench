@@ -12,7 +12,7 @@ public enum NativePhase { None, WaitingForPhone, Starting, Restoring, Exhausted 
 // Only the comparison harness forwards commands through OutputSlot.
 // The native listener reports completed observations and accepts lifecycle
 // requests here. Its movement, feedback and watchdog workers never wait on WPF.
-public sealed class NativeReceiver : IAsyncDisposable
+public sealed partial class NativeReceiver : IAsyncDisposable
 {
     private readonly TrustedDeviceStore store;
     private readonly TrustedDeviceStore.NativeLease lease;
@@ -56,7 +56,18 @@ public sealed class NativeReceiver : IAsyncDisposable
         43 => "Windows could not identify the virtual controller.",
         44 => "Windows controller verification was unavailable.",
         45 => "Windows readback differed from the submitted report.",
-        1 => "The controller process stopped or stopped reporting progress.",
+        50 => "Controller process failed before driver setup.",
+        51 => "Controller startup stopped while opening ViGEmBus.",
+        52 => "Controller startup stopped during device attachment.",
+        53 => "ViGEmBus did not finish controller startup.",
+        54 => "Windows did not assign a controller slot.",
+        55 => "Controller startup stopped during the first neutral submission.",
+        56 => "Windows did not confirm startup neutral on the assigned slot.",
+        57 => "Controller started but its first idle report did not complete.",
+        58 => "Controller status stream ended or returned an invalid report.",
+        59 => "Controller command stream stopped.",
+        60 => "Controller output stopped reporting progress.",
+        1 => "The controller process could not start or be supervised.",
         _ => "Waiting for a verified controller report."
     };
     public string ControllerDiagnostics
@@ -204,7 +215,9 @@ public sealed class NativeReceiver : IAsyncDisposable
                 case "bound":
                     endpoint=new IPEndPoint(address,msg.GetProperty("port").GetInt32());
                     bound.TrySetResult(); return true;
-                case "ended": End();return true;
+                case "ended":
+                    FinishRecording(msg.TryGetProperty("recorded",out var recorded) && recorded.GetBoolean());
+                    End();return true;
                 default:return false;
             }
         }

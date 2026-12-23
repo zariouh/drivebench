@@ -426,6 +426,8 @@ class ControllerView internal constructor(
         canvas.drawText(value,x,y,paint)
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val trace = if (BuildConfig.DB11) LatencyCapture.active else null
+        val entryNs = if (trace != null) SystemClock.elapsedRealtimeNanos() else 0L
         if ((!rendering && surfaceGeneration != 0L) || event.eventTime < restoredAtMs) return true
         val hadContacts = engine.hasContacts
         val action=when(event.actionMasked) {
@@ -465,7 +467,14 @@ class ControllerView internal constructor(
             else -> positionsAreFresh && (hadContacts || acquired)
         }
         if (isPosition && !positionsAreFresh) onDelayedInput()
-        val publishedControls = if (publishTouch) onInputChanged() else null
+        val publishedControls = if (!publishTouch) null else if (trace == null) onInputChanged() else {
+            val raw = if (android.os.Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
+            val before = SystemClock.elapsedRealtimeNanos()
+            val uptimeNs = System.nanoTime()
+            trace.begin(entryNs, raw, before - uptimeNs, SystemClock.elapsedRealtimeNanos() - uptimeNs,
+                if (android.os.Build.VERSION.SDK_INT >= 34) 1L else 1_000_000L, event.historySize)
+            try { onInputChanged() } finally { trace.end() }
+        }
 
         // Keep platform haptics after the input publication, as for the analog pads.
         if (!wasHeld && brake?.held == true) brake.engagementFeedback()

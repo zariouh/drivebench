@@ -10,6 +10,8 @@ For new experimental work follow the [native development and verification guide]
 
 The Receiver assigns the Windows child to a kill-on-close Job before sending the startup gate. Each generation starts with new state and must prove neutral before driving. Process exit and worker teardown precede replacement. After two automatic replacements, the authenticated connection can remain idle awaiting explicit retry. Loss of authority or a terminal session fault still takes precedence. Never start the fallback alongside a live native controller.
 
+Startup waits for the assigned XInput slot and checks neutral before arming. The initial enumeration signature has a bounded startup-only alignment path. The Receiver timestamps its first neutral command after a completed idle observation. Losing a Host while waiting invalidates proof without advancing the phone epoch. Losing active authority still withdraws input. A replacement cannot inherit the old proof. See [physical results and remaining deployment risks](NATIVE-USB-AUDIT.md).
+
 ## Independent C# reference
 
 The following sections describe the managed configuration and its preparation requirements.

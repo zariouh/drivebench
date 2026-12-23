@@ -1,6 +1,8 @@
 # DriveBench 0.4.0
 
-DriveBench turns an Android phone into an Xbox controller for Windows games over USB tethering or a local network. On this branch the [native Rust engine](native/README.md) is the preferred platform for experimental Windows feature work. Build it explicitly. The default build retains the independent C# reference. Stable 0.4.0 remains on `stable/drivebench-development`. Native hardware behavior and latency remain unverified.
+DriveBench turns an Android phone into an Xbox controller for Windows games over USB tethering or a local network. On this branch the [native Rust engine](native/README.md) is the preferred platform for experimental Windows feature work. Build it explicitly. The default build retains the independent C# reference. Stable 0.4.0 remains on `stable/drivebench-development`. The experimental Windows configuration uses WPF for presentation, configuration and supervision. The Rust Receiver handles authentication and input admission. A separate Rust Controller Host owns ViGEm output and verifies every submission through XInput.
+
+Two physical USB sessions at 500 Hz produced an estimated median of approximately **2.8 ms from Android touch event to verified XInput**. Clock uncertainty was about ±0.8 ms at the median. These measurements predate the final recorder and rendering corrections. See the [physical audit](docs/NATIVE-USB-AUDIT.md) for coverage, uncertainty and deployment limits. Dedicated Windows latency work is complete. Prioritize product features, customization and deployment reliability on the experimental branch.
 
 ## Getting started
 

@@ -225,6 +225,7 @@ impl Shadow {
 }
 
 pub mod bridge;
+pub mod capture;
 pub mod control;
 pub mod controller;
 pub mod holds;

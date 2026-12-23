@@ -6,6 +6,7 @@ android {
         applicationId = "com.drivebench.controller"
         minSdk = 26
         targetSdk = 35
+        buildConfigField("boolean", "DB11", "false")
         versionCode = 106
         versionName = "0.4.0"
         testInstrumentationRunner = "com.drivebench.controller.ConnectionLifecycleSmoke"
@@ -34,6 +35,7 @@ android {
             initWith(getByName("release"))
             applicationIdSuffix = ".preview"
             isDebuggable = false
+            buildConfigField("boolean", "DB11", "true")
             signingConfig = signingConfigs.getByName("debug")
             manifestPlaceholders["appLabel"] = "DriveBench Preview"
         }

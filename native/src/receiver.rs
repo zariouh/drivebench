@@ -123,7 +123,16 @@ impl Receiver {
     }
     pub(crate) fn retire_output(&mut self, now: i64) -> Event {
         self.host = 0;
-        self.stop(now)
+        // Android accepts an unsolicited withdrawal only with active authority.
+        // In idle, reset proof and the controller barrier without changing the
+        // phone epoch. Keep the authenticated sequence high-water mark.
+        if self.mode == Mode::Waiting {
+            self.clear_authority(now, Mode::Waiting)
+        } else if self.mode == Mode::Closed {
+            Event::Neutral
+        } else {
+            self.stop(now)
+        }
     }
     pub(crate) fn stop(&mut self, now: i64) -> Event {
         self.withdraw(now, Mode::Waiting)
@@ -206,6 +215,9 @@ impl Receiver {
             return self.close();
         }
         self.epoch += 1;
+        self.clear_authority(now, mode)
+    }
+    fn clear_authority(&mut self, now: i64, mode: Mode) -> Event {
         self.mode = mode;
         self.posture = false;
         self.proof = None;
@@ -252,11 +264,24 @@ impl Receiver {
         true
     }
     pub fn ingest(&mut self, b: &[u8], now: i64, verified_neutral: bool) -> Event {
+        self.ingest_timed(b, now, verified_neutral, None)
+    }
+    pub(crate) fn ingest_timed(
+        &mut self,
+        b: &[u8],
+        now: i64,
+        verified_neutral: bool,
+        stamp: Option<&mut i64>,
+    ) -> Event {
         let barrier = self.poll(now);
         if self.mode == Mode::Closed {
             return barrier;
         }
-        let Some(p) = self.decoder.decode(b) else {
+        let decoded = self.decoder.decode(b);
+        if let Some(t) = stamp {
+            *t = crate::host::clock().0;
+        }
+        let Some(p) = decoded else {
             return barrier;
         };
         if p.session != self.id
@@ -450,4 +475,20 @@ impl Receiver {
         }
         out
     }
+}
+
+#[test]
+fn idle_host_loss_preserves_android_epoch_and_invalidates_proof() {
+    let mut r = Receiver::new(1, &[0; 32], 4, false);
+    r.seq = 17;
+    r.neutral = Some(100);
+    r.host = 100;
+    assert_eq!(r.retire_output(101), Event::Neutral);
+    assert_eq!(
+        (r.epoch(), r.seq, r.host, r.neutral, r.challenge),
+        (1, 17, 0, None, 101)
+    );
+    assert_eq!(r.mode(), Mode::Waiting);
+    r.stop(102);
+    assert_eq!(r.epoch(), 2);
 }

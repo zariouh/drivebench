@@ -176,8 +176,12 @@ class PhoneLink(context: Context) {
         }
         val wake = current?.wake
         val changed = wake != null && udpRate == UdpRate.EXPERIMENT_500 && LanWire.changed(snapshot, value)
+        val trace = if (BuildConfig.DB11) LatencyCapture.active else null
+        val before = if (trace != null) now() else 0L
         snapshot = value
+        val after = if (trace != null) now() else 0L
         if (changed) wake?.signal(movement = value.enabled)
+        if (value.publicationId != 0L) trace?.publication(value, before, after)
     }
     internal fun connectInvitation(invitation: PairInfo) = synchronized(connectionGate) {
         if (connectionActive) return@synchronized
@@ -706,8 +710,10 @@ class PhoneLink(context: Context) {
             val datagram = DatagramPacket(encoder.bytes, encoder.bytes.size)
             val digitalDatagram = extended?.let { DatagramPacket(it.bytes, it.bytes.size) }
             try {
-                runPacedUdpSender({ udpRate }, s.wake) send@{ _, _ ->
+                runPacedUdpSender({ udpRate }, s.wake) send@{ started, due ->
                     if (!s.alive || current !== s) return@send false
+                    val trace = if (BuildConfig.DB11) LatencyCapture.active else null
+                    val wake = if (trace != null) now() else 0L
                     val p = snapshot
                     val time = now()
                     val plan = s.state.planInto(planBuffer, p, time, s.state.lastFeedbackUs, latestInput)
@@ -716,6 +722,8 @@ class PhoneLink(context: Context) {
                     val wireSnapshot = if (plan.withoutInput) noInteractiveInput else p
                     val rateHint = if (plan.armed) udpRate.hintFor(s.maxRateHint) else 0
                     ++sequence
+                    val encoding = if (trace != null) now() else 0L
+                    var encoded = 0L
                     // A concurrent cancellation only prunes actions. Each retry removes at
                     // least one key or drops the extension. Never resample movement or time.
                     while (true) {
@@ -723,11 +731,18 @@ class PhoneLink(context: Context) {
                         packet.encode(s.id, sequence, plan.epoch, wireSnapshot, time,
                             plan.armed, plan.stop, plan.suspend, plan.buttonInteractive,
                             if (plan.extended) 0L else plan.gameTapUs, plan.postureProof, rateHint)
+                        if (trace != null) encoded = now()
                         if (s.state.sending(sequence, plan, time)) break
                         if (!plan.reencode) return@send true
                     }
                     if (!s.alive || current !== s) return@send false
+                    val call = if (trace != null) now() else 0L
                     s.udp!!.send(if (plan.extended) checkNotNull(digitalDatagram) else datagram)
+                    if (trace != null) {
+                        val returned = now()
+                        trace.send(s.id, sequence, wireSnapshot, time, encoding, encoded, call, returned, wake)
+                        trace.pace(s.id, sequence, due, started, wake, returned, now())
+                    }
                     true
                 }
             } catch (error: Exception) {

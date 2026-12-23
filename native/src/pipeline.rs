@@ -37,6 +37,7 @@ pub struct Pipeline<'a> {
     neutral_revision: AtomicU64,
     display: Mutex<Display>,
     restart: std::sync::atomic::AtomicBool,
+    pub capture: Option<crate::capture::Capture>,
     pub mailbox: Mailbox,
 }
 impl<'a> Pipeline<'a> {
@@ -44,6 +45,7 @@ impl<'a> Pipeline<'a> {
         let mailbox = Mailbox::new()?;
         mailbox.publish(Event::Neutral)?;
         Ok(Self {
+            capture: None,
             display: Mutex::new(Display::starting(1, 0)),
             restart: Default::default(),
             state: Mutex::new((session, Backend::default(), Commands::default())),
@@ -334,12 +336,35 @@ impl<'a> Pipeline<'a> {
                         if pinned.is_some_and(|p| p.port() != d.port) {
                             continue;
                         }
+                        let dequeued = if self.capture.is_some() { now() } else { 0 };
                         let mut guard = self.state.lock().unwrap();
                         let (s, host, _) = &mut *guard;
                         let time = now();
                         let r = &mut s.input;
-                        let action =
-                            r.ingest(&d.data[..d.len], time, host.ready && host.verified_neutral);
+                        let action = {
+                            let mut decoded = 0;
+                            let e = r.ingest_timed(
+                                &d.data[..d.len],
+                                time,
+                                host.ready && host.verified_neutral,
+                                self.capture.as_ref().map(|_| &mut decoded),
+                            );
+                            if let Some(trace) = &self.capture {
+                                let accepted = matches!(
+                                    e,
+                                    Event::Move { .. }
+                                        | Event::Proof
+                                        | Event::IdleMenu { proof: true, .. }
+                                );
+                                trace.packet(
+                                    &e,
+                                    accepted,
+                                    &d.data[..d.len],
+                                    [d.received, dequeued, time, decoded, now()],
+                                );
+                            }
+                            e
+                        };
                         if r.mode() == Mode::Closed {
                             break;
                         }
@@ -473,6 +498,13 @@ impl<'a> Pipeline<'a> {
             let snapshot = commands.snapshot(r, pc4, *host);
             let release = self.release_pending.swap(false, Ordering::AcqRel);
             drop(guard);
+            if let Some(trace) = &self.capture {
+                if let (Some(b), Some(c)) = (reply["phone2"].as_i64(), reply["phone3"].as_i64()) {
+                    if b > 0 && c >= b {
+                        trace.exchange([pc1, b, c, pc4]);
+                    }
+                }
+            }
             let mut ack = snapshot.json();
             if release {
                 ack["ready"] = false.into();
@@ -733,7 +765,15 @@ impl Pipeline<'_> {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
+        if self.capture.is_some() {
+            cmd.env("DRIVEBENCH_HOST_TIMING", "1");
+        } else {
+            cmd.env_remove("DRIVEBENCH_HOST_TIMING");
+        }
+        #[cfg(windows)]
+        let spawn = self.capture.as_ref().map(|_| clock().0);
         let mut child = Process(cmd.spawn()?);
+        let pipe = child.0.id();
         #[cfg(windows)]
         let _job = crate::windows::contain(&child.0)?;
         let mut tx = child.0.stdin.take().unwrap();
@@ -744,9 +784,18 @@ impl Pipeline<'_> {
         let stop = AtomicBool::new(false);
         let progress = AtomicU64::new(0);
         let first = AtomicU64::new(0);
+        // One-shot startup gate. A cold device can take much longer than the
+        // neutral frame's 100 ms lifetime. Timestamp it only after the Host
+        // has completed its own idle report. This cannot authorize movement.
+        let boot = crate::ipc::Signal::new()?;
+        let stage = std::sync::atomic::AtomicU8::new(50);
         let freq = clock().1;
         thread::scope(|scope| {
             let writer = scope.spawn(|| {
+                while !stop.load(Ordering::Acquire) && !boot.wait(100)? {}
+                if stop.load(Ordering::Acquire) {
+                    return Ok(());
+                }
                 let mut writer = crate::host::Writer::new(tx);
                 let result = self
                     .mailbox
@@ -754,11 +803,19 @@ impl Pipeline<'_> {
                         if stop.load(Ordering::Acquire) {
                             return Err(io::ErrorKind::Interrupted.into());
                         }
-                        writer.tracked(&e, clock().0, freq, |seq, epoch| {
+                        let mut start = 0;
+                        let (seq, _) = writer.tracked(&e, clock().0, freq, |seq, epoch| {
                             let mut h = self.history.lock().unwrap();
                             h.register(seq, epoch, &e);
                             self.written_revision.store(rev, Ordering::Relaxed);
+                            drop(h);
+                            if self.capture.is_some() {
+                                start = clock().0;
+                            }
                         })?;
+                        if let Some(trace) = &self.capture {
+                            trace.bridge(pipe, seq, &e, start, clock().0);
+                        }
                         Ok(())
                     })
                     .map(|_| {
@@ -769,11 +826,26 @@ impl Pipeline<'_> {
                 result
             });
             let reader = scope.spawn(|| -> io::Result<()> {
+                {
+                    // Bounded startup-only markers precede fixed-size reports.
+                    for expected in 51..=57 {
+                        let mut marker = [0];
+                        std::io::Read::read_exact(&mut rx, &mut marker)?;
+                        if marker[0] != expected {
+                            return Err(io::ErrorKind::InvalidData.into());
+                        }
+                        stage.store(expected, Ordering::Release);
+                    }
+                }
                 let mut bytes = [0; 56];
                 while !stop.load(Ordering::Acquire) {
                     std::io::Read::read_exact(&mut rx, &mut bytes[..40])?;
                     if real {
                         std::io::Read::read_exact(&mut rx, &mut bytes[40..])?;
+                    }
+                    let mut timing = [0u8; std::mem::size_of::<crate::capture::Stamps>()];
+                    if self.capture.is_some() {
+                        std::io::Read::read_exact(&mut rx, &mut timing)?;
                     }
                     let c = Completed::read(&mut &bytes[..], freq)?;
                     let now = clock().0;
@@ -783,12 +855,33 @@ impl Pipeline<'_> {
                     {
                         return Err(io::ErrorKind::InvalidData.into());
                     }
+                    let initial = first.load(Ordering::Relaxed) == 0;
+                    if initial
+                        && (c.epoch != 0
+                            || c.seq != 0
+                            || c.state != 0
+                            || !c.matched
+                            || c.buttons != 0
+                            || c.axes != [0; 4])
+                    {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
                     self.observe(&c, now, real)?;
                     progress.store(c.time as u64, Ordering::Release);
-                    if first.load(Ordering::Relaxed) == 0 {
+                    if initial {
                         first.store(c.time as u64, Ordering::Release);
+                        boot.notify()?;
                     }
                     self.display.lock().unwrap().report = bytes;
+                    if let Some(trace) = &self.capture {
+                        trace.output(
+                            pipe,
+                            &c,
+                            std::array::from_fn(|i| {
+                                i64::from_le_bytes(timing[8 * i..8 * i + 8].try_into().unwrap())
+                            }),
+                        );
+                    }
                 }
                 Ok(())
             });
@@ -819,6 +912,7 @@ impl Pipeline<'_> {
                 thread::sleep(Duration::from_millis(3))
             }
             stop.store(true, Ordering::Release);
+            let _ = boot.notify();
             // Wake an idle writer even on an unexpected process exit.
             let _ = self.mailbox.publish(Event::Neutral);
             // EOF lets the single writer submit neutral and drop the target.
@@ -837,13 +931,20 @@ impl Pipeline<'_> {
                 .and_then(|exit| exit.code())
             {
                 Some(code @ 41..=45) => code as u8,
-                _ => 1,
+                _ if first.load(Ordering::Acquire) == 0 => stage.load(Ordering::Acquire),
+                _ if reader.is_finished() => 58,
+                _ if writer.is_finished() => 59,
+                _ => 60,
             };
             if let Err(e) = child.retire() {
                 self.shutdown()?;
                 return Err(e);
             }
             let _ = reader.join().unwrap();
+            #[cfg(windows)]
+            if let (Some(trace), Some(at)) = (&self.capture, spawn) {
+                trace.retired(&child.0, at);
+            }
             let _ = writer.join().unwrap();
             Ok(failure)
         })

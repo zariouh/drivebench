@@ -44,7 +44,7 @@ data class PhoneSnapshot(val controls: Controls = Controls.NEUTRAL, val produced
     val gyroPoseNeutral: Boolean = false, val gyroAngle: Double = 0.0,
     // Set only by the main publisher before the snapshot is made visible.
     // Local publication identity only. Never serialized.
-    internal val movementAuthority: Any? = null)
+    internal val movementAuthority: Any? = null, internal val publicationId: Long = 0)
 
 object LanWire {
     const val INPUT_SIZE = 88

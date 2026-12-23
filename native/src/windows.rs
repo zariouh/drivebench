@@ -5,6 +5,7 @@ use windows_sys::Win32::UI::Input::XboxController::{XInputGetState, XINPUT_STATE
 pub enum Observation {
     Match([u8; 16]),
     Mismatch,
+    Enumeration,
     Unavailable,
 }
 pub fn submit(
@@ -13,6 +14,13 @@ pub fn submit(
     verified_slot: Option<u32>,
 ) -> Result<Observation, vigem_client::Error> {
     target.update(expected)?;
+    observe(expected, verified_slot)
+}
+const ENUMERATION: [i16; 4] = [-3356, -1869, -3255, -848];
+fn observe(
+    expected: &XGamepad,
+    verified_slot: Option<u32>,
+) -> Result<Observation, vigem_client::Error> {
     let Some(slot @ 0..=3) = verified_slot else {
         return Ok(Observation::Unavailable);
     };
@@ -52,7 +60,20 @@ pub fn submit(
         bytes[12..].copy_from_slice(&state.dwPacketNumber.to_le_bytes());
         Ok(Observation::Match(bytes))
     } else {
-        Ok(Observation::Mismatch)
+        if observed.wButtons == 0
+            && observed.bLeftTrigger == 0
+            && observed.bRightTrigger == 0
+            && [
+                observed.sThumbLX,
+                observed.sThumbLY,
+                observed.sThumbRX,
+                observed.sThumbRY,
+            ] == ENUMERATION
+        {
+            Ok(Observation::Enumeration)
+        } else {
+            Ok(Observation::Mismatch)
+        }
     }
 }
 
@@ -413,22 +434,72 @@ pub struct VerifiedTarget {
     target: Xbox360Wired<Client>,
     slot: u32,
     observed: [u8; 16],
+    timing: bool,
+    stamps: (i64, i64, i64),
 }
 impl VerifiedTarget {
     pub fn prepared(mut target: Xbox360Wired<Client>, slot: u32) -> io::Result<Self> {
         if slot >= 4 || target.get_user_index().ok() != Some(slot) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let mut backend = Self {
-            target,
-            slot,
-            observed: [0; 16],
-        };
-        crate::controller::Backend::submit(&mut backend, Default::default())?;
-        Ok(backend)
+        // Same startup-only XUSB cache alignment as C# ControllerStartup.
+        // The Receiver independently enforces its five-second startup deadline.
+        let neutral = XGamepad::default();
+        let update_error = |_| io::Error::other("ViGEm startup failed");
+        startup_marker(55)?;
+        target.update(&neutral).map_err(update_error)?;
+        startup_marker(56)?;
+        let start = std::time::Instant::now();
+        let mut previous = false;
+        let mut aligned = false;
+        loop {
+            let observation = observe(&neutral, Some(slot)).map_err(update_error)?;
+            if let Observation::Match(observed) = observation {
+                if target.get_user_index().ok() != Some(slot) {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                return Ok(Self {
+                    target,
+                    slot,
+                    observed,
+                    timing: std::env::var_os("DRIVEBENCH_HOST_TIMING").is_some(),
+                    stamps: (0, 0, 0),
+                });
+            }
+            if start.elapsed() >= std::time::Duration::from_secs(5) {
+                return Err(if matches!(observation, Observation::Unavailable) {
+                    io::ErrorKind::NotConnected
+                } else {
+                    io::ErrorKind::InvalidData
+                }
+                .into());
+            }
+            let enumeration = matches!(observation, Observation::Enumeration);
+            if enumeration && previous && !aligned {
+                if target.get_user_index().ok() != Some(slot) {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                aligned = true;
+                let pose = XGamepad {
+                    thumb_lx: ENUMERATION[0],
+                    thumb_ly: ENUMERATION[1],
+                    thumb_rx: ENUMERATION[2],
+                    thumb_ry: ENUMERATION[3],
+                    ..Default::default()
+                };
+                let mirror = target.update(&pose);
+                target.update(&neutral).map_err(update_error)?;
+                mirror.map_err(update_error)?;
+            }
+            previous = enumeration;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }
 impl crate::controller::Backend for VerifiedTarget {
+    fn submit_times(&self) -> (i64, i64, i64) {
+        self.stamps
+    }
     fn observation(&self) -> [u8; 16] {
         self.observed
     }
@@ -443,29 +514,68 @@ impl crate::controller::Backend for VerifiedTarget {
             thumb_lx: i16::from_le_bytes([r.axes[0], r.axes[1]]),
             ..Default::default()
         };
-        match submit(&mut self.target, &expected, Some(self.slot)) {
+        let result = if self.timing {
+            let enter = clock().0;
+            self.target
+                .update(&expected)
+                .map_err(|_| io::Error::other("ViGEm submission failed"))?;
+            let returned = clock().0;
+            self.stamps = (enter, returned, clock().0);
+            observe(&expected, Some(self.slot))
+        } else {
+            submit(&mut self.target, &expected, Some(self.slot))
+        };
+        match result {
             Ok(Observation::Match(bytes)) => {
                 self.observed = bytes;
                 Ok(())
             }
-            Ok(Observation::Mismatch) => Err(io::ErrorKind::InvalidData.into()),
+            Ok(Observation::Mismatch | Observation::Enumeration) => {
+                Err(io::ErrorKind::InvalidData.into())
+            }
             Ok(Observation::Unavailable) => Err(io::ErrorKind::NotConnected.into()),
             Err(_) => Err(io::Error::other("ViGEm submission failed")),
         }
     }
 }
 
+// Private startup prelude only. No marker writes during driving.
+fn startup_marker(code: u8) -> io::Result<()> {
+    use std::io::Write;
+    let mut out = io::stdout().lock();
+    out.write_all(&[code])?;
+    out.flush()
+}
+
 // Small, non-sensitive child exit codes. Drop the target before returning
 // to main, including when startup or continuous verification fails.
 pub fn serve_target() -> Result<(), i32> {
+    startup_marker(51).map_err(|_| 42)?;
     let mut target = Xbox360Wired::new(
         Client::connect().map_err(|_| 41)?,
         vigem_client::TargetId::XBOX360_WIRED,
     );
+    startup_marker(52).map_err(|_| 42)?;
     target.plugin().map_err(|_| 42)?;
+    startup_marker(53).map_err(|_| 42)?;
     target.wait_ready().map_err(|_| 42)?;
-    let slot = target.get_user_index().map_err(|_| 43)?;
+    startup_marker(54).map_err(|_| 42)?;
+    // Boot notification can precede XUSB LED assignment. Never guess a slot.
+    // The supervising process still enforces the overall startup deadline.
+    let start = std::time::Instant::now();
+    let slot = loop {
+        match target.get_user_index() {
+            Ok(slot @ 0..=3) => break slot,
+            Err(vigem_client::Error::UserIndexOutOfRange)
+                if start.elapsed() < std::time::Duration::from_secs(5) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            _ => return Err(43),
+        }
+    };
     let backend = VerifiedTarget::prepared(target, slot).map_err(backend_failure)?;
+    startup_marker(57).map_err(|_| 42)?;
     crate::controller::serve(backend).map_err(backend_failure)
 }
 fn backend_failure(e: io::Error) -> i32 {
@@ -474,4 +584,28 @@ fn backend_failure(e: io::Error) -> i32 {
         io::ErrorKind::InvalidData => 45,
         _ => 42,
     }
+}
+
+// Sample only at session boundaries. No timer, ETW provider or process enumeration.
+pub(crate) fn current_cpu_us() -> Option<u64> {
+    // SAFETY: current process pseudo-handle requires no close.
+    process_cpu_us(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() })
+}
+pub(crate) fn child_cpu_us(child: &std::process::Child) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    process_cpu_us(child.as_raw_handle())
+}
+fn process_cpu_us(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetProcessTimes};
+    let mut created = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut exit, mut kernel, mut user) = (created, created, created);
+    // SAFETY: caller keeps the handle alive. All four output buffers are distinct.
+    if unsafe { GetProcessTimes(handle, &mut created, &mut exit, &mut kernel, &mut user) } == 0 {
+        return None;
+    }
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Some((ticks(kernel) + ticks(user)) / 10)
 }

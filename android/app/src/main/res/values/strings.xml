@@ -107,4 +107,5 @@
     <string name="invert_gyro_throttle_fill">Invert gyro throttle fill</string>
     <string name="invert_gyro_brake_fill">Invert gyro brake fill</string>
     <string name="scanner_instruction">Frame the PC pairing QR code</string>
+    <string name="control_center_latency">Latency recorder</string>
 </resources>

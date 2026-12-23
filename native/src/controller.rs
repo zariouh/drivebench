@@ -116,6 +116,7 @@ impl Report {
 }
 #[derive(Default)]
 pub struct Controller {
+    read_times: (u64, i64, i64),
     current: Report,
     barrier: Option<Report>,
     edges: Edges,
@@ -308,6 +309,9 @@ impl Controller {
 pub trait Backend {
     fn submit(&mut self, report: Report) -> io::Result<()>;
     fn real(&self) -> bool;
+    fn submit_times(&self) -> (i64, i64, i64) {
+        (0, 0, 0)
+    }
     fn observation(&self) -> [u8; 16] {
         [0; 16]
     }
@@ -324,7 +328,8 @@ impl Backend for Dry {
 struct Shared {
     input: Mutex<Controller>,
     changed: Signal,
-    status: Mutex<Option<([u8; 40], [u8; 16])>>,
+    capture: bool,
+    status: Mutex<Option<([u8; 40], [u8; 16], crate::capture::Stamps)>>,
     published: Signal,
 }
 impl Shared {
@@ -338,10 +343,12 @@ impl Shared {
             } else {
                 40
             };
-            self.input
-                .lock()
-                .unwrap()
-                .accept(&buf[..len], clock().0, freq)?;
+            let read = if self.capture { clock().0 } else { 0 };
+            let mut input = self.input.lock().unwrap();
+            if input.accept(&buf[..len], clock().0, freq)? && self.capture {
+                input.read_times = (input.last, read, clock().0);
+            }
+            drop(input);
             self.changed.notify()?;
         }
     }
@@ -355,10 +362,17 @@ impl Shared {
     fn feedback(&self, mut dst: impl Write) -> io::Result<()> {
         loop {
             let next = self.status.lock().unwrap().take();
-            if let Some((bytes, observation)) = next {
+            if let Some((bytes, observation, timing)) = next {
                 dst.write_all(&bytes)?;
                 if bytes[5] != 0 {
                     dst.write_all(&observation)?;
+                }
+                if self.capture {
+                    let mut stamps = [0; std::mem::size_of::<crate::capture::Stamps>()];
+                    for (chunk, value) in stamps.chunks_exact_mut(8).zip(timing) {
+                        chunk.copy_from_slice(&value.to_le_bytes());
+                    }
+                    dst.write_all(&stamps)?;
                 }
                 dst.flush()?;
                 if bytes[4] == 3 {
@@ -386,7 +400,10 @@ fn deliver(backend: &mut impl Backend, report: Report, freq: i64) -> io::Result<
 pub fn serve(mut backend: impl Backend) -> io::Result<()> {
     use std::{sync::Arc, thread};
     let freq = clock().1;
+    let capture = std::env::var_os("DRIVEBENCH_HOST_TIMING").is_some();
+    let mut ordinal = 0;
     let shared = Arc::new(Shared {
+        capture,
         input: Mutex::default(),
         changed: Signal::new()?,
         status: Mutex::default(),
@@ -410,11 +427,50 @@ pub fn serve(mut backend: impl Backend) -> io::Result<()> {
             reader.disconnect()
         })?;
     loop {
-        let next = shared.input.lock().unwrap().select(clock().0);
+        let mut input = shared.input.lock().unwrap();
+        let selected = clock().0;
+        // Snapshot the inputs to the existing decision only for DB-11.
+        let prior = capture.then(|| {
+            (
+                input.barrier.is_some() || input.current.state == 1 && selected >= input.deadline,
+                input.edges.submitted,
+                input.applied,
+            )
+        });
+        let next = input.select(selected);
+        let (seq, read, accepted) = input.read_times;
+        drop(input);
         match next {
             Ok(report) => {
+                let start = if capture { clock().0 } else { 0 };
                 let bytes = deliver(&mut backend, report, freq)?;
-                *shared.status.lock().unwrap() = Some((bytes, backend.observation()));
+                let mut stamps = crate::capture::Stamps::default();
+                if let Some((barrier, buttons, applied)) = prior {
+                    // Same ActionKind ordering as the C# OutputLoop.
+                    let action = if barrier {
+                        2
+                    } else if buttons != report.buttons {
+                        3
+                    } else if report.seq != applied {
+                        4
+                    } else {
+                        5
+                    };
+                    ordinal += 1;
+                    let (enter, returned, verify) = backend.submit_times();
+                    stamps = [
+                        if report.seq == seq { read } else { 0 },
+                        accepted,
+                        selected,
+                        start,
+                        returned,
+                        verify,
+                        ordinal,
+                        enter,
+                        action,
+                    ];
+                }
+                *shared.status.lock().unwrap() = Some((bytes, backend.observation(), stamps));
                 shared.published.notify()?;
                 if report.state == 3 {
                     return Ok(());

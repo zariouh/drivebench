@@ -34,6 +34,7 @@ fn ordinary_path() {
     .unwrap();
     assert!(controller.accept(neutral, T, 10000000).unwrap());
     controller.select(T).unwrap();
+    let trace = drivebench_engine::capture::Capture::new(1);
     let start = std::time::Instant::now();
     let region = Region::new(GLOBAL);
     for (i, b) in frames.iter().enumerate() {
@@ -41,6 +42,8 @@ fn ordinary_path() {
         ring.push(b, now).unwrap();
         let d = ring.next().unwrap().unwrap();
         let action = r.ingest(&d.data[..d.len], now, true);
+        trace.packet(&action, true, b, [now; 5]);
+        trace.bridge(1, i as u64 + 2, &action, now, now);
         if i == 0 {
             writer
                 .send(&drivebench_engine::receiver::Event::Neutral, now, 10000000)
@@ -71,6 +74,20 @@ fn ordinary_path() {
         assert!(controller.accept(encoded, now, 10000000).unwrap());
         let report = controller.select(now).unwrap();
         assert_eq!(report.seq, i as u64 + 2);
+        trace.output(
+            1,
+            &drivebench_engine::host::Completed {
+                time: now,
+                seq: report.seq,
+                epoch: report.epoch,
+                state: report.state,
+                real: false,
+                matched: true,
+                buttons: report.buttons,
+                axes: report.axes,
+            },
+            [now, now, now, now, now, now, i as i64 + 1, now, 4],
+        );
         std::hint::black_box(report);
         mailbox.publish(action).unwrap();
     }

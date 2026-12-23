@@ -56,7 +56,7 @@ public sealed partial class TrustedDeviceStore
                 }
                 if (receiver!=null && receiver.Notification(doc.RootElement)) continue;
                 bool ok = receiver!=null ? receiver.Authorize(doc.RootElement) : lease.Request(doc.RootElement);
-                Send(JsonSerializer.SerializeToUtf8Bytes(new {ok}));
+                Send(JsonSerializer.SerializeToUtf8Bytes(new {ok, record=ok ? receiver?.CapturePath : null}));
             }
             finally { CryptographicOperations.ZeroMemory(frame); }
         }
