@@ -127,9 +127,15 @@ class DrivingProfileTest {
         third.named("Pedals").performClick()
         queue.idle()
         assertEquals(1, third.descendants.count { it.contentDescription == "Travel distance" })
+        val gyroTravel = third.named("Gyro pedal travel") as android.widget.SeekBar
+        gyroTravel.progress = 65
         third.named("Steering").performClick()
         third.descendants.filterIsInstance<android.widget.RadioButton>().single { it.text == "Touch steering" }.performClick()
+        assertEquals(32, (third.named("Travel distance") as android.widget.SeekBar).progress)
         third.dismiss()
+        val saved = activity.getSharedPreferences("controls", Context.MODE_PRIVATE)
+        assertEquals(105f, saved.getFloat("gyro_pedal_travel", 0f))
+        assertEquals(72f, saved.getFloat("travel", 0f))
         controller.destroy()
     }
 
@@ -417,6 +423,10 @@ class DrivingProfileTest {
             fun now() = SystemClock.elapsedRealtimeNanos()/1000
             fun advance(ms: Long) = org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(ms))
             val first = now()
+            // Keep the simulated peer consistent with the coordinator when the Activity
+            // checks negotiated capabilities again after the modal or surface transition.
+            val peer = link.javaClass.getDeclaredField("current").apply { isAccessible = true }.get(link)
+            peer.javaClass.getDeclaredField("digitalProtocol").apply { isAccessible = true }.setBoolean(peer, true)
             state.useDigital(true,first-4)
             engine.down(1,Role.STEER,0f,0f)
             engine.move(1,50f,0f)
@@ -632,6 +642,119 @@ class DrivingProfileTest {
                 click("Close")
             }
         } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test fun refreshKeepsBothLabelsStableUntilResultsSettle() {
+        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        val activity = controller.get()
+        val link = PhoneLink(activity)
+        val pin = "a".repeat(64)
+        val pc = TrustedPc(pin, "c".repeat(43), "d".repeat(43), PcEndpoint("192.168.2.2", 5000))
+        val hub = ConnectionHub(activity, link, { _, _, _ -> fail() }, {}, {})
+        try {
+            activity.setContentView(hub)
+            PhoneLink::class.java.getDeclaredField("remembered").apply { isAccessible = true }.set(link, listOf(pc))
+            val network = org.robolectric.shadows.ShadowNetwork.newInstance(42)
+            val found = ConnectionHub::class.java.getDeclaredField("found").apply { isAccessible = true }
+            fun rediscover() {
+                found.set(hub, listOf(DiscoveredPc(pin, "Desk", "192.168.2.2", 5000, true, network)))
+                hub.update(link.view)
+            }
+            fun text() = hub.descendants.filterIsInstance<android.widget.TextView>().joinToString { it.text }
+            val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            rediscover()
+            val before = text()
+            assertTrue(before.contains("Available") && before.contains("Tap a computer"))
+            hub.named("Refresh").performClick()
+            assertTrue((found.get(hub) as List<*>).isEmpty())
+            assertEquals(before, text())
+            rediscover()
+            main.idleFor(400, java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertEquals(before, text())
+            hub.named("Refresh").performClick()
+            main.idleFor(200, java.util.concurrent.TimeUnit.MILLISECONDS)
+            hub.named("Refresh").performClick()
+            main.idleFor(200, java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertTrue(text().contains("Saved · Not found"))
+            assertFalse(text().contains("Tap a computer"))
+        } finally {
+            hub.dismiss()
+            controller.destroy()
+        }
+    }
+
+    @Test fun connectionOverviewUsesHubAndGyroHelpFollowsMode() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        try {
+            val host = controller.get().findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+            fun settle() {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                host.layoutAt(1600, 650)
+            }
+            fun click(name: String) { host.named(name).performClick(); settle() }
+            settle()
+            click("Control Center")
+            host.descendants.filterIsInstance<android.widget.RadioButton>().single { it.text == "Gyro steering" }.performClick()
+            click("Pedals")
+            click("Help & About")
+            val diagram = host.descendants.filterIsInstance<PedalGestureDiagram>().single()
+            fun group(v: View) = generateSequence(v) { it.parent as? View }.filterIsInstance<ControlCenterGroup>().first()
+            assertEquals(View.GONE, group(diagram).visibility)
+            val test = host.descendants.filterIsInstance<Button>().single { it.text == "Test vibration" }
+            assertEquals(View.GONE, group(test).visibility)
+            click("Steering")
+            host.descendants.filterIsInstance<android.widget.RadioButton>().single { it.text == "Touch steering" }.performClick()
+            assertEquals(View.VISIBLE, group(diagram).visibility)
+            assertEquals(View.VISIBLE, group(test).visibility)
+            click("Connection")
+            val buttons = host.descendants.filterIsInstance<Button>().toList()
+            assertFalse(buttons.any { "Forget" in it.text || "Reconnect" in it.text })
+            buttons.single { it.text == "Open Connection Hub" }.performClick()
+            settle()
+            assertTrue(host.descendants.any { it is ConnectionHub })
+            assertFalse(host.descendants.any { it is ControlCenterPanel })
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun recorderActionsStayInlineAndIndicateReadiness() {
+        org.junit.Assume.assumeTrue(BuildConfig.DB11)
+        RuntimeEnvironment.setFontScale(1.3f)
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        try {
+            val host = controller.get().findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+            host.layoutAt(1600, 600)
+            val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            host.named("Control Center").performClick()
+            main.idle()
+            host.layoutAt(1600, 600)
+            host.named("Advanced & Diagnostics").performClick()
+            main.idle()
+            host.layoutAt(1600, 600)
+            val toggle = host.named("Start latency recording") as Button
+            val export = host.named("Export latency CSV") as Button
+            fun verifyRow() {
+                host.layoutAt(1600, 600)
+                assertSame(toggle.parent, export.parent)
+                assertTrue(toggle.right < export.left)
+                assertEquals(toggle.top, export.top)
+                assertEquals(1, export.lineCount)
+            }
+            verifyRow()
+            assertFalse(export.isEnabled)
+            toggle.performClick()
+            verifyRow()
+            assertEquals("Stop", toggle.text.toString())
+            assertFalse(export.isEnabled)
+            toggle.performClick()
+            verifyRow()
+            assertEquals("Start", toggle.text.toString())
+            assertEquals("✓ Export", export.text.toString())
+            assertTrue(export.isEnabled)
+        } finally {
+            LatencyCapture.active = null
+            LatencyCapture.saved = null
             controller.destroy()
         }
     }

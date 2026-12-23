@@ -234,7 +234,7 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
 
     private fun reconnectThroughDirectory(cockpit: MainActivity, transport: ConnectionTransport, useSavedAddress: Boolean) {
         click(cockpit, targetContext.getString(R.string.cockpit_connect))
-        val evidence = if (transport == ConnectionTransport.USB) "Verified" else "Discovered"
+        val evidence = "Available"
         var manual = false
         await("Saved computer row for ${transport.label}") {
             var tapped = false
@@ -243,10 +243,10 @@ open class ConnectionLifecycleSmoke : Instrumentation() {
                 val row = findView(cockpit.window.decorView) {
                     val description = it.contentDescription?.toString().orEmpty()
                     description.endsWith(", ${transport.label}, $evidence") ||
-                        useSavedAddress && description.endsWith(", Saved · not verified")
+                        useSavedAddress && description.endsWith(", Saved · Not found")
                 }
                 if (row?.isEnabled == true) {
-                    manual = row.contentDescription.toString().endsWith(", Saved · not verified")
+                    manual = row.contentDescription.toString().endsWith(", Saved · Not found")
                     tapped = row.performClick()
                 }
             }

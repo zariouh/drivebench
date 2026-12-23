@@ -32,6 +32,21 @@ class ControlsTest {
         e.down(3,Role.THROTTLE,400f,200f);e.move(3,400f,100f);assertEquals(Controls(),e.output())
         e.gyroReady=true;e.releaseAll();assertEquals(Controls(),e.output())
     }
+    @Test fun gyroPedalCalibrationDoesNotChangeTouchSteering() {
+        val e = ControlEngine()
+        e.travel = 50f
+        e.gyroPedalTravel = 100f
+        e.setMode(DrivingMode.GYRO)
+        e.gyroReady = true
+        e.down(1,Role.THROTTLE,400f,200f)
+        e.move(1,400f,150f)
+        assertTrue(e.output().throttle in 0.3f..0.5f)
+        e.setMode(DrivingMode.TOUCH)
+        e.down(2,Role.STEER,0f,0f)
+        e.move(2,50f,0f)
+        assertEquals(1f,e.output().steering,0f)
+    }
+
     @Test fun gyroBrakeDoesNotRestoreOldHeldThrottle() {
         val e=ControlEngine();e.setMode(DrivingMode.GYRO);e.gyroReady=true
         e.down(1,Role.THROTTLE,400f,200f);e.move(1,400f,124f);assertEquals(1f,e.output().throttle,0f)

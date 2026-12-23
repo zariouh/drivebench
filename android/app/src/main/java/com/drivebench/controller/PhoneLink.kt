@@ -69,8 +69,9 @@ class PhoneLink(context: Context) {
 
     internal fun connectionServiceFailed(error: RuntimeException) = synchronized(connectionGate) {
         lastPairingFailure = PairingFailure.capture(now(), ConnectionStep.CONNECTION_SERVICE, PairingOutcome.FAILED, error)
+        trace.fail(ConnectionStep.CONNECTION_SERVICE, error)
         connectionView = LinkView(stage = LinkStage.FAILED,
-            reason = trace.fail(ConnectionStep.CONNECTION_SERVICE, error))
+            reason = trace.guidance(ConnectionStep.CONNECTION_SERVICE))
     }
     @Volatile private var current: Session? = null
     private val vault = PairingVault(context.applicationContext)

@@ -82,15 +82,16 @@ internal object ControlCenterStyle {
             if (stroke != null) setStroke(dp(context, 1), stroke)
         }
 
-    private fun background(context: Context, navigation: Boolean, primary: Boolean, quiet: Boolean): InsetDrawable {
+    private fun background(context: Context, navigation: Boolean, primary: Boolean, quiet: Boolean,
+                           primaryFill: Int = accent): InsetDrawable {
         val idle = when {
             quiet || navigation -> 0
-            primary -> accent
+            primary -> primaryFill
             else -> inset
         }
         val idleEdge = when {
             quiet || navigation -> 0
-            primary -> accent
+            primary -> primaryFill
             else -> groupLine
         }
         val outline = if (navigation || quiet) 0 else line
@@ -125,6 +126,12 @@ internal object ControlCenterStyle {
                 shape(context, inset, CONTROL_RADIUS, Palette.brake), null), 0, dp(context, 2), 0, dp(context, 2))
         }
         setOnClickListener { action() }
+    }
+
+    fun recorderAction(button: Button, primary: Boolean, recording: Boolean = false) {
+        button.background = background(button.context, navigation = false, primary = primary,
+            quiet = false, primaryFill = if (recording) Palette.brake else accent)
+        button.setTextColor(if (primary) primaryText else controlText)
     }
 
     fun close(context: Context, action: () -> Unit) = ImageButton(context).apply {

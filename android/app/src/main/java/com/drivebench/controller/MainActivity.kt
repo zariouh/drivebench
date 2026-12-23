@@ -245,6 +245,7 @@ class MainActivity : Activity() {
         sensor = manager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: manager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         engine.travel = prefs.getFloat("travel", DEFAULT_TRAVEL_DP.toFloat())
+        engine.gyroPedalTravel = prefs.getFloat("gyro_pedal_travel", engine.travel)
         engine.pedalSettings = AdaptivePedalSettings.from(
             prefs.getFloat("adaptive_pedal_travel_dp",120f),
             prefs.getFloat("adaptive_pedal_crossover_dp",35f),
@@ -613,7 +614,7 @@ class MainActivity : Activity() {
             gyroMode, sensorAvailable, gyro.calibrated, engine.throttleNeedsNeutral(),
             SystemClock.uptimeMillis(), cockpitVisible = visible, activationBlock = status.activationBlock(), gyroNeedsUpright = gyro.needsUpright)
         val text = notice?.text.orEmpty()
-        refreshPanelConnection?.invoke(connection, presentation.badge, notice?.text ?: presentation.message)
+        refreshPanelConnection?.invoke(connection, presentation.badge, presentation.message)
         val textChanged = hudMessage.text != text
         if (textChanged) hudMessage.text = text
         val ink = if (notice?.warning == true) Palette.warning else Palette.hud
@@ -635,7 +636,7 @@ class MainActivity : Activity() {
         val focusability = cockpitRoot.descendantFocusability
         val previousFocus = currentFocus
         val hub = ConnectionHub(this, link, { pin, transport, route -> beginConnection { reconnectSaved(pin, transport, route) } }, { action ->
-            if (action == ConnectionMenuAction.SCAN || action == ConnectionMenuAction.PASTE) connectionHub?.dismiss()
+            if (action == ConnectionMenuAction.SCAN) connectionHub?.dismiss()
             runConnectionAction(action)
         }, { value -> pair(value) })
         connectionHub = hub
@@ -676,62 +677,21 @@ class MainActivity : Activity() {
     private fun runConnectionAction(action: ConnectionMenuAction) {
         val connection = link.view
         when (action) {
-            ConnectionMenuAction.RECONNECT -> reconnectSavedPc()
-            ConnectionMenuAction.ADDRESS -> {
-                if (!connection.offlinePractice || !link.canReconnect) return
-                val field = EditText(this).apply {
-                    setText(link.rememberedAddress)
-                    inputType = android.text.InputType.TYPE_CLASS_PHONE
-                    hint = "PC Wi-Fi IPv4 address"
-                }
-                val dialog = AlertDialog.Builder(this).setTitle(getString(R.string.connection_address)).setView(field)
-                    .setPositiveButton("Reconnect", null).setNegativeButton("Cancel", null).create()
-                dialog.setOnShowListener {
-                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                        try {
-                            val address = field.text.toString().trim()
-                            require(Ipv4.number(address) != null)
-                            beginConnection { reconnectAt(address) }
-                            dialog.dismiss()
-                        }
-                        catch (_: IllegalArgumentException) {
-                            field.error = "Enter the PC's local IPv4 address"
-                            refreshReadout()
-                        }
-                    }
-                }
-                dialog.show()
-            }
-            ConnectionMenuAction.FORGET -> {
-                if (!connection.offlinePractice) return
-                try { link.forgetPc() }
-                catch (_: Exception) {
-                    AlertDialog.Builder(this).setMessage("Could not remove saved PC securely. Please retry.")
-                        .setPositiveButton("OK", null).show()
-                }
-                refreshReadout()
-            }
             ConnectionMenuAction.SCAN -> {
                 if (!connection.offlinePractice) return
                 @Suppress("DEPRECATION")
                 startActivityForResult(Intent(this,PairScannerActivity::class.java),71)
             }
-            ConnectionMenuAction.PASTE -> {
-                if (!connection.offlinePractice) return
-                val field=EditText(this).apply { hint="drivebench://pair?…"; setSingleLine(false) }
-                AlertDialog.Builder(this).setTitle("Paste from your PC pairing window").setView(field)
-                    .setPositiveButton("Connect") { _,_ -> pair(field.text.toString()) }.setNegativeButton("Cancel",null).show()
-            }
             ConnectionMenuAction.DISCONNECT, ConnectionMenuAction.CANCEL -> {
                 link.disconnectAfterRelease()
                 refreshReadout()
             }
-            ConnectionMenuAction.DETAILS -> showConnectionReport(R.string.connection_details)
         }
     }
     private fun showConnectionReport(title: Int) {
-        val report = link.connectionReport(engine.contactResets) +
-            if (title == R.string.control_center_report) "\nPedal vibration: ${pad.neutralVibrationStatus}" else ""
+        val summary = if (link.view.connected) "Connected via ${link.transport.label}" else if (link.view.offlinePractice) "Offline" else "Connecting…"
+        val report = "$summary\n\n" + link.connectionReport(engine.contactResets) +
+            if (title == R.string.report_title) "\nPedal vibration: ${pad.neutralVibrationStatus}" else ""
         fun copyReport() {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("DriveBench connection", report))
@@ -814,21 +774,12 @@ class MainActivity : Activity() {
         var closeHapticSettings: (() -> Unit)? = null
         var showPedalMode: (() -> Unit)? = null
         var steeringTravel: LinearLayout? = null
-        var gyroPedalTravel: LinearLayout? = null
-        val travel = lazy(LazyThreadSafetyMode.NONE) {
-            settingSlider(getString(R.string.control_center_travel_distance),40,120,engine.travel.toInt()," dp", DEFAULT_TRAVEL_DP) {
-                engine.travel=it.toFloat()
-            }
-        }
-        fun placeTravel() {
+        var updateHelp: (() -> Unit)? = null
+        var updateVibration: (() -> Unit)? = null
+        fun updateModeContent() {
             steeringTravel?.visibility = if (engine.mode == DrivingMode.TOUCH) View.VISIBLE else View.GONE
-            val target = if (engine.mode == DrivingMode.TOUCH) steeringTravel else gyroPedalTravel
-            if (target == null && !travel.isInitialized()) return
-            val slider = travel.value
-            if (slider.parent != target) {
-                (slider.parent as? LinearLayout)?.removeView(slider)
-                target?.addView(slider)
-            }
+            updateHelp?.invoke()
+            updateVibration?.invoke()
         }
 
         val context = this@MainActivity
@@ -845,7 +796,7 @@ class MainActivity : Activity() {
                     changeMode(mode)
                     styleGyro?.invoke()
                     showPedalMode?.invoke()
-                    placeTravel()
+                    updateModeContent()
                 }
             }
             val steeringMode = settingsGroup(controls, R.string.control_center_steering_mode)
@@ -853,16 +804,22 @@ class MainActivity : Activity() {
             yield(Unit)
 
             steeringTravel = settingsGroup(controls, R.string.control_center_steering_travel).apply {
-                addReset { travel.value.reset() }
+                val travel = settingSlider(getString(R.string.control_center_travel_distance),40,120,engine.travel.toInt()," dp", DEFAULT_TRAVEL_DP) {
+                    engine.travel = it.toFloat()
+                }
+                addView(travel)
+                addView(settingsNote(R.string.steer_travel_hint))
+                addReset { travel.reset() }
             }
-            placeTravel()
+            updateModeContent()
             yield(Unit)
 
             val gyroTuning = settingsGroup(controls, R.string.control_center_gyro_tuning)
-            val fullTurn = settingSlider("Gyro full turn", 15, 60, gyro.fullTurnDegrees.toInt(), "°", DEFAULT_GYRO_ANGLE) {
+            val fullTurn = settingSlider("Full steering angle", 15, 60, gyro.fullTurnDegrees.toInt(), "°", DEFAULT_GYRO_ANGLE) {
                 gyro.fullTurnDegrees = it.toDouble()
             }
             gyroTuning.addView(fullTurn)
+            gyroTuning.addView(settingsNote(R.string.angle_hint))
             styleGyro = {
                 gyroTuning.visibility = if (engine.mode == DrivingMode.TOUCH) View.GONE else View.VISIBLE
             }
@@ -896,8 +853,11 @@ class MainActivity : Activity() {
         fun buildPedals(pedals: LinearLayout) = sequence<Unit> {
             val gyroPedals = settingsGroup(pedals, R.string.control_center_gyro_pedal_travel)
             gyroPedals.addView(settingsNote(R.string.control_center_gyro_pedals))
-            gyroPedals.addReset { travel.value.reset() }
-            gyroPedalTravel = gyroPedals
+            val gyroDistance = settingSlider("Gyro pedal travel",40,120,engine.gyroPedalTravel.toInt()," dp",DEFAULT_TRAVEL_DP) {
+                engine.gyroPedalTravel = it.toFloat()
+            }
+            gyroPedals.addView(gyroDistance)
+            gyroPedals.addReset { gyroDistance.reset() }
             fun fillGroup(parent: LinearLayout, throttle: PedalFill, brake: PedalFill) =
                 settingsGroup(parent, R.string.pedal_fill).apply {
                     addView(settingsNote(R.string.pedal_fill_note))
@@ -920,7 +880,7 @@ class MainActivity : Activity() {
                 gyroFill.visibility = gyroPedals.visibility
             }
             showPedalMode?.invoke()
-            placeTravel()
+            updateModeContent()
             val acceleration = settingsGroup(adaptive, R.string.throttle_direction_title)
             addThrottleDirectionSetting(acceleration) { direction ->
                 diagram?.direction = direction
@@ -934,21 +894,24 @@ class MainActivity : Activity() {
                 engine.pedalSettings=engine.pedalSettings.copy(travelDp=it.toFloat())
             }
             pedalCalibration.addView(pedalTravel)
+            pedalCalibration.addView(settingsNote(R.string.travel_hint))
             yield(Unit)
 
             pedalCalibration.addView(ControlCenterStyle.divider(context), LinearLayout.LayoutParams(-1, dp(1)))
-            val brakeCrossover = settingSlider("Brake crossover",15,65,engine.pedalSettings.crossoverDp.toInt()," dp", defaults.crossoverDp.toInt()) {
+            val brakeCrossover = settingSlider("Brake activation distance",15,65,engine.pedalSettings.crossoverDp.toInt()," dp", defaults.crossoverDp.toInt()) {
                 engine.pedalSettings=engine.pedalSettings.copy(crossoverDp=it.toFloat())
             }
             pedalCalibration.addView(brakeCrossover)
+            pedalCalibration.addView(settingsNote(R.string.brake_hint))
             yield(Unit)
 
             pedalCalibration.addView(ControlCenterStyle.divider(context), LinearLayout.LayoutParams(-1, dp(1)))
-            val pedalResponse = settingSlider("Pedal response",10,20,(engine.pedalSettings.exponent*10).roundToInt(),"",
-                (defaults.exponent * 10).roundToInt(), format={ "%.1f×".format(it/10f) }) {
+            val pedalResponse = settingSlider("Pedal response curve",10,20,(engine.pedalSettings.exponent*10).roundToInt(),"",
+                (defaults.exponent * 10).roundToInt(), format={ if (it == 10) "Linear" else "${(it - 10) * 10}%" }) {
                 engine.pedalSettings=engine.pedalSettings.copy(exponent=it/10f)
             }
             pedalCalibration.addView(pedalResponse)
+            pedalCalibration.addView(settingsNote(R.string.curve_hint))
             pedalCalibration.addReset {
                 pedalTravel.reset()
                 brakeCrossover.reset()
@@ -960,6 +923,8 @@ class MainActivity : Activity() {
             yield(Unit)
 
             val vibration = ControlCenterGroup(context, getString(R.string.control_center_pedal_haptics))
+            updateVibration = { vibration.visibility = if (engine.mode == DrivingMode.TOUCH) View.VISIBLE else View.GONE }
+            updateVibration?.invoke()
             closeHapticSettings = addNeutralHapticSettings(vibration)
             pedals.addView(vibration, settingsGroupLayout())
         }
@@ -970,90 +935,83 @@ class MainActivity : Activity() {
             val connectionReason = ControlCenterStyle.note(context, "")
             linkPanel.addView(connectionStatus)
             linkPanel.addView(connectionReason)
-            val nearbyPanel = settingsGroup(connection, R.string.discovery_title)
-            val nearby = PcDiscoveryView(context, link) { pc ->
-                if (link.view.offlinePractice) closeThen { beginConnection { reconnectWifi(pc) } }
-            }.apply { available = link.view.offlinePractice }
-            nearbyPanel.addView(nearby)
-            yield(Unit)
-            val pairingPanel = settingsGroup(connection, R.string.control_center_pair_pc)
-            val actionButtons = mutableMapOf<ConnectionMenuAction, Button>()
-            val refresh: (LinkView, Badge, String) -> Unit = { view, badge, reason ->
+            val session = ControlCenterStyle.button(context, getString(R.string.connection_disconnect), danger = true) {
+                ConnectionMenuAction.sessionAction(link.view)?.let(::runConnectionAction)
+            }
+            val openHub = ControlCenterStyle.button(context, "Open Connection Hub", primary = true) {
+                closeThen { showConnection() }
+            }
+            linkPanel.addView(session, settingsActionLayout())
+            linkPanel.addView(openHub, settingsActionLayout())
+            val labels = getSharedPreferences("hub-pc-labels", Context.MODE_PRIVATE)
+            var lastPin: String? = null
+            var name: String? = null
+            var lastBadge: Badge? = null
+            var lastReason: String? = null
+            var lastTransport: ConnectionTransport? = null
+            val refresh: (LinkView, Badge, String) -> Unit = refresh@{ view, badge, reason ->
+                val pin = if (view.connected) link.connectedPcPin?.lowercase() else null
+                if (lastBadge == badge && lastReason == reason && pin == lastPin && lastTransport == link.transport)
+                    return@refresh
+                lastBadge = badge
+                lastReason = reason
+                lastTransport = link.transport
+                if (pin != lastPin) {
+                    lastPin = pin
+                    name = pin?.let { labels.getString("nickname-"+it, null) ?: labels.getString(it, null) }
+                }
                 val status = when (badge) {
                     Badge.OFFLINE -> getString(R.string.cockpit_offline_practice)
                     Badge.LINK_ISSUE -> getString(R.string.cockpit_offline_link_issue)
                     else -> connectionBadgeLabel(badge)
                 }
-                val statusInk = when (badge) {
+                val ink = when (badge) {
                     Badge.CONNECTED -> Palette.hubAvailabilityGreen
                     Badge.LINK_ISSUE, Badge.RECOVERING, Badge.FEEDBACK_DELAYED -> Palette.warning
                     else -> Palette.text
                 }
-                if (connectionStatus.currentTextColor != statusInk) connectionStatus.setTextColor(statusInk)
+                if (connectionStatus.currentTextColor != ink) connectionStatus.setTextColor(ink)
                 if (connectionStatus.text != status) {
                     connectionStatus.text = status
                     connectionStatus.showOfflineIcon(badge == Badge.OFFLINE || badge == Badge.LINK_ISSUE)
                 }
-                setIfChanged(connectionReason, reason)
-                nearby.available = view.offlinePractice
-                nearbyPanel.visibility = if (view.offlinePractice) View.VISIBLE else View.GONE
-                val available = ConnectionMenuAction.available(view, link.canReconnect)
-                pairingPanel.visibility = if (ConnectionMenuAction.SCAN in available) View.VISIBLE else View.GONE
-                actionButtons.forEach { (action, button) ->
-                    button.visibility = if (action in available) View.VISIBLE else View.GONE
+                val detail = when {
+                    view.connected -> listOfNotNull(name, link.transport.label,
+                        reason.takeUnless { badge == Badge.CONNECTED || it == status || it.isBlank() }).joinToString(" · ")
+                    else -> reason
                 }
-            }
-            fun refreshConnection() {
-                val status = link.cockpitConnection()
-                refresh(status.view, ConnectionPolicy.present(
-                    status.view, status.feedbackFresh, status.disconnecting
-                ).badge, status.view.reason)
+                setIfChanged(connectionReason, detail)
+                val action = ConnectionMenuAction.sessionAction(view)
+                session.visibility = if (action == null) View.GONE else View.VISIBLE
+                if (action != null) setIfChanged(session, getString(action.label))
             }
             refreshPanelConnection = refresh
-            refreshConnection()
+            val current = link.cockpitConnection()
+            val presentation = ConnectionPolicy.present(current.view, current.feedbackFresh, current.disconnecting)
+            refresh(current.view, presentation.badge, presentation.message)
             yield(Unit)
-
-            for (actions in ConnectionMenuAction.entries.chunked(2)) {
-                for (action in actions) {
-                    val button = ControlCenterStyle.button(context, getString(action.label),
-                        primary = action == ConnectionMenuAction.SCAN,
-                        danger = action == ConnectionMenuAction.DISCONNECT) {
-                        if (action in ConnectionMenuAction.available(link.view, link.canReconnect)) {
-                            when (action) {
-                                ConnectionMenuAction.RECONNECT, ConnectionMenuAction.SCAN, ConnectionMenuAction.PASTE,
-                                ConnectionMenuAction.ADDRESS, ConnectionMenuAction.FORGET ->
-                                    closeThen { runConnectionAction(action) }
-                                else -> runConnectionAction(action)
-                            }
-                        }
-                    }
-                    actionButtons[action] = button
-                    when (action) {
-                        ConnectionMenuAction.RECONNECT, ConnectionMenuAction.ADDRESS, ConnectionMenuAction.FORGET ->
-                            pairingPanel.addView(button, settingsActionLayout())
-                        ConnectionMenuAction.SCAN -> Unit // Scan and Paste attach together as one adaptive row.
-                        ConnectionMenuAction.PASTE -> pairingPanel.addView(ControlCenterPair(context,
-                            actionButtons.getValue(ConnectionMenuAction.SCAN), button))
-                        else -> linkPanel.addView(button, settingsActionLayout())
-                    }
-                }
-                refreshConnection()
-                yield(Unit)
-            }
+            val guide = settingsGroup(connection, R.string.connection_help)
+            val steps = settingsNote(R.string.connection_steps).apply { visibility = View.GONE }
+            guide.addView(ControlCenterStyle.button(context, "Connection guide") {
+                steps.visibility = if (steps.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }, settingsActionLayout())
+            guide.addView(steps)
         }
 
         fun buildAdvanced(advanced: LinearLayout) = sequence<Unit> {
+            addUdpRateSettings(settingsGroup(advanced, R.string.udp_rate_title))
+            yield(Unit)
             val diagnostics = settingsGroup(advanced, R.string.control_center_diagnostics)
             diagnostics.addView(settingsNote(R.string.control_center_diagnostics_description))
             diagnostics.addView(ControlCenterStyle.button(context, getString(R.string.control_center_report)) {
-                showConnectionReport(R.string.control_center_report)
+                showConnectionReport(R.string.report_title)
             }, settingsActionLayout())
             yield(Unit)
 
 
             if (BuildConfig.DB11) {
                 val group = settingsGroup(advanced, R.string.control_center_latency)
-                val export = ControlCenterStyle.button(context, "Export latency CSV") {
+                val export = ControlCenterStyle.button(context, getString(R.string.latency_export)) {
                     val capture = LatencyCapture.saved
                     if (capture != null) {
                         LatencyCapture.exporting = capture
@@ -1071,10 +1029,17 @@ class MainActivity : Activity() {
                 }
                 lateinit var toggle: android.widget.Button
                 fun refreshCapture() {
-                    toggle.text = if (LatencyCapture.active == null) "Start capture" else "Stop capture"
-                    export.isEnabled = LatencyCapture.saved != null && LatencyCapture.active == null
+                    val recording = LatencyCapture.active != null
+                    val ready = !recording && LatencyCapture.saved != null
+                    toggle.setText(if (recording) R.string.latency_stop else R.string.latency_start)
+                    toggle.contentDescription = getString(if (recording) R.string.latency_stop_label else R.string.latency_start_label)
+                    ControlCenterStyle.recorderAction(toggle, primary = !ready, recording = recording)
+                    export.isEnabled = ready
+                    export.setText(if (ready) R.string.latency_export_ready else R.string.latency_export)
+                    export.contentDescription = getString(if (ready) R.string.latency_ready_label else R.string.latency_export_label)
+                    ControlCenterStyle.recorderAction(export, primary = ready)
                 }
-                toggle = ControlCenterStyle.button(context, "Start capture", primary = true) {
+                toggle = ControlCenterStyle.button(context, getString(R.string.latency_start), primary = true) {
                     val run = LatencyCapture.active
                     if (run == null) {
                         LatencyCapture.saved = null
@@ -1085,15 +1050,20 @@ class MainActivity : Activity() {
                     }
                     refreshCapture()
                 }
-                group.addView(toggle,settingsActionLayout())
-                group.addView(export,settingsActionLayout())
+                export.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                group.addView(ControlCenterPair(context, toggle, export), LinearLayout.LayoutParams(-1, -2))
                 refreshCapture()
                 yield(Unit)
             }
-            addUdpRateSettings(settingsGroup(advanced, R.string.udp_rate_title, experimental = true))
+
         }
 
         fun buildHelp(help: LinearLayout) = sequence<Unit> {
+            val driving = settingsGroup(help, R.string.driving_help)
+            val steering = settingsNote(R.string.control_center_steering_help)
+            val special = settingsNote(R.string.handbrake_description)
+            driving.addView(steering)
+            driving.addView(special)
             val gesture = settingsGroup(help, R.string.control_center_pedal_gesture)
             val gestureDiagram = PedalGestureDiagram(context).apply { direction = engine.throttleDirection }
             diagram = gestureDiagram
@@ -1103,8 +1073,24 @@ class MainActivity : Activity() {
                 addView(settingsNote(R.string.control_center_pedal_crossover_help))
             }
             gesture.addView(ControlCenterPair(context, gestureDiagram, instructions, firstWidthDp = 110))
-            yield(Unit)
 
+            val gyroHelp = settingsGroup(help, R.string.control_center_gyro_pedal_travel)
+            gyroHelp.addView(settingsNote(R.string.control_center_gyro_pedals))
+            updateHelp = {
+                val touch = engine.mode == DrivingMode.TOUCH
+                steering.setText(if (touch) R.string.help_touch else R.string.help_gyro)
+                gesture.visibility = if (touch) View.VISIBLE else View.GONE
+                gyroHelp.visibility = if (touch) View.GONE else View.VISIBLE
+                special.visibility = if (profile == DrivingProfile.TRUCK || handbrakeSettings.show) View.VISIBLE else View.GONE
+                special.setText(when {
+                    profile == DrivingProfile.TRUCK -> R.string.help_simulation
+                    touch -> R.string.handbrake_description
+                    else -> R.string.help_gyro_brake
+                })
+            }
+            updateHelp?.invoke()
+            settingsGroup(help, R.string.connection_help).addView(settingsNote(R.string.connection_steps))
+            yield(Unit)
             val about = settingsGroup(help, R.string.control_center_about)
             about.deemphasize(true)
             about.addView(ControlCenterStyle.label(context, getString(R.string.control_center_version, BuildConfig.VERSION_NAME)))
@@ -1113,9 +1099,10 @@ class MainActivity : Activity() {
 
         fun buildProfiles(parent: LinearLayout) = sequence<Unit> {
             var group: ControlCenterGroup? = null
-            settingsGroup(parent, R.string.driving_profiles).addProfiles(profile) { next ->
+            settingsGroup(parent, R.string.cockpit_type).addProfiles(profile) { next ->
                 setProfile(next)
                 next.save(prefs)
+                updateHelp?.invoke()
                 group?.visibility = if (next == DrivingProfile.STANDARD) View.VISIBLE else View.GONE
                 refreshReadout()
             }
@@ -1126,6 +1113,7 @@ class MainActivity : Activity() {
             fun save(value: HandbrakeSettings) {
                 handbrakeSettings = value
                 value.save(prefs)
+                updateHelp?.invoke()
                 configureHandbrake()
             }
             val details = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -1218,7 +1206,7 @@ class MainActivity : Activity() {
             cockpitRoot.descendantFocusability = previousFocusability
             previousFocus?.requestFocus()
             closeHapticSettings?.invoke() ?: pad.cancelNeutralHaptics()
-            prefs.edit().putFloat("travel",engine.travel).putFloat("angle",gyro.fullTurnDegrees.toFloat()).putBoolean("invert",gyro.inverted)
+            prefs.edit().putFloat("travel",engine.travel).putFloat("gyro_pedal_travel",engine.gyroPedalTravel).putFloat("angle",gyro.fullTurnDegrees.toFloat()).putBoolean("invert",gyro.inverted)
                 .putFloat("adaptive_pedal_travel_dp",engine.pedalSettings.travelDp)
                 .putFloat("adaptive_pedal_crossover_dp",engine.pedalSettings.crossoverDp)
                 .putFloat("adaptive_pedal_curve",engine.pedalSettings.exponent).apply()
@@ -1458,12 +1446,12 @@ class MainActivity : Activity() {
             capabilities.visibility = if (available) View.GONE else View.VISIBLE
             if (!available) capabilities.setText(if (hardware.ready) R.string.haptic_unavailable else R.string.haptic_checking)
             vibration.visibility = if (available) View.VISIBLE else View.GONE
-            intensityTitle.visibility = if (available && hardware.amplitudeControl) View.VISIBLE else View.GONE
+            intensityTitle.visibility = if (enabled && hardware.amplitudeControl) View.VISIBLE else View.GONE
             intensityGroup.visibility = intensityTitle.visibility
             choices.forEach { it.first.isEnabled = enabled && hardware.amplitudeControl }
-            durationTitle.visibility = vibration.visibility
-            duration.visibility = vibration.visibility
-            testVibration.visibility = vibration.visibility
+            durationTitle.visibility = if (enabled) View.VISIBLE else View.GONE
+            duration.visibility = durationTitle.visibility
+            testVibration.visibility = durationTitle.visibility
             duration.isEnabled = enabled
             durationTitle.isEnabled = enabled
             testVibration.isEnabled = enabled

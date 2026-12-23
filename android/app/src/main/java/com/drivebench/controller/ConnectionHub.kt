@@ -39,12 +39,15 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     private val mainArea=HubWorkspace(context,listScroll,railScroll)
     private val refreshAction=HubV2Style.action(context,"Refresh","refresh"){refreshDiscovery()}
     private val pairAction=HubV2Style.action(context,"Pair new PC","plus",true){showPairing()}
+    private val endSession = HubV2Style.button(context, "Disconnect") {
+        ConnectionMenuAction.sessionAction(link.view)?.let(action)
+    }.apply { setTextColor(HubV2Style.danger) }
     private val page = FrameLayout(context)
     private val back=HubV2Style.icon(context,"back","Back"){goBack()}.apply{visibility=GONE}
     private val failureActions=LinearLayout(context).apply{visibility=GONE;gravity=Gravity.START or Gravity.CENTER_VERTICAL}
     private val discoveryStatus = HubV2Style.label(context,"Looking nearby…",13f).apply { minimumHeight=dp(HubV2Style.TOUCH_TARGET) }
     private val progress = HubV2Style.label(context,"",14f)
-    private val empty = HubV2Style.label(context,"Your computer belongs here.\nPair once with a QR code. Next time, tap its name to connect.",15f)
+    private val empty = HubV2Style.label(context,"No saved computers\nPair your PC to start driving.",15f)
     private var pairing = false
     private var overlay:FrameLayout? = null
     private data class ActionPage(val title:String,val scroll:ScrollView)
@@ -59,6 +62,12 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     private var signature: Any? = null
     private var open = true
     private var browsing = false
+    private var refreshing = false
+    private val finishRefresh = Runnable { refreshing = false; render() }
+    private fun cancelRefreshPresentation() {
+        removeCallbacks(finishRefresh)
+        refreshing = false
+    }
     private var wifiStatus = ""
     private var selectedTransport: ConnectionTransport? = null
     private var busy = false
@@ -90,6 +99,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         shell.assemble(header, close)
         shell.content.addView(mainArea,FrameLayout.LayoutParams(-1,-1))
         primary.addView(list,LinearLayout.LayoutParams(-1,-2))
+        footer.addView(endSession,LinearLayout.LayoutParams(-1,-2))
         footer.addView(pairAction,LinearLayout.LayoutParams(-1,-2))
         footer.addView(refreshAction,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(HubV2Style.RAIL_GAP)})
         footer.addView(discoveryStatus,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(HubV2Style.RAIL_GAP)})
@@ -98,10 +108,10 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         failureActions.addView(HubV2Style.button(context,"Retry connection"){selected?.let { retry(it) }},LinearLayout.LayoutParams(0,-2,1f))
         failureActions.addView(HubV2Style.button(context,"View details"){
             val id=selected
-            if(id!=null && link.savedPc(id)!=null) details(id) else help()
+            if(id!=null && link.savedPc(id)!=null) details(id) else modal("Connection help",context.getString(R.string.connection_steps))
         },LinearLayout.LayoutParams(0,-2,1f))
         primary.addView(failureActions,LinearLayout.LayoutParams(-1,-2))
-        discoveryStatus.setOnClickListener{help()}
+
         addView(shell,LayoutParams(-1,-2,Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply{bottomMargin=dp(4)})
         background(management=false){
             val prefs=context.applicationContext.getSharedPreferences("hub-pc-labels",Context.MODE_PRIVATE)
@@ -142,6 +152,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
             discovery.value.start()
             usbDiscovery.start()
         } else {
+            cancelRefreshPresentation()
             discovery.value.stop()
             usbDiscovery.stop()
             found = emptyList()
@@ -153,12 +164,14 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         val status = when {
             view.connected -> "Connected via ${link.transport.label}"
             !view.offlinePractice -> "Connecting via ${link.transport.label}…"
-            hasRoute -> "Select a connection for your computer."
+            hasRoute -> "Tap a computer to connect."
+            link.savedComputers.isEmpty() -> ""
             wifiStatus.startsWith("Looking") -> "Looking for your computers…"
             wifiStatus.contains("restricted", true) || wifiStatus.contains("unavailable", true) ->
-                HubSheetPresentation.discovery(wifiStatus, 0)
-            else -> "For USB, connect a data cable and enable tethering."
+                "Couldn’t search Wi-Fi. Tap a saved computer for more options."
+            else -> "Check Wi-Fi or USB tethering, then tap Refresh."
         }
+        discoveryStatus.isGone = status.isEmpty()
         if (discoveryStatus.text != status) discoveryStatus.text = status
     }
 
@@ -178,7 +191,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         HubDirectory.preferredRoute(pin, usbDiscovery.route(pin), found)
 
     private fun render() {
-        if (!open) return
+        if (!open || refreshing) return
         val saved = link.savedComputers
         val model = saved.map { pc -> pc.pin.lowercase().let { it to routeFor(it) } }
         updateDiscoveryStatus(model.any { it.second != null })
@@ -235,8 +248,8 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
                 else -> route?.transport
             }
             val detail = when (status) {
-                HubDirectory.Status.AVAILABLE -> if (transport == ConnectionTransport.USB) "Verified" else "Discovered"
-                HubDirectory.Status.UNKNOWN -> "Saved · not verified"
+                HubDirectory.Status.AVAILABLE -> "Available"
+                HubDirectory.Status.UNKNOWN -> "Saved · Not found"
                 HubDirectory.Status.CHECKING -> "Connecting…"
                 else -> status.label
             }
@@ -272,6 +285,11 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
             }
         }
         if (deferred && !buildPending) { buildPending = true; postOnAnimation(buildMore) }
+        val session = ConnectionMenuAction.sessionAction(view)
+        endSession.isGone = session == null
+        if (session != null) endSession.setText(session.label)
+        refreshAction.isGone = session != null
+        pairAction.isGone = session != null
         refreshAction.isEnabled=view.offlinePractice && !busy
         pairAction.isEnabled=view.offlinePractice && !busy
     }
@@ -328,16 +346,19 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     }
     private fun menu(id:String){
         val anchor=rows[id]?.menu?:return
+        if (!view.offlinePractice) { details(id); return }
         closeMenu()
         val shade=FrameLayout(context).apply{isClickable=true;setOnClickListener{closeOverlay()}}
         val box=LinearLayout(context).apply{orientation=VERTICAL;background=HubV2Style.shape(context,HubV2Style.menu,12,true);setPadding(dp(8),dp(8),dp(8),dp(8));isClickable=true}
         box.addView(HubV2Style.label(context,aliases[id]?:names[id]?:"Saved computer",13f,600))
-        listOf("Retry connection","Change saved address","Connection details","Rename display name","Forget this PC").forEachIndexed{i,label->
-            box.addView(HubV2Style.button(context,label){closeOverlay();when(i){0->retry(id);1->editAddress(id);2->details(id);3->rename(id);4->confirmForget(id)}}.apply{
+        val retrying = view.stage == LinkStage.FAILED && selected == id
+        listOf(if (retrying) "Retry" else "Connect","Rename","Connection details","Forget computer").forEachIndexed{i,label->
+            if (i == 0 && routeFor(id) == null) return@forEachIndexed
+            box.addView(HubV2Style.button(context,label){closeOverlay();when(i){0->if (retrying) retry(id) else pick(id);1->rename(id);2->details(id);3->confirmForget(id)}}.apply{
                 gravity=Gravity.START or Gravity.CENTER_VERTICAL;isEnabled=i==2 || (view.offlinePractice && !busy)
-                val glyph=HubV2Style.Glyph(context,listOf("refresh","edit","info","pc","trash")[i]).apply{setBounds(0,0,dp(18),dp(18))}
+                val glyph=HubV2Style.Glyph(context,listOf("refresh","edit","info","trash")[i]).apply{setBounds(0,0,dp(18),dp(18))}
                 setCompoundDrawablesRelative(glyph,null,null,null);compoundDrawablePadding=dp(10)
-                if(i==4)setTextColor(HubV2Style.danger)
+                if(i==3)setTextColor(HubV2Style.danger)
             })
         }
         val mw=minOf(dp((264*resources.configuration.fontScale.coerceIn(1f,1.6f)).toInt()),width-paddingLeft-paddingRight-dp(24));val mh=height-paddingTop-paddingBottom-dp(24)
@@ -352,12 +373,14 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         val pc=link.savedPc(id)?:return
         val alternateWifi = if (usbDiscovery.route(id) != null)
             found.firstOrNull { it.identity == id }?.wifiRoute() else null
-        val box = modal("Connection details",
+        val name = aliases[id] ?: names[id] ?: rows[id]?.connect?.text?.toString()?.substringBefore('\n') ?: "Saved computer"
+        val box = modal("Connection details", name + if (link.connectedPcPin.equals(id,true)) " · Connected via ${link.transport.label}" else "")
+        val technical = HubV2Style.label(context,
             "Saved Wi-Fi address: ${pc.wifiEndpoint ?: "None"}\nSaved USB address: ${pc.usbEndpoint ?: "None"}\n" +
-                "TLS identity: ${pc.pin}\n\nSaved addresses may be out of date. DriveBench checks the saved identity on each connection.")
+                "Identity fingerprint: ${pc.pin}", 13f).apply { visibility=GONE; setTextIsSelectable(true) }
         if (view.offlinePractice) {
             if (alternateWifi != null)
-                box.addView(HubV2Style.button(context, "Try last discovered Wi-Fi") {
+                box.addView(HubV2Style.button(context, "Connect via Wi-Fi") {
                     closeOverlay()
                     connectTo(id, ConnectionTransport.WIFI, alternateWifi)
                 })
@@ -368,19 +391,15 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
                 })
             box.addView(HubV2Style.button(context, "Change saved Wi-Fi address") { editAddress(id) })
         }
-        if(!view.offlinePractice)box.addView(HubV2Style.button(context,"Disconnect / cancel connection"){action(ConnectionMenuAction.DISCONNECT);closeOverlay()})
-        box.addView(HubV2Style.button(context,"Troubleshooting report"){help()})
-    }
-    private fun help(){val report=link.connectionReport();val box=modal("Connection report",report)
-        box.addView(HubV2Style.button(context,"Copy report"){
-            (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("DriveBench",report))
+        box.addView(HubV2Style.button(context, "Technical details") {
+            technical.isGone = !technical.isGone
         })
-        if(!view.offlinePractice)box.addView(HubV2Style.button(context,"Disconnect / cancel connection"){action(ConnectionMenuAction.DISCONNECT);closeOverlay()})
+        box.addView(technical)
     }
     private fun editAddress(id:String){
         val saved=link.savedPc(id)?:return
         val field=EditText(context).apply{setText(saved.wifiEndpoint?.host.orEmpty());setTextColor(HubV2Style.text);setSingleLine();inputType=android.text.InputType.TYPE_CLASS_PHONE}
-        val box=modal("Change saved address","PC identity and credential remain unchanged.");box.addView(field)
+        val box=modal("Change saved Wi-Fi address","Enter the local Wi-Fi address of your PC. Your pairing will stay the same.");box.addView(field)
         box.addView(HubV2Style.button(context,"Save address",true){
             try{val address=SavedPairing.wifiAddress(saved,field.text.toString()).host;closeOverlay();background{link.changeSavedAddress(id,address);emptyMap()}}
             catch(_:IllegalArgumentException){field.error="Enter a local IPv4 address"}
@@ -388,7 +407,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     }
     private fun rename(id:String){
         val field=EditText(context).apply{setText(aliases[id]?:names[id].orEmpty());setTextColor(HubV2Style.text);setSingleLine();filters=arrayOf(android.text.InputFilter.LengthFilter(48))}
-        val box=modal("Rename display name","Local nickname only. Authentication identity stays unchanged.");box.addView(field)
+        val box=modal("Rename computer","This name is only used on this phone.");box.addView(field)
         box.addView(HubV2Style.button(context,"Save nickname",true){
             val value=field.text.toString().filter{!it.isISOControl()&&Character.getType(it)!=Character.FORMAT.toInt()}.trim().take(48)
             if(value.isBlank()){field.error="Enter a computer name";return@button}
@@ -399,7 +418,8 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         })
     }
     private fun confirmForget(id:String){
-        val box=modal("Forget this computer?","Remove its saved credential from this phone. A new QR will be required. Other computers and Windows authorization remain unchanged.")
+        val name = aliases[id] ?: names[id] ?: "this computer"
+        val box=modal("Forget $name?","You’ll need to pair again to reconnect. This won’t remove the phone from your PC.")
         box.addView(HubV2Style.button(context,"Cancel"){closeOverlay()})
         box.addView(HubV2Style.button(context,"Forget PC"){
             closeOverlay();background{link.forgetPc(id);context.applicationContext.getSharedPreferences("hub-pc-labels",Context.MODE_PRIVATE).edit{remove(id);remove("nickname-"+id)};emptyMap()}
@@ -425,11 +445,11 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
                 orientation = VERTICAL
                 setPadding(dp(16), dp(8), dp(8), dp(8))
                 addView(HubV2Style.label(context, "On your PC", 16f, 600, Palette.hubText))
-                addView(HubV2Style.label(context, "Open DriveBench Receiver and choose New pairing QR. It expires in 60 seconds.", 13f))
+                addView(HubV2Style.label(context, "Open DriveBench Receiver, select Wi-Fi / LAN or Direct USB, then choose Pair a phone. The QR code expires in 60 seconds.", 13f))
                 addView(HubV2Style.label(context, "On your phone", 16f, 600, Palette.hubText).apply {
                     setPadding(0, dp(12), 0, 0)
                 })
-                addView(HubV2Style.label(context, "Scan the code. For USB, use a data cable and enable tethering.", 13f))
+                addView(HubV2Style.label(context, "Use the same Wi-Fi network as your PC, or connect a data cable and enable USB tethering. Then scan the code.", 13f))
                 addView(HubV2Style.action(context, "Paste pairing code instead", "clipboard") { pasteCode() },
                     LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
             })
@@ -442,6 +462,12 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
     }
     private fun refreshDiscovery() {
         if (!browsing) return
+        // Coalesce transient empty results from restarting both scans. Only presentation
+        // waits: pick() still checks the live route. Repeated taps cannot extend the wait.
+        if (!refreshing) {
+            refreshing = true
+            postDelayed(finishRefresh, 350L)
+        }
         found = emptyList()
         discovery.value.stop()
         discovery.value.start()
@@ -484,6 +510,7 @@ internal class ConnectionHub(context: Context, private val link: PhoneLink,
         }
         usbDiscovery.stop()
         browsing = false
+        cancelRefreshPresentation()
         removeCallbacks(buildMore)
         buildPending = false
         closeMenu()

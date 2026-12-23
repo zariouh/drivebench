@@ -79,7 +79,7 @@ class CockpitGuidanceTest {
     @Test fun recoveryAndFeedbackOverrideGyroAndClearWithoutAnOldTip() {
         assertEquals("Turn your phone like a steering wheel", notice(driving, gyro = true, calibrated = true)?.text)
         val recovery = driving.copy(phase = DrivePhase.RECOVERING)
-        assertEquals(CockpitNotice("Inputs neutral · Keep controlling", warning = true),
+        assertEquals(CockpitNotice("Reconnecting controls…", warning = true),
             notice(recovery, gyro = true, calibrated = true, now = 100))
         assertNull(notice(driving, gyro = true, calibrated = true, now = 150))
         assertEquals(CockpitNotice("PC feedback delayed · Keep driving", warning = true, state = HudState.FEEDBACK_DELAY),

@@ -35,7 +35,6 @@ internal fun ControlCenterGroup.addProfiles(initial: DrivingProfile, select: (Dr
         }
         addView(card, LayoutParams(-1, -2).apply { setMargins(0, dp(4), 0, dp(4)) })
     }
-    addView(style.note(context, context.getString(R.string.profiles_note)))
 }
 
 private class ProfileCard(context: Context, val profile: DrivingProfile) : LinearLayout(context) {

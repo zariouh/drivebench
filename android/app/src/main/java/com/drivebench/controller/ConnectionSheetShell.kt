@@ -65,8 +65,8 @@ internal object SheetContentPolicy {
     fun canRetry(view:LinkView,selected:String?,saved:Set<String>) =
         view.stage==LinkStage.FAILED && selected!=null && selected in saved
     fun emptyText(view:LinkView):String = when {
-        view.stage==LinkStage.FAILED -> "Pair a new PC, or open Connection details for the failure report."
+        view.stage==LinkStage.FAILED -> "Check the connection on your PC and try pairing again."
         !view.offlinePractice -> "Connecting securely. Your computer will appear here after authentication."
-        else -> "Your computer belongs here.\nPair once with a QR code. Next time, tap its name to connect."
+        else -> "No saved computers\nPair your PC to start driving."
     }
 }

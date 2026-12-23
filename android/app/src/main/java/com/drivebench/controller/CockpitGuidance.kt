@@ -56,12 +56,12 @@ internal class CockpitHud {
             gyroAvailable && gyroNeedsUpright -> notice(
                 if (calibrated) "Hold phone more upright to steer" else "Hold phone more upright · Tap Center", warning = true)
             connection.phase == DrivePhase.RECOVERING ->
-                notice("Inputs neutral · Keep controlling", warning = true)
+                notice("Reconnecting controls…", warning = true)
             connection.phase == DrivePhase.DRIVING &&
                 (connection.feedbackDelayed || presentation.badge == ConnectionPolicy.Badge.FEEDBACK_DELAYED) ->
                 notice("PC feedback delayed · Keep driving", warning = true, state = HudState.FEEDBACK_DELAY)
             connection.phase == DrivePhase.DRIVING && (!connection.sync || !connection.ready) ->
-                notice("PC input channel unavailable", warning = true)
+                notice("PC controls unavailable", warning = true)
             gyroMode && !sensorAvailable ->
                 notice("Motion sensor unavailable · Use Touch steering", warning = true)
             gyroAvailable && throttleNeedsNeutral ->

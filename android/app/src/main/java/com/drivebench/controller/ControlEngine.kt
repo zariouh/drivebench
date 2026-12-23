@@ -19,6 +19,8 @@ class ControlEngine {
         private set
     var travel = 76f
         set(value) { field = if(value.isFinite()) value.coerceIn(40f,120f) else 76f }
+    var gyroPedalTravel = 76f
+        set(value) { field = if(value.isFinite()) value.coerceIn(40f,120f) else 76f }
     var pedalSettings = AdaptivePedalSettings()
     var gyroSteering = 0f
     var gyroReady = false
@@ -142,7 +144,7 @@ class ControlEngine {
     }
     fun output(): Controls {
         if (paused || (mode == DrivingMode.GYRO && !gyroReady)) return Controls.NEUTRAL
-        val distance = travel.coerceIn(40f, 140f)
+        val distance = if (mode == DrivingMode.TOUCH) travel else gyroPedalTravel
         val neutral = 12f
         fun amount(displacement: Float) = ((displacement - neutral) / (distance - neutral)).coerceIn(0f, 1f).pow(1.15f)
         if (mode == DrivingMode.TOUCH) {

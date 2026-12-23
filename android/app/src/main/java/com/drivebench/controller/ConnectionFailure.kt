@@ -34,19 +34,19 @@ class ConnectionTrace {
     }
     fun guidance(step: ConnectionStep): String = when (step) {
         ConnectionStep.PC_APPROVAL -> "PC connection was not accepted. Check Receiver and retry."
-        ConnectionStep.RECONNECT_AUTH -> "Saved pairing was not accepted. Check Receiver and retry. If trust was revoked, forget this PC and pair again."
+        ConnectionStep.RECONNECT_AUTH -> "Saved pairing was not accepted. Check Receiver and retry. If the phone was removed on Windows, pair it again."
         ConnectionStep.ENDPOINT_VALIDATION -> "This address is invalid for the selected connection. Scan a fresh QR from Receiver in the matching mode."
         ConnectionStep.CONNECTION_SERVICE -> "Could not start the connection service · tap Connect to retry"
         ConnectionStep.WIFI_SELECTION, ConnectionStep.WIFI_BIND -> "Wi-Fi connection unavailable. Check both devices are on the same local network, then retry."
         ConnectionStep.USB_SELECTION -> "Connect a USB data cable, enable USB tethering, and open Receiver in USB mode."
-        ConnectionStep.USB_BIND, ConnectionStep.USB_TCP_BIND, ConnectionStep.USB_UDP_BIND -> "This phone could not bind to USB tethering. Check the cable, USB settings and Android compatibility."
+        ConnectionStep.USB_BIND, ConnectionStep.USB_TCP_BIND, ConnectionStep.USB_UDP_BIND -> "Could not use USB tethering. Check the cable, USB settings and Android compatibility."
         ConnectionStep.USB_ROUTING -> "USB route could not be verified. Reopen Receiver, select its USB adapter and scan a fresh QR."
         ConnectionStep.USB_LOST -> "USB connection lost. Check the cable and tethering, then reconnect."
         ConnectionStep.TCP_CONNECT -> "PC could not be reached. Start Receiver, check the saved address, then retry or use QR pairing."
         ConnectionStep.TLS_HANDSHAKE -> "Secure PC verification failed. Check the Receiver identity; a changed identity requires a new QR."
         ConnectionStep.CONTROL_READ, ConnectionStep.CONTROL_WRITE, ConnectionStep.UDP_SEND, ConnectionStep.UDP_FEEDBACK ->
             "Disconnected from PC. Check Receiver and tap Connect."
-        else -> "Connection interrupted. Retry from Connect. See Connection details for the recorded failure."
+        else -> "Connection interrupted. Retry from Connect. See Advanced for the diagnostic report."
     }
     fun report(version: String): String = synchronized(gate) {
         buildString {
