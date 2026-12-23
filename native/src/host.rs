@@ -92,6 +92,15 @@ pub struct Completed {
     pub axes: [u8; 4],
 }
 impl Completed {
+    // The last four bytes are XInput's packet number, not a state field.
+    pub(crate) fn matches_readback(&self, observed: &[u8]) -> bool {
+        self.real && self.matched && observed.len() == 16
+            && observed[..2] == self.buttons.to_le_bytes()
+            && observed[2..4] == self.axes[2..]
+            && observed[4..6] == self.axes[..2]
+            && observed[6..12] == [0; 6]
+    }
+
     pub fn read(reader: &mut impl Read, frequency: i64) -> io::Result<Self> {
         let mut b = [0; 40];
         reader.read_exact(&mut b)?;

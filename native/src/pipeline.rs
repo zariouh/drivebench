@@ -63,9 +63,13 @@ impl<'a> Pipeline<'a> {
         })
     }
     pub fn shutdown(&self) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        state.0.input.close();
+        // close seals the mailbox and advances its revision exactly once.
+        // No observer of stopping can see an earlier open revision.
+        let result = self.mailbox.close();
         self.stopping.store(true, Ordering::Release);
-        self.state.lock().unwrap().0.input.close();
-        self.mailbox.close()
+        result
     }
     pub fn status(&self, host: Backend, completion: i64, now: i64) -> io::Result<()> {
         let mut guard = self.state.lock().unwrap();
@@ -122,10 +126,11 @@ impl<'a> Pipeline<'a> {
         let now = clock();
         let (session, backend, _) = &mut *guard;
         let r = &mut session.input;
+        let revision = self.mailbox.revision();
         let applied = {
             let mut h = self.history.lock().unwrap();
             let mapped = h.observe(c, r.epoch());
-            if self.written_revision.load(Ordering::Relaxed) != self.mailbox.revision() {
+            if self.written_revision.load(Ordering::Relaxed) != revision {
                 mapped.map(|_| Observation::Unmapped)
             } else {
                 if matches!(mapped, Ok(Observation::Neutral)) {
@@ -140,10 +145,7 @@ impl<'a> Pipeline<'a> {
             return Err(io::ErrorKind::InvalidData.into());
         }
         if matches!(applied, Ok(Observation::Neutral)) && c.time <= now && now - c.time < 150000 {
-            self.neutral_revision.store(
-                self.written_revision.load(Ordering::Relaxed),
-                Ordering::Release,
-            );
+            self.neutral_revision.store(revision, Ordering::Release);
         }
         r.completed(c.time, now);
         if r.mode() == Mode::Closed {
@@ -867,6 +869,9 @@ impl Pipeline<'_> {
                         std::io::Read::read_exact(&mut rx, &mut timing)?;
                     }
                     let c = Completed::read(&mut &bytes[..], freq)?;
+                    if real && !c.matches_readback(&bytes[40..]) {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
                     let now = clock().0;
                     if c.time > now
                         || now - c.time >= 150000
@@ -937,13 +942,20 @@ impl Pipeline<'_> {
             let _ = boot.notify();
             // Wake an idle writer even on an unexpected process exit.
             let _ = self.mailbox.publish(Event::Neutral);
-            // EOF lets the single writer submit neutral and drop the target.
-            // A blocked writer cannot delay independent forced retirement.
-            if self.confirmed() || reader.is_finished() {
-                let end = Instant::now() + Duration::from_millis(30);
-                while Instant::now() < end && matches!(child.0.try_wait(), Ok(None)) {
-                    thread::sleep(Duration::from_millis(1))
-                }
+            // Give EOF-driven neutral and unplug a short grace period.
+            // A failed writer must never extend the progress watchdog.
+            let last = progress.load(Ordering::Acquire);
+            let grace_ms = if self.confirmed() || reader.is_finished() {
+                30
+            } else if writer.is_finished() && last != 0 {
+                let age = clock().0.saturating_sub(last as i64);
+                ((150000 - age).clamp(0, 30000) / 1000) as u64
+            } else {
+                0
+            };
+            let end = Instant::now() + Duration::from_millis(grace_ms);
+            while Instant::now() < end && matches!(child.0.try_wait(), Ok(None)) {
+                thread::sleep(Duration::from_millis(1))
             }
             let failure = match child
                 .0
@@ -1058,5 +1070,46 @@ mod tests {
         assert_eq!(r.mode(), Mode::Driving);
         assert_eq!(r.completed(T + 14, T + 13), Event::Neutral);
         assert_eq!(r.mode(), Mode::Closed);
+    }
+
+    #[test]
+    fn shutdown_requires_its_own_verified_barrier() {
+        let mut trust = control::Trust::new(&[]);
+        let pipe = Pipeline::new(Session::fixture(&mut trust, ready())).unwrap();
+        registered(&pipe, 1, 1, &Event::Neutral);
+        pipe.observe(&report(1, 0, 0), false, || T + 12).unwrap();
+        assert!(pipe.confirmed());
+        pipe.shutdown().unwrap();
+        let sealed = pipe.mailbox.revision();
+        assert!(pipe.stopping.load(Ordering::Acquire));
+        assert!(!pipe.confirmed());
+        pipe.shutdown().unwrap();
+        assert_eq!(pipe.mailbox.revision(), sealed);
+        registered(&pipe, 2, 2, &Event::Neutral);
+        pipe.observe(&report(1, 0, 0), false, || T + 13).unwrap();
+        assert!(!pipe.confirmed());
+        let mut stale = report(2, 0, 0);
+        stale.time = T - 150000;
+        pipe.observe(&stale, false, || T + 14).unwrap();
+        assert!(!pipe.confirmed());
+        pipe.observe(&report(2, 0, 0), false, || T + 15).unwrap();
+        assert!(pipe.confirmed());
+    }
+
+    #[test]
+    fn native_readback_checks_all_axes_and_buttons_before_authority() {
+        let mut c = report(1, 1, 2);
+        c.real = true;
+        c.buttons = 0x1000;
+        c.axes = [7, 8, 9, 10];
+        let mut observed = [0, 16, 9, 10, 7, 8, 0, 0, 0, 0, 0, 0, 4, 3, 2, 1];
+        assert!(c.matches_readback(&observed));
+        for i in 0..12 {
+            observed[i] ^= 1;
+            assert!(!c.matches_readback(&observed));
+            observed[i] ^= 1;
+        }
+        c.matched = false;
+        assert!(!c.matches_readback(&observed));
     }
 }

@@ -497,6 +497,9 @@ impl VerifiedTarget {
     }
 }
 impl crate::controller::Backend for VerifiedTarget {
+    fn detach(&mut self) -> io::Result<()> {
+        self.target.unplug().map_err(|_| io::Error::other("ViGEm detach failed"))
+    }
     fn submit_times(&self) -> (i64, i64, i64) {
         self.stamps
     }
@@ -508,7 +511,7 @@ impl crate::controller::Backend for VerifiedTarget {
     }
     fn submit(&mut self, r: crate::controller::Report) -> io::Result<()> {
         let expected = XGamepad {
-            buttons: vigem_client::XButtons(r.buttons),
+            buttons: vigem_client::XButtons { raw: r.buttons },
             left_trigger: r.axes[2],
             right_trigger: r.axes[3],
             thumb_lx: i16::from_le_bytes([r.axes[0], r.axes[1]]),
@@ -551,10 +554,10 @@ fn startup_marker(code: u8) -> io::Result<()> {
 // to main, including when startup or continuous verification fails.
 pub fn serve_target() -> Result<(), i32> {
     startup_marker(51).map_err(|_| 42)?;
-    let mut target = Xbox360Wired::new(
+    let mut target = Xbox360Wired::try_new(
         Client::connect().map_err(|_| 41)?,
         vigem_client::TargetId::XBOX360_WIRED,
-    );
+    ).map_err(|_| 42)?;
     startup_marker(52).map_err(|_| 42)?;
     target.plugin().map_err(|_| 42)?;
     startup_marker(53).map_err(|_| 42)?;

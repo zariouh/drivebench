@@ -1,0 +1,11 @@
+[package]
+name = "vigem-client"
+version = "0.1.4"
+authors = ["Casper <CasualX@users.noreply.github.com>"]
+edition = "2018"
+license = "MIT"
+
+publish = false
+
+[dependencies]
+winapi = { version = "0.3", features = ["std", "handleapi", "setupapi", "fileapi", "winbase", "ioapiset", "synchapi", "errhandlingapi", "xinput", "winerror"] }

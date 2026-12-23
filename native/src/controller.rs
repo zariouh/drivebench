@@ -328,6 +328,9 @@ impl Controller {
 pub trait Backend {
     fn submit(&mut self, report: Report) -> io::Result<()>;
     fn real(&self) -> bool;
+    fn detach(&mut self) -> io::Result<()> {
+        Ok(())
+    }
     fn submit_times(&self) -> (i64, i64, i64) {
         (0, 0, 0)
     }
@@ -502,7 +505,7 @@ pub fn serve(mut backend: impl Backend) -> io::Result<()> {
                 *shared.status.lock().unwrap() = Some((bytes, backend.observation(), stamps));
                 shared.published.notify()?;
                 if report.state == 3 {
-                    return Ok(());
+                    return backend.detach();
                 }
             }
             Err(due) => {
