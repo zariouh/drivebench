@@ -116,6 +116,7 @@ impl Report {
 }
 #[derive(Default)]
 pub struct Controller {
+    idle_receipt: u64,
     read_times: (u64, i64, i64),
     current: Report,
     barrier: Option<Report>,
@@ -249,6 +250,9 @@ impl Controller {
         if deadline <= now {
             return Ok(false);
         }
+        if !armed && extended && self.current.state == 0 {
+            self.idle_receipt = seq;
+        }
         if armed {
             self.current = Report {
                 axes,
@@ -267,8 +271,18 @@ impl Controller {
     // Exactly one output worker takes decisions. Any selected barrier must
     // finish before the latest replacement may be selected.
     pub fn select(&mut self, now: i64) -> Result<Report, i64> {
+        let out = self.candidate(now)?;
+        self.barrier = None;
+        self.edges.commit(out.buttons, now);
+        self.nonneutral = out.axes != [0; 4];
+        self.probe = now + 40000;
+        self.applied = out.seq;
+        Ok(out)
+    }
+    // No barrier consumption, pulse start or application until final commit.
+    fn candidate(&mut self, now: i64) -> Result<Report, i64> {
         self.expire(now);
-        let pending = self.barrier.take();
+        let pending = self.barrier;
         let mut out = pending.unwrap_or(self.current);
         let e = &mut self.edges;
         out.buttons = if pending.is_some() && out.state != 1 {
@@ -297,11 +311,16 @@ impl Controller {
             }
             return Err(due);
         }
-        e.commit(out.buttons, now);
-        self.nonneutral = out.axes != [0; 4];
-        self.probe = now + 40000;
-        self.applied = out.seq;
         Ok(out)
+    }
+    fn commit_output(&mut self, now: i64) -> Result<Report, i64> {
+        let mut report = self.select(now)?;
+        // The native reverse pipe can acknowledge an idle command without
+        // attributing movement to it. Keep the movement cursor independent.
+        if report.state == 0 {
+            report.seq = report.seq.max(self.idle_receipt);
+        }
+        Ok(report)
     }
 }
 
@@ -428,16 +447,26 @@ pub fn serve(mut backend: impl Backend) -> io::Result<()> {
         })?;
     loop {
         let mut input = shared.input.lock().unwrap();
-        let selected = clock().0;
-        // Snapshot the inputs to the existing decision only for DB-11.
-        let prior = capture.then(|| {
-            (
-                input.barrier.is_some() || input.current.state == 1 && selected >= input.deadline,
-                input.edges.submitted,
-                input.applied,
-            )
-        });
-        let next = input.select(selected);
+        let mut selected = clock().0;
+        let mut prior = None;
+        let next = match input.candidate(selected) {
+            Ok(_) => {
+                // Let concurrent withdrawal win. Recompose under the gate at
+                // the last revocable instant, without starving fresh movement.
+                drop(input);
+                input = shared.input.lock().unwrap();
+                selected = clock().0;
+                prior = capture.then(|| {
+                    (
+                        input.barrier.is_some() || input.current.state == 1 && selected >= input.deadline,
+                        input.edges.submitted,
+                        input.applied,
+                    )
+                });
+                input.commit_output(selected)
+            }
+            Err(due) => Err(due),
+        };
         let (seq, read, accepted) = input.read_times;
         drop(input);
         match next {
@@ -522,5 +551,43 @@ mod tests {
         )
         .is_err());
         assert_eq!(backend.0, 2);
+    }
+
+    #[test]
+    fn final_commit_rechecks_expiry_and_withdrawal() {
+        for withdraw in [false, true] {
+            let mut c = Controller::default();
+            c.current = Report { seq: 1, state: 1, epoch: 1, axes: [1; 4], buttons: 0 };
+            c.deadline = 100;
+            c.edges.pulse(10, 99, 90);
+            assert_eq!(c.candidate(91).unwrap().buttons, 4096);
+            assert_eq!(c.applied, 0);
+            if withdraw {
+                c.neutral(0, 2);
+            }
+            let out = c.commit_output(100).unwrap();
+            assert_eq!(out.state, if withdraw { 0 } else { 2 });
+            assert_eq!((out.buttons, out.axes), (0, [0; 4]));
+        }
+    }
+
+    #[test]
+    fn idle_receipt_survives_release_and_next_barrier() {
+        use crate::{ipc, receiver::Event};
+        let mut c = Controller::default();
+        let mut buf = [0; 176];
+        let menu = Event::IdleMenu { until: 40001, proof: true };
+        for (seq, event) in [(1, Event::Neutral), (2, menu)] {
+            let b = ipc::encode(&mut buf, &event, seq, 1, 1, 1000000).unwrap();
+            assert!(c.accept(b, 1, 1000000).unwrap());
+            let report = c.commit_output(1).unwrap();
+            if seq == 2 {
+                assert_eq!((report.seq, report.buttons), (2, MENU));
+            }
+        }
+        let release = c.commit_output(72001).unwrap();
+        assert_eq!((release.seq, release.buttons), (2, 0));
+        c.neutral(0, 2);
+        assert_eq!(c.commit_output(72002).unwrap().seq, 2);
     }
 }

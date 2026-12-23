@@ -6,6 +6,7 @@ use crate::{
     ipc::Mailbox,
     receiver::{Event, Mode},
 };
+use crate::host::Observation;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{io, net::UdpSocket, sync::Mutex, time::Duration};
 // Only the supervisor changes generation. The reader updates reports after
@@ -35,6 +36,7 @@ pub struct Pipeline<'a> {
     release_pending: std::sync::atomic::AtomicBool,
     written_revision: AtomicU64,
     neutral_revision: AtomicU64,
+    awaiting_idle: AtomicU64,
     display: Mutex<Display>,
     restart: std::sync::atomic::AtomicBool,
     pub capture: Option<crate::capture::Capture>,
@@ -57,6 +59,7 @@ impl<'a> Pipeline<'a> {
             release_pending: Default::default(),
             written_revision: AtomicU64::new(0),
             neutral_revision: AtomicU64::new(0),
+            awaiting_idle: AtomicU64::new(0),
         })
     }
     pub fn shutdown(&self) -> io::Result<()> {
@@ -79,7 +82,7 @@ impl<'a> Pipeline<'a> {
         self.mailbox.publish(action)
     }
     fn publish(&self, action: Event, host: &mut Backend) -> io::Result<()> {
-        if matches!(action, Event::Neutral | Event::Move { .. }) {
+        if matches!(action, Event::Neutral | Event::Move { .. } | Event::IdleMenu { .. }) {
             host.verified_neutral = false
         }
         if matches!(action, Event::Neutral) {
@@ -114,16 +117,20 @@ impl<'a> Pipeline<'a> {
         }
         result
     }
-    pub fn observe(&self, c: &crate::host::Completed, now: i64, real: bool) -> io::Result<()> {
+    fn observe(&self, c: &crate::host::Completed, real: bool, clock: impl FnOnce() -> i64) -> io::Result<()> {
         let mut guard = self.state.lock().unwrap();
+        let now = clock();
         let (session, backend, _) = &mut *guard;
         let r = &mut session.input;
         let applied = {
             let mut h = self.history.lock().unwrap();
-            let mapped = h.resolve(c, r.epoch());
+            let mapped = h.observe(c, r.epoch());
             if self.written_revision.load(Ordering::Relaxed) != self.mailbox.revision() {
-                mapped.map(|_| None)
+                mapped.map(|_| Observation::Unmapped)
             } else {
+                if matches!(mapped, Ok(Observation::Neutral)) {
+                    self.awaiting_idle.store(0, Ordering::Release);
+                }
                 mapped
             }
         };
@@ -132,7 +139,7 @@ impl<'a> Pipeline<'a> {
             self.mailbox.close()?;
             return Err(io::ErrorKind::InvalidData.into());
         }
-        if applied.as_ref().is_ok_and(|v| *v == Some(0)) && c.time <= now && now - c.time < 150000 {
+        if matches!(applied, Ok(Observation::Neutral)) && c.time <= now && now - c.time < 150000 {
             self.neutral_revision.store(
                 self.written_revision.load(Ordering::Relaxed),
                 Ordering::Release,
@@ -146,10 +153,18 @@ impl<'a> Pipeline<'a> {
         *backend = Backend {
             real,
             ready: true,
-            verified_neutral: value == Some(0),
+            verified_neutral: value == Observation::Neutral,
         };
-        self.applied
-            .store(value.unwrap_or_default(), Ordering::Relaxed);
+        if value == Observation::Expired && r.mode() == Mode::Driving {
+            // Fresh input may have crossed the prior deadline in transit.
+            // Only a new barrier and post-challenge input can resume driving.
+            return self.publish(r.suspend(now), backend);
+        }
+        let seq = match value {
+            Observation::Movement(seq) => seq,
+            _ => 0,
+        };
+        self.applied.store(seq, Ordering::Relaxed);
         Ok(())
     }
     /// Run one authenticated session. No live backend is selectable here.
@@ -217,7 +232,7 @@ impl<'a> Pipeline<'a> {
                         let Some(c) = receive(freq)? else {
                             continue;
                         };
-                        self.observe(&c, clock().0, false)?;
+                        self.observe(&c, false, || clock().0)?;
                         if self.state.lock().unwrap().0.input.mode() == Mode::Closed
                             && self.confirmed()
                         {
@@ -471,8 +486,7 @@ impl<'a> Pipeline<'a> {
         loop {
             let pc1 = now();
             control::write(tls, &serde_json::json!({"type":"tick","pc1":pc1}))?;
-            let reply = control::read(tls)?;
-            let pc4 = now();
+            let (reply, pc4) = control::read_at(tls, &now)?;
             let mut guard = self.state.lock().unwrap();
             let (s, host, commands) = &mut *guard;
             let r = &mut s.input;
@@ -491,11 +505,12 @@ impl<'a> Pipeline<'a> {
             if r.mode() == Mode::Closed {
                 return Ok(());
             }
-            let action = commands.reply(r, pc1, pc4, &reply, *host)?;
+            let decision = now();
+            let action = commands.decide(r, pc1, pc4, decision, &reply, *host)?;
             self.publish(action, host)?;
-            let synced = r.synced(pc4);
+            let synced = r.synced(decision);
             let closed = r.mode() == Mode::Closed;
-            let snapshot = commands.snapshot(r, pc4, *host);
+            let snapshot = commands.snapshot(r, decision, *host);
             let release = self.release_pending.swap(false, Ordering::AcqRel);
             drop(guard);
             if let Some(trace) = &self.capture {
@@ -721,6 +736,7 @@ impl Pipeline<'_> {
                 self.release_pending.store(true, Ordering::Release);
                 self.publish(s.input.retire_output(crate::host::clock().0), backend)?;
                 *self.history.lock().unwrap() = Default::default();
+                self.awaiting_idle.store(0, Ordering::Release);
                 self.neutral_revision.store(0, Ordering::Release);
                 *self.display.lock().unwrap() = Display::starting(attempt, failure);
             }
@@ -808,6 +824,9 @@ impl Pipeline<'_> {
                             let mut h = self.history.lock().unwrap();
                             h.register(seq, epoch, &e);
                             self.written_revision.store(rev, Ordering::Relaxed);
+                            if matches!(e, Event::Neutral | Event::IdleMenu { .. }) {
+                                self.awaiting_idle.store(clock().0 as u64, Ordering::Release);
+                            }
                             drop(h);
                             if self.capture.is_some() {
                                 start = clock().0;
@@ -866,7 +885,7 @@ impl Pipeline<'_> {
                     {
                         return Err(io::ErrorKind::InvalidData.into());
                     }
-                    self.observe(&c, now, real)?;
+                    self.observe(&c, real, || clock().0)?;
                     progress.store(c.time as u64, Ordering::Release);
                     if initial {
                         first.store(c.time as u64, Ordering::Release);
@@ -899,8 +918,11 @@ impl Pipeline<'_> {
                 if began != 0 && last.saturating_sub(began) >= 30_000_000 {
                     *healthy = true;
                 }
+                // Live epoch-zero probes cannot acknowledge a lost barrier.
+                let pending = self.awaiting_idle.load(Ordering::Acquire);
                 if reader.is_finished()
                     || writer.is_finished()
+                    || pending != 0 && clock().0 - pending as i64 >= 150000
                     || if last == 0 {
                         start.elapsed() > Duration::from_secs(5)
                     } else {
@@ -948,5 +970,93 @@ impl Pipeline<'_> {
             let _ = writer.join().unwrap();
             Ok(failure)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::Completed;
+    mod fixture {
+        use crate as drivebench_engine;
+        include!("../tests/common/mod.rs");
+    }
+    use fixture::*;
+
+    fn report(epoch: u32, state: u8, seq: u64) -> Completed {
+        Completed {
+            epoch, state, seq, real: false, matched: true, time: T + 11,
+            axes: [0; 4], buttons: 0,
+        }
+    }
+
+    fn registered(pipe: &Pipeline<'_>, epoch: u32, seq: u64, event: &Event) {
+        pipe.history.lock().unwrap().register(seq, epoch, event);
+        pipe.written_revision.store(pipe.mailbox.revision(), Ordering::Relaxed);
+    }
+
+    #[test]
+    fn current_expiry_withdraws_once_and_requires_fresh_proof() {
+        let mut trust = control::Trust::new(&[]);
+        let pipe = Pipeline::new(Session::fixture(&mut trust, ready())).unwrap();
+        registered(&pipe, 1, 1, &Event::Neutral);
+        let expired = report(1, 2, 0);
+        pipe.observe(&expired, false, || T + 12).unwrap();
+        pipe.observe(&expired, false, || T + 13).unwrap();
+        registered(&pipe, 2, 2, &Event::Neutral);
+        pipe.observe(&expired, false, || T + 14).unwrap();
+        {
+            let mut guard = pipe.state.lock().unwrap();
+            let r = &mut guard.0.input;
+            assert_eq!((r.mode(), r.epoch()), (Mode::Recovering, 3));
+            assert_eq!(r.ingest(&packet(3, 3, 67, T + 2000, 0), T + 2000, false), Event::Ignore);
+        }
+        let mut idle = report(2, 0, 0);
+        idle.time = T + 2100;
+        pipe.observe(&idle, false, || T + 2100).unwrap();
+        let mut guard = pipe.state.lock().unwrap();
+        assert!(guard.1.verified_neutral);
+        let r = &mut guard.0.input;
+        assert!(matches!(r.ingest(&packet(4, 3, 67, T + 3000, 0), T + 3000, true), Event::Move { .. }));
+    }
+
+    #[test]
+    fn menu_requires_causal_idle_ack() {
+        let mut trust = control::Trust::new(&[]);
+        let mut r = crate::receiver::Receiver::new(7, &[1; 32], 4, true);
+        for i in 0..8 {
+            let t = T - 10000 + i * 1000;
+            assert!(r.sync(t, t, t, t + 200));
+        }
+        let pipe = Pipeline::new(Session::fixture(&mut trust, r)).unwrap();
+        registered(&pipe, 1, 1, &Event::Neutral);
+        pipe.observe(&report(1, 0, 0), false, || T + 12).unwrap();
+        let menu = Event::IdleMenu { until: T + 40000, proof: true };
+        {
+            let mut guard = pipe.state.lock().unwrap();
+            assert_eq!(guard.0.input.ingest(&packet(1, 1, 66, T + 20, 0), T + 20, true), Event::Proof);
+            pipe.publish(menu, &mut guard.1).unwrap();
+            assert!(!guard.1.verified_neutral);
+        }
+        registered(&pipe, 1, 2, &Event::IdleMenu { until: T + 40000, proof: true });
+        for (seq, buttons, expected) in [(0, 0, false), (2, 16, false), (2, 0, true)] {
+            let mut c = report(1, 0, seq);
+            c.buttons = buttons;
+            pipe.observe(&c, false, || T + 30).unwrap();
+            let mut guard = pipe.state.lock().unwrap();
+            let neutral = guard.1.verified_neutral;
+            assert_eq!(guard.0.input.arm(T + 31, false, neutral), expected);
+        }
+    }
+
+    #[test]
+    fn decision_time_follows_serialized_completion() {
+        let mut r = ready();
+        r.completed(T + 11, T + 11);
+        let v = serde_json::json!({"request":0,"phone2":T,"phone3":T});
+        Commands::default().decide(&mut r, T - 100, T + 10, T + 12, &v, Backend::default()).unwrap();
+        assert_eq!(r.mode(), Mode::Driving);
+        assert_eq!(r.completed(T + 14, T + 13), Event::Neutral);
+        assert_eq!(r.mode(), Mode::Closed);
     }
 }

@@ -30,6 +30,9 @@ impl Holds {
             0
         }
     }
+    pub(crate) fn eligible(&self, now: i64) -> bool {
+        self.expiry > now
+    }
     pub fn leave_extended(&mut self) {
         self.held = 0;
         self.epoch = None;

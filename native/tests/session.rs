@@ -430,3 +430,15 @@ fn dpad_replacement_preserves_valid_mask() {
     .unwrap();
     assert!(seen);
 }
+
+#[test]
+fn regressing_publication_cancels_recent_tap() {
+    let mut r = ready();
+    r.ingest(&packet(2, 2, 67, T, 0), T, true);
+    let mut b = packet(3, 2, 67, T + 2000, 0);
+    b[74..76].copy_from_slice(&3000u16.to_le_bytes());
+    b[100..102].copy_from_slice(&1000u16.to_le_bytes());
+    sign(&mut b);
+    let Event::Move { buttons, .. } = r.ingest(&b, T + 2000, true) else { panic!() };
+    assert_eq!((buttons.pulses, buttons.cancel), (0, 0xf3ff));
+}

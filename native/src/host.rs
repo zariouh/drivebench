@@ -172,7 +172,16 @@ impl<W: Write> Writer<W> {
 
 // A single process owns a sequence space. Never attribute an overwritten
 // slot, a previous process or an acknowledgement of enqueue to Android.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Observation {
+    Expired,
+    Neutral,
+    Movement(u64),
+    Unmapped,
+}
+
 pub struct History {
+    menu: u64,
     slots: [(u64, u32, u32, u64); 256],
     latest: u64,
     observed: u64,
@@ -181,6 +190,7 @@ pub struct History {
 impl Default for History {
     fn default() -> Self {
         Self {
+            menu: 0,
             slots: [(0, 0, 0, 0); 256],
             latest: 0,
             observed: 0,
@@ -195,8 +205,21 @@ impl History {
             _ => (0, 0),
         };
         self.slots[seq as usize % 256] = (seq, epoch, generation, input);
+        if matches!(e, Event::IdleMenu { .. }) {
+            self.menu = seq;
+        } else if matches!(e, Event::Neutral) {
+            self.menu = 0;
+        }
         self.latest = seq;
         self.epoch = epoch;
+    }
+    pub(crate) fn observe(&mut self, c: &Completed, generation: u32) -> io::Result<Observation> {
+        Ok(match self.resolve(c, generation)? {
+            Some(0) => Observation::Neutral,
+            Some(seq) => Observation::Movement(seq),
+            None if c.state == 2 && c.epoch == self.epoch && c.epoch != 0 => Observation::Expired,
+            None => Observation::Unmapped,
+        })
     }
     pub fn resolve(&mut self, c: &Completed, generation: u32) -> io::Result<Option<u64>> {
         if c.seq > self.latest || c.seq < self.observed {
@@ -206,6 +229,7 @@ impl History {
         // The C# Host submits an idle barrier with sequence zero. Its status
         // deliberately retains the last movement sequence across a barrier.
         if c.state == 0
+            && c.seq >= self.menu
             && c.epoch != 0
             && c.epoch == self.epoch
             && c.axes == [0; 4]

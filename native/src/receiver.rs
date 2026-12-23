@@ -430,12 +430,8 @@ impl Receiver {
             out = change;
             self.was_extended = true;
             taps = d.taps;
-            if d.age == 65535
-                || p.sent
-                    .saturating_add(lower)
-                    .saturating_sub(i64::from(d.age))
-                    <= now - 50000
-            {
+            // Use the same monotonic, non-renewable publication as holds.
+            if !self.holds.eligible(now) {
                 for (i, &age) in taps.iter().enumerate() {
                     if age != 65535 {
                         self.taps[i] = self.taps[i].max(p.sent - i64::from(age))

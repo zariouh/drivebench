@@ -145,7 +145,10 @@ impl Mailbox {
                 p.revision += 1;
                 p.barrier = true
             }
-            Event::IdleMenu { .. } => p.latest = Some(e),
+            Event::IdleMenu { .. } => {
+                p.revision += 1;
+                p.latest = Some(e)
+            }
             Event::Move { buttons: new, .. } => {
                 if let Some(Event::Move { buttons: old, .. }) = p.latest.take() {
                     // Preserve pending edges only for surviving ownership. Never renew a tap.

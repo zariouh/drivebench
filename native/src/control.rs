@@ -20,6 +20,12 @@ fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
 pub fn read(stream: &mut impl Read) -> io::Result<Value> {
+    read_at(stream, || ()).map(|(value, _)| value)
+}
+pub(crate) fn read_at<T>(
+    stream: &mut impl Read,
+    clock: impl FnOnce() -> T,
+) -> io::Result<(Value, T)> {
     let mut size = [0; 2];
     stream.read_exact(&mut size)?;
     let len = u16::from_be_bytes(size) as usize;
@@ -28,7 +34,8 @@ pub fn read(stream: &mut impl Read) -> io::Result<Value> {
     }
     let mut data = [0; 4096];
     stream.read_exact(&mut data[..len])?;
-    Ok(serde_json::from_slice(&data[..len])?)
+    let received = clock();
+    Ok((serde_json::from_slice(&data[..len])?, received))
 }
 pub fn write(stream: &mut impl Write, value: &Value) -> io::Result<()> {
     let mut frame = [0u8; 4098];
@@ -68,6 +75,10 @@ pub struct Session<'a> {
     pub id: u64,
 }
 impl Session<'_> {
+    #[cfg(test)]
+    pub(crate) fn fixture(trust: &mut Trust, input: Receiver) -> Session<'_> {
+        Session { _exclusive: trust, input, status_key: [0; 32], id: 7 }
+    }
     pub fn take_capture(&mut self) -> Option<std::path::PathBuf> {
         self._exclusive.broker.as_mut()?.1.take()
     }
@@ -237,11 +248,21 @@ pub struct Backend {
     pub verified_neutral: bool,
 }
 impl Commands {
-    // Both timestamps are captured by the TLS worker, outside the state lock.
     pub fn reply(
         &mut self,
         r: &mut Receiver,
         pc1: i64,
+        now: i64,
+        v: &Value,
+        host: Backend,
+    ) -> io::Result<Event> {
+        self.decide(r, pc1, now, now, v, host)
+    }
+    pub(crate) fn decide(
+        &mut self,
+        r: &mut Receiver,
+        pc1: i64,
+        received: i64,
         now: i64,
         v: &Value,
         host: Backend,
@@ -252,7 +273,7 @@ impl Commands {
         if r.mode() == Mode::Closed {
             return Ok(event);
         }
-        r.sync(pc1, number("phone2")?, number("phone3")?, now);
+        r.sync(pc1, number("phone2")?, number("phone3")?, received);
         if r.mode() == Mode::Closed {
             return Ok(Event::Neutral);
         }
